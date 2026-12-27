@@ -67,6 +67,13 @@ export interface ConfigModelDefinition {
    * 一律跳过；缺键 = 未锁定。与 PiModelDefinition.userLocked 同语义（infra 对齐类型）。
    */
   userLocked?: boolean
+  /**
+   * 直拉来源标记（持久落 models.json）：true = 该条目由官网目录直拉追加写入，快照收录
+   * 退位只删带本标记且未锁定的条目；缺键 = 非直拉来源（用户手改/域 5 物化）永不退位。
+   * 注意与 ProviderInfo.discoveredFromCatalog（未落盘纯展示标记）区分：已落盘 models.json
+   * 的条目可执行，不进展示候选排除。
+   */
+  discoveredFromCatalog?: boolean
 }
 
 /** pi models.json 的 service 视图。 */

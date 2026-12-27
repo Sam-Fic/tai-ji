@@ -325,8 +325,26 @@ export function createProviderEditModels(input: { t: Translate }): ProviderEditM
     m.contextWindow = value
   }
 
-  /** 行级锁定 toggle（D8 锁定语义，见接口注释）：显式布尔双态落盘，解锁不回退缺键。 */
+  /**
+   * 行级锁定 toggle（D8 锁定语义）：显式布尔双态落盘，解锁不回退缺键。
+   * builtin 只读行（catalog 内置模型不在 localModels）：锁定需写入 models.json override 层
+   * 才能持久 → 复制该行进 localModels（自动进 dirty 与 buildModelsPayload 回传集）；
+   * 保存前再次点击解锁则从 localModels 撤回该临时副本（不产生多余 override）。
+   */
   function toggleLocked(m: LocalModel): void {
+    const staged = localModels.value.find(x => x.id === m.id && x !== m)
+    if (staged) {
+      if (staged.source === 'builtin' && staged.userLocked === true) {
+        localModels.value = localModels.value.filter(x => x.id !== m.id)
+      } else {
+        staged.userLocked = staged.userLocked !== true
+      }
+      return
+    }
+    if (m.source === 'builtin') {
+      localModels.value.push({ ...m, userLocked: m.userLocked !== true })
+      return
+    }
     m.userLocked = m.userLocked !== true
   }
 

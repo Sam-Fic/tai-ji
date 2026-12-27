@@ -313,6 +313,8 @@
       "src/services/__tests__/handoff-service.test.ts",
       "src/services/__tests__/pending.test.ts",
       "src/services/__tests__/pi-files-hygiene-scan.test.ts",
+      "src/services/__tests__/provider-catalog-discovery-pure.test.ts",
+      "src/services/__tests__/provider-catalog-discovery.test.ts",
       "src/services/__tests__/services-misc.part10.real.test.ts",
       "src/services/__tests__/services-misc.part11.real.test.ts",
       "src/services/__tests__/services-misc.part12.real.test.ts",

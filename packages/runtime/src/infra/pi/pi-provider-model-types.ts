@@ -28,6 +28,8 @@ export interface PiModelDefinition { // oe-exempt:20261202:framework:pi models.j
    * 约束，未知键合法透传，pi 运行时只读——字段不丢不被拒载。
    */
   userLocked?: boolean
+  /** 直拉来源持久标记（仅 models.json 写侧来源判别用；已落盘条目可执行，不经 ProviderInfo 展示排除）。 */
+  discoveredFromCatalog?: boolean
 }
 
 export interface PiProviderConfig { // oe-exempt:20261202:framework:pi models.json schema 对齐类型（对齐外部 pi 形态的 SSOT，消费方经 barrel re-export）

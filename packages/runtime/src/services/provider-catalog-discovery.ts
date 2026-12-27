@@ -1,27 +1,30 @@
 /**
- * Provider 官网目录直拉服务（实例同步通道 + opendesign 模板发现通道）。
+ * Provider 官网目录直拉服务（实例同步通道 + opendesign 免 key 模板发现通道）。
  *
- * 为什么需要本服务：内置 provider 的模型清单冻结在编译期快照，上游新模型上架要等发版。
- * 本服务进设置 Provider 页 / 启动 30s（refreshRemoteProviders 既有触发点）时从各厂商
- * 官网拉取模型目录，把「官网有、快照/builtin 没有、实例也没有」的新模型按保守默认元数据
- * 追加进实例 models.json。设计全文与覆盖语义矩阵：
- * .tmp/plans/taiji-provider-opendesign-key-/design.md（D8/D10），纯语义 SSOT 在
- * @taiji/shared/provider-catalog-discovery。
+ * 设计全文与覆盖语义矩阵：.tmp/plans/taiji-provider-opendesign-key-/design.md（D2/D5/D8/D10）。
  *
- * ── 纪律 ────────────────────────────────────────────────────────────
- * - 失败不动（ADR-0190 白名单①远程网络超时）：拉取/解析/写盘任一失败 → 该 provider
- *   跳过 + warn 留痕，零写盘回退；不阻断编排（best-effort 形态与既有域同步一致）。
- * - 节流：checkedAt 窗（1h）内直接返回；成功拉取才落 checkedAt（失败下次进页立即重试，
- *   对齐 remote-config-fetch「304 仅顺延」语义）。
- * - 锁定豁免：条目级 userLocked === true 的模型对一切系统自动写（直拉覆盖 / 快照收录
- *   退位）豁免；用户手动编辑永远自由。
- * - 快照收录退位：实例条目的 id 已进编译期快照（builtin 接管）且未锁定 → 删除实例条目
- *   让位 builtin 精修元数据（直拉条目定位 = 临时桥）。
- * - 凭据只读：实例 apiKey 字面（非 $env 形态——直拉无 env 注入上下文）或 auth.json
- *   存量 key；本服务对凭据零写入。
+ * ── 端点与凭据（MF-1 / MF-5）─────────────────────────────────────────
+ * - catalog provider 在 models.json 中经启动清洗剥除 provider 级 `api` / 未标网关的 `baseUrl`
+ *   （pi-provider-store stripCatalogProviderLevelKeys）——绝不从 cfg 读这两个键。
+ * - 生效 baseUrl = deps.resolveBaseUrl（生产绑定 IProviderCredentialResolver.resolveProviderBaseUrl，
+ *   含用户网关回退与内置快照回退）；api = 快照模板首模型 `api`（模型级 api 是权威归属）。
+ * - 凭据 = deps.resolveCredential（生产绑定 resolveProviderCredential，单源优先级与 $ENV 展开）；
+ *   只消费 kind==='api_key' 明文 key，OAuth / unsupported 跳过并 log，凭据零写入。
+ *
+ * ── 物化与退位（MF-2 / MF-3）─────────────────────────────────────────
+ * - 直拉只追加「快照没有、实例也没有」的新 id，条目持久落 `discoveredFromCatalog: true`
+ *   （models.json 来源标记，与 ProviderInfo 展示层同名标记语义不同：已落盘条目可执行）。
+ * - 快照收录退位只删「`discoveredFromCatalog === true` 且未锁定且 id ∈ 快照」的条目；
+ *   无标记条目（用户手改 / 域 5 物化）永不退位；isTaijiExtraProvider 整体跳过退位（C-ext-32）。
+ *
+ * ── 节流、并发与状态（MF-6 / data-gov）────────────────────────────────
+ * - 按 provider 维度节流：仅成功拉取的 provider 落 `state.providers[id].checkedAt`，
+ *   失败的 provider 下次进页立即重试；模板通道用 `state.templateCheckedAt`。
+ * - 状态文件 `{ version: 1, providers, templateCheckedAt? }`（兼容旧无 version 合法文件）；
+ *   损坏/数组/非法 checkedAt → warn（含路径）后按空状态重建；写状态失败只 warn，不吞 updatedProviders。
+ * - 模块级 in-flight Promise 去重并发触发；网络拉取后重读最新 models 按 id 差量应用，不整表覆盖并发编辑。
  */
-import { mkdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import {
   applyExclusions,
   buildDiscoveredEntry,
@@ -33,117 +36,193 @@ import {
   PROVIDER_CATALOG_DISCOVERY,
   resolveDiscoveryConfig,
   resolveModelsEndpoint,
+  type CatalogDiscoveryProfile,
   type DiscoveredModel,
-  type InstanceModelEntryLike,
 } from '@taiji/shared/provider-catalog-discovery'
 import { getDataDir } from '@taiji/shared/paths'
 import type { IConfigStore } from './ports/config.js'
 import type { SetProviderInput } from './provider-config-helper.js'
-import { readJsonFileSync } from '../utils/json-store.js'
-import { atomicWriteAsync } from '../utils/fs-utils.js'
-import builtinData from '../generated/builtin-providers.json'
+import type { ResolvedProviderCredential } from './ports/provider-credential-resolver.js'
+import { readJsonFileSync, type JsonFileRead } from '../utils/json-store.js'
+import { atomicWriteAsync, ensureDir } from '../utils/fs-utils.js'
+import { getBuiltinTemplateModels, isTaijiExtraProvider } from './provider-catalog-refresh.js'
 
-/** 单请求超时（对齐 provider-catalog-refresh；远程网络超时属 ADR-0190 白名单①）。 */
 const REQUEST_TIMEOUT_MS = 4000
-/** checkedAt 节流窗（对齐 remote-config-fetch REFRESH_INTERVAL_MS）。 */
+/** checkedAt 节流窗（拉取节流非判死逻辑，ADR-0190 合规；对齐 remote-config-fetch）。 */
 const REFRESH_INTERVAL_MS = 3_600_000
-/** 节流状态文件（<getDataDir>/ 下；仅时间戳，非配置）。 */
 const STATE_FILE = 'provider-catalog-discovery-state.json'
-/** opendesign 模板发现缓存（<getDataDir>/ 下；免 key 展示层缓存，非执行配置）。 */
 const TEMPLATE_CACHE_FILE = 'provider-catalog-discovery.json'
-/** JSON 落盘缩进（全仓 JSON_INDENT = 2 约定）。 */
 const JSON_INDENT = 2
 
-export interface CatalogDiscoverySyncDeps { // oe-exempt:20261226:framework:与 RemoteProviderSyncDeps 同族依赖注入面——接口先立单实现常态，写入口收拢为注入的 setProvider
+/** models.json 写链入参的模型对象形态（SetProviderInput 直接消费，免整表 cast）。 */
+export type DiscoveryModelEntry = Extract<NonNullable<SetProviderInput['models']>[number], { id: string }>
+export type FetchCatalogFn = (url: string, headers: Record<string, string>) => Promise<unknown>
+
+/** 文件存取端口（生产绑现有 utils 原子写/三态读；测试注入内存实现，默认单测不触 fs）。 */
+export interface DiscoveryFileIo { // oe-exempt:20261226:framework:直拉状态与缓存文件存取窄端口（C-comm-03 DI 面）
+  readJson: (filePath: string) => JsonFileRead
+  writeJsonAtomic: (filePath: string, content: string) => Promise<void>
+  ensureDir: (dirPath: string) => void
+}
+
+export const nodeDiscoveryFileIo: DiscoveryFileIo = {
+  readJson: readJsonFileSync,
+  writeJsonAtomic: (filePath, content) => atomicWriteAsync(filePath, content),
+  ensureDir: dirPath => ensureDir(dirPath),
+}
+
+const defaultFetchCatalog: FetchCatalogFn = async (url, headers) => {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.json()
+}
+
+export interface CatalogDiscoverySyncDeps { // oe-exempt:20261226:framework:直拉同步依赖注入面（编排与 IO/时钟/凭据解耦）
   configStore: IConfigStore
   /** provider 保存入口（生产 = ConfigService.setProvider：实例占用守卫随入口带入）。 */
   setProvider: (providerId: string, data: SetProviderInput) => Promise<unknown>
-  /**
-   * auth.json 凭据读通道（生产 = ConfigService.authStorage.get 窄包装；注入便于测试）。
-   * 返回 ApiKeyCredential.key（oauth 凭据 → undefined——oauth 凭据不可用于目录拉取）。
-   */
-  readAuthKey: (providerId: string) => Promise<string | undefined>
+  /** 凭据解析唯一通道（生产 = providerCredentialResolver.resolveProviderCredential）。 */
+  resolveCredential: (providerId: string) => Promise<ResolvedProviderCredential | undefined>
+  /** 生效 baseUrl 解析（生产 = providerCredentialResolver.resolveProviderBaseUrl，含网关回退）。 */
+  resolveBaseUrl: (providerId: string) => string | undefined
+  fetchCatalog?: FetchCatalogFn
+  now?: () => number
+  fs?: DiscoveryFileIo
+  dataDir?: string
 }
 
 export interface CatalogDiscoveryResult { // oe-exempt:20261226:framework:同族返回形状（RemoteProviderSyncResult 对齐，调用方统一消费 updatedProviders）
   updatedProviders: string[]
 }
 
-// ── 节流状态（仅时间戳，非配置）──────────────────────────────────────
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
 
-interface DiscoveryState { // oe-exempt:20261226:framework:节流状态文件形状（仅时间戳持久化契约，与 remote-config 域状态文件同族单实现常态）
-  /** 实例同步通道最近一次成功拉取（ms） */
-  checkedAt?: number
-  /** opendesign 模板发现通道最近一次成功拉取（ms） */
+function isNonNegativeFinite(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0
+}
+
+function isModelInputEntry(v: unknown): v is DiscoveryModelEntry {
+  return isRecord(v) && typeof v.id === 'string' && v.id.trim() !== ''
+}
+
+function toModelInputEntries(entries: readonly Record<string, unknown>[]): DiscoveryModelEntry[] {
+  return entries.filter(isModelInputEntry)
+}
+
+// ── 节流状态（version:1 envelope，按 provider 维度 checkedAt）────────────────────
+
+export interface DiscoveryState { // oe-exempt:20261226:framework:节流状态文件持久化契约
+  version: 1
+  /** 各实例 provider 最近一次成功拉取时间戳（ms）；失败的 provider 不落 → 下次进页立即重试 */
+  providers: Record<string, { checkedAt: number }>
+  /** opendesign 免 key 模板发现通道最近一次成功拉取（ms） */
   templateCheckedAt?: number
 }
 
-function readState(): DiscoveryState {
-  try {
-    const res = readJsonFileSync(join(getDataDir(), STATE_FILE))
-    return res.kind === 'ok' && typeof res.value === 'object' && res.value !== null
-      ? (res.value as DiscoveryState)
-      : {}
-  } catch {
-    return {} // 状态损坏 = 无节流（多拉一次），不阻断
+function emptyDiscoveryState(): DiscoveryState {
+  return { version: 1, providers: {} }
+}
+
+/** 纯校验：非法 version / 数组 / 非对象 / 非法时间戳 → error 文案（调用方 warn 后重建空状态）。 */
+export function validateDiscoveryState(value: unknown): { state: DiscoveryState; error?: string } {
+  if (!isRecord(value)) return { state: emptyDiscoveryState(), error: 'root is not a plain object' }
+  if (value.version !== undefined && value.version !== 1) {
+    return { state: emptyDiscoveryState(), error: `unsupported version: ${String(value.version)}` }
+  }
+  const rawProviders = value.providers
+  if (rawProviders !== undefined && !isRecord(rawProviders)) {
+    return { state: emptyDiscoveryState(), error: 'providers is not an object' }
+  }
+  const providers: Record<string, { checkedAt: number }> = {}
+  for (const [id, entry] of Object.entries(rawProviders ?? {})) {
+    if (!isRecord(entry) || !isNonNegativeFinite(entry.checkedAt)) {
+      return { state: emptyDiscoveryState(), error: `invalid providers.${id}.checkedAt` }
+    }
+    providers[id] = { checkedAt: entry.checkedAt }
+  }
+  if (value.templateCheckedAt !== undefined && !isNonNegativeFinite(value.templateCheckedAt)) {
+    return { state: emptyDiscoveryState(), error: 'invalid templateCheckedAt' }
+  }
+  return {
+    state: {
+      version: 1,
+      providers,
+      ...(value.templateCheckedAt !== undefined ? { templateCheckedAt: value.templateCheckedAt } : {}),
+    },
   }
 }
 
-async function writeStateField(field: 'checkedAt' | 'templateCheckedAt', at: number): Promise<void> {
-  const path = join(getDataDir(), STATE_FILE)
-  await mkdir(dirname(path), { recursive: true })
-  const state = readState()
-  state[field] = at
-  await atomicWriteAsync(path, JSON.stringify(state, null, JSON_INDENT))
-}
-
-// ── 拉取薄壳 ─────────────────────────────────────────────────────────
-
-async function fetchCatalogBody(url: string, headers: Record<string, string>): Promise<unknown> {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return res.json()
-}
-
-// ── 凭据解析（只读）──────────────────────────────────────────────────
-
-/**
- * 实例凭据解析：apiKey 字面（非 $env 形态——直拉无 env 注入上下文，$ 开头跳过）
- * → auth.json 存量 key。command（!）形态不算凭据（hasUsableInstanceApiKey 同口径）。
- */
-async function resolveInstanceApiKey(
-  providerId: string,
-  apiKey: unknown,
-  readAuthKey: CatalogDiscoverySyncDeps['readAuthKey'],
-): Promise<string | undefined> {
-  if (typeof apiKey === 'string' && apiKey.trim() !== '' && !apiKey.startsWith('!') && !apiKey.startsWith('$')) {
-    return apiKey.trim()
+function readState(fs: DiscoveryFileIo, path: string): DiscoveryState {
+  const res = fs.readJson(path)
+  if (res.kind === 'missing') return emptyDiscoveryState()
+  if (res.kind === 'corrupt') {
+    console.warn('[catalog-discovery] state file unreadable/corrupt, rebuilding empty state:', path, String(res.cause))
+    return emptyDiscoveryState()
   }
-  return readAuthKey(providerId)
+  const checked = validateDiscoveryState(res.value)
+  if (checked.error) {
+    console.warn('[catalog-discovery] state shape invalid, rebuilding empty state:', path, checked.error)
+  }
+  return checked.state
 }
 
-// ── 快照收录退位 ─────────────────────────────────────────────────────
+function isThrottled(checkedAt: number | undefined, now: number): boolean {
+  return checkedAt !== undefined && now - checkedAt < REFRESH_INTERVAL_MS
+}
 
-/** 编译期快照的 provider 模型 id 集合（退位判定：id 进快照 = builtin 接管）。 */
+// 模块内 Promise 串行链：状态 RMW（读整文件→改字段→原子重写）不并发交错丢字段；失败只 warn 不上抛。
+let stateWriteChain: Promise<void> = Promise.resolve()
+
+function enqueueStateUpdate(
+  fs: DiscoveryFileIo,
+  dataDir: string,
+  mutate: (state: DiscoveryState) => DiscoveryState,
+): Promise<void> {
+  const run = stateWriteChain.then(async () => {
+    try {
+      const next = mutate(readState(fs, join(dataDir, STATE_FILE)))
+      fs.ensureDir(dataDir)
+      await fs.writeJsonAtomic(join(dataDir, STATE_FILE), JSON.stringify(next, null, JSON_INDENT))
+    } catch (e) {
+      // 降级策略：节流状态只是拉取节流簿记，写失败仅意味着下次多拉一次——不否定已落盘的模型/缓存结果
+      console.warn(
+        '[catalog-discovery] state write failed (ignored; model/cache results kept):',
+        e instanceof Error ? e.message : String(e),
+      )
+    }
+  })
+  stateWriteChain = run.catch(() => undefined)
+  return run
+}
+
+// ── 纯规划函数（退位 / 差量）────────────────────────────────────────
+
 function snapshotModelIds(providerId: string): Set<string> {
-  const p = (builtinData.providers ?? []).find(x => x.id === providerId)
-  return new Set((p?.models ?? []).map(m => String(m.id)))
+  return new Set(getBuiltinTemplateModels(providerId).map(m => String(m.id)))
+}
+
+function snapshotApi(providerId: string): string | undefined {
+  const api = getBuiltinTemplateModels(providerId)[0]?.api
+  return typeof api === 'string' && api !== '' ? api : undefined
 }
 
 /**
- * 快照收录退位（锁定为唯一判据）：实例条目 id ∈ 快照集合且未锁定 → 删除
- * （builtin 接管精修元数据）；已锁定 → 保留。返回保留数组与退位 id。
+ * 快照收录退位（纯）：只删「discoveredFromCatalog === true 且未锁定且 id ∈ 快照」的条目；
+ * taijiExtra provider 整体跳过（不在 pi 上游 catalog，models.json 是其唯一执行来源，C-ext-32）。
  */
-function retireSnapshottedEntries(
-  current: readonly InstanceModelEntryLike[],
-  snapIds: ReadonlySet<string>,
-): { retained: InstanceModelEntryLike[]; retiredIds: string[] } {
-  const retained: InstanceModelEntryLike[] = []
+export function retireDiscoveredSnapshotEntries(
+  current: readonly DiscoveryModelEntry[],
+  providerId: string,
+): { retained: DiscoveryModelEntry[]; retiredIds: string[] } {
+  if (isTaijiExtraProvider(providerId)) return { retained: current.map(e => ({ ...e })), retiredIds: [] }
+  const snapIds = snapshotModelIds(providerId)
+  const retained: DiscoveryModelEntry[] = []
   const retiredIds: string[] = []
   for (const entry of current) {
-    const id = String(entry.id)
-    if (snapIds.has(id) && !isUserLocked(entry)) {
-      retiredIds.push(id)
+    if (entry.discoveredFromCatalog === true && !isUserLocked(entry) && snapIds.has(entry.id)) {
+      retiredIds.push(entry.id)
       continue
     }
     retained.push({ ...entry })
@@ -151,16 +230,114 @@ function retireSnapshottedEntries(
   return { retained, retiredIds }
 }
 
-// ── 主入口：实例同步通道 ─────────────────────────────────────────────
+export interface DiscoveryDelta { // oe-exempt:20261226:framework:按 id 差量（写盘前应用到最新 models，不整表覆盖并发编辑）
+  removedIds: string[]
+  upserts: Array<{ id: string; entry: DiscoveryModelEntry; base: DiscoveryModelEntry | undefined }>
+}
 
-interface DiscoveryTarget { // oe-exempt:20261226:framework:直拉目标运行时形状（登记表 + opendesign 双通道归一的拉取循环元素契约）
+/** 对比规划前后数组产出按 id 差量（纯）。 */
+export function computeDiscoveryDelta(
+  before: readonly DiscoveryModelEntry[],
+  after: readonly DiscoveryModelEntry[],
+): DiscoveryDelta {
+  const beforeById = new Map(before.map(e => [e.id, e]))
+  const afterIds = new Set(after.map(e => e.id))
+  const removedIds = before.filter(e => !afterIds.has(e.id)).map(e => e.id)
+  const upserts: DiscoveryDelta['upserts'] = []
+  for (const entry of after) {
+    const base = beforeById.get(entry.id)
+    if (base === undefined || JSON.stringify(base) !== JSON.stringify(entry)) upserts.push({ id: entry.id, entry, base })
+  }
+  return { removedIds, upserts }
+}
+
+function mergeUpsertOntoLatest(latest: DiscoveryModelEntry, upsert: DiscoveryDelta['upserts'][number]): DiscoveryModelEntry {
+  if (isUserLocked(latest)) return latest // 并发窗口内用户刚锁定 → 尊重锁定不覆盖
+  if (!upsert.base) return { ...upsert.entry }
+  const patch: Record<string, unknown> = {}
+  const baseRecord: Record<string, unknown> = { ...upsert.base }
+  for (const [k, v] of Object.entries(upsert.entry)) {
+    if (k === 'userLocked' || k === 'discoveredFromCatalog') continue
+    if (JSON.stringify(baseRecord[k]) !== JSON.stringify(v)) patch[k] = v
+  }
+  return Object.assign({}, latest, patch)
+}
+
+/** 把差量按 id 应用到写盘前重读的最新 models 数组（纯：不动他人并发增删/锁定）。 */
+export function applyDiscoveryDeltaToLatest(
+  latest: readonly DiscoveryModelEntry[],
+  delta: DiscoveryDelta,
+): DiscoveryModelEntry[] {
+  const removedSet = new Set(delta.removedIds)
+  const out: DiscoveryModelEntry[] = []
+  for (const entry of latest) {
+    if (removedSet.has(entry.id) && entry.discoveredFromCatalog === true && !isUserLocked(entry)) continue
+    out.push({ ...entry })
+  }
+  const byId = new Map(out.map((e, i) => [e.id, i]))
+  for (const upsert of delta.upserts) {
+    const idx = byId.get(upsert.id)
+    if (idx === undefined) {
+      if (!removedSet.has(upsert.id)) {
+        byId.set(upsert.id, out.length)
+        out.push({ ...upsert.entry })
+      }
+      continue
+    }
+    out[idx] = mergeUpsertOntoLatest(out[idx], upsert)
+  }
+  return out
+}
+
+function isRichProfile(profile: CatalogDiscoveryProfile): boolean {
+  return profile !== 'id-only' && profile !== 'opendesign-prices'
+}
+
+interface ProviderDiscoveryPlan { // oe-exempt:20261226:framework:单 provider 纯规划结果（差量与写盘判定消费）
+  next: DiscoveryModelEntry[]
+  addedIds: string[]
+  updatedIds: string[]
+  retiredIds: string[]
+  skippedLockedIds: string[]
+}
+
+/** 纯规划：退位直拉旧条目 → 过滤快照内 id（taijiExtra 除外）→ 合并官网发现。 */
+function planProviderDiscovery(
+  providerId: string,
+  profile: CatalogDiscoveryProfile,
+  before: readonly DiscoveryModelEntry[],
+  discovered: readonly DiscoveredModel[],
+): ProviderDiscoveryPlan {
+  const { retained, retiredIds } = retireDiscoveredSnapshotEntries(before, providerId)
+  const taijiExtra = isTaijiExtraProvider(providerId)
+  const snapIds = snapshotModelIds(providerId)
+  const candidates = discovered.filter(d => taijiExtra || !snapIds.has(d.id))
+  const templates = getBuiltinTemplateModels(providerId).filter(isModelInputEntry)
+  const merged = mergeDiscoveryIntoInstance(
+    retained,
+    candidates,
+    (d, existing) => buildDiscoveredEntry(providerId, d, existing.length > 0 ? existing : templates),
+    { richProfile: isRichProfile(profile) },
+  )
+  const next = toModelInputEntries(merged.entries)
+  return {
+    next,
+    addedIds: merged.addedIds,
+    updatedIds: merged.updatedIds,
+    retiredIds,
+    skippedLockedIds: merged.skippedLockedIds,
+  }
+}
+
+// ── 主入口：实例同步通道（模块级 in-flight 去重）────────────────────
+
+interface DiscoveryTarget { // oe-exempt:20261226:framework:直拉目标运行时形状（登记表 + opendesign 双通道归一）
   providerId: string
-  profile: Parameters<typeof parseCatalog>[0]
+  profile: CatalogDiscoveryProfile
   excludePatterns?: string[]
   modelsUrl?: string
 }
 
-/** 直拉目标全集：登记表 + opendesign（/v1/models 增强通道）。 */
 function discoveryTargets(): DiscoveryTarget[] {
   const targets: DiscoveryTarget[] = PROVIDER_CATALOG_DISCOVERY.map(c => ({
     providerId: c.providerId,
@@ -175,122 +352,253 @@ function discoveryTargets(): DiscoveryTarget[] {
   return targets
 }
 
-export async function syncCatalogDiscovery(deps: CatalogDiscoverySyncDeps): Promise<CatalogDiscoveryResult> {
-  const result: CatalogDiscoveryResult = { updatedProviders: [] }
-  const now = Date.now()
-  const { checkedAt } = readState()
-  if (checkedAt !== undefined && now - checkedAt < REFRESH_INTERVAL_MS) {
-    return result // 节流窗内：直接返回（零网络零写盘）
-  }
+let inFlightSync: Promise<CatalogDiscoveryResult> | null = null
 
-  let anyFetched = false
-  for (const target of discoveryTargets()) {
-    const { providerId } = target
-    try {
-      const cfg = deps.configStore.getProviderConfig(providerId)
-      if (!cfg) continue // 未添加实例：无可见性问题，跳过（模板发现通道覆盖 opendesign 展示）
-      const config = resolveDiscoveryConfig(providerId)
-      const excludePatterns = target.excludePatterns ?? config?.excludePatterns
-      const apiKey = await resolveInstanceApiKey(providerId, cfg.apiKey, deps.readAuthKey)
-      if (!apiKey) continue // 无可用凭据：跳过（key 可见 = 用户可用边界）
-      const url = target.modelsUrl ?? resolveModelsEndpoint(cfg.baseUrl, cfg.api)
-      if (!url) continue
-
-      const body = await fetchCatalogBody(url, discoveryAuthHeaderFor(cfg.api, apiKey))
-      const discovered = applyExclusions(parseCatalog(target.profile, body), excludePatterns)
-      anyFetched = true
-
-      const current = (cfg.models ?? []) as unknown as InstanceModelEntryLike[]
-      const { retained, retiredIds } = retireSnapshottedEntries(current, snapshotModelIds(providerId))
-      // 本轮退位的 id 不再由直拉追加：官网目录常仍含这些 id，若照常追加会把直拉保守条目
-      // 写回 models.json，以 override 优先级重新遮蔽 builtin 精修——退位在同轮内自我抵消，
-      // 违背 D10「直拉条目定位 = 临时桥，builtin 收录后自然退位」。退位 id 的执行可见性
-      // 由 pi 内置目录承担（锁定条目不退位，不受此过滤影响）。
-      const retiredSet = new Set(retiredIds)
-      const merged = mergeDiscoveryIntoInstance(
-        retained,
-        discovered.filter(d => !retiredSet.has(d.id)),
-        (d, existing) => buildDiscoveredEntry(providerId, d, existing),
-      )
-      if (merged.addedIds.length === 0 && merged.updatedIds.length === 0 && retiredIds.length === 0) continue
-
-      await deps.setProvider(providerId, { models: merged.entries as NonNullable<SetProviderInput['models']> })
-      result.updatedProviders.push(providerId)
-      console.log(
-        `[catalog-discovery] ${providerId}: +${merged.addedIds.length} new, ~${merged.updatedIds.length} updated, ` +
-          `${merged.skippedLockedIds.length} locked-skipped, ${retiredIds.length} retired-to-builtin` +
-          (merged.addedIds.length > 0 ? ` (added: ${merged.addedIds.join(', ')})` : ''),
-      )
-    } catch (e) {
-      // fail-safe：单 provider 失败跳过 + warn，零写盘回退，不阻断其余 provider
-      console.warn(
-        `[catalog-discovery] ${providerId} sync failed (untouched):`,
-        e instanceof Error ? e.message : String(e),
-      )
-    }
-  }
-  if (anyFetched) await writeStateField('checkedAt', now)
-  return result
+export function syncCatalogDiscovery(deps: CatalogDiscoverySyncDeps): Promise<CatalogDiscoveryResult> {
+  if (inFlightSync) return inFlightSync
+  const run = runCatalogDiscoverySync(deps).finally(() => {
+    if (inFlightSync === run) inFlightSync = null
+  })
+  inFlightSync = run
+  return run
 }
 
-// ── opendesign 模板发现通道（免 key，M3 展示层消费）──────────────────
+/** 提取明文 api_key；OAuth / unsupported 跳过并 log（不拿 token / command 串打官网）。 */
+async function resolvePlainApiKey(deps: CatalogDiscoverySyncDeps, providerId: string): Promise<string | undefined> {
+  const cred = await deps.resolveCredential(providerId)
+  if (!cred) return undefined
+  if ('unsupported' in cred) {
+    console.log(`[catalog-discovery] ${providerId}: skip unsupported credential (${cred.unsupported})`)
+    return undefined
+  }
+  if (cred.kind !== 'api_key') {
+    console.log(`[catalog-discovery] ${providerId}: skip non-api_key credential (${cred.kind})`)
+    return undefined
+  }
+  return cred.key.trim() !== '' ? cred.key : undefined
+}
 
-/** 模板发现缓存（展示层可选列表增量；非执行配置——用户添加后才进 models.json）。 */
-export interface DiscoveryTemplateCache { // oe-exempt:20261226:framework:免 key 发现缓存落盘形状（展示层第三路消费契约，M3 合并视图单实现常态）
+type ResolvedSyncDeps = Omit<CatalogDiscoverySyncDeps, 'fs' | 'now' | 'fetchCatalog' | 'dataDir'> & {
+  fs: DiscoveryFileIo
+  now: () => number
+  fetchCatalog: FetchCatalogFn
+  dataDir: string
+}
+
+function resolveSyncDeps(deps: CatalogDiscoverySyncDeps): ResolvedSyncDeps {
+  return {
+    ...deps,
+    fs: deps.fs ?? nodeDiscoveryFileIo,
+    now: deps.now ?? Date.now,
+    fetchCatalog: deps.fetchCatalog ?? defaultFetchCatalog,
+    dataDir: deps.dataDir ?? getDataDir(),
+  }
+}
+
+function resolveTargetEndpoint(
+  ctx: ResolvedSyncDeps,
+  target: DiscoveryTarget,
+): { url: string; api: string | undefined } | undefined {
+  const api = snapshotApi(target.providerId)
+  const url = target.modelsUrl ?? resolveModelsEndpoint(ctx.resolveBaseUrl(target.providerId), api)
+  if (!url) {
+    console.warn(`[catalog-discovery] ${target.providerId}: no derivable models endpoint, skipped`)
+    return undefined
+  }
+  return { url, api }
+}
+
+function excludePatternsFor(target: DiscoveryTarget): string[] | undefined {
+  return target.excludePatterns ?? resolveDiscoveryConfig(target.providerId)?.excludePatterns
+}
+
+async function fetchTargetModels(
+  ctx: ResolvedSyncDeps,
+  target: DiscoveryTarget,
+  ep: { url: string; api: string | undefined },
+  apiKey: string,
+): Promise<DiscoveredModel[]> {
+  const body = await ctx.fetchCatalog(ep.url, discoveryAuthHeaderFor(ep.api, apiKey))
+  return applyExclusions(parseCatalog(target.profile, body), excludePatternsFor(target))
+}
+
+/** 写盘前重读最新 models 并把差量按 id 应用（不整表覆盖拉取窗口内的并发编辑）。 */
+function mergeOntoLatestModels(
+  ctx: ResolvedSyncDeps,
+  providerId: string,
+  profile: CatalogDiscoveryProfile,
+  before: DiscoveryModelEntry[],
+  discovered: readonly DiscoveredModel[],
+): { next: DiscoveryModelEntry[]; latest: DiscoveryModelEntry[]; plan: ProviderDiscoveryPlan } {
+  const plan = planProviderDiscovery(providerId, profile, before, discovered)
+  const latestCfg = ctx.configStore.getProviderConfig(providerId)
+  const latest: DiscoveryModelEntry[] = latestCfg?.models ?? []
+  const next = applyDiscoveryDeltaToLatest(latest, computeDiscoveryDelta(before, plan.next))
+  return { next, latest, plan }
+}
+
+async function commitIfChanged(
+  ctx: ResolvedSyncDeps,
+  providerId: string,
+  merged: { next: DiscoveryModelEntry[]; latest: DiscoveryModelEntry[]; plan: ProviderDiscoveryPlan },
+  fetchedAt: number,
+): Promise<{ updated: boolean; checkedAt?: number }> {
+  if (JSON.stringify(merged.next) === JSON.stringify(merged.latest)) return { updated: false, checkedAt: fetchedAt }
+  await ctx.setProvider(providerId, { models: merged.next })
+  const { plan } = merged
+  console.log(
+    `[catalog-discovery] ${providerId}: +${plan.addedIds.length} new, ~${plan.updatedIds.length} updated, ` +
+      `${plan.skippedLockedIds.length} locked-skipped, ${plan.retiredIds.length} retired-to-builtin` +
+      (plan.addedIds.length > 0 ? ` (added: ${plan.addedIds.join(', ')})` : ''),
+  )
+  return { updated: true, checkedAt: fetchedAt }
+}
+
+async function syncOneProvider(
+  ctx: ResolvedSyncDeps,
+  target: DiscoveryTarget,
+  checkedAtForTarget: number | undefined,
+  nowMs: number,
+): Promise<{ updated: boolean; checkedAt?: number }> {
+  const { providerId } = target
+  if (isThrottled(checkedAtForTarget, nowMs)) return { updated: false }
+  const cfg = ctx.configStore.getProviderConfig(providerId)
+  if (!cfg) return { updated: false } // 未添加实例：跳过（opendesign 展示由模板发现通道覆盖）
+  const apiKey = await resolvePlainApiKey(ctx, providerId)
+  if (!apiKey) return { updated: false }
+  const ep = resolveTargetEndpoint(ctx, target)
+  if (!ep) return { updated: false }
+  const discovered = await fetchTargetModels(ctx, target, ep, apiKey)
+  const merged = mergeOntoLatestModels(ctx, providerId, target.profile, cfg.models ?? [], discovered)
+  return commitIfChanged(ctx, providerId, merged, ctx.now())
+}
+
+interface TargetSyncOutcome { // oe-exempt:20261226:framework:单目标安全执行结果（节流记录与写盘信号聚合用）
+  providerId: string
+  updated: boolean
+  checkedAt?: number
+}
+
+async function syncTargetSafely(
+  ctx: ResolvedSyncDeps,
+  target: DiscoveryTarget,
+  checkedAtForTarget: number | undefined,
+): Promise<TargetSyncOutcome> {
+  try {
+    const r = await syncOneProvider(ctx, target, checkedAtForTarget, ctx.now())
+    return { providerId: target.providerId, updated: r.updated, ...(r.checkedAt !== undefined ? { checkedAt: r.checkedAt } : {}) }
+  } catch (e) {
+    // 降级策略：单 provider 拉取/解析/写盘失败仅 warn 跳过（零写盘回退，且不落该 provider checkedAt），不阻断其余目标
+    console.warn(
+      `[catalog-discovery] ${target.providerId} sync failed (untouched):`,
+      e instanceof Error ? e.message : String(e),
+    )
+    return { providerId: target.providerId, updated: false }
+  }
+}
+
+async function runCatalogDiscoverySync(deps: CatalogDiscoverySyncDeps): Promise<CatalogDiscoveryResult> {
+  const ctx = resolveSyncDeps(deps)
+  const initialState = readState(ctx.fs, join(ctx.dataDir, STATE_FILE))
+  const outcomes: TargetSyncOutcome[] = []
+  for (const target of discoveryTargets()) {
+    outcomes.push(await syncTargetSafely(ctx, target, initialState.providers[target.providerId]?.checkedAt))
+  }
+  const checkedAtUpdates: Record<string, { checkedAt: number }> = {}
+  for (const o of outcomes) {
+    if (o.checkedAt !== undefined) checkedAtUpdates[o.providerId] = { checkedAt: o.checkedAt }
+  }
+  if (Object.keys(checkedAtUpdates).length > 0) {
+    await enqueueStateUpdate(ctx.fs, ctx.dataDir, s => ({ ...s, version: 1, providers: { ...s.providers, ...checkedAtUpdates } }))
+  }
+  return { updatedProviders: outcomes.filter(o => o.updated).map(o => o.providerId) }
+}
+
+// ── opendesign 模板发现通道（免 key，展示层第三路消费）──────────────────
+
+export interface DiscoveryTemplateCache { // oe-exempt:20261226:framework:免 key 发现缓存落盘形状（展示层第三路消费契约）
   version: 1
   checkedAt: number
   providers: Record<string, { discoveredAt: number; models: DiscoveredModel[] }>
 }
 
-export function loadDiscoveryTemplateCache(): DiscoveryTemplateCache | undefined {
-  try {
-    const res = readJsonFileSync(join(getDataDir(), TEMPLATE_CACHE_FILE))
-    if (res.kind !== 'ok' || typeof res.value !== 'object' || res.value === null) return undefined
-    const cache = res.value as DiscoveryTemplateCache
-    return cache.version === 1 && typeof cache.checkedAt === 'number' && typeof cache.providers === 'object'
-      ? cache
-      : undefined
-  } catch {
+function isTemplateCacheValid(v: unknown): v is DiscoveryTemplateCache {
+  if (!isRecord(v) || v.version !== 1 || !isNonNegativeFinite(v.checkedAt) || !isRecord(v.providers)) return false
+  return Object.values(v.providers).every(
+    e => isRecord(e) && isNonNegativeFinite(e.discoveredAt) && Array.isArray(e.models),
+  )
+}
+
+export function loadDiscoveryTemplateCache(
+  fs: DiscoveryFileIo = nodeDiscoveryFileIo,
+  dataDir?: string,
+): DiscoveryTemplateCache | undefined {
+  const path = join(dataDir ?? getDataDir(), TEMPLATE_CACHE_FILE)
+  const res = fs.readJson(path)
+  if (res.kind === 'missing') return undefined
+  if (res.kind === 'corrupt') {
+    console.warn('[catalog-discovery] template cache unreadable/corrupt, ignored:', path, String(res.cause))
     return undefined
   }
+  if (!isTemplateCacheValid(res.value)) {
+    console.warn('[catalog-discovery] template cache shape/version invalid, ignored:', path)
+    return undefined
+  }
+  return res.value
 }
 
-async function writeTemplateCache(cache: DiscoveryTemplateCache): Promise<void> {
-  const path = join(getDataDir(), TEMPLATE_CACHE_FILE)
-  await mkdir(dirname(path), { recursive: true })
-  await atomicWriteAsync(path, JSON.stringify(cache, null, JSON_INDENT))
+export interface RefreshTemplateCacheResult { // oe-exempt:20261226:framework:模板刷新结果（changed 供 refreshRemoteProviders 决定是否触发广播）
+  cache?: DiscoveryTemplateCache
+  changed: boolean
 }
 
-/**
- * opendesign 免 key 模板发现：公开价格表 → 模型 id 集合 diff 快照 → 缓存落盘。
- * 失败返回 undefined（旧缓存原样保留，展示层回退快照——失败不动）。
- * 仅处理 opendesign（唯一免 key 目录源；其余 provider 的模板层增量走 pi.dev overlay + 精修域）。
- */
-export async function refreshDiscoveryTemplateCache(): Promise<DiscoveryTemplateCache | undefined> {
-  const now = Date.now()
-  const { templateCheckedAt } = readState()
-  if (templateCheckedAt !== undefined && now - templateCheckedAt < REFRESH_INTERVAL_MS) {
-    return loadDiscoveryTemplateCache() // 节流窗内：返回现有缓存
+async function fetchOpendesignPrices(
+  fetchCatalog: FetchCatalogFn,
+  nowMs: number,
+  prev: DiscoveryTemplateCache | undefined,
+): Promise<{ cache: DiscoveryTemplateCache; changed: boolean }> {
+  const body = await fetchCatalog(OPENDESIGN_DISCOVERY.pricesUrl, {})
+  const discovered = parseCatalog(OPENDESIGN_DISCOVERY.pricesProfile, body)
+  const next: DiscoveryTemplateCache = {
+    version: 1,
+    checkedAt: nowMs,
+    providers: {
+      [OPENDESIGN_DISCOVERY.providerId]: { discoveredAt: nowMs, models: discovered },
+    },
+  }
+  // 只比模型内容（不比 discoveredAt 时间戳——时间戳每轮必变，内容未变不应触发列表广播）
+  const prevModels = prev?.providers[OPENDESIGN_DISCOVERY.providerId]?.models
+  const changed = JSON.stringify(prevModels ?? null) !== JSON.stringify(discovered)
+  return { cache: next, changed }
+}
+
+export async function refreshDiscoveryTemplateCache(
+  deps: Pick<CatalogDiscoverySyncDeps, 'fetchCatalog' | 'now' | 'fs' | 'dataDir'> = {},
+): Promise<RefreshTemplateCacheResult> {
+  const fs = deps.fs ?? nodeDiscoveryFileIo
+  const dataDir = deps.dataDir ?? getDataDir()
+  const nowFn = deps.now ?? Date.now
+  const nowMs = nowFn()
+  const prev = loadDiscoveryTemplateCache(fs, dataDir)
+  if (isThrottled(readState(fs, join(dataDir, STATE_FILE)).templateCheckedAt, nowMs)) {
+    return { cache: prev, changed: false }
   }
   try {
-    const body = await fetchCatalogBody(OPENDESIGN_DISCOVERY.pricesUrl, {})
-    const discovered = parseCatalog(OPENDESIGN_DISCOVERY.pricesProfile, body)
-    const cache: DiscoveryTemplateCache = {
-      version: 1,
-      checkedAt: now,
-      providers: {
-        [OPENDESIGN_DISCOVERY.providerId]: { discoveredAt: now, models: discovered },
-      },
+    const { cache, changed } = await fetchOpendesignPrices(deps.fetchCatalog ?? defaultFetchCatalog, nowMs, prev)
+    // 缓存先落盘，再落节流时间戳（两步各自容错；任一步失败结果与磁盘事实一致，不打误导日志）
+    if (!prev || changed) {
+      fs.ensureDir(dataDir)
+      await fs.writeJsonAtomic(join(dataDir, TEMPLATE_CACHE_FILE), JSON.stringify(cache, null, JSON_INDENT))
     }
-    await writeTemplateCache(cache)
-    await writeStateField('templateCheckedAt', now)
-    console.log(`[catalog-discovery] template cache: opendesign ${discovered.length} models`)
-    return cache
+    await enqueueStateUpdate(fs, dataDir, s => ({ ...s, version: 1, templateCheckedAt: nowMs }))
+    console.log(`[catalog-discovery] template cache: opendesign ${cache.providers['opendesign'].models.length} models`)
+    return { cache, changed }
   } catch (e) {
+    // 降级策略：拉取/落缓存失败保留上次缓存并回读真值返回，不写节流时间戳以便下次重试（失败不动）
     console.warn(
-      '[catalog-discovery] opendesign template fetch failed (cache untouched):',
+      '[catalog-discovery] opendesign template fetch/persist failed (previous cache kept):',
       e instanceof Error ? e.message : String(e),
     )
-    return undefined
+    return { cache: loadDiscoveryTemplateCache(fs, dataDir), changed: false }
   }
 }

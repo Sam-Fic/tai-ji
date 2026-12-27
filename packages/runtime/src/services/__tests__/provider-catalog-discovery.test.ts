@@ -1,343 +1,426 @@
-/** @real-impl src/services/provider-catalog-discovery.ts, src/services/ports/config.ts, src/services/provider-config-helper.ts, src/utils/json-store.ts, src/utils/fs-utils.ts */
 /**
- * provider-catalog-discovery 服务单测（实例同步通道 + opendesign 模板发现通道，mock 型）。
+ * provider-catalog-discovery 默认档 mock 编排测试（内存 IO + 真 setProvider 写链，零真实 fs/网络）。
  *
- * 网络面 = fetch stubGlobal（同步 resolve，无真实等待）；磁盘面 = 每用例独立 mkdtemp
- * 数据目录（TAIJI_AGENT_DATA_DIR stub，getDataDir 每调用读 env，无模块级缓存）——
- * 节流状态文件 / 发现缓存直接按路径预置与断言。无任何 timer 依赖。
- *
- * 覆盖矩阵（任务 D）：节流窗内零网络 / 无凭据跳过 / HTTP 失败与解析失败零写盘 /
- * 锁定条目豁免 + log / 快照收录退位（锁定为唯一判据）/ 新 id 追加写盘 /
- * refreshDiscoveryTemplateCache 成功落缓存与失败保留旧缓存。
+ * 覆盖：F1 端点（resolver baseUrl + 快照模型 api）与凭据窄化（OAuth/unsupported 跳过）、
+ * F2 退位与物化边界、F4 模板缓存 changed 与持久状态、F6 per-provider 节流 / in-flight 去重 /
+ * 差量并发合并 / state 写失败不吞 updatedProviders / 损坏重建、F7 已有条目保护、双 sync 两轮收敛。
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { IConfigStore } from '../ports/config.js'
-import type { SetProviderInput } from '../provider-config-helper.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ConfigModelDefinition } from '../ports/config.js'
+import { DISCOVERY_TIER_MAPS } from '@taiji/shared/provider-catalog-discovery'
 import {
+  loadDiscoveryTemplateCache,
   refreshDiscoveryTemplateCache,
   syncCatalogDiscovery,
   type CatalogDiscoverySyncDeps,
 } from '../provider-catalog-discovery.js'
-
-const STATE_FILE = 'provider-catalog-discovery-state.json'
-const TEMPLATE_CACHE_FILE = 'provider-catalog-discovery.json'
-
-let dataDir: string
-
-beforeEach(() => {
-  dataDir = mkdtempSync(join(tmpdir(), 'pcd-test-'))
-  vi.stubEnv('TAIJI_AGENT_DATA_DIR', dataDir)
-})
+import { getBuiltinTemplateModels } from '../provider-catalog-refresh.js'
+import { getMergedCatalogModelsWithDiscovery } from '../provider-catalog.js'
+import type { DiscoveryTemplateCache } from '../provider-catalog-discovery.js'
+import { syncBuiltinProviderModels } from '../provider-extra-model-sync.js'
+import {
+  CACHE_FILENAME,
+  MEMORY_DATA_DIR,
+  STATE_FILENAME,
+  TEST_BASE_URLS,
+  makeFetchRouter,
+  makeMemoryFs,
+  makeModelsStore,
+  makeSetProvider,
+  makeSyncDeps,
+  readModelsOf,
+} from './catalog-discovery-test-kit.js'
 
 afterEach(() => {
-  vi.unstubAllEnvs()
-  vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 
-/** 轻量 fake：只实现 sync 链路消费的 IConfigStore 面（getProviderConfig）。 */
-function makeConfigStore(providers: Record<string, Record<string, unknown>>): IConfigStore {
-  return {
-    getProviderConfig: (id: string) => providers[id],
-  } as unknown as IConfigStore
-}
+const DEEPSEEK_MODELS_URL = 'https://api.deepseek.com/models'
+const dsBefore = (ctx: number): ConfigModelDefinition => ({ id: 'deepseek-flash', contextWindow: ctx, api: 'openai-completions' })
 
-function makeDeps(overrides: {
-  configStore: IConfigStore
-  setProvider?: CatalogDiscoverySyncDeps['setProvider']
-  readAuthKey?: CatalogDiscoverySyncDeps['readAuthKey']
-}) {
-  return {
-    configStore: overrides.configStore,
-    setProvider: overrides.setProvider ?? vi.fn(async () => ({})),
-    readAuthKey: overrides.readAuthKey ?? vi.fn(async () => 'sk-test-key'),
-  }
-}
+describe('F1 端点与凭据窄化（MF-1/MF-5：清洗后 override-only 存储形态）', () => {
+  it('models.json 无 provider 级 api/baseUrl、models 为空 → 用 resolveBaseUrl + 快照模型 api 发请求', async () => {
+    const store = makeModelsStore({ deepseek: [] }) // provider 级无 api/baseUrl（stripCatalogProviderLevelKeys 后真实形态）
+    const mfs = makeMemoryFs()
+    const { fetchCatalog, calls } = makeFetchRouter({ [DEEPSEEK_MODELS_URL]: { data: [{ id: 'ds-new-1', context_window: 128_000 }] } })
+    const deps = makeSyncDeps({ store, mfs, fetchCatalog })
 
-function stubFetchResponse(body: unknown, ok = true, status = 200): void {
-  // body 传 Error 实例 = fetch 直接 reject（网络异常形态，与 HTTP 非 2xx 分开覆盖）
-  vi.stubGlobal('fetch', body instanceof Error
-    ? vi.fn(async () => { throw body })
-    : vi.fn(async () => ({ ok, status, json: async () => body })))
-}
+    const r = await syncCatalogDiscovery(deps)
 
-function writeStateFile(fields: Record<string, number>): void {
-  writeFileSync(join(dataDir, STATE_FILE), JSON.stringify(fields), 'utf-8')
-}
-
-/** deepseek rich-openai 实测形状目录（含一个快照外新 id）。 */
-function deepseekCatalogBody(): unknown {
-  return {
-    data: [
-      {
-        id: 'brand-new-model',
-        object: 'model',
-        name: 'Brand New',
-        context_window: 200_000,
-        max_output_tokens: 8_000,
-        input_modalities: ['text'],
-        effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
-      },
-    ],
-  }
-}
-
-describe('syncCatalogDiscovery — 触发与节流', () => {
-  it('节流窗内（state.checkedAt 预置为现在）→ 零网络零写盘直接返回', async () => {
-    writeStateFile({ checkedAt: Date.now() })
-    const fetchSpy = vi.fn()
-    vi.stubGlobal('fetch', fetchSpy)
-    const deps = makeDeps({ configStore: makeConfigStore({ deepseek: { baseUrl: 'https://api.deepseek.com', api: 'openai-completions', models: [] } }) })
-
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual([])
-    expect(fetchSpy).not.toHaveBeenCalled()
-    expect(deps.setProvider).not.toHaveBeenCalled()
+    expect(r.updatedProviders).toEqual(['deepseek'])
+    expect(calls).toEqual([{ url: DEEPSEEK_MODELS_URL, headers: { authorization: 'Bearer sk-test-key' } }])
+    const models = readModelsOf(store, 'deepseek')
+    expect(models).toHaveLength(1)
+    expect(models[0]).toMatchObject({ id: 'ds-new-1', contextWindow: 128_000, api: 'openai-completions', discoveredFromCatalog: true })
+    expect(models[0].thinkingLevelMap).toEqual({ ...DISCOVERY_TIER_MAPS.deepseek })
   })
 
-  it('无凭据（实例 apiKey 缺失且 auth.json 无 key）→ 跳过零网络', async () => {
-    const fetchSpy = vi.fn()
-    vi.stubGlobal('fetch', fetchSpy)
-    const deps = makeDeps({
-      configStore: makeConfigStore({ deepseek: { baseUrl: 'https://api.deepseek.com', api: 'openai-completions', models: [] } }),
-      readAuthKey: vi.fn(async () => undefined),
+  it('anthropic-messages（minimax）快照模型 api → x-api-key 头与 /anthropic/v1/models 端点；无快照外 contextWindow 时继承快照模板最小窗口', async () => {
+    const store = makeModelsStore({ minimax: [] })
+    const mfs = makeMemoryFs()
+    const url = 'https://api.minimaxi.com/anthropic/v1/models'
+    const { fetchCatalog, calls } = makeFetchRouter({ [url]: { models: [{ id: 'MiniMax-M4-new' }] } })
+    const r = await syncCatalogDiscovery(makeSyncDeps({ store, mfs, fetchCatalog }))
+
+    expect(r.updatedProviders).toEqual(['minimax'])
+    expect(calls[0].url).toBe(url)
+    expect(calls[0].headers).toEqual({ 'x-api-key': 'sk-test-key' })
+    expect(readModelsOf(store, 'minimax')[0].contextWindow).toBeGreaterThan(0)
+  })
+
+  it('OAuth / unsupported 凭据跳过并 log（不发请求不写 models.json）；凭据读取全走 resolveCredential', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const store = makeModelsStore({ deepseek: [], zai: [], 'kimi-coding': [] })
+    const mfs = makeMemoryFs()
+    const { fetchCatalog, calls } = makeFetchRouter({}, { data: [{ id: 'x' }] })
+    const creds: Record<string, Awaited<ReturnType<CatalogDiscoverySyncDeps['resolveCredential']>>> = {
+      deepseek: { key: 'oauth-access-token', source: 'auth.json', kind: 'oauth' },
+      zai: { unsupported: 'command' },
+      // kimi-coding: undefined（无凭据）
+    }
+    const r = await syncCatalogDiscovery(makeSyncDeps({
+      store,
+      mfs,
+      fetchCatalog,
+      resolveCredential: async id => creds[id],
+    }))
+    expect(r.updatedProviders).toEqual([])
+    expect(calls).toEqual([])
+    expect(log.mock.calls.some(args => String(args[0]).includes('non-api_key'))).toBe(true)
+  })
+})
+
+describe('F2 退位范围与物化边界', () => {
+  it('快照内未锁但无 discoveredFromCatalog 标记的用户 override 不退位；带标记未锁的退位且不重新追加', async () => {
+    const store = makeModelsStore({
+      deepseek: [
+        { ...dsBefore(1_000_000), name: 'user-override' }, // 无标记 → 保留
+        { id: 'deepseek-v4-pro', contextWindow: 128_000, discoveredFromCatalog: true }, // 有标记未锁 → 退位
+      ],
     })
+    const mfs = makeMemoryFs()
+    const { fetchCatalog } = makeFetchRouter({
+      [DEEPSEEK_MODELS_URL]: { data: [{ id: 'deepseek-v4-pro', context_window: 128_000 }, { id: 'brand-new', context_window: 64_000 }] },
+    })
+    await syncCatalogDiscovery(makeSyncDeps({ store, mfs, fetchCatalog }))
 
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual([])
-    expect(fetchSpy).not.toHaveBeenCalled()
-    expect(deps.setProvider).not.toHaveBeenCalled()
+    const models = readModelsOf(store, 'deepseek')
+    expect(models.map(m => m.id).sort()).toEqual(['brand-new', 'deepseek-flash'])
+    expect(models.find(m => m.id === 'deepseek-flash')).toMatchObject({ name: 'user-override', contextWindow: 1_000_000 })
   })
 
-  it('实例未添加（configStore 无该 provider）→ 跳过零网络', async () => {
-    const fetchSpy = vi.fn()
-    vi.stubGlobal('fetch', fetchSpy)
-    const deps = makeDeps({ configStore: makeConfigStore({}) })
+  it('opendesign（taijiExtra）快照内条目即使带标记也不退位，models.json 不被清空', async () => {
+    const snap = getBuiltinTemplateModels('opendesign')[0]
+    const store = makeModelsStore({ opendesign: [{ id: String(snap.id), contextWindow: 100_000, discoveredFromCatalog: true }] })
+    const mfs = makeMemoryFs()
+    const url = 'https://amr-link.open-design.ai/v1/models'
+    const { fetchCatalog } = makeFetchRouter({ [url]: { data: [{ id: 'od-upstream-only', metadata: { context_limit: 50_000 } }] } })
 
-    await syncCatalogDiscovery(deps)
+    await syncCatalogDiscovery(makeSyncDeps({ store, mfs, fetchCatalog }))
 
-    expect(fetchSpy).not.toHaveBeenCalled()
-  })
-})
-
-describe('syncCatalogDiscovery — 失败不动（零写盘回退）', () => {
-  it('HTTP 500 → 该 provider 跳过，零 setProvider 调用、零 checkedAt 落盘', async () => {
-    stubFetchResponse({}, false, 500)
-    const deps = makeDeps({ configStore: makeConfigStore({ deepseek: { baseUrl: 'https://api.deepseek.com', api: 'openai-completions', models: [] } }) })
-
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual([])
-    expect(deps.setProvider).not.toHaveBeenCalled()
-    expect(existsSync(join(dataDir, STATE_FILE))).toBe(false)
+    const ids = readModelsOf(store, 'opendesign').map(m => m.id)
+    expect(ids).toContain(String(snap.id))
+    expect(ids).toContain('od-upstream-only')
   })
 
-  it('解析失败（body 无 data/models 数组）→ 零 setProvider、零写盘（fail-visible 半份不采纳）', async () => {
-    stubFetchResponse({ unexpected: 'shape' })
-    const deps = makeDeps({ configStore: makeConfigStore({ deepseek: { baseUrl: 'https://api.deepseek.com', api: 'openai-completions', models: [] } }) })
+  it('syncBuiltinProviderModels：非 taijiExtra 无补丁零物化零写盘；有补丁只物化补丁 id；taijiExtra 全量播种', async () => {
+    const store = makeModelsStore({ deepseek: [], opendesign: [{ id: 'user-od-model', contextWindow: 1000 }] })
+    const noPatch = await syncBuiltinProviderModels({
+      configStore: store.configStore,
+      setProvider: makeSetProvider(store),
+      loadMetadata: () => ({ version: 1, providers: [] }),
+    })
+    expect(noPatch.updatedProviders).toEqual(['opendesign']) // taijiExtra 播种追加模板；deepseek 零物化
+    expect(readModelsOf(store, 'deepseek')).toEqual([])
+    expect(store.upsertCount()).toBeGreaterThan(0)
 
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual([])
-    expect(deps.setProvider).not.toHaveBeenCalled()
-    expect(existsSync(join(dataDir, STATE_FILE))).toBe(false)
-  })
-})
-
-describe('syncCatalogDiscovery — 合并写盘与锁定豁免', () => {
-  it('新 id 追加写盘：setProvider 收到合并数组，checkedAt 落盘', async () => {
-    stubFetchResponse(deepseekCatalogBody())
-    const deps = makeDeps({
-      configStore: makeConfigStore({
-        deepseek: {
-          baseUrl: 'https://api.deepseek.com',
-          api: 'openai-completions',
-          models: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', contextWindow: 1_000_000 }],
-        },
+    const store2 = makeModelsStore({ deepseek: [{ id: 'deepseek-flash', contextWindow: 1_000_000, userLocked: true }] })
+    const withPatch = await syncBuiltinProviderModels({
+      configStore: store2.configStore,
+      setProvider: makeSetProvider(store2),
+      loadMetadata: () => ({
+        version: 1,
+        providers: [{ id: 'deepseek', models: [{ id: 'deepseek-flash', maxTokens: 32_000 }, { id: 'patched-only-model', contextWindow: 32_000 }] }],
       }),
     })
+    expect(withPatch.updatedProviders).toEqual(['deepseek'])
+    const ids = readModelsOf(store2, 'deepseek').map(m => m.id)
+    // 只物化补丁 id（其余快照模型不灌入）；锁定条目保留现场值不被覆盖
+    expect(ids.sort()).toEqual(['deepseek-flash', 'patched-only-model'])
+    expect(readModelsOf(store2, 'deepseek').find(m => m.id === 'deepseek-flash')?.maxTokens).toBeUndefined()
+    // 第二轮无补丁 / 补丁不变 → 幂等零写盘
+    const upsertsAfter = store2.upsertCount()
+    await syncBuiltinProviderModels({
+      configStore: store2.configStore,
+      setProvider: makeSetProvider(store2),
+      loadMetadata: () => ({
+        version: 1,
+        providers: [{ id: 'deepseek', models: [{ id: 'deepseek-flash', maxTokens: 32_000 }, { id: 'patched-only-model', contextWindow: 32_000 }] }],
+      }),
+    })
+    expect(store2.upsertCount()).toBe(upsertsAfter)
+  })
+})
 
-    const result = await syncCatalogDiscovery(deps)
+describe('F6 节流、in-flight、并发差量与状态容错', () => {
+  it('按 provider 维度节流：deepseek 在窗内跳过、zai 失败不落 checkedAt，下轮立即重试 zai 而不重拉 deepseek', async () => {
+    let clock = 10_000_000
+    const store = makeModelsStore({ deepseek: [], zai: [] })
+    const mfs = makeMemoryFs()
+    const statePath = join(MEMORY_DATA_DIR, STATE_FILENAME)
+    // 预置 deepseek 刚成功过（窗内），zai 未成功
+    mfs.files.set(statePath, JSON.stringify({ version: 1, providers: { deepseek: { checkedAt: clock - 1000 } } }))
+    const zaiUrl = `${TEST_BASE_URLS.zai}/models`
+    let zaiFails = true
+    const calls: string[] = []
+    const fetchCatalog = async (url: string): Promise<unknown> => {
+      calls.push(url)
+      if (url === zaiUrl && zaiFails) throw new Error('HTTP 401')
+      if (url === DEEPSEEK_MODELS_URL) return { data: [{ id: 'ds-new', context_window: 100_000 }] }
+      return { data: [{ id: 'glm-new' }] }
+    }
+    const deps = makeSyncDeps({ store, mfs, fetchCatalog, now: () => clock })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    expect(result.updatedProviders).toEqual(['deepseek'])
-    expect(deps.setProvider).toHaveBeenCalledTimes(1)
-    const [providerId, data] = (deps.setProvider as ReturnType<typeof vi.fn>).mock.calls[0] as [string, SetProviderInput]
-    expect(providerId).toBe('deepseek')
-    const models = data.models as Array<Record<string, unknown>>
-    // 快照内未锁条目退位（deepseek-flash ∈ 快照，直拉条目定位 = 临时桥），新 id 追加
-    expect(models.map(m => m.id)).toEqual(['brand-new-model'])
-    expect(models[0]).toMatchObject({ id: 'brand-new-model', contextWindow: 200_000 })
-    // 节流状态只在成功拉取后落盘
-    const state = JSON.parse(readFileSync(join(dataDir, STATE_FILE), 'utf-8')) as { checkedAt: number }
-    expect(typeof state.checkedAt).toBe('number')
+    const r1 = await syncCatalogDiscovery(deps)
+    expect(r1.updatedProviders).toEqual([])
+    expect(calls).toEqual([zaiUrl]) // deepseek 被 per-provider 节流跳过
+    // 失败不落 zai checkedAt，已有 deepseek checkedAt 保留
+    const state1 = JSON.parse(mfs.files.get(statePath) ?? '{}') as { version: number; providers: Record<string, { checkedAt: number }> }
+    expect(state1.version).toBe(1)
+    expect(state1.providers.zai).toBeUndefined()
+    expect(state1.providers.deepseek.checkedAt).toBe(clock - 1000)
+
+    // zai 恢复 → 下一轮立即重试成功；deepseek 仍在 1h 窗内不重拉
+    zaiFails = false
+    clock += 5_000
+    const r2 = await syncCatalogDiscovery(deps)
+    expect(calls).toEqual([zaiUrl, zaiUrl])
+    expect(r2.updatedProviders).toEqual(['zai'])
+    const state2 = JSON.parse(mfs.files.get(statePath) ?? '{}') as { providers: Record<string, { checkedAt: number }> }
+    expect(state2.providers.zai.checkedAt).toBe(clock)
+    expect(warn).toHaveBeenCalled()
   })
 
-  it('快照收录退位：快照已有 id 的未锁条目被删，锁定条目保留（锁定为唯一判据）', async () => {
-    stubFetchResponse({ data: [{ id: 'some-upstream-only', object: 'model' }] })
-    const deps = makeDeps({
-      configStore: makeConfigStore({
-        deepseek: {
-          baseUrl: 'https://api.deepseek.com',
-          api: 'openai-completions',
+  it('in-flight 去重：并发两次 syncCatalogDiscovery 复用同一执行（请求不翻倍）', async () => {
+    const store = makeModelsStore({ deepseek: [] })
+    const mfs = makeMemoryFs()
+    let release!: () => void
+    const gate = new Promise<void>(res => { release = res })
+    let fetchCount = 0
+    const fetchCatalog = async (): Promise<unknown> => {
+      fetchCount += 1
+      await gate
+      return { data: [{ id: 'm-new', context_window: 100_000 }] }
+    }
+    const deps = makeSyncDeps({ store, mfs, fetchCatalog })
+    const p1 = syncCatalogDiscovery(deps)
+    const p2 = syncCatalogDiscovery(deps)
+    expect(p1).toBe(p2)
+    release()
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(fetchCount).toBe(1)
+    expect(r1).toEqual(r2)
+  })
+
+  it('写盘前重读最新 models：网络拉取窗口内并发新增模型不丢、并发锁定条目不覆盖', async () => {
+    const store = makeModelsStore({ deepseek: [{ id: 'ds-existing', contextWindow: 100_000 }] })
+    const mfs = makeMemoryFs()
+    const fetchCatalog = async (): Promise<unknown> => {
+      // 拉取窗口内用户手加一个模型（模拟另一个写方已落 models.json）
+      const cur = readModelsOf(store, 'deepseek')
+      await makeSetProvider(store)('deepseek', { models: [...cur, { id: 'user-added-midflight', contextWindow: 4096 }] })
+      return { data: [{ id: 'ds-existing', context_window: 222_000 }, { id: 'ds-brand-new', context_window: 128_000 }] }
+    }
+    await syncCatalogDiscovery(makeSyncDeps({ store, mfs, fetchCatalog }))
+    const ids = readModelsOf(store, 'deepseek').map(m => m.id)
+    expect(ids).toContain('user-added-midflight')
+    expect(ids).toContain('ds-brand-new')
+    expect(readModelsOf(store, 'deepseek').find(m => m.id === 'ds-existing')?.contextWindow).toBe(222_000)
+  })
+
+  it('state 写盘失败只 warn：models.json 已写盘的 updatedProviders 不丢、函数不 reject', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const store = makeModelsStore({ deepseek: [] })
+    const mfs = makeMemoryFs()
+    mfs.failWriteSuffixes.push(STATE_FILENAME)
+    const { fetchCatalog } = makeFetchRouter({ [DEEPSEEK_MODELS_URL]: { data: [{ id: 'ok-new', context_window: 128_000 }] } })
+    const r = await syncCatalogDiscovery(makeSyncDeps({ store, mfs, fetchCatalog }))
+    expect(r.updatedProviders).toEqual(['deepseek'])
+    expect(readModelsOf(store, 'deepseek').map(m => m.id)).toEqual(['ok-new'])
+    expect(warn.mock.calls.some(args => String(args[0]).includes('state write failed'))).toBe(true)
+  })
+
+  it('state 文件为数组或坏 JSON → warn 后按 version:1 空对象重建，JSON 序列化不丢字段', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const store = makeModelsStore({ deepseek: [] })
+    const statePath = join(MEMORY_DATA_DIR, STATE_FILENAME)
+    const mfs = makeMemoryFs({ [statePath]: '[]' })
+    const { fetchCatalog } = makeFetchRouter({ [DEEPSEEK_MODELS_URL]: { data: [{ id: 'ok-1', context_window: 128_000 }] } })
+    await syncCatalogDiscovery(makeSyncDeps({ store, mfs, fetchCatalog }))
+    const written = JSON.parse(mfs.files.get(statePath) ?? 'null') as Record<string, unknown>
+    expect(Array.isArray(written)).toBe(false)
+    expect(written.version).toBe(1)
+    expect((written.providers as Record<string, { checkedAt: number }>).deepseek.checkedAt).toBeTypeOf('number')
+    expect(warn).toHaveBeenCalled()
+
+    mfs.files.set(statePath, '{bad json')
+    mfs.io.ensureDir(MEMORY_DATA_DIR)
+    await refreshDiscoveryTemplateCache({ fs: mfs.io, dataDir: MEMORY_DATA_DIR, now: () => 5, fetchCatalog: async () => ({ data: [{ model: 'x' }] }) })
+    const stateAfter = JSON.parse(mfs.files.get(statePath) ?? 'null') as Record<string, unknown>
+    expect(stateAfter.version).toBe(1)
+    expect(stateAfter.templateCheckedAt).toBe(5)
+  })
+})
+
+describe('F4 / F7 模板发现 changed 与实例已有条目保护', () => {
+  it('refreshDiscoveryTemplateCache：首次 changed:true，同内容再拉（越过节流）changed:false，内容变 changed:true', async () => {
+    let clock = 1_000
+    let body: unknown = { data: [{ model: 'm1' }] }
+    const mfs = makeMemoryFs()
+    const fetchCatalog = async (): Promise<unknown> => body
+    const p1 = await refreshDiscoveryTemplateCache({ fs: mfs.io, dataDir: MEMORY_DATA_DIR, now: () => clock, fetchCatalog })
+    expect(p1.changed).toBe(true)
+    expect(loadDiscoveryTemplateCache(mfs.io, MEMORY_DATA_DIR)?.providers.opendesign.models[0].id).toBe('m1')
+
+    clock += 4_000_000
+    const p2 = await refreshDiscoveryTemplateCache({ fs: mfs.io, dataDir: MEMORY_DATA_DIR, now: () => clock, fetchCatalog })
+    expect(p2.changed).toBe(false)
+
+    clock += 4_000_000
+    body = { data: [{ model: 'm1' }, { model: 'm2' }] }
+    const p3 = await refreshDiscoveryTemplateCache({ fs: mfs.io, dataDir: MEMORY_DATA_DIR, now: () => clock, fetchCatalog })
+    expect(p3.changed).toBe(true)
+    expect(loadDiscoveryTemplateCache(mfs.io, MEMORY_DATA_DIR)?.providers.opendesign.models).toHaveLength(2)
+  })
+
+  it('模板拉取失败：旧缓存文件不动、返回 changed:false，不写 templateCheckedAt', async () => {
+    const oldCache = { version: 1, checkedAt: 1, providers: { opendesign: { discoveredAt: 1, models: [{ id: 'old' }] } } }
+    const cachePath = join(MEMORY_DATA_DIR, CACHE_FILENAME)
+    const mfs = makeMemoryFs({ [cachePath]: JSON.stringify(oldCache) })
+    const r = await refreshDiscoveryTemplateCache({
+      fs: mfs.io,
+      dataDir: MEMORY_DATA_DIR,
+      now: () => 999_999,
+      fetchCatalog: async () => { throw new Error('offline') },
+    })
+    expect(r.changed).toBe(false)
+    expect(mfs.files.get(cachePath)).toBe(JSON.stringify(oldCache))
+    expect(mfs.files.has(join(MEMORY_DATA_DIR, STATE_FILENAME))).toBe(false)
+  })
+
+  it('F7 实例同步：id-only（zai）已有同 id 未锁条目完全不动；rich（deepseek）已有未锁条目只更新显式字段', async () => {
+    const store = makeModelsStore({
+      zai: [{ id: 'glm-existing', contextWindow: 77_000, reasoning: false, api: 'openai-completions' }],
+      deepseek: [{ id: 'ds-rich-exist', name: 'My Name', contextWindow: 10_000, reasoning: false, api: 'openai-completions' }],
+    })
+    const mfs = makeMemoryFs()
+    const { fetchCatalog } = makeFetchRouter({
+      [`${TEST_BASE_URLS.zai}/models`]: { data: [{ id: 'glm-existing' }, { id: 'glm-new-1' }] },
+      [DEEPSEEK_MODELS_URL]: { data: [{ id: 'ds-rich-exist', context_window: 555_000 }] },
+    })
+    await syncCatalogDiscovery(makeSyncDeps({ store, mfs, fetchCatalog }))
+
+    const zaiExisting = readModelsOf(store, 'zai').find(m => m.id === 'glm-existing')!
+    expect(zaiExisting.contextWindow).toBe(77_000)
+    expect(zaiExisting.reasoning).toBe(false)
+    expect(zaiExisting).not.toHaveProperty('discoveredFromCatalog')
+    expect(readModelsOf(store, 'zai').some(m => m.id === 'glm-new-1')).toBe(true)
+
+    const dsExisting = readModelsOf(store, 'deepseek').find(m => m.id === 'ds-rich-exist')!
+    expect(dsExisting.contextWindow).toBe(555_000)
+    expect(dsExisting.name).toBe('My Name') // 官网未显式给 name → 不覆盖
+    expect(dsExisting.reasoning).toBe(false) // 缺省不拿 reasoning:true 回填
+    expect(dsExisting).not.toHaveProperty('discoveredFromCatalog')
+  })
+})
+
+describe('双 sync 连续两轮收敛稳态（BL-1：syncBuiltinProviderModels + syncCatalogDiscovery）', () => {
+  it('opendesign（taijiExtra）+ deepseek 连续两轮（节流内外）models.json 收敛不振荡', async () => {
+    let clock = 1_000_000
+    const odSnapIds = getBuiltinTemplateModels('opendesign').map(m => String(m.id))
+    const store = makeModelsStore({
+      deepseek: [{ id: 'deepseek-flash', contextWindow: 1_000_000 }], // 无标记用户/历史条目
+      opendesign: odSnapIds.map(id => ({ id, contextWindow: 128_000 })),
+    })
+    const mfs = makeMemoryFs()
+    const { fetchCatalog } = makeFetchRouter({
+      [DEEPSEEK_MODELS_URL]: { data: [{ id: 'deepseek-flash', context_window: 1_000_000 }, { id: 'ds-new-x', context_window: 128_000 }] },
+      [`${TEST_BASE_URLS.opendesign}/models`]: { data: [{ id: 'od-new-y', metadata: { context_limit: 64_000 } }] },
+    })
+    const deps = makeSyncDeps({ store, mfs, fetchCatalog, now: () => clock })
+    const extraDeps = {
+      configStore: store.configStore,
+      setProvider: makeSetProvider(store),
+      loadMetadata: () => undefined,
+    }
+
+    await syncBuiltinProviderModels(extraDeps)
+    await syncCatalogDiscovery(deps)
+    const afterRound1 = structuredClone(store.entries)
+    const upsertsRound1 = store.upsertCount()
+
+    // 第 2 轮在 1h 节流窗内：discovery 跳过，extraSync 不得把 deepseek 快照灌回
+    clock += 60_000
+    await syncBuiltinProviderModels(extraDeps)
+    await syncCatalogDiscovery(deps)
+    expect(store.upsertCount()).toBe(upsertsRound1)
+    expect(store.entries).toEqual(afterRound1)
+
+    // 第 3 轮越过节流窗（预置非空 models 让直拉有新条目合成上下文）→ 直拉结果与模板物化稳态收敛
+    clock += 4_000_000
+    await syncBuiltinProviderModels(extraDeps)
+    // 第 3 轮越过 1h 节流窗重新拉取：双 sync 已收敛，零 setProvider 写盘
+    const r3 = await syncCatalogDiscovery(deps)
+    expect(readModelsOf(store, 'deepseek').filter(m => m.id === 'ds-new-x')).toHaveLength(1)
+    expect(readModelsOf(store, 'deepseek').map(m => m.id)).not.toContain('deepseek-v4-pro') // 快照模型不灌入
+    expect(odSnapIds.every(id => readModelsOf(store, 'opendesign').some(m => m.id === id))).toBe(true)
+    expect(r3.updatedProviders).toEqual([]) // 第 3 轮：deepseek/opendesign 增量已收敛零新增（或 opendesign 模板项由 extraSync 已写）
+  })
+})
+
+describe('getMergedCatalogModelsWithDiscovery 第三路展示合并（F9 透传富字段 + 回退）', () => {
+  it('缓存非空新 id → 透传 name/contextWindow/reasoning 并带展示标记；快照内已知 id 不重复；空缓存原样返回', () => {
+    const cache: DiscoveryTemplateCache = {
+      version: 1,
+      checkedAt: 1,
+      providers: {
+        opendesign: {
+          discoveredAt: 1,
           models: [
-            { id: 'deepseek-flash', contextWindow: 1_000_000 }, // 快照内、未锁 → 退位删除
-            { id: 'deepseek-v4-pro', contextWindow: 1_000_000, userLocked: true }, // 快照内、锁定 → 保留
+            { id: 'brand-new-od-model', name: 'Upstream OD', contextWindow: 222_000, reasoning: true },
+            { id: 'deepseek-v4-flash', contextWindow: 1_000_000 },
           ],
         },
-      }),
-    })
-
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual(['deepseek'])
-    const models = (deps.setProvider as ReturnType<typeof vi.fn>).mock.calls[0][1].models as Array<Record<string, unknown>>
-    expect(models.map(m => m.id)).toEqual(['deepseek-v4-pro', 'some-upstream-only'])
-    expect(models[0]).toMatchObject({ userLocked: true })
-  })
-
-  it('退位 id 不被官网同 id 追加回来（退位不被同轮自我抵消，D10）', async () => {
-    // 官网目录含快照内 id（deepseek-flash）+ 快照外新 id：未锁 deepseek-flash 退位后，
-    // 不得把官网直拉保守条目重新写回（否则 override 遮蔽 builtin 精修）；快照外新 id
-    // 照常追加（带 context_window 富字段，不依赖退位后的 retained 继承）
-    stubFetchResponse({
-      data: [
-        { id: 'deepseek-flash', object: 'model', name: 'Upstream', context_window: 2_000_000 },
-        { id: 'brand-new-model', object: 'model', context_window: 200_000 },
-      ],
-    })
-    const deps = makeDeps({
-      configStore: makeConfigStore({
-        deepseek: {
-          baseUrl: 'https://api.deepseek.com',
-          api: 'openai-completions',
-          models: [{ id: 'deepseek-flash', contextWindow: 1_000_000 }],
-        },
-      }),
-    })
-
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual(['deepseek'])
-    const models = (deps.setProvider as ReturnType<typeof vi.fn>).mock.calls[0][1].models as Array<Record<string, unknown>>
-    // 退位 id 不回来；带富字段的新 id 照常追加
-    expect(models.map(m => m.id)).toEqual(['brand-new-model'])
-  })
-
-  it('锁定条目不被官网覆盖且 log 留痕（官网目录含同 id 新值）', async () => {
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-    // 官网目录声明 deepseek-flash 新 context_window + 一个新 id；deepseek-flash ∈ 快照且锁定
-    stubFetchResponse({
-      data: [
-        { id: 'deepseek-flash', object: 'model', name: 'Upstream Rename', context_window: 2_000_000 },
-        { id: 'brand-new-model', object: 'model', context_window: 200_000 },
-      ],
-    })
-    const deps = makeDeps({
-      configStore: makeConfigStore({
-        deepseek: {
-          baseUrl: 'https://api.deepseek.com',
-          api: 'openai-completions',
-          models: [{ id: 'deepseek-flash', name: 'Mine', contextWindow: 1_000_000, userLocked: true }],
-        },
-      }),
-    })
-
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual(['deepseek'])
-    const models = (deps.setProvider as ReturnType<typeof vi.fn>).mock.calls[0][1].models as Array<Record<string, unknown>>
-    const locked = models.find(m => m.id === 'deepseek-flash')
-    expect(locked).toMatchObject({ name: 'Mine', contextWindow: 1_000_000, userLocked: true })
-    expect(models.some(m => m.id === 'brand-new-model')).toBe(true)
-    expect(logSpy.mock.calls.some(args => String(args[0]).includes('locked-skipped'))).toBe(true)
-    logSpy.mockRestore()
-  })
-
-  it('无变化（目录与现值一致 + 无新 id）→ 零写盘不调 setProvider', async () => {
-    // 现值与合成条目逐键一致（含 reasoning / 档位默认表）→ no-op 判定拦住重写盘
-    stubFetchResponse({ data: [{ id: 'brand-new-model', object: 'model', context_window: 200_000 }] })
-    const deps = makeDeps({
-      configStore: makeConfigStore({
-        deepseek: {
-          baseUrl: 'https://api.deepseek.com',
-          api: 'openai-completions',
-          models: [{
-            id: 'brand-new-model',
-            name: 'Brand New',
-            contextWindow: 200_000,
-            maxTokens: 8000,
-            reasoning: true,
-            thinkingLevelMap: { low: 'low', high: 'high', max: 'max' },
-          }],
-        },
-      }),
-    })
-
-    const result = await syncCatalogDiscovery(deps)
-
-    expect(result.updatedProviders).toEqual([])
-    expect(deps.setProvider).not.toHaveBeenCalled()
-  })
-})
-
-describe('refreshDiscoveryTemplateCache — opendesign 免 key 模板发现', () => {
-  const pricesBody = {
-    data: [
-      { model: 'deepseek-v4.1-flash-1214', pricing: { input: 0.3 } },
-      { model: 'kimi-k3.2', pricing: null },
-    ],
-  }
-
-  function readTemplateCache(): { version: number; providers: Record<string, { models: Array<{ id: string }> }> } {
-    return JSON.parse(readFileSync(join(dataDir, TEMPLATE_CACHE_FILE), 'utf-8'))
-  }
-
-  it('拉取成功 → 返回缓存 + 落盘 + templateCheckedAt 落盘', async () => {
-    stubFetchResponse(pricesBody)
-
-    const cache = await refreshDiscoveryTemplateCache()
-
-    expect(cache?.providers['opendesign']?.models.map(m => m.id)).toEqual(['deepseek-v4.1-flash-1214', 'kimi-k3.2'])
-    expect(readTemplateCache().providers['opendesign'].models).toHaveLength(2)
-    const state = JSON.parse(readFileSync(join(dataDir, STATE_FILE), 'utf-8')) as { templateCheckedAt: number }
-    expect(typeof state.templateCheckedAt).toBe('number')
-  })
-
-  it('节流窗内（state.templateCheckedAt 预置）→ 零网络返回现有缓存', async () => {
-    writeStateFile({ templateCheckedAt: Date.now() })
-    const fetchSpy = vi.fn()
-    vi.stubGlobal('fetch', fetchSpy)
-
-    const cache = await refreshDiscoveryTemplateCache()
-
-    expect(cache).toBeUndefined() // 无缓存文件 → undefined（不改不拉）
-    expect(fetchSpy).not.toHaveBeenCalled()
-  })
-
-  it('拉取失败 → 返回 undefined，旧缓存文件原样保留（失败不动）', async () => {
-    mkdirSync(dataDir, { recursive: true })
-    const oldCache = {
-      version: 1,
-      checkedAt: 1_000,
-      providers: { opendesign: { discoveredAt: 1_000, models: [{ id: 'old-model' }] } },
+      },
     }
-    writeFileSync(join(dataDir, TEMPLATE_CACHE_FILE), JSON.stringify(oldCache), 'utf-8')
-    stubFetchResponse(new Error('offline'), true, 200)
+    const merged = getMergedCatalogModelsWithDiscovery('opendesign', cache)!
+    const extra = merged.find(m => m.id === 'brand-new-od-model')
+    expect(extra).toMatchObject({ name: 'Upstream OD', contextWindow: 222_000, reasoning: true, discoveredFromCatalog: true })
+    expect(merged.filter(m => m.id === 'deepseek-v4-flash')).toHaveLength(1)
 
-    const cache = await refreshDiscoveryTemplateCache()
-
-    expect(cache).toBeUndefined()
-    expect(readTemplateCache()).toEqual(oldCache)
-    // 失败不落 templateCheckedAt（下次进页立即重试）
-    if (existsSync(join(dataDir, STATE_FILE))) {
-      const state = JSON.parse(readFileSync(join(dataDir, STATE_FILE), 'utf-8')) as { templateCheckedAt?: number }
-      expect(state.templateCheckedAt).toBeUndefined()
+    const allKnown: DiscoveryTemplateCache = {
+      version: 1, checkedAt: 1,
+      providers: { opendesign: { discoveredAt: 1, models: [{ id: 'deepseek-v4-flash' }] } },
     }
+    const sameAsBase = getMergedCatalogModelsWithDiscovery('opendesign', allKnown)!
+    expect(sameAsBase.some(m => m.discoveredFromCatalog)).toBe(false)
+
+    expect(getMergedCatalogModelsWithDiscovery('deepseek', cache)).toBeDefined()
+    expect(getMergedCatalogModelsWithDiscovery('not-in-snapshot-provider', cache)).toBeUndefined()
+  })
+
+  it('合并过程异常（畸形项 getter 抛错）→ catch warn 并回退纯快照 ⊕ overlay', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const badItem = Object.defineProperty({}, 'id', { get() { throw new Error('corrupt item') } })
+    const badCache = {
+      version: 1, checkedAt: 1,
+      providers: { opendesign: { discoveredAt: 1, models: [badItem as { id: string }] } },
+    } as DiscoveryTemplateCache
+    const out = getMergedCatalogModelsWithDiscovery('opendesign', badCache)!
+    expect(out.length).toBeGreaterThan(0)
+    expect(out.some(m => m.discoveredFromCatalog)).toBe(false)
+    expect(warn.mock.calls.some(args => String(args[0]).includes('discovery template cache merge failed'))).toBe(true)
   })
 })

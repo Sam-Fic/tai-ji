@@ -15,9 +15,10 @@
  *
  * ── 圈定条件（M4 扩展后）─────────────────────────────────
  * sync 侧圈定 = **全部快照 builtin provider（isCatalogProvider：taijiExtra 附加段 ∪ pi
- * catalog）的已存在实例**——精修补丁不再只惠及附加段（R9）。同 id 覆盖以条目级
- * userLocked 为唯一豁免判据（锁定条目跳过 + log，未锁定照常下发）；id 不在模板内的
- * 用户手加条目（override 资产）不触碰。
+ * catalog）的已存在实例**。物化投影（provider-extra-model-sync）：taijiExtra 全量模板
+ * ⊕ 补丁落 models.json；非 taijiExtra 的 catalog 实例只物化补丁覆盖的 id（models[].id ∪
+ * removeModels），无补丁零写盘以保持 override-only 层语义。同 id 覆盖以条目级
+ * userLocked 为唯一豁免判据（锁定条目跳过 + log，未锁定照常下发）。
  *
  * ── 与域 1（builtin-providers）的分工 ───────────────────────────────
  * 域 1 的契约是「远程 provider 清单 = 用户可添加的模板」，其写路径绑定 `remoteSource` 标记

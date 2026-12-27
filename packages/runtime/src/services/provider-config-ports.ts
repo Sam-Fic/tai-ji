@@ -60,6 +60,6 @@ export type SetProviderInput = {
   headers?: Record<string, string>
   /** 是否把 apiKey 写入 Authorization header（B-4a，pi ProviderConfigSchema 内字段）。 */
   authHeader?: boolean
-  models?: Array<string | { id: string; name?: string; api?: string; baseUrl?: string; reasoning?: boolean; maxTokens?: number; contextWindow?: number; input?: Array<'text' | 'image'>; thinkingLevelMap?: Record<string, string | null>; enabled?: boolean; cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; tiers?: Array<{ inputTokensAbove: number; input: number; output: number; cacheRead: number; cacheWrite: number }> }; headers?: Record<string, string>; compat?: Record<string, unknown> }>
+  models?: Array<string | { id: string; name?: string; api?: string; baseUrl?: string; reasoning?: boolean; maxTokens?: number; contextWindow?: number; input?: Array<'text' | 'image'>; thinkingLevelMap?: Record<string, string | null>; enabled?: boolean; cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; tiers?: Array<{ inputTokensAbove: number; input: number; output: number; cacheRead: number; cacheWrite: number }> }; headers?: Record<string, string>; compat?: Record<string, unknown>; /** 锁定标记：显式布尔落盘；undefined = 保留 base 既有值 */ userLocked?: boolean; /** 直拉来源标记：显式布尔落盘；undefined = 保留 base 既有值 */ discoveredFromCatalog?: boolean }>
   enabled?: boolean
 }

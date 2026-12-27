@@ -7,17 +7,21 @@
  * models.json（pi 唯一加载源）。设计全文：.tmp/plans/taiji-provider-opendesign-key-/design.md。
  *
  * 消费方：
- * - runtime provider-catalog-discovery 服务（拉取薄壳 + 编排，本模块只承载纯语义）；
- * - 设置页 UI（锁定 toggle 读条目级 userLocked，展示档位默认表的含义）。
+ * - runtime provider-catalog-discovery 服务与 provider-catalog 展示合并（子路径与 barrel 导入）；
+ *   条目级 `userLocked` / `discoveredFromCatalog` 字段契约经 shared provider 类型被 core/ui 消费。
  *
- * 覆盖语义（合并契约，全 sync 链统一）：
- *   实例无该 id → 追加；有该 id 未锁定（userLocked 缺键/false）→ 权威源覆盖更新 + log；
- *   已锁定 → 跳过。用户手动编辑永远自由（锁定的对抗方是系统自动写）。
+ * 覆盖语义（合并契约）：
+ *   实例无该 id → 追加并持久落来源标记 discoveredFromCatalog: true；
+ *   实例已有该 id → 仅 rich profile 按官网显式给出的字段更新（缺省字段不拿本地猜测值回填），
+ *   id-only profile 完全跳过；已锁定（userLocked===true）一律跳过。
+ *   用户手动编辑永远自由（锁定的对抗方是系统自动写）。
  *
  * 实装依据（pi 1.8.0 model-config.js）：models.json 全部 schema 无 additionalProperties
  * 约束（未知键合法通过 Check）、加载 structuredClone 原对象透传、pi 运行时只读——
  * 条目级 userLocked 私有字段安全。
  */
+/** pi 思考档位封闭七值词表（镜像 pi-ai EXTENDED_THINKING_LEVELS；保持本模块零 import 契约，parity 由单测锁定）。 */
+const DISCOVERY_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
 /** 官网目录响应解析 profile（per-provider 声明，2026-12 真机实测形状）。 */
 export type CatalogDiscoveryProfile =
@@ -33,7 +37,7 @@ export type CatalogDiscoveryProfile =
   | 'id-only'
 
 /** 官网目录解析出的统一中间形态（元数据齐全度随 profile 而定，全字段可选除 id）。 */
-export interface DiscoveredModel { // oe-exempt:20261226:framework:官网目录响应统一中间形态（解析层→合成层→合并层管道数据契约），runtime 同步服务与设置页跨包消费单实现常态
+export interface DiscoveredModel { // oe-exempt:20261226:framework:官网目录响应统一中间形态（解析层→合成层→合并层管道数据契约），runtime 同步服务消费
   id: string
   name?: string
   contextWindow?: number
@@ -60,25 +64,33 @@ export interface ProviderDiscoveryConfig { // oe-exempt:20261226:framework:per-p
   excludePatterns?: string[]
 }
 
+function allLevelsNull(): Record<string, string | null> {
+  return Object.fromEntries(DISCOVERY_THINKING_LEVELS.map(level => [level, null]))
+}
+
 /**
- * 档位默认表（pi ThinkingLevelMapSchema 语义：缺键 = provider 默认值（off~high）、
- * null = 显式隐藏该档、xhigh/max 仅显式映射成串才提供）。按厂商最新代语义登记：
- * 强制思考代（GLM-5.3+ / K3 系 / MiniMax-M4）off:null 显式隐藏关档（宁少勿错——
- * 探针实证 off 档对强制模型 400）；hybrid 厂商（deepseek / xiaomi）off 交官方默认。
+ * 档位默认表——pi-ai `getSupportedThinkingLevels` 是**黑名单**语义（实装 models.js:717-727）：
+ * 仅 `map[level] === null` 剔除档位；off/minimal/low/medium/high 缺键即保留；xhigh/max 需显式映射。
+ * 故全部表一律「七档全置 null 打底 + 官方支持档显式 identity 映射」，绝不靠漏写 key 隐藏档位。
+ * 官方支持档对照快照 thinkingLevelMap（MiniMax-M3.1-Flash 五档、xiaomi off=off/high）与厂商实测。
  * 新模型落到这些 provider 时套用；代际误判由精修域（provider-model-metadata）按模型级修正。
  */
+function tierMap(overrides: Record<string, string | null>): Record<string, string | null> {
+  return { ...allLevelsNull(), ...overrides }
+}
+
 export const DISCOVERY_TIER_MAPS = {
-  /** hybrid、reasoning_effort: low/high/max（默认 high，宽词表）——deepseek 现役全款 */
-  deepseek: { low: 'low', high: 'high', max: 'max' },
-  /** 强制思考（off 400）、仅 max/high/low（其余档官方报错）——zai / zai-coding-cn 现役 */
-  zai: { off: null, low: 'low', high: 'high', max: 'max' },
-  /** K3 系强制思考、reasoning_effort low/high/max（默认 max）——moonshotai / kimi-coding */
-  kimi: { off: null, low: 'low', high: 'high', max: 'max' },
+  /** 支持 low/medium/high/max；off/minimal/xhigh 不支持 */
+  deepseek: tierMap({ low: 'low', medium: 'medium', high: 'high', max: 'max' }),
+  /** 强制思考（off 400），仅 max/high/low——zai / zai-coding-cn */
+  zai: tierMap({ low: 'low', high: 'high', max: 'max' }),
+  /** K3 系强制思考、reasoning_effort low/high/max——moonshotai / kimi-coding */
+  kimi: tierMap({ low: 'low', high: 'high', max: 'max' }),
   /** M4/M3.1-Flash 强制思考（disabled 400）、五档 effort——minimax / minimax-cn */
-  minimax: { off: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
-  /** 唯一例外族：MiMo 档位枚举无实义（仅 none=关，其余全映射 high）——xiaomi 系 */
-  mimo: { off: 'off', high: 'high' },
-} as const satisfies Record<string, Record<string, string | null>>
+  minimax: tierMap({ low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' }),
+  /** 唯一例外族：MiMo 档位枚举仅开关，关档官方实收值 = 'off'（快照 xiaomi 同值；'none' 属 zai 非 mimo）——xiaomi 系 */
+  mimo: tierMap({ off: 'off', high: 'high' }),
+} satisfies Record<string, Record<string, string | null>>
 
 /**
  * 直拉登记表（快照 provider id 全集内可直拉的条目；opendesign 双 profile 见
@@ -124,16 +136,15 @@ export const OPENDESIGN_DISCOVERY = {
   modelsProfile: 'opendesign-models' as const,
 } as const
 
-/** 档位默认表查询（providerId → map；未登记 provider 缺省 undefined = 不落档位）。 */
+/** 档位默认表查询（providerId → map 副本，防跨模型共享引用；未登记 provider 缺省 undefined）。 */
 export function resolveTierMap(providerId: string): Record<string, string | null> | undefined {
-  if (providerId === 'deepseek') return DISCOVERY_TIER_MAPS.deepseek
-  if (providerId === 'zai' || providerId === 'zai-coding-cn') return DISCOVERY_TIER_MAPS.zai
-  if (providerId === 'kimi-coding' || providerId === 'moonshotai' || providerId === 'moonshotai-cn') {
-    return DISCOVERY_TIER_MAPS.kimi
-  }
-  if (providerId === 'minimax' || providerId === 'minimax-cn') return DISCOVERY_TIER_MAPS.minimax
-  if (providerId === 'xiaomi' || providerId.startsWith('xiaomi-token-plan-')) return DISCOVERY_TIER_MAPS.mimo
-  return undefined
+  let map: Record<string, string | null> | undefined
+  if (providerId === 'deepseek') map = DISCOVERY_TIER_MAPS.deepseek
+  else if (providerId === 'zai' || providerId === 'zai-coding-cn') map = DISCOVERY_TIER_MAPS.zai
+  else if (providerId === 'kimi-coding' || providerId === 'moonshotai' || providerId === 'moonshotai-cn') map = DISCOVERY_TIER_MAPS.kimi
+  else if (providerId === 'minimax' || providerId === 'minimax-cn') map = DISCOVERY_TIER_MAPS.minimax
+  else if (providerId === 'xiaomi' || providerId.startsWith('xiaomi-token-plan-')) map = DISCOVERY_TIER_MAPS.mimo
+  return map ? { ...map } : undefined
 }
 
 /** 直拉登记查询（providerId → 配置；未登记 provider 不参与直拉）。 */
@@ -215,16 +226,15 @@ function parseInputModalities(v: unknown): Array<'text' | 'image'> | undefined {
 }
 
 /**
- * deepseek effort 字段 → identity 档位（实测形状：effort.supported_levels=['low','high','max']）。
- * 只映射 pi 七档内的值；空/缺 → undefined（合成层落档位默认表）。
+ * 官网 supported_levels / valid_efforts → identity 档位（黑名单语义：七档全置 null 打底，
+ * 仅列表内出现的合法档位显式映射）。空/非数组 → undefined（合成层落 per-provider 档位默认表）。
  */
 function tierMapFromLevels(levels: unknown): Record<string, string | null> | undefined {
   if (!Array.isArray(levels)) return undefined
-  const known = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-  const map: Record<string, string | null> = {}
+  const map = allLevelsNull()
   let any = false
   for (const l of levels) {
-    if (typeof l === 'string' && (known as readonly string[]).includes(l)) {
+    if (typeof l === 'string' && (DISCOVERY_THINKING_LEVELS as readonly string[]).includes(l)) {
       map[l] = l
       any = true
     }
@@ -232,55 +242,84 @@ function tierMapFromLevels(levels: unknown): Record<string, string | null> | und
   return any ? map : undefined
 }
 
+/** 剔除值为 undefined 的键（保持精确可选字段语义，输出即干净字面量形态）。 */
+function definedFields<T extends { id: string }>(obj: T): T {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T
+}
+
+function itemId(raw: Record<string, unknown>): string | undefined {
+  return optionalString(raw.id) ?? optionalString(raw.model)
+}
+
+function parseRichOpenAiItem(raw: Record<string, unknown>): DiscoveredModel | null {
+  const id = itemId(raw)
+  if (!id) return null
+  const effort = isRecord(raw.effort) ? raw.effort : undefined
+  const levels = effort?.supported_levels
+  return definedFields({
+    id,
+    name: optionalString(raw.name) ?? optionalString(raw.display_name),
+    contextWindow: optionalPositiveNumber(raw.context_window),
+    maxTokens: optionalPositiveNumber(raw.max_output_tokens),
+    input: parseInputModalities(raw.input_modalities),
+    thinkingLevelMap: tierMapFromLevels(levels),
+    reasoning: Array.isArray(levels) ? levels.length > 0 : undefined,
+  })
+}
+
+function parseKimiShapeItem(raw: Record<string, unknown>): DiscoveredModel | null {
+  const id = itemId(raw)
+  if (!id) return null
+  const efforts = isRecord(raw.think_efforts) ? raw.think_efforts : undefined
+  return definedFields({
+    id,
+    name: optionalString(raw.name) ?? optionalString(raw.display_name),
+    contextWindow: optionalPositiveNumber(raw.context_length),
+    input: parseInputModalities(isRecord(raw.modalities) ? raw.modalities.input : undefined),
+    reasoning: typeof raw.supports_reasoning === 'boolean' ? raw.supports_reasoning : undefined,
+    thinkingLevelMap: efforts?.support === true ? tierMapFromLevels(efforts.valid_efforts) : undefined,
+  })
+}
+
+function parseOpendesignModelsItem(raw: Record<string, unknown>): DiscoveredModel | null {
+  const id = itemId(raw)
+  if (!id) return null
+  const md = isRecord(raw.metadata) ? raw.metadata : undefined
+  return definedFields({
+    id,
+    name: optionalString(raw.name) ?? optionalString(raw.display_name),
+    contextWindow: optionalPositiveNumber(md?.context_limit),
+    maxTokens: optionalPositiveNumber(md?.output_budget),
+    input: parseInputModalities(isRecord(raw.architecture) ? raw.architecture.input_modalities : undefined),
+  })
+}
+
+/** 'opendesign-prices' / 'id-only'：仅 id（+ name），其余字段交合成层默认。 */
+function parseIdOnlyItem(raw: Record<string, unknown>): DiscoveredModel | null {
+  const id = itemId(raw)
+  if (!id) return null
+  return definedFields({ id, name: optionalString(raw.name) ?? optionalString(raw.display_name) })
+}
+
+const PROFILE_ITEM_PARSERS: Record<CatalogDiscoveryProfile, (raw: Record<string, unknown>) => DiscoveredModel | null> = {
+  'rich-openai': parseRichOpenAiItem,
+  'kimi-shape': parseKimiShapeItem,
+  'opendesign-models': parseOpendesignModelsItem,
+  'opendesign-prices': parseIdOnlyItem,
+  'id-only': parseIdOnlyItem,
+}
+
 /**
- * 目录响应解析（profile 分派）。形状不对 → throw（fail-visible：调用方按 provider 跳过
- * + warn，绝不半份采纳——与 remote-config 域 guard 同纪律）。
+ * 目录响应解析（profile 分派到子解析器，本函数只做骨架）。形状不对或零有效条目 → throw
+ * （fail-visible：调用方按 provider 跳过 + warn，绝不半份采纳——与 remote-config 域 guard 同纪律）。
  */
 export function parseCatalog(profile: CatalogDiscoveryProfile, body: unknown): DiscoveredModel[] {
-  const items = extractModelArray(body)
+  const parseItem = PROFILE_ITEM_PARSERS[profile]
   const out: DiscoveredModel[] = []
-  for (const raw of items) {
+  for (const raw of extractModelArray(body)) {
     if (!isRecord(raw)) continue
-    const id = optionalString(raw.id) ?? optionalString(raw.model)
-    if (!id) continue
-    const m: DiscoveredModel = { id }
-    const name = optionalString(raw.name) ?? optionalString(raw.display_name)
-    if (name) m.name = name
-    if (profile === 'rich-openai') {
-      const ctx = optionalPositiveNumber(raw.context_window)
-      if (ctx) m.contextWindow = ctx
-      const max = optionalPositiveNumber(raw.max_output_tokens)
-      if (max) m.maxTokens = max
-      const input = parseInputModalities(raw.input_modalities)
-      if (input) m.input = input
-      const effort = isRecord(raw.effort) ? raw.effort : undefined
-      if (effort) {
-        const map = tierMapFromLevels(effort.supported_levels)
-        if (map) m.thinkingLevelMap = map
-        m.reasoning = Array.isArray(effort.supported_levels) && effort.supported_levels.length > 0
-      }
-    } else if (profile === 'kimi-shape') {
-      const ctx = optionalPositiveNumber(raw.context_length)
-      if (ctx) m.contextWindow = ctx
-      const input = parseInputModalities(isRecord(raw.modalities) ? raw.modalities.input : undefined)
-      if (input) m.input = input
-      if (typeof raw.supports_reasoning === 'boolean') m.reasoning = raw.supports_reasoning
-      const efforts = isRecord(raw.think_efforts) ? raw.think_efforts : undefined
-      if (efforts?.support === true) {
-        const map = tierMapFromLevels(efforts.valid_efforts)
-        if (map) m.thinkingLevelMap = map
-      }
-    } else if (profile === 'opendesign-models') {
-      const md = isRecord(raw.metadata) ? raw.metadata : undefined
-      const ctx = optionalPositiveNumber(md?.context_limit)
-      if (ctx) m.contextWindow = ctx
-      const max = optionalPositiveNumber(md?.output_budget)
-      if (max) m.maxTokens = max
-      const input = parseInputModalities(isRecord(raw.architecture) ? raw.architecture.input_modalities : undefined)
-      if (input) m.input = input
-    }
-    // 'opendesign-prices' / 'id-only'：仅 id（+ name），其余字段交合成层默认
-    out.push(m)
+    const parsed = parseItem(raw)
+    if (parsed) out.push(parsed)
   }
   if (out.length === 0) throw new Error(`catalog ${profile} parsed to zero models`)
   return out
@@ -294,7 +333,7 @@ export interface InstanceModelEntryLike { // oe-exempt:20261226:framework:models
 }
 
 /** 锁定判定（唯一判据：条目级 userLocked === true）。 */
-export function isUserLocked(entry: InstanceModelEntryLike | undefined): boolean {
+export function isUserLocked(entry: { readonly [field: string]: unknown } | undefined): boolean {
   return entry?.userLocked === true
 }
 
@@ -316,6 +355,29 @@ function resolveContextWindow(
  * > per-provider 档位默认表 + reasoning 默认 true + contextWindow 保守默认。
  * 返回 null = 无法合成（无 contextWindow 可用且响应也没给——不写半份条目）。
  */
+function inheritedEntryFields(inheritFrom: InstanceModelEntryLike | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (!inheritFrom) return out
+  if (inheritFrom.api !== undefined) out.api = inheritFrom.api
+  if (inheritFrom.baseUrl !== undefined) out.baseUrl = inheritFrom.baseUrl
+  if (inheritFrom.compat !== undefined) out.compat = inheritFrom.compat
+  if (inheritFrom.headers !== undefined) out.headers = inheritFrom.headers
+  return out
+}
+
+function discoveredOptionalFields(
+  discovered: DiscoveredModel,
+  input: unknown,
+  tierMap: Record<string, string | null> | undefined,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (discovered.name) out.name = discovered.name
+  if (discovered.maxTokens !== undefined) out.maxTokens = discovered.maxTokens
+  if (input) out.input = input
+  if (tierMap) out.thinkingLevelMap = tierMap
+  return out
+}
+
 export function buildDiscoveredEntry(
   providerId: string,
   discovered: DiscoveredModel,
@@ -324,25 +386,16 @@ export function buildDiscoveredEntry(
   const contextWindow = resolveContextWindow(discovered, existingEntries)
   if (contextWindow === undefined) return null
   const inheritFrom = existingEntries[0]
-  const input = (discovered.input ?? inheritFrom?.input) as Array<'text' | 'image'> | undefined
-  const tierMap = discovered.thinkingLevelMap ?? resolveTierMap(providerId)
-  const entry: Record<string, unknown> = {
+  return {
     id: discovered.id,
-    ...(discovered.name ? { name: discovered.name } : {}),
-    ...(inheritFrom?.api !== undefined ? { api: inheritFrom.api } : {}),
-    ...(inheritFrom?.baseUrl !== undefined ? { baseUrl: inheritFrom.baseUrl } : {}),
+    ...inheritedEntryFields(inheritFrom),
+    ...discoveredOptionalFields(discovered, discovered.input ?? inheritFrom?.input, discovered.thinkingLevelMap ?? resolveTierMap(providerId)),
     contextWindow,
-    ...(discovered.maxTokens !== undefined ? { maxTokens: discovered.maxTokens } : {}),
     reasoning: discovered.reasoning ?? true,
-    ...(input ? { input } : {}),
-    ...(tierMap ? { thinkingLevelMap: tierMap } : {}),
-    ...(inheritFrom?.compat !== undefined ? { compat: inheritFrom.compat } : {}),
-    ...(inheritFrom?.headers !== undefined ? { headers: inheritFrom.headers } : {}),
   }
-  return entry
 }
 
-/** 合并结果（编排层消费：updated 空数组 = 零写盘 no-op）。 */
+/** 合并结果（编排层消费：addedIds/updatedIds 空数组 = 零写盘 no-op 判据之一）。 */
 export interface DiscoveryMergeResult { // oe-exempt:20261226:framework:合并结果编排契约（覆盖语义矩阵执行半边的返回形状，与 RemoteProviderSyncResult 同族单实现常态）
   /** 合并后的完整实例 models 数组（顺序 = 原顺序，新增追加尾部） */
   entries: Array<Record<string, unknown>>
@@ -352,45 +405,68 @@ export interface DiscoveryMergeResult { // oe-exempt:20261226:framework:合并�
   skippedLockedIds: string[]
 }
 
+function explicitRichPatch(d: DiscoveredModel): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (d.name !== undefined) out.name = d.name
+  if (d.contextWindow !== undefined) out.contextWindow = d.contextWindow
+  if (d.maxTokens !== undefined) out.maxTokens = d.maxTokens
+  if (d.input !== undefined) out.input = d.input
+  if (d.reasoning !== undefined) out.reasoning = d.reasoning
+  if (d.thinkingLevelMap !== undefined) out.thinkingLevelMap = { ...d.thinkingLevelMap }
+  return out
+}
+
+function hasChangedFields(cur: Record<string, unknown>, patch: Record<string, unknown>): boolean {
+  return Object.entries(patch).some(([k, v]) => JSON.stringify(cur[k]) !== JSON.stringify(v))
+}
+
+function mergeExistingDiscovered(
+  existing: Record<string, unknown>,
+  d: DiscoveredModel,
+  richProfile: boolean,
+): { next: Record<string, unknown> | null; skippedLocked: boolean } {
+  if (isUserLocked(existing)) return { next: null, skippedLocked: true }
+  // F7（BL-5）：id-only profile 完全跳过已有 id（不拿本地保守合成值覆盖现值）；rich profile
+  // 也只覆盖官网响应显式给出的字段，并保留条目既有其余字段与来源标记（不改成直拉来源）。
+  if (!richProfile) return { next: null, skippedLocked: false }
+  const patch = explicitRichPatch(d)
+  return hasChangedFields(existing, patch) ? { next: { ...existing, ...patch }, skippedLocked: false } : { next: null, skippedLocked: false }
+}
+
 /**
- * 官网发现合并进实例 models 数组（覆盖语义矩阵的执行半边，全 sync 链唯一入口）：
- * 无该 id → 追加；有该 id 未锁定 → 覆盖更新（权威值 + 保留条目既有 userLocked=false 语义）；
- * 已锁定（userLocked===true）→ 跳过。纯函数，无 IO。
+ * 官网发现合并进实例 models 数组：
+ * - 实例无该 id → buildEntry 合成追加，并持久写入来源标记 `discoveredFromCatalog: true`；
+ * - 实例已有该 id → 锁定跳过；未锁且 `richProfile` 为 true 时只更新官网显式给出的富字段，
+ *   id-only（richProfile 缺省/false）完全不动已有条目。
+ * 纯函数，无 IO；输入数组与元素不被改动。
  */
 export function mergeDiscoveryIntoInstance(
   currentEntries: readonly InstanceModelEntryLike[],
   discovered: readonly DiscoveredModel[],
   buildEntry: (d: DiscoveredModel, existing: readonly InstanceModelEntryLike[]) => Record<string, unknown> | null,
+  options?: { richProfile?: boolean },
 ): DiscoveryMergeResult {
   const entries: Array<Record<string, unknown>> = currentEntries.map(e => ({ ...e }))
   const addedIds: string[] = []
   const updatedIds: string[] = []
   const skippedLockedIds: string[] = []
   const byId = new Map(entries.map((e, i) => [String(e.id), i]))
+  const richProfile = options?.richProfile === true
   for (const d of discovered) {
     const idx = byId.get(d.id)
     if (idx === undefined) {
       const built = buildEntry(d, currentEntries)
       if (!built) continue
-      entries.push(built)
+      entries.push({ ...built, discoveredFromCatalog: true })
       addedIds.push(d.id)
       continue
     }
-    const existing = entries[idx]
-    if (isUserLocked(existing as InstanceModelEntryLike)) {
-      skippedLockedIds.push(d.id)
-      continue
+    const merged = mergeExistingDiscovered(entries[idx], d, richProfile)
+    if (merged.skippedLocked) skippedLockedIds.push(d.id)
+    if (merged.next) {
+      entries[idx] = merged.next
+      updatedIds.push(d.id)
     }
-    const built = buildEntry(d, currentEntries)
-    if (!built) continue
-    const cur = entries[idx]
-    // no-op 判定：built 的每个键与现值一致 → 不替换（保留现值含 built 外字段，防每轮重写盘
-    // + mtime 广播，对齐 remote-provider-sync 逐键比对先例）；built 键值有变 → 整体替换
-    //（未锁 = 接受权威整体维护，built 外字段随替换丢——要保留请锁定）
-    const noop = Object.entries(built).every(([k, v]) => JSON.stringify(cur[k]) === JSON.stringify(v))
-    if (noop) continue
-    entries[idx] = built
-    updatedIds.push(d.id)
   }
   return { entries, addedIds, updatedIds, skippedLockedIds }
 }

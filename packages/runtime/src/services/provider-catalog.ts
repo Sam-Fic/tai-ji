@@ -38,7 +38,7 @@ import {
   loadProviderModelMetadata,
 } from './remote-config/remote-provider-metadata.js'
 import { OPENDESIGN_DISCOVERY } from '@taiji/shared/provider-catalog-discovery'
-import { loadDiscoveryTemplateCache } from './provider-catalog-discovery.js'
+import { loadDiscoveryTemplateCache, type DiscoveryTemplateCache } from './provider-catalog-discovery.js'
 
 // taiji 附加段判据的对外消费面（实现在本层下游 provider-catalog-refresh——本模块
 // import 它，反向成环；判据与刷新守卫共用同一实现，此处 re-export 保持单一 import 点）。
@@ -400,18 +400,22 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
  * 展示层铁律（provider-catalog-refresh 头注释同源）：全部 IO fail-safe——发现缓存缺失 /
  * 损坏 / provider 段畸形一律回退快照 ⊕ overlay，不抛错拖垮 Settings。
  */
-export function getMergedCatalogModelsWithDiscovery(providerId: string): CatalogModel[] | undefined {
+export function getMergedCatalogModelsWithDiscovery(
+  providerId: string,
+  injectedCache?: DiscoveryTemplateCache,
+): CatalogModel[] | undefined {
   const merged = getMergedCatalogModels(providerId)
   if (merged === undefined) return undefined
   if (providerId !== OPENDESIGN_DISCOVERY.providerId) return merged.models
   try {
     // 发现缓存只验顶层形状（loadDiscoveryTemplateCache），provider 段 models 再守一道形状门
-    const discovered = loadDiscoveryTemplateCache()?.providers[OPENDESIGN_DISCOVERY.providerId]?.models
+    const discovered = (injectedCache ?? loadDiscoveryTemplateCache())?.providers[OPENDESIGN_DISCOVERY.providerId]?.models
     if (!Array.isArray(discovered) || discovered.length === 0) return merged.models
     const known = new Set(merged.models.map(m => m.id))
     const extras = discovered
       .filter(m => typeof m?.id === 'string' && m.id.trim() !== '' && !known.has(m.id))
-      .map(m => ({ ...looseModelToCatalogModel({ id: m.id }), discoveredFromCatalog: true as const }))
+      // 透传缓存中已有的 DiscoveredModel 富字段（name/contextWindow/reasoning 等），不硬传仅 {id}
+      .map(m => ({ ...looseModelToCatalogModel({ ...m }), discoveredFromCatalog: true as const }))
     if (extras.length === 0) return merged.models
     return [...merged.models, ...extras]
   } catch (e) {

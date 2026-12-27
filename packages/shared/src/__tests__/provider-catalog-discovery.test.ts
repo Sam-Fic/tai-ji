@@ -47,8 +47,8 @@ describe('parseCatalog', () => {
         contextWindow: 1_000_000,
         maxTokens: 384_000,
         input: ['text', 'image'],
-        // effort.supported_levels → identity 档位 + reasoning 显式 true
-        thinkingLevelMap: { low: 'low', high: 'high', max: 'max' },
+        // effort.supported_levels → 全七档 null 打底 + low/high/max 显式映射（pi 黑名单语义）+ reasoning true
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
         reasoning: true,
       },
     ])
@@ -77,7 +77,7 @@ describe('parseCatalog', () => {
         input: ['text'],
         // supports_reasoning 显式 false 是合法值（官网声明关思考），不得丢失
         reasoning: false,
-        thinkingLevelMap: { low: 'low', high: 'high', max: 'max' },
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
       },
     ])
   })
@@ -191,11 +191,11 @@ describe('buildDiscoveredEntry', () => {
 
   it('档位默认表 per-provider（deepseek identity / xiaomi off+high），响应富 thinkingLevelMap 优先', () => {
     const fromTable = buildDiscoveredEntry('deepseek', { id: 'n1', contextWindow: 1000 }, inherited)
-    expect(fromTable?.thinkingLevelMap).toEqual({ low: 'low', high: 'high', max: 'max' })
+    expect(fromTable?.thinkingLevelMap).toEqual({ off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: 'max' })
     const mimo = buildDiscoveredEntry('xiaomi', { id: 'n2', contextWindow: 1000 }, [
       { id: 'old', contextWindow: 1000 },
     ])
-    expect(mimo?.thinkingLevelMap).toEqual({ off: 'off', high: 'high' })
+    expect(mimo?.thinkingLevelMap).toEqual({ off: 'off', minimal: null, low: null, medium: null, high: 'high', xhigh: null, max: null })
     const fromResponse = buildDiscoveredEntry('minimax', { id: 'n3', contextWindow: 1000, thinkingLevelMap: { low: 'low' } }, [
       { id: 'old', contextWindow: 1000 },
     ])
@@ -223,21 +223,36 @@ describe('buildDiscoveredEntry', () => {
 describe('mergeDiscoveryIntoInstance（覆盖语义矩阵 D8）', () => {
   const build = (d: DiscoveredModel): Record<string, unknown> => ({ id: d.id, name: d.name ?? d.id, contextWindow: 1000 })
 
-  it('实例无该 id → 追加（addedIds）', () => {
+  it('实例无该 id → 追加（addedIds）并持久写入 discoveredFromCatalog: true 来源标记', () => {
     const r = mergeDiscoveryIntoInstance([{ id: 'old', contextWindow: 1000 }], [{ id: 'new-1' }, { id: 'new-2' }], build)
     expect(r.addedIds).toEqual(['new-1', 'new-2'])
     expect(r.updatedIds).toEqual([])
     expect(r.entries.map(e => e.id)).toEqual(['old', 'new-1', 'new-2'])
+    expect(r.entries[1]).toMatchObject({ discoveredFromCatalog: true })
+    expect(r.entries[2]).toMatchObject({ discoveredFromCatalog: true })
+    expect(r.entries[0]).not.toHaveProperty('discoveredFromCatalog')
   })
 
-  it('有该 id 未锁定 → 权威值覆盖更新（updatedIds）', () => {
+  it('F7 id-only（richProfile 缺省/false）：实例已有 id 未锁也完全跳过（不拿保守合成值覆盖）', () => {
     const r = mergeDiscoveryIntoInstance(
-      [{ id: 'm1', name: 'stale-name', contextWindow: 1000, myExtra: 'keep?no' }],
+      [{ id: 'm1', name: 'stale-name', contextWindow: 1000, myExtra: 'user-field' }],
       [{ id: 'm1', name: 'fresh' }],
       build,
     )
+    expect(r.updatedIds).toEqual([])
+    expect(r.entries[0]).toEqual({ id: 'm1', name: 'stale-name', contextWindow: 1000, myExtra: 'user-field' })
+  })
+
+  it('F7 rich profile（richProfile:true）：只更新官网显式给出的字段，保留其余字段且不盖来源标记', () => {
+    const r = mergeDiscoveryIntoInstance(
+      [{ id: 'm1', name: 'user-name', contextWindow: 1000, reasoning: false, customField: 'keep', userLocked: false }],
+      [{ id: 'm1', contextWindow: 5000 }],
+      build,
+      { richProfile: true },
+    )
     expect(r.updatedIds).toEqual(['m1'])
-    expect(r.entries[0]).toEqual({ id: 'm1', name: 'fresh', contextWindow: 1000 })
+    expect(r.entries[0]).toEqual({ id: 'm1', name: 'user-name', contextWindow: 5000, reasoning: false, customField: 'keep', userLocked: false })
+    expect(r.entries[0]).not.toHaveProperty('discoveredFromCatalog')
   })
 
   it('有该 id 已锁定（userLocked:true）→ 跳过，永不覆盖（skippedLockedIds）', () => {
@@ -245,18 +260,18 @@ describe('mergeDiscoveryIntoInstance（覆盖语义矩阵 D8）', () => {
       [{ id: 'm1', name: 'mine', contextWindow: 1000, userLocked: true }],
       [{ id: 'm1', name: 'fresh' }],
       build,
+      { richProfile: true },
     )
     expect(r.skippedLockedIds).toEqual(['m1'])
     expect(r.updatedIds).toEqual([])
     expect(r.entries[0]).toMatchObject({ id: 'm1', name: 'mine', userLocked: true })
   })
 
-  it('no-op 不标记 updated：built 键值与现值一致 → entries 保持现值引用形态、零差异', () => {
+  it('no-op 不标记 updated：rich 显式字段与现值一致 → entries 保持现值、零差异', () => {
     const current = [{ id: 'm1', name: 'same', contextWindow: 1000, extraField: 'preserved' }]
-    const r = mergeDiscoveryIntoInstance(current, [{ id: 'm1', name: 'same' }], build)
+    const r = mergeDiscoveryIntoInstance(current, [{ id: 'm1', name: 'same' }], build, { richProfile: true })
     expect(r.updatedIds).toEqual([])
     expect(r.addedIds).toEqual([])
-    // 现值引用保留（built 外字段不被洗掉——每轮重写盘会被 no-op 判定挡住）
     expect(r.entries[0]).toMatchObject({ id: 'm1', name: 'same', contextWindow: 1000, extraField: 'preserved' })
   })
 

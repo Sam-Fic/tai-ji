@@ -1295,11 +1295,15 @@ function makeExtrasStore(): ProviderExtrasAccessors {
  * 守卫——无凭据写通道、不传占用裁决），断言面仍是 configStore.upsertProvider 收到的合并结果。
  * 每次调用一份新的 extrasStore（与改造前各调用点各建一份的形态一致）。
  */
-async function syncViaSetProvider(mod: typeof import('../../provider-extra-model-sync.js'), configStore: IConfigStore) {
+async function syncViaSetProvider(
+  mod: typeof import('../../provider-extra-model-sync.js'),
+  configStore: IConfigStore,
+  metadata?: import('../remote-provider-metadata.js').ProviderModelMetadataConfig,
+) {
   const extrasStore = makeExtrasStore()
   const { setProvider } = await import('../../provider-config-helper.js')
   const passthrough = (providerId: string, data: SetProviderInput) => setProvider(configStore, undefined, extrasStore, undefined, providerId, data)
-  return mod.syncBuiltinProviderModels({ configStore, extrasStore, setProvider: passthrough })
+  return mod.syncBuiltinProviderModels({ configStore, extrasStore, setProvider: passthrough, ...(metadata ? { loadMetadata: () => metadata } : {}) })
 }
 
 // 首载成本预热（同 remote-config 家族测试注释）：本模块经 provider-catalog 连带装载
@@ -1422,23 +1426,31 @@ describe('syncBuiltinProviderModels', () => {
     expect(upserts).toHaveLength(0)
   })
 
-  it('快照内非附加段 provider（deepseek）已存在实例被圈定（M4 扩展）：未锁定同 id 条目被模板覆盖 + 快照新 id 追加', async () => {
-    const { store, upserts } = makeConfigStore({
-      deepseek: {
-        models: [
-          { id: 'deepseek-flash', reasoning: false, contextWindow: 1000 },
-        ],
-      },
-    })
+  it('快照内非附加段 provider（deepseek）：无域 5 补丁零物化（保持 override-only）；有补丁只物化补丁 id（F2）', async () => {
     const mod = await loadFresh()
-    const result = await syncViaSetProvider(mod, store)
+    const noPatchStore = makeConfigStore({
+      deepseek: { models: [{ id: 'deepseek-flash', reasoning: false, contextWindow: 1000 }] },
+    })
+    const noPatch = await syncViaSetProvider(mod, noPatchStore.store, { version: 1, providers: [] })
+    expect(noPatch.updatedProviders).toEqual([])
+    expect(noPatchStore.upserts).toHaveLength(0)
+
+    const store = makeConfigStore({
+      deepseek: { models: [{ id: 'deepseek-flash', reasoning: false, contextWindow: 1000, userLocked: true }] },
+    })
+    const metadata = {
+      version: 1 as const,
+      providers: [{ id: 'deepseek', models: [{ id: 'deepseek-flash', maxTokens: 32_000 }, { id: 'patch-only-id', contextWindow: 64_000 }] }],
+    }
+    const result = await syncViaSetProvider(mod, store.store, metadata)
 
     expect(result.updatedProviders).toEqual(['deepseek'])
-    const models = upserts[0].entry.models as Array<Record<string, unknown>>
+    const models = store.upserts[0].entry.models as Array<Record<string, unknown>>
     const flash = models.find((m) => m.id === 'deepseek-flash')!
-    expect(flash.reasoning).toBe(true)
-    expect(flash.maxTokens).toBe(384000)
-    expect(models.some((m) => m.id === 'deepseek-v4-pro')).toBe(true)
+    // 锁定条目不被补丁覆盖；非补丁的快照模型（deepseek-v4-pro 等）不灌入 override 层
+    expect(flash.userLocked).toBe(true)
+    expect(models.some((m) => m.id === 'patch-only-id')).toBe(true)
+    expect(models.some((m) => m.id === 'deepseek-v4-pro')).toBe(false)
   })
 
   it('models.json 无该 provider 条目 → 不创建（未添加的 provider 不出现在 pi 加载源）', async () => {

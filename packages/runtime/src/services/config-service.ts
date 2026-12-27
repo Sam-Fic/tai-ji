@@ -127,7 +127,8 @@ import {
   type CatalogRefreshResult,
 } from './provider-catalog-refresh.js'
 import { syncRemoteProviderModels } from './remote-config/remote-provider-sync.js'
-import { syncCatalogDiscovery } from './provider-catalog-discovery.js'
+import { refreshDiscoveryTemplateCache, syncCatalogDiscovery } from './provider-catalog-discovery.js'
+import { OPENDESIGN_DISCOVERY } from '@taiji/shared/provider-catalog-discovery'
 // G-extra 存量刷新：附加段 provider 的 models.json 实例 → 快照模板（⊕ 域 5 远程补丁）同步
 // （无新定时器，挂在 refreshRemoteProviders 的既有两个触发点上）。
 import { syncBuiltinProviderModels } from './provider-extra-model-sync.js'
@@ -182,7 +183,7 @@ export class ConfigService implements IConfigService {
      * I8：deleteProvider 时同步清 auth.json（防 OAuth token 永久残留）。
      * 可选注入：未注入时两处清理 no-op（测试/无 OAuth 场景）。
      */
-    private authStorage?: Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds' | 'get'>,
+    private authStorage?: Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>,
     /**
      * providers.json 存储全量能力（A1-5 写侧切换 + A1-3 读源切换 + scoped-model + 删除链）：
      * 写 setProvider 的 authMethod；listProviders 聚合读 authMethod/quota/modelStates（双读
@@ -349,30 +350,24 @@ export class ConfigService implements IConfigService {
     // compat / contextWindow / maxTokens / cost）。必须在下面的实例同步**之前**落写——
     // 同步读侧走 loadRemoteConfig 纯缓存，晚拉一拍会让本次写入用上一轮补丁。
     await refreshRemoteConfig(PROVIDER_METADATA_DOMAIN, isProviderModelMetadataConfig)
-    // builtin provider 实例模型模板同步（G-extra 存量刷新半边，M4 起圈定 = 快照全集 taijiExtra
-    // ∪ catalog）：快照模板（⊕ 域 5 补丁）是该 provider 模型清单的权威，但播种只在「条目无
-    // models」时执行一次——存量实例会永远停在播种时的快照版本，快照里修正的 reasoning /
-    // thinkingLevelMap / compat / contextWindow / maxTokens 对老用户无效。语义与上面的远程清单
-    // 合并链同源（同 id 覆盖 + 新 id 追加 + 不删除本地，锁定条目豁免），数据源换成编译期快照
-    // ⊕ 远程补丁。无变化零写盘，故挂在启动/进页两个既有触发点的代价可忽略。
+    // builtin provider 实例模型模板同步：taijiExtra（如 opendesign）以快照模板 ⊕ 域 5 补丁全量
+    // 播种/维护 models.json（不在 pi 上游 catalog，models.json 是唯一执行来源）；非 taijiExtra
+    // 的 catalog provider 的 models.json 是 override 层——只物化域 5 补丁覆盖的 id（含 removeModels
+    // 移除项），无补丁零物化零写盘，保持 override-only 边界不与快照收录退位反向争写。
+    // 同 id 覆盖对锁定条目（userLocked===true）豁免。
     const extraSync = await syncBuiltinProviderModels({
       configStore: this.configStore,
       extrasStore: this.providerExtrasStore,
       setProvider,
     })
-    // 官网目录直拉（进设置 Provider 页 / 启动 30s 同批触发；checkedAt 1h 节流内建）：
-    // 有可用凭据的 provider 从官网拉模型目录，新 id 保守条目追加进实例（锁定豁免 + 快照
-    // 收录退位）。best-effort 降级形态与上方域同步一致：内部已按 provider 逐个 catch +
-    // warn，失败零写盘回退，不阻断本方法返回。
+    // 官网目录直拉（进设置 Provider 页 / 启动 30s 同批触发；按 provider 维度 checkedAt 1h 节流）：
+    // 生效 baseUrl 与凭据均经 resolver 唯一通道（C-proc-14）；只拉 kind==='api_key' 凭据；
+    // 新 id 追加带持久 discoveredFromCatalog 来源标记，退位只删带标记且未锁的非附加段条目。
     const discoverySync = await syncCatalogDiscovery({
       configStore: this.configStore,
       setProvider,
-      readAuthKey: async providerId => {
-        const cred = await this.authStorage?.get(providerId)
-        return cred?.type === 'api_key' && typeof cred.key === 'string' && cred.key.trim() !== ''
-          ? cred.key
-          : undefined
-      },
+      resolveCredential: providerId => this.resolver().resolveProviderCredential(providerId),
+      resolveBaseUrl: providerId => this.resolver().resolveProviderBaseUrl(providerId),
     }).catch(e => {
       console.warn(
         '[config-service] catalog discovery sync failed (untouched):',
@@ -380,9 +375,25 @@ export class ConfigService implements IConfigService {
       )
       return { updatedProviders: [] as string[] }
     })
+    // opendesign 免 key 模板发现缓存（展示层第三路数据源）：best-effort 刷新，缓存 providers
+    // 内容变化时把 opendesign 并入 updatedProviders，驱动既有 broadcastProviderList 广播闭环。
+    const templateRefresh = await refreshDiscoveryTemplateCache()
+      .then(r => ({ changed: r.changed }))
+      .catch(e => {
+        console.warn(
+          '[config-service] discovery template cache refresh failed:',
+          e instanceof Error ? e.message : String(e),
+        )
+        return { changed: false }
+      })
     return {
       updatedProviders: [
-        ...new Set([...result.updatedProviders, ...extraSync.updatedProviders, ...discoverySync.updatedProviders]),
+        ...new Set([
+          ...result.updatedProviders,
+          ...extraSync.updatedProviders,
+          ...discoverySync.updatedProviders,
+          ...(templateRefresh.changed ? [OPENDESIGN_DISCOVERY.providerId] : []),
+        ]),
       ],
     }
   }

@@ -1417,6 +1417,9 @@ function applyModelBaseFields(
   // 都落盘，false 与缺键等价）；缺键不写 → base spread 保留既有值（行锁 toggle 不被无关
   // 保存路径意外重置）。pi schema 未知键透传合法（model-config.js 实装，见 PiModelDefinition.userLocked）
   if (typeof m.userLocked === 'boolean') model.userLocked = m.userLocked
+  // 直拉来源持久标记（显式布尔才写，缺键经 base spread 保留）：仅带本标记且未锁的快照内条目
+  // 才在快照收录时退位——用户手改 / 域 5 物化条目无本标记，永不退位。
+  if (typeof m.discoveredFromCatalog === 'boolean') model.discoveredFromCatalog = m.discoveredFromCatalog
 }
 
 /** model 级 enabled 收集到 modelStatesUpdates（G3 写侧切换；显式传值才记录，id 为空跳过）。 */

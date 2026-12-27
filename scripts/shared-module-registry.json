@@ -351,7 +351,7 @@
     },
     {
       "file": "provider-catalog-discovery.ts",
-      "purpose": "Provider 官网目录直拉域纯语义 SSOT（设计 D3/D5/D8）：解析 profile 词表 + per-provider 直拉登记表 + 档位默认表 + parseCatalog/buildDiscoveredEntry/mergeDiscoveryIntoInstance 纯函数（覆盖语义矩阵：追加/未锁覆盖/锁定跳过）+ isUserLocked 判定。runtime 实例同步服务与设置页锁定 toggle 跨包共用，离开任一侧语义即漂移。"
+      "purpose": "Provider 官网目录直拉域纯语义 SSOT：解析 profile 词表 + per-provider 直拉登记表 + 全 null 打底黑名单档位默认表 + parseCatalog/buildDiscoveredEntry/mergeDiscoveryIntoInstance 纯函数（追加落 discoveredFromCatalog 来源标记 / rich 已有条目仅更显式字段 / id-only 不动已有 / 锁定跳过）+ isUserLocked 判定。消费方 = runtime provider-catalog-discovery 同步服务与 provider-catalog 展示合并；条目字段类型契约经 shared provider.ts 供 core/ui 消费。"
     }
   ]
 }
