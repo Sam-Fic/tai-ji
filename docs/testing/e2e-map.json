@@ -2471,11 +2471,15 @@
         {
           "kind": "spec",
           "ref": "packages/runtime/src/services/session/__tests__/session-delivery.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-delivery.outbox.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm -C packages/session-delivery test && pnpm -C packages/runtime exec vitest run src/services/session/__tests__/session-delivery.test.ts src/services/session/__tests__/session-history.part4.real.test.ts",
+      "run": "pnpm -C packages/session-delivery test && pnpm -C packages/runtime exec vitest run src/services/session/__tests__/session-delivery.test.ts src/services/session/__tests__/session-delivery.outbox.real.test.ts src/services/session/__tests__/session-history.part4.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "消息域两态口径的 mock 层（零 token，可进 CI）：覆盖启动单槽校验全部断言点。真实进程层 = E2E-DELIVERY-02（双层口径：双层都跑，真实进程层为「应用崩溃重启后未送达消息自动重新入队」的验收判据）"

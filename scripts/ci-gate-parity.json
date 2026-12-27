@@ -744,8 +744,17 @@
         {
           "surface": "pre-commit",
           "anchor": "check-integration-carriers.mjs"
+        },
+        {
+          "surface": "pre-commit",
+          "anchor": "check-integration-fs-pool.mjs"
+        },
+        {
+          "surface": "pre-commit",
+          "anchor": "validate-e2e-map.mjs"
         }
-      ]
+      ],
+      "note": "全量兜底面（含 check-integration-fs-pool 与 test job 双挂、validate-e2e-map 与 e2e-on-diff job 双挂；check-real-tests-map 的 pre-commit 触发段独立在 2e 段）"
     },
     "invariants::Bun driver dual-run (zcode-session-source)": {
       "kind": "local",

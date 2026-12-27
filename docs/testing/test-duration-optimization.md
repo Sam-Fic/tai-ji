@@ -23,10 +23,11 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 机制链（细节 SSOT = [TEST-STRATEGY「真实现测试」节](../TEST-STRATEGY.md)）：
 
 1. 真测文件（真 fs / 真端口 / 真子进程 / 真 watcher）首行 `/** @real-impl src/..., src/... */` 注解被测实现。
-2. `node scripts/gen-real-tests-map.mjs` 生成 `docs/testing/real-tests-map.json`；`node scripts/check-real-tests-map.mjs` 六条校验——**防线设计意图是防「默认不跑」退化成「永远不跑」**：注解路径必须在 import 图内、无静态测试 import 的隔离层实现文件须反向登记白名单、含门控字符串但无注解的新真测正向发现即红、map 缺失/过期双向 fail-fast。
+2. `node scripts/gen-real-tests-map.mjs` 生成 `docs/testing/real-tests-map.json`；`node scripts/check-real-tests-map.mjs` 六条校验——**防线设计意图是防「默认不跑」退化成「永远不跑」**：注解路径必须在 import 图内、无静态测试 import 的隔离层实现文件须反向登记白名单、正向发现漏注解即红（剥注释代码含门控字符串 / 在 fs-pool 列表内 / 命中静态真实 IO 信号——fs 写系 API、child_process spawn/execFile、net/http listen；vi.mock 形态与只读导入除外；报错附「import 闭包 ∩ 隔离层实现」候选 impl 可直接粘成注解，误报走 `STATIC_IO_WHITELIST` 逐条豁免）、map 缺失/过期双向 fail-fast。
 3. 包 vitest.config 读 map 把真测文件从默认档 exclude（runtime 见 `packages/runtime/vitest.config.ts` 的 `REAL_TEST_FILES`）。
 4. 选跑 = `node scripts/select-real-tests.mjs --base main`（changed ∩ 实现 + 反向 import 闭包；ports/interfaces/vitest.config/test-guard 变更兜底全选）；CI 在 PR 上跑同款命令写 `TAIJI_REAL_TESTS_FILES`。
 5. **混合文件必须拆**：默认档 mock 用例与真测同文件时拆出 `*.real.test.ts` 各自注解（先例：`session-records.real.test.ts`、`handler-settings.real.test.ts`）。
+6. **新测试自动入轨（提交时拦截）**：已接线五包的零特征新文件漏登记由 `check-zero-mock-pool` G7 红拦截（提示 `--update` + 两轮全量动态验证契约）；runtime 新真测漏注解由上面的静态真实 IO 信号正向发现拦截；CI invariants 全量兜底（merge / cherry-pick / 文件搬迁等无 staged 触发面的形态）。
 
 ## 3. 单池共享 worker + 每文件复位（isolate:false 落地形态）
 

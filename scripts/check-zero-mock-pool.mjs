@@ -40,8 +40,11 @@
  *   G5 动态出场表：条目必须在盘上、仍属静态零特征且未被门控排除（否则登记过期 → 红）；
  *   G6 消费一致性：已接线包（wired，默认 true）的 vitest.config.ts 必须引用 zero-mock-pool
  *      加载器（池清单来自权威源派生，禁止手抄文件清单进 config）；
- *   G7 漂移方向（warn 不红）：盘上新增零特征文件未登记 → 提示跑 --update + 动态验证。
- *      有意不红：漏登记的文件落回隔离池，只是慢一点，失败模式安全方向正确（reeval §3.1）。
+ *   G7 漂移方向：盘上新增零特征文件未登记 → 红（已接线包）/ 警告（已登记未接线包）。
+ *      已接线五包：已接线的加速通道生效，漏登记 = 新测试静默掉回隔离池拿不到提速（「新测试
+ *      自动入轨」裁决 2026-12-26）——红并提示 --update + 两轮全量动态验证契约。
+ *      未接线包（runtime / renderer）：登记表只是候选清单、config 不消费，漏登记无实际损失，
+ *      保持 warn（避免为未接线包强制跑 --update 制造无意义 diff）。
  *
  * 用法：
  *   node scripts/check-zero-mock-pool.mjs            # 检查（pre-commit / CI）
@@ -388,13 +391,22 @@ for (const pkg of POOL_PKGS) {
       )
     }
   }
-  // G7 漂移方向（warn）：零特征 ∧ 非门控 ∧ 非动态出场，但未登记
+  // G7 漂移方向：零特征 ∧ 非门控 ∧ 非动态出场，但未登记
   const excl = new Set(
     [...excludedMap.keys()].filter((f) => f.startsWith(`packages/${pkg.name}/`)).map((f) => f.slice(`packages/${pkg.name}/`.length)),
   )
   const missing = [...derivedSet].filter((f) => !registered.includes(f) && !excl.has(f))
   if (missing.length > 0) {
-    warnings.push(`G7 ${pkg.name}：${missing.length} 个零特征文件未登记（落回隔离池，仅损失提速）：${missing.slice(0, 3).map((f) => `"${f}"`).join(' ')}${missing.length > 3 ? ' …' : ''}`)
+    const preview = `${missing.slice(0, 3).map((f) => `"${f}"`).join(' ')}${missing.length > 3 ? ' …' : ''}`
+    if (pkg.wired === false) {
+      warnings.push(`G7 ${pkg.name}（已登记未接线）：${missing.length} 个零特征文件未登记（无实际损失，登记表仅供下次接线评估）：${preview}`)
+    } else {
+      failures.push(
+        `G7 ${pkg.name}：${missing.length} 个零特征文件未登记——新测试掉回隔离池拿不到共享池提速（漏登记零特征文件 ${preview}）。` +
+          `[FIX] 跑 node scripts/check-zero-mock-pool.mjs --update 重写登记表，并按维护契约对已接线五包各跑两轮全量动态验证` +
+          `（TAIJI_SKIP_REAL_PI=1 pnpm test 全绿 + junit 用例名守恒）后同 commit 提交`,
+      )
+    }
   }
 }
 
