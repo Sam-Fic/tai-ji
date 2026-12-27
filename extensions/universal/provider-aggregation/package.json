@@ -45,12 +45,10 @@
     "@taiji/quota-fetchers": "workspace:*",
     "@taiji/shared": "workspace:*",
     "@vitest/coverage-v8": "^4.1.12",
-    "@zhushanwen/pi-notify": "workspace:*",
     "vitest": "^4.1.12"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@zhushanwen/pi-notify": "workspace:*",
     "typebox": "1.3.27"
   },
   "peerDependenciesMeta": {
