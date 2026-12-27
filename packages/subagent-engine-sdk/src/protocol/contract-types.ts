@@ -655,6 +655,13 @@ export interface AgentOutcome {
    */
   promptDisposition?: "handled";
   /**
+   * [R3 pending-hold 写点门] 本回合结算时引擎侧 bash 域 pending 在册集合（事实源 =
+   * 引擎进程内 `entry_appended` 事件流投影；正常收割时恒空数组）。宿主 settleTurn
+   * 写点以调用方传入值为权威（缺省 = 旧引擎无该事实 → 宿主回退读盘现算）。
+   * additive 可选（同 engineStopReason 先例）：不支持的引擎不设值 = 零行为差。
+   */
+  bashPendingTaskIds?: string[];
+  /**
    * [subagent-observability §3.3.2/§3.3.10] 观察性事实数组（引擎产出侧摘要，如
    * 「结构化输出未调用」）。宿主轮回执 lastTurn.observations 的
    * 数据源——查询出口 list lastTurn.observations 直读。additive 可选：旧引擎

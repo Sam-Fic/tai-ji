@@ -476,8 +476,8 @@ export class SubagentService {
         this.runOrchestration.taskSpecWithModel(opts, model, thinkingLevel),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotTurn: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotTurn(record, result, aborted),
+      settleOneShotTurn: (record, result, aborted, expectation, pendingBashTaskIds) =>
+        this.runOrchestration.settleOneShotTurn(record, result, aborted, expectation, pendingBashTaskIds),
       writeBindingForRecord: (record) => this.runOrchestration.writeBindingForRecord(record),
       effectiveMaxConcurrentFor: (record) =>
         this.runOrchestration.effectiveMaxConcurrentFor(record),
@@ -514,8 +514,8 @@ export class SubagentService {
         this.runOrchestration.acquirePoolOrFinalize(record, signal, priority),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotTurn: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotTurn(record, result, aborted),
+      settleOneShotTurn: (record, result, aborted, expectation, pendingBashTaskIds) =>
+        this.runOrchestration.settleOneShotTurn(record, result, aborted, expectation, pendingBashTaskIds),
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       finalizeAborted: (record) => this.recordLifecycle.finalizeAborted(record),
       releaseTurnResources: (record, holdSlot, stream) =>

@@ -1342,19 +1342,24 @@ describe("case-r3-07: Subagent.status 与 Session.activity 独立 + 状态投影
     return deriveSubagentStatusFromEvents(events);
   }
 
-  it("① Session.activity 四维占用翻变后 Subagent.status / record 零变化", async () => {
+  it("① Subagent 写点不携带/不写入 Session.activity 维度（跨聚合互不写入的结构性断言）", async () => {
     const id = `sa-act-${++seq}`;
     const rec = makeRec(id);
     await store.register(rec);
+    // Session.activity 四维（SessionOccupancy：turn / compacting / bash / handingOff）与
+    // occupancy/activity 容器键在 SubagentState 上结构性不存在——两聚合无共享字段面。
+    const activityKeys = ["occupancy", "activity", "turn", "compacting", "bash", "handingOff"];
+    for (const k of activityKeys) {
+      expect(Object.prototype.hasOwnProperty.call(rec, k)).toBe(false);
+    }
     store.startTurn(id);
-    expect(rec.status).toBe("running");
-    // 外部占用四维（Session.activity）翻变：turn / compacting / bash / handingOff
-    const withActivity = rec as unknown as { occupancy?: Record<string, unknown> };
-    withActivity.occupancy = { turn: "generating", compacting: true, bash: true, handingOff: true };
-    expect(rec.status).toBe("running");
-    withActivity.occupancy = { turn: "idle", compacting: false, bash: false, handingOff: false };
-    expect(rec.status).toBe("running");
-    expect(rec.turnIndex ?? 0).toBe(0);
+    store.settleTurn(id, { kind: "success", content: "ok" });
+    // 写点（startTurn/settleTurn）前后 key 集合不引入任何 activity 维度（互不写入）。
+    for (const k of activityKeys) {
+      expect(Object.prototype.hasOwnProperty.call(rec, k)).toBe(false);
+    }
+    expect(rec.status).toBe("idle");
+    expect(rec.turnIndex).toBe(1);
   });
 
   it("② settleTurn / startTurn 不写 occupancy（sentinel 引用与值均不变）", async () => {
@@ -1405,5 +1410,49 @@ describe("case-r3-07: Subagent.status 与 Session.activity 独立 + 状态投影
       .map((line) => parseSubagentEventFileLine(line))
       .filter((e): e is SubagentEvent => e !== undefined);
     expect(() => assertStatusProjection(recB, events)).not.toThrow();
+  });
+});
+
+describe("case-r3-07 / MF-3: settleOneShotTurn 落定 false 不发完成通知 + 调用方 pending ids 透传", () => {
+  it("settleTurn 返回 false（held/CAS 拒绝）→ 不发 notifyComplete；返回 true → 发", async () => {
+    const record = makeToolRecord("sa-wd-notify-1");
+    record.status = "running";
+    const notifyComplete = vi.fn();
+    const settleTurn = vi.fn(() => false);
+    const deps = {
+      disposeWindowEngine: vi.fn(),
+      finalizeFailed: vi.fn(async () => successResult),
+      finalizeRecord: vi.fn(async () => {}),
+      getMainSessionId: vi.fn(() => null),
+      getStore: vi.fn(() => ({ settleTurn, settleSession: vi.fn() })),
+      getNotifyHost: vi.fn(() => ({ notifyComplete })),
+      getPool: vi.fn(() => ({ acquire: vi.fn(async () => {}), release: vi.fn(), maxConcurrent: 2 })),
+    };
+    const orchestration = new RunOrchestration(
+      deps as unknown as ConstructorParameters<typeof RunOrchestration>[0],
+    );
+    await orchestration.settleOneShotTurn(
+      record,
+      successResult,
+      false,
+      { reopenGeneration: 0, turn: 0 },
+      [],
+    );
+    expect(settleTurn).toHaveBeenCalledWith(
+      record.id,
+      expect.objectContaining({ kind: "success" }),
+      { expect: { reopenGeneration: 0, turn: 0 }, pendingBashTaskIds: [] },
+    );
+    expect(notifyComplete).not.toHaveBeenCalled();
+
+    settleTurn.mockReturnValue(true);
+    await orchestration.settleOneShotTurn(
+      record,
+      successResult,
+      false,
+      { reopenGeneration: 0, turn: 0 },
+      [],
+    );
+    expect(notifyComplete).toHaveBeenCalledTimes(1);
   });
 });

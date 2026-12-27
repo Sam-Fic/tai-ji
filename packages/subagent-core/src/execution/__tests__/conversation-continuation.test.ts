@@ -194,6 +194,7 @@ function makeHost(record: SubagentState, overrides: Partial<HostCalls> = {}): {
       // 「running record + closedReason 残留」的门语义形态（真实链路该形态
       // 由 finalize 清除前的窗口构成，门是防御性第二闸）。
       record.turnIndex = (record.turnIndex ?? 0) + 1;
+      return true;
     },
     // [collect 退役] 原 routeRecord（collectCoordinator.route 成功通知路由）收敛为
     // notifyComplete 直通路径；isCollectMember 失败回合分流判据随批机制删除。
@@ -2544,6 +2545,7 @@ function makeDqSteerHost(record: SubagentState, steer: SteerCalls): {
     },
     finalizeTurnOutcome: async () => {
       record.turnIndex = (record.turnIndex ?? 0) + 1;
+      return true;
     },
     notifyComplete: () => {},
     notifyRecord: () => {},

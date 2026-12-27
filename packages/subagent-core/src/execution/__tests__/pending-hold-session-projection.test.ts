@@ -10,6 +10,8 @@ const { loggerMock } = vi.hoisted(() => ({
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
 import { pendingBashTaskIdsOf } from "@zhushanwen/extension-protocol";
+import { ConversationContinuation, type ContinuationHost } from "../assembly/conversation-continuation.ts";
+import { settleTurnToIdle } from "../persistence/subagent-finalize.ts";
 import { SubagentStore } from "../persistence/subagent-store.ts";
 import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { readSessionEntriesFromFile } from "../notify/notify-reconcile.ts";
@@ -161,5 +163,77 @@ describe("case-r3-04: pending-hold 会话条目投影门", () => {
     const rec = await seed("r8", file);
     expect(store.settleTurn("r8", { kind: "failed", reason: "aborted" })).toBe(true);
     expect(rec.status).toBe("idle");
+  });
+
+  it("生产包装 settleTurnToIdle：调用方传入 ids 为权威（陈旧 register 不阻塞）、缺省才读盘 fallback", async () => {
+    const file = join(dir, "s9.jsonl");
+    writeFileSync(file, bashRegister("bt-stale") + "\n");
+    const rec = await seed("r9", file);
+    const deps = {
+      worktreeManager: {} as never,
+      store,
+      modelService: {} as never,
+      pi: undefined,
+      emitUnregister: vi.fn(),
+    } as unknown as Parameters<typeof settleTurnToIdle>[0];
+    // 调用方（引擎回报）本次回合 ids = [] → 权威，陈旧 register 不阻塞
+    expect(
+      await settleTurnToIdle(deps, rec, { kind: "success", content: "done" }, { pendingBashTaskIds: [] }),
+    ).toBe(true);
+    expect(rec.status).toBe("idle");
+  });
+
+  it("生产包装 settleTurnToIdle：未传 ids 时回退读盘（陈旧 register 被门住，返回 false）", async () => {
+    const file = join(dir, "s10.jsonl");
+    writeFileSync(file, bashRegister("bt-stale") + "\n");
+    const rec = await seed("r10", file);
+    const deps = {
+      worktreeManager: {} as never,
+      store,
+      modelService: {} as never,
+      pi: undefined,
+      emitUnregister: vi.fn(),
+    } as unknown as Parameters<typeof settleTurnToIdle>[0];
+    expect(await settleTurnToIdle(deps, rec, { kind: "success", content: "done" })).toBe(false);
+    expect(rec.status).toBe("running");
+  });
+
+  it("生产路径（ConversationContinuation）：引擎回报 bashPendingTaskIds 作为 gate 透传；落定 false 时不发完成通知", async () => {
+    const record = makeRecord("r11", join(dir, "s11.jsonl"));
+    record.status = "running";
+    const gateCalls: unknown[] = [];
+    const notifyComplete = vi.fn();
+    let finalizeResult = false;
+    const host: ContinuationHost = {
+      dispatchChatTurn: vi.fn(),
+      finalizeTurnOutcome: async (_rec, _outcome, gate) => {
+        gateCalls.push(gate);
+        return finalizeResult;
+      },
+      notifyComplete,
+      notifyRecord: vi.fn(),
+      killStaleChild: async () => {},
+      engineSupportsConversation: () => true,
+      resumeClosedRecord: vi.fn(),
+      reopenRecord: () => false,
+      startTurn: vi.fn(),
+      rebuildWorktree: async () => ({ kind: "dispatch", freshSession: false, summaryPrefix: undefined, worktreeNotice: undefined }) as never,
+      notifyWorktreeConflict: vi.fn(),
+      chatSteerAvailable: () => false,
+      issueChatSteer: vi.fn(),
+    };
+    const cont = new ConversationContinuation(record, host);
+    cont.onRunSettled({ content: "ok", engineId: "pi", bashPendingTaskIds: [] } as never);
+    await vi.waitFor(() => expect(gateCalls.length).toBe(1));
+    // 直接 onRunSettled 不经派发（无捕获元组）→ expect 缺省；pending ids 由 outcome 透传
+    expect(gateCalls[0]).toEqual({ pendingBashTaskIds: [] });
+    // MF-3：finalize 返回 false（CAS 拒绝 / held）→ 不发完成通知
+    expect(notifyComplete).not.toHaveBeenCalled();
+    // 落定 true → 发完成通知（对照）
+    record.status = "running";
+    finalizeResult = true;
+    cont.onRunSettled({ content: "ok", engineId: "pi", bashPendingTaskIds: [] } as never);
+    await vi.waitFor(() => expect(gateCalls.length).toBe(2));
+    expect(notifyComplete).toHaveBeenCalledTimes(1);
   });
 });

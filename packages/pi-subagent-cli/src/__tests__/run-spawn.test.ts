@@ -865,6 +865,8 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     const result = await runPromise;
     expect(resolved).toBe(true);
     expect(result.success).toBe(true);
+    // [R3 A10] 引擎回报本次回合 pending ids（正常收割时恒空数组）→ 宿主 settleTurn 权威入参
+    expect(result.bashPendingTaskIds).toEqual([]);
   });
 
   it("[pending-hold] held 窗口内宿主 abort → 终态 failure + 取消停因（不翻 success）", async () => {

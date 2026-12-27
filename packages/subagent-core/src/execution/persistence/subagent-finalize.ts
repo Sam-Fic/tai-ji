@@ -282,16 +282,17 @@ export async function settleTurnToIdle(
   record: SubagentState,
   outcome: SubagentTurnSettlementOutcome,
   gate?: SubagentTurnWriteGate,
-): Promise<void> {
+): Promise<boolean> {
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportSessionTransition entry 上报；⑩ stopReason
   // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，
   // session-reader manifest 直读主路径数据源），见 subagent-store.settleTurn 方法头）。
-  // 返回 false = 子代理不在 store 内存（debug 留痕，无副作用）——两构造性调用点
-  //（Continuation 回合末分流 / settleOneShotTurn SP-5）的子代理均在内存，false 即
-  // 调用方 bug，留痕足够。
-  deps.store.settleTurn(record.id, outcome, gate);
+  // 返回值 = store.settleTurn 的布尔结论：false = 未落定（record 不在内存 / CAS 拒绝 /
+  // pending-hold 挂起）——调用方必须据此跳过完成通知等收尾副作用（MF-3：held 是回合
+  // 未落定，result / turnIndex / turn-ended 事件 / 通知均不发生）。
+  const settled = deps.store.settleTurn(record.id, outcome, gate);
 
   // [W4 发射点②] pending 注销（进程已死，从活跃后代差集移除）已随 U5 收尾进
   // settleTurn 簿记⑧——SubagentService 构造点经 setPendingUnregister 注入
   // notifyHost.emitPendingUnregister，本编排层不再双轨重复发射。
+  return settled;
 }

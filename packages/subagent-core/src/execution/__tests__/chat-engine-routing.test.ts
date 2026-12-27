@@ -987,6 +987,7 @@ function makeChatTurns(record: SubagentState, overrides: Partial<ChatTurnsDeps> 
     settleTurn: vi.fn((_id: string, _outcome: unknown) => {
       record.status = "idle";
       record.turnIndex = (record.turnIndex ?? 0) + 1;
+      return true;
     }),
     startTurn: vi.fn(),
     register: vi.fn(),
@@ -2293,6 +2294,7 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
       getStore: () => ({
         settleTurn: vi.fn((_id: string) => {
           record.status = "idle";
+          return true;
         }),
         startTurn: vi.fn(),
         register: vi.fn(),

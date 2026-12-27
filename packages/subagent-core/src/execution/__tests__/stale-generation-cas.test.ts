@@ -118,6 +118,17 @@ describe("case-r3-03: reopen generation/turn 写点 CAS", () => {
     expect(rec.status).toBe("idle");
   });
 
+  it("endedAt 已冻结 + 陈旧 expect → 仍走既有 throw（throw 语义先于门判定）", () => {
+    const rec = store.getMutable("r1")!;
+    rec.reopenGeneration = 1;
+    rec.turnIndex = 0;
+    rec.endedAt = 12345;
+    expect(() => store.startTurn("r1", { expect: { reopenGeneration: 0, turn: 0 } })).toThrow(/terminal bookkeeping already frozen/);
+    expect(() => store.settleTurn("r1", { kind: "success", content: "x" }, { expect: { reopenGeneration: 0, turn: 0 } })).toThrow(
+      /terminal bookkeeping already frozen/,
+    );
+  });
+
   it("⑤ 陈旧拒绝留 warn 日志（不抛错，与既有 CAS 拒绝同形）", () => {
     const rec = store.getMutable("r1")!;
     rec.reopenGeneration = 1;

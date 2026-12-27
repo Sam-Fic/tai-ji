@@ -56,7 +56,7 @@ import type { ChatDeliveryQueue } from "./chat-delivery-queue.ts";
 import { bestEffort } from "../assembly/best-effort.ts";
 import { updateFromEvent } from "../persistence/subagent-execution.ts";
 import { settleTurnToIdle, type SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
-import { pendingBashTaskIdsForSessionFile, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
+import type { SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 // [W1/R1 方案 A] 锚派生单点（reopenRecord 闭包分派）+ zcode 新锚 binding 补写原语
 //（D1b 边界③根治——回填点补写对齐 pi 链 writeBindingForRecord）。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
@@ -180,6 +180,8 @@ export interface ChatTurnsDeps {
     record: SubagentState,
     result: SubagentResult,
     aborted: boolean,
+    expectation?: import("../persistence/subagent-store-turns.ts").SubagentTurnExpectation,
+    pendingBashTaskIds?: readonly string[],
   ) => Promise<void>;
   /** [RunOrchestration 协作回调] 子代理绑定 sidecar 写（sessionFile 回填点统一入口，
    *  含 acquireWriteLease 写权声明）。 */
@@ -881,11 +883,7 @@ export class ChatTurns {
     record: SubagentState,
     outcome: SubagentTurnSettlementOutcome,
     gate?: SubagentTurnWriteGate,
-  ): Promise<void> {
-    const resolvedGate: SubagentTurnWriteGate = {
-      ...(gate ?? {}),
-      pendingBashTaskIds: gate?.pendingBashTaskIds ?? pendingBashTaskIdsForSessionFile(record.sessionFile),
-    };
+  ): Promise<boolean> {
     // [§1.4 (a)] 回合结束收尾的「句柄就绪」现读判定：pi 绑定可用 → 条目写落进当前权威
     // session（正常路径完成写）；作废（会话替换窗）/ 未注入 → null（下方 FinalizeDeps.pi
     // 走可选链跳过 pi 写，磁盘运行日志/manifest 面不受影响）。headless / 纯内存测试
@@ -893,7 +891,9 @@ export class ChatTurns {
     const roundFinalPi = this.deps.waitForPiReady(
       `turn final to idle (record=${record.id}, outcome=${outcome.kind})`,
     );
-    await settleTurnToIdle(
+    // [R3 A10] 透传调用方 gate（expect + 引擎侧本次回合 pending ids）；不在此强制读盘
+    // 派生（缺省才由 store 原语回退读盘）。
+    const settled = await settleTurnToIdle(
       {
         worktreeManager: this.deps.getWorktreeManager(),
         store: this.deps.getStore(),
@@ -903,9 +903,10 @@ export class ChatTurns {
       },
       record,
       outcome,
-      resolvedGate,
+      gate,
     );
     void disposeWorkflowWindowEngineState(record.id, outcome.kind, "chat turn idle (finalizeTurnToIdle)");
+    return settled;
   }
 
   /**

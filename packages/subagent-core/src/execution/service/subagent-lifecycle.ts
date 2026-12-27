@@ -51,7 +51,7 @@ import { bestEffort } from "../assembly/best-effort.ts";
 import { settleWorkflowRecord } from "../persistence/subagent-execution.ts";
 import { killRecordChildWithEscalation } from "../engine/host/spawned-children.ts";
 import { doFinalizeRecord } from "../persistence/subagent-finalize.ts";
-import { pendingBashTaskIdsForSessionFile, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
+import type { SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 // [AB-01] 计数键派生单源（pi 会话文件名 → sessionId；与角色 sidecar 写点同源）。
 import { subagentSessionIdOf } from "../domain/subagent-session-ref.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
@@ -485,10 +485,9 @@ export class SubagentLifecycle {
    */
   async finalizeFailed(record: SubagentState, err: unknown): Promise<SubagentResult> {
     const errMsg = toErrorMessage(err);
-    // [R3 写点 CAS] 派发期捕获回合期望元组 + pending 投影（调用方必传口径，读盘现算）。
+    // [R3 写点 CAS] 派发期捕获回合期望元组（失败结算不受 pending 门限制，不传 pending ids）。
     const writeGate: SubagentTurnWriteGate = {
       expect: { reopenGeneration: record.reopenGeneration ?? 0, turn: record.turnIndex ?? 0 },
-      pendingBashTaskIds: pendingBashTaskIdsForSessionFile(record.sessionFile),
     };
     // durationMs 用真实耗时（startedAt → now），避免失败统计恒为 0 失真。
     const failedResult: SubagentResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: errMsg, sessionId: record.id, toolCalls: [] };

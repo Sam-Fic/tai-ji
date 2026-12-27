@@ -460,6 +460,9 @@ function toOutcome(result: SpawnRunResult): AgentOutcome {
     // [subagent-observability §3.3.3] 回合结束停因引擎原值透传上协议（CollectedOutcome
     // 收尾边沿事实 → 宿主回合落定 lastRound.engineStopReason 数据源）。
     ...(result.engineStopReason !== undefined ? { engineStopReason: result.engineStopReason } : {}),
+    // [R3 pending-hold 写点门] 泵侧本次回合 pending 在册集合透传上协议（宿主 settleTurn
+    // 写点权威入参；正常收割时恒空数组）。
+    ...(result.bashPendingTaskIds !== undefined ? { bashPendingTaskIds: result.bashPendingTaskIds } : {}),
     // [§3.3.3 P5] 重试失败尝试计数透传（>0 才上报——无重试不落键）。
     ...(result.retryAttempts !== undefined && result.retryAttempts > 0
       ? { retryAttempts: result.retryAttempts }

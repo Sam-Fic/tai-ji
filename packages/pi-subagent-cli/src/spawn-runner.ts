@@ -182,6 +182,12 @@ export interface SpawnRunResult extends Omit<CollectedOutcome, "sessionId"> {
   /** 会话头身份（header / get_state 握手回填；全 miss 时 undefined）。 */
   sessionId: string | undefined;
   /**
+   * [R3 pending-hold 写点门] 本回合结算时泵侧 bash 域 pending 在册集合（事件流投影；
+   * 正常收割时恒空数组）。经 pi-engine toOutcome 上协议 → 宿主 settleTurn 写点作为
+   * 权威入参（调用方传入本次回合 ids 口径）。
+   */
+  bashPendingTaskIds?: string[];
+  /**
    * [D5 诊断引用写入运行日志记录] 失败时子进程 stderr tee 文件绝对路径（成功缺省）。语义与
    * 上报判据见 AgentOutcome.stderrTeePath（SDK contract-types——本字段是其引擎侧
    * 装配源，经 pi-engine toOutcome 透传上协议）。
@@ -593,6 +599,8 @@ function collectRunResult(
     ...outcome,
     ...(stderrTeePath !== undefined ? { stderrTeePath } : {}),
     sessionId: identity.sessionId,
+    // [R3 pending-hold 写点门] 泵侧本次回合在册集合（正常收割时为空数组）。
+    bashPendingTaskIds: [...runEnd.bashPendingTaskIds],
   };
 }
 

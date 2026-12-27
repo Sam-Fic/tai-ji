@@ -35,7 +35,7 @@ import { tryEnterRunning } from "../persistence/subagent-execution.ts";
 // 回合结束 outcome 入参（权威定义在 subagent-finalize.ts，本文件 re-export 供 host 契约引用；
 // subagent-finalize 不反向依赖本模块，无循环）。
 import { type SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
-import { pendingBashTaskIdsForSessionFile, type SubagentTurnExpectation, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
+import { type SubagentTurnExpectation, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 export type { SubagentTurnSettlementOutcome };
 import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
@@ -178,8 +178,10 @@ export interface ContinuationHost {
   /** 泛化派发主干（D6：kickOffChatTurn 共享部分——pool acquire / stream / chat 键
    *  组装），应答经 handlers 回流。 */
   dispatchChatTurn(record: SubagentState, input: ContinuationDispatchInput): void;
-  /** 回合结束记录（settleTurnToIdle wrapper，D7 outcome 入参 + R3 写点门）。 */
-  finalizeTurnOutcome(record: SubagentState, outcome: SubagentTurnSettlementOutcome, gate?: SubagentTurnWriteGate): Promise<void>;
+  /** 回合结束记录（settleTurnToIdle wrapper，D7 outcome 入参 + R3 写点门）。
+   *  返回 false = 未落定（record 不在内存 / CAS 拒绝 / pending-hold 挂起）——调用方
+   *  必须跳过完成通知等收尾副作用。 */
+  finalizeTurnOutcome(record: SubagentState, outcome: SubagentTurnSettlementOutcome, gate?: SubagentTurnWriteGate): Promise<boolean>;
   /** 成功完成通知（toNotifyRecord 检查映射 + notify——正文权威 = record.result）。
    *  [collect 退役] 原 collectCoordinator.route（async 直通/sync 批缓冲双路）收敛为
    *  单一 async 直通路径。 */
@@ -447,7 +449,7 @@ export class ConversationContinuation {
       // → 回合落定 rec.lastTurn）——判定分类、「正常收尾」派生判据、接管三态、usage 快照
       // 与观察性事实不因 chat 域载体丢失。
       voidTurnFinalChain(
-        this.settleTurnFailed(outcome.error, settlementFactsOf(outcome), expectation),
+        this.settleTurnFailed(outcome.error, settlementFactsOf(outcome), expectation, outcome.bashPendingTaskIds),
         "settleTurnFailed (onRunSettled)",
       );
       return;
@@ -792,16 +794,23 @@ export class ConversationContinuation {
 
   /** 成功分支：回合结束记录（success）→ notifyGate 三元组门 → route（次序：route 晚于簿记）
    *  （v13.1 D1：closeAfterRound 归档消费已删——close 改忙时拒绝，无收尾回合归档）。 */
-  private turnGate(expectation: SubagentTurnExpectation | undefined): SubagentTurnWriteGate {
+  /**
+   * [R3 A10] 写点门：expect 由派发期捕获；pendingBashTaskIds 用引擎回报的「本次回合
+   * 在册集合」作权威（旧引擎/无该事实 = undefined → 由 store 原语回退读盘现算）。
+   */
+  private turnGate(
+    expectation: SubagentTurnExpectation | undefined,
+    pendingBashTaskIds?: readonly string[],
+  ): SubagentTurnWriteGate {
     return {
       ...(expectation !== undefined ? { expect: expectation } : {}),
-      pendingBashTaskIds: pendingBashTaskIdsForSessionFile(this.record.sessionFile),
+      ...(pendingBashTaskIds !== undefined ? { pendingBashTaskIds } : {}),
     };
   }
 
   private async settleTurnSuccess(outcome: AgentOutcome, expectation?: SubagentTurnExpectation): Promise<void> {
     const record = this.record;
-    await this.host.finalizeTurnOutcome(record, {
+    const settled = await this.host.finalizeTurnOutcome(record, {
       kind: "success",
       content: outcome.content,
       // [§3.3.3/§3.3.1 P6] 收尾边沿事实（停因原值/重试计数/接管三态/usage 快照/
@@ -809,7 +818,10 @@ export class ConversationContinuation {
       // settleTurn handled 分支（stopReason 不写 + 结清 no_result + 通知接管
       // 分支）由此可达。
       ...settlementFactsOf(outcome),
-    }, this.turnGate(expectation));
+    }, this.turnGate(expectation, outcome.bashPendingTaskIds));
+    // [R3 MF-3] 未落定（CAS 拒绝 / held 挂起）不得发完成通知（held 时 status 仍
+    // running、result 未落盘）。
+    if (!settled) return;
     // 成功通知：「门 → 直发」双闸（[v13.1 D1] closeAfterRound 挂起机制已删——
     // 归档只发生在 close 的立即路径（idle / 无在途执行 / force），本通知与归档无
     // 时序耦合；正文权威 = record.result = 本回合 content）。
@@ -832,13 +844,15 @@ export class ConversationContinuation {
     reason: string,
     facts?: SubagentSettlementFacts,
     expectation?: SubagentTurnExpectation,
+    pendingBashTaskIds?: readonly string[],
   ): Promise<void> {
     const record = this.record;
-    await this.host.finalizeTurnOutcome(record, {
+    const settled = await this.host.finalizeTurnOutcome(record, {
       kind: "failed",
       reason,
       ...(facts ?? {}),
-    }, this.turnGate(expectation));
+    }, this.turnGate(expectation, pendingBashTaskIds));
+    if (!settled) return;
     if (!notifyGateAllowsDelivery(record)) {
       return;
     }
