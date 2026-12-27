@@ -66,6 +66,10 @@
     "./workflow-next": {
       "types": "./src/workflow-next.ts",
       "import": "./src/workflow-next.ts"
+    },
+    "./provider-catalog-discovery": {
+      "types": "./src/provider-catalog-discovery.ts",
+      "import": "./src/provider-catalog-discovery.ts"
     }
   },
   "scripts": {

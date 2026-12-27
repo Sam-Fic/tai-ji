@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-26T16:37:05.770Z",
+  "generatedAt": "2026-12-27T13:22:19.170Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -553,6 +553,14 @@
         "packages/runtime/src/services/file-service.ts",
         "packages/runtime/src/services/ports/file-executor.ts",
         "packages/runtime/src/transport/file-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-catalog-discovery.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/provider-catalog-discovery.ts",
+        "packages/runtime/src/utils/fs-utils.ts",
+        "packages/runtime/src/utils/json-store.ts"
       ]
     },
     {

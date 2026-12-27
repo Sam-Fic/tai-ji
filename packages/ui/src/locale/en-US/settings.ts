@@ -564,6 +564,13 @@ export default {
     textInputTitle: 'Text input',
     imageInputTitle: 'Image input',
     removeModel: 'Remove model',
+    // Lock toggle (catalog discovery domain D8): locked entries are exempt from system auto-writes
+    modelLockTitle: 'Locked: automatic updates (catalog discovery / metadata sync) will skip this model',
+    modelUnlockTitle: 'Unlocked: follows upstream catalog and metadata sync updates',
+    // Discovered entry (D8): "new from vendor" badge + single add entry in the optional list
+    modelSourceDiscovered: 'New from vendor',
+    addDiscoveredBtn: 'Add',
+    addDiscoveredHint: 'Add this new model from the vendor catalog: ID prefilled, parameters editable, takes effect on save',
     cancel: 'Cancel',
     save: 'Save',
     saving: 'Saving…',

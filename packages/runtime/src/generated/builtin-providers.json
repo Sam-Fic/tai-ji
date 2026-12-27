@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03T16:21:09.060Z",
+  "generatedAt": "2026-12-27T11:51:51.987Z",
   "piAiVersion": "1.8.0",
   "catalogGeneratedAt": 1796300214054,
   "providerCount": 44,
@@ -50027,7 +50027,7 @@
             "cacheWrite": 0
           },
           "contextWindow": 1048000,
-          "maxTokens": 128000,
+          "maxTokens": 32000,
           "thinkingLevelMap": {
             "off": "off",
             "minimal": "minimal",
@@ -50061,7 +50061,7 @@
             "cacheWrite": 0
           },
           "contextWindow": 1048000,
-          "maxTokens": 128000,
+          "maxTokens": 32000,
           "thinkingLevelMap": {
             "off": "off",
             "minimal": "minimal",
@@ -50094,7 +50094,7 @@
             "cacheWrite": 0
           },
           "contextWindow": 1048000,
-          "maxTokens": 128000,
+          "maxTokens": 32000,
           "thinkingLevelMap": {
             "off": "off",
             "minimal": "minimal",

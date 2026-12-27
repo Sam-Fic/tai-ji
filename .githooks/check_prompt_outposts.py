@@ -191,6 +191,14 @@ OUTPOST_CALLSITES = [
         "出口）；设计期 grep 用 client. 字面量漏出的调用点，实施期实测抓回归档登记",
     ),
     (
+        "services/session/message-dispatcher.ts",
+        "await client.prompt(OUTPUT_STALL_GUIDANCE_PROMPT)",
+        "exempt",
+        "[output-stall-guard] 判卡自动中断后的分片引导注入（abortForOutputStall 动作段）："
+        "OUTPUT_STALL_GUIDANCE_PROMPT 为无参常量模板（runtime 自产引导文案，非用户内容），"
+        "与 handoff buildHandoffPrompt 豁免同族；SkillInjector 的技能/命令注入语义不适用",
+    ),
+    (
         "services/handoff-service.ts",
         "newClient.prompt(finalPrompt)",
         "exempt",
