@@ -1335,8 +1335,9 @@ describe('syncTaijiExtraProviderModels', () => {
     expect(pro!.thinkingLevelMap).toMatchObject({ off: 'off', high: 'high', max: 'max' })
     expect(pro!.compat).toMatchObject({ thinkingFormat: 'deepseek', supportsReasoningEffort: true })
     expect(pro!.cost).toMatchObject({ input: 1.32, output: 3.96 })
-    // context_budget 口径：deepseek-v4-pro 的 output_budget 是 128000
-    expect(pro!.maxTokens).toBe(128000)
+    // 2026-12-27 裁决：deepseek 系 maxTokens 统一收敛 32k（端点 output_budget 报 128k，
+    // 但慢渠道下超大单轮输出会长时间爬行直至断连；快照源头与远程补丁双通道同步）。
+    expect(pro!.maxTokens).toBe(32000)
 
     // 用户自定义模型保留（不删除本地）
     expect(models.some((m) => m.id === 'my-local-model')).toBe(true)
