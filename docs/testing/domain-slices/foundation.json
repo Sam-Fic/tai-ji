@@ -1,6 +1,6 @@
 {
   "name": "foundation",
-  "summary": "池：基础层（被多域共用的基座测试：shared 协议/常量基座、extension-protocol core+helpers+pending-entries+ui-form、state-machine、pi-rpc、dom-core、core 基座 foundation/coordination/testing/utils/assembly/bootstrap + core transport 基座与 mock、ui 原语 Tooltip/PopoverContent + form-protocol、extensions/shared 7 包、runtime 基座横切 infra/pi 集成与 RPC client、logger/crash-log/watchdog、message-bus、skill 注册表扫描、json-store/npm-installer 安装基座；域独占契约文件随域走）",
+  "summary": "池：基础层（被多域共用的基座测试：shared 协议/常量基座、extension-protocol core+helpers+pending-entries+ui-form、state-machine、pi-rpc、dom-core、core 基座 foundation/coordination/testing/utils/assembly/bootstrap + core transport 基座与 mock、ui 原语 Tooltip/PopoverContent + form-protocol、extensions/shared 收口后的共享库（pi-ext-kit）、runtime 基座横切 infra/pi 集成与 RPC client、logger/crash-log/watchdog、message-bus、skill 注册表扫描、json-store/npm-installer 安装基座；域独占契约文件随域走）",
   "layers": [
     "shared",
     "core",
@@ -71,7 +71,6 @@
       "packages/ui/src/primitives/detail-surface/**"
     ],
     "extension": [
-      "extensions/shared/exec-skills/src/**",
       "extensions/shared/ext-kit/src/**"
     ],
     "runtime": [
@@ -99,7 +98,6 @@
   },
   "tests": [
     "apps/electron/main/test/sound-handlers.test.ts",
-    "extensions/shared/exec-skills/src/**",
     "extensions/shared/ext-kit/src/**",
     "packages/core/src/__tests__/bootstrap.test.ts",
     "packages/core/src/assembly/__tests__/**",

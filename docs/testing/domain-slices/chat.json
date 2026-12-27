@@ -248,11 +248,11 @@
     ],
     "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts": [
       "btw",
-      "plan",
+      "goal",
       "subagent"
     ],
     "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts": [
-      "plan",
+      "goal",
       "subagent",
       "usage"
     ],
@@ -265,7 +265,7 @@
       "subagent"
     ],
     "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts": [
-      "plan",
+      "goal",
       "session-manager"
     ],
     "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts": [
@@ -329,7 +329,7 @@
       "carrier": "packages/runtime/src/services/session/session-records.ts",
       "on": [
         "subagent",
-        "plan"
+        "goal"
       ],
       "note": "record 派生视图链：subagent/workflow/plan 的 entry 经 session-records 派生扫描与 events-projection 分发；改派生通道登记口时对侧域联动"
     }

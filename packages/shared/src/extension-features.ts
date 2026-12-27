@@ -4,12 +4,12 @@
 // 的 features 字段；禁用事实在 disabled-packages.json 的 `npm:<pkg>#<featureId>` 键；
 // 生效状态由两者派生（读侧不落盘）。本文件是键 codec、声明校验与派生逻辑的唯一单源。
 
-// ── 子开关全量清单（15 个；随合包波次在 M 声明，W0 不预置不存在包的 features）──────────────
-// pi-goal：plan / todo / scheduler；pi-session：manage / rename / autoTitle；
-// pi-provider：routes / quotaWatch / networkProxy / retryRules；pi-permission：askUser；
-// pi-base-tools：bashEnhance / structuredOutputDaily；pi-host-bridge：trace / artifact。
-// 各 id 的 default 均为 true（锁定终案 §二）；声明波次 = W3 goal / W4 host-bridge / W5 session /
-// W6 provider / W7 permission + base-tools。本片仅落机制，不预置上述声明（避免声明指向不存在的包）。
+// ── 子开关全量清单（15 个；随合包波次在 M 声明）──────────────────────────────
+// pi-goal：plan / todo / scheduler（W3 已声明于 mandatory-extensions.json）；
+// pi-session：manage / rename / autoTitle；pi-provider：routes / quotaWatch / networkProxy / retryRules；
+// pi-permission：askUser；pi-base-tools：bashEnhance / structuredOutputDaily；pi-host-bridge：trace / artifact。
+// 各 id 的 default 均为 true（锁定终案 §二）；后续声明波次 = W4 host-bridge / W5 session /
+// W6 provider / W7 permission + base-tools（声明指向尚不存在的包前不预置）。
 
 /** 子开关声明（M 条目 features[] 的形状；发行版事实，只读自 mandatory-extensions.json） */
 export type ExtensionFeatureDeclaration = {

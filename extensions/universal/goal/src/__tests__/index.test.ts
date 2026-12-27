@@ -1,35 +1,24 @@
 /**
- * index.ts 测试 — 工厂入口 + 跨扩展 API（goalInit slot）
+ * index.ts 测试 — 工厂入口 + 包内 goal 桥（createGoalBridge；原 goalInit slot 已退役）
  *
  * 覆盖 T1.8 (NFR-AC-8)：goalInit 签名 (objective, budget, ctx, slug?, successCriteria?)，
  * 结构上无法接收 tasks（task CRUD 已删除，D-16/FR-4 双轨消除）。active 检查由 service.test.ts 覆盖。
  *
- * 用最小 fake pi + fake ctx 实例化 goalExtension 工厂，再从 globalThis slot 读取 goalInit——
- * mock 形态与真实通道同构（goal-bridge-cross-extension.md §3.4：桥的元教训是 mock 世界
- * 构造「共享 pi 对象」掩盖了真实世界的 per-extension 隔离，两侧测试一律走 slot）。
+ * 用最小 fake pi + fake ctx 实例化 goalExtension 工厂，取返回的 GoalSession 构造包内桥
+ * createGoalBridge（W3 合包后同包直调，原 globalThis slot 已退役）。
  */
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { handleSessionStart } from "../adapters/event-handlers/session-start";
-import goalExtension, { GOAL_INIT_SLOT_KEY, type GoalInitFn } from "../index";
+import { createGoalBridge, type GoalInitFn } from "../bridge";
+import goalExtension from "../index";
 import { contextInjectionPrompt } from "../projection/prompts";
 import { createGoalSession } from "../session";
-
-/** 每用例后清 slot，防跨用例 globalThis 泄漏（设计 §3.4：teardown 两侧通用） */
-afterEach(() => {
-	Reflect.set(globalThis, GOAL_INIT_SLOT_KEY, undefined);
-});
-
-/** 从 globalThis slot 读取 goalInit（与 plan 侧 compact.ts 的消费形态一致） */
-function readGoalInit(): GoalInitFn | undefined {
-	const fn = Reflect.get(globalThis, GOAL_INIT_SLOT_KEY);
-	return typeof fn === "function" ? (fn as GoalInitFn) : undefined;
-}
 
 // ── Minimal fake pi / ctx ─────────────────────────────
 
@@ -83,15 +72,17 @@ function makeFactoryFixture(): FactoryFixture {
 	return { pi, ctx, states, history, commands };
 }
 
-// ── goalInit slot（NFR-AC-8 / T1.8）──────────────────
+// ── 包内 goal 桥（W3：GOAL_INIT_SLOT_KEY 退役，createGoalBridge 同包直调）────────
 
-describe("goalInit slot（NFR-AC-8 / T1.8）", () => {
-	it("工厂实例化后 slot 内 goalInit 存在；正常调用 → 创建 goal（返回 true + 持久化 state）", () => {
+describe("包内 goal 桥 createGoalBridge（原 goalInit slot 退役）", () => {
+	it("工厂返回 session + 桥正常调用 → 创建 goal（返回 true + 持久化 state）；globalThis 不再挂 goalInit slot", () => {
 		const { pi, ctx, states } = makeFactoryFixture();
-		goalExtension(pi);
-		const goalInit = readGoalInit();
+		const session = goalExtension(pi);
+		// W3 硬约束：goalInit 槽键退役（不再向 globalThis 挂函数）
+		expect(Reflect.get(globalThis, Symbol.for("@zhushanwen/pi-goal.goalInit"))).toBeUndefined();
+		const goalInit = createGoalBridge(pi, session).initFromPlan;
 		expect(typeof goalInit).toBe("function");
-		const ok = goalInit!("build feature X", undefined, ctx);
+		const ok = goalInit("build feature X", undefined, ctx);
 		expect(ok).toBe(true);
 		expect(states).toHaveLength(1); // appendState 调用
 		const persisted = states[0] as { objective?: string };
@@ -100,9 +91,10 @@ describe("goalInit slot（NFR-AC-8 / T1.8）", () => {
 
 	it("U22b: 5 参签名（slug + successCriteria string[]）→ true 且 state.successCriteria 深等于入参", () => {
 		const { pi, ctx, states } = makeFactoryFixture();
-		goalExtension(pi);
+		const session = goalExtension(pi);
+		const goalInit: GoalInitFn = createGoalBridge(pi, session).initFromPlan;
 		// GoalInitFn 签名防漂移：successCriteria 为 string[]（数组入参，非旧 string）
-		const ok = readGoalInit()!("objective", undefined, ctx, "slug", ["cond A", "cond B"]);
+		const ok = goalInit("objective", undefined, ctx, "slug", ["cond A", "cond B"]);
 		expect(ok).toBe(true);
 		// appendState 持久化的 state 深透传 successCriteria 数组
 		const persisted = states[0] as { slug?: string; successCriteria?: string[] };
@@ -113,10 +105,10 @@ describe("goalInit slot（NFR-AC-8 / T1.8）", () => {
 	it("ctx 缺失 → 返回 false（创建失败，不 throw）", () => {
 		// FR-4.2/D-16: ctx 必填
 		const { pi } = makeFactoryFixture();
-		goalExtension(pi);
-		const init = readGoalInit()!;
-		expect(() => init("obj", undefined, undefined)).not.toThrow();
-		expect(init("obj", undefined, undefined)).toBe(false);
+		const session = goalExtension(pi);
+		const init = createGoalBridge(pi, session).initFromPlan;
+		expect(() => init("obj", undefined, undefined as unknown as ExtensionContext)).not.toThrow();
+		expect(init("obj", undefined, undefined as unknown as ExtensionContext)).toBe(false);
 	});
 });
 

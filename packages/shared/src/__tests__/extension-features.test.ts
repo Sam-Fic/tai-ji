@@ -120,8 +120,13 @@ describe('extensionFeaturesOf（生效派生）', () => {
 })
 
 describe('extensionFeatureDeclarationsOf 与 ExtensionInfo.features 形状', () => {
-  it('未声明 features 的包返回空数组（W0 不新增任何声明）', () => {
-    expect(extensionFeatureDeclarationsOf('@zhushanwen/pi-goal')).toEqual([])
+  it('声明了 features 的包返回其声明（W3：pi-goal 已声明 plan/todo/scheduler）；未声明/未知包返回空数组', () => {
+    expect(extensionFeatureDeclarationsOf('@zhushanwen/pi-goal').map((d) => d.id)).toEqual([
+      'plan',
+      'todo',
+      'scheduler',
+    ])
+    expect(extensionFeatureDeclarationsOf('@zhushanwen/pi-smart-context')).toEqual([])
     expect(extensionFeatureDeclarationsOf('@zhushanwen/not-a-package')).toEqual([])
   })
 

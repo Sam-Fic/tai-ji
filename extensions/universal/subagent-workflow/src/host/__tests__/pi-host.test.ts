@@ -433,12 +433,12 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--mode", "rpc", "--no-extensions", "--approve",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow",
       "--extension=/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-structured-output",
+      // pi-goal 为 W3 合并包（goal + plan + todo + scheduler）：整包剔除（原 pi-plan /
+      // pi-scheduler 独立包已消失）
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-goal",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-session-manager",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-network-proxy",
-      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-plan",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-canvas",
-      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-scheduler",
       "--extension", "/Users/u/.pi/agent/extensions/opendesign-ipv4",
       "--extension", "/Users/u/.pi/agent/extensions/sample-discovery-stub.ts",
     ];
@@ -449,7 +449,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     ]);
   });
 
-  it("宿主形态 dev 源码布局：受管池继承 + 剔除 dev 分组形态的交互/会话管理/调度包", () => {
+  it("宿主形态 dev 源码布局：受管池继承 + 剔除 dev 分组形态的交互/会话管理/pi-goal 合并包", () => {
     // dev 下 runtime extension-service 下发的是源码目录（extensions/<group>/<pkg>，②-b 根）。
     const argv = [
       "node", "/pi",
@@ -457,10 +457,8 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--extension", "/repo/extensions/universal/subagent-workflow",
       "--extension", "/repo/extensions/universal/structured-output",
       "--extension", "/repo/extensions/universal/network-proxy",
-      "--extension", "/repo/extensions/universal/plan",
       "--extension", "/repo/extensions/taiji/canvas",
       "--extension", "/repo/extensions/universal/goal",
-      "--extension", "/repo/extensions/universal/scheduler",
       "--extension", "/repo/extensions/universal/session-manager",
       "--extension", "/repo/extensions/taiji/system-prompt",
     ];
@@ -498,7 +496,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--mode", "rpc",
       "--extension", "/Users/u/.pi/agent/extensions/opendesign-ipv4",
       "--extension", "relative/path/extension",
-      "--extension", "/Users/u/ somewhere/extensions/universal/plan",
+      "--extension", "/Users/u/ somewhere/some-extension",
       "--extension", "/repo/extensions/universal/structured-output",
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
@@ -506,19 +504,19 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     ]);
   });
 
-  it("剔除名单点边界：受管池内前缀相似的包名不误剔（plan-lookalike / other 分组 plan）", () => {
+  it("剔除名单点边界：受管池内前缀相似的包名不误剔（goal-lookalike / other 分组 goal）", () => {
     const argv = [
       "node", "/pi",
       "--mode", "rpc",
-      "--extension", "/repo/extensions/universal/plan-lookalike",
-      "--extension", "/repo/extensions/other/plan",
-      "--extension", "/repo/extensions/universal/plan-extra/index.js",
+      "--extension", "/repo/extensions/universal/goal-lookalike",
+      "--extension", "/repo/extensions/other/goal",
+      "--extension", "/repo/extensions/universal/goal-extra/index.js",
     ];
-    // 尾段 / 分组段不匹配剔除段集 → 全部继承（`other/plan` 不命中 `universal/plan` 两段集）
+    // 尾段 / 分组段不匹配剔除段集 → 全部继承（`other/goal` 不命中 `universal/goal` 两段集）
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
-      "/repo/extensions/universal/plan-lookalike",
-      "/repo/extensions/other/plan",
-      "/repo/extensions/universal/plan-extra/index.js",
+      "/repo/extensions/universal/goal-lookalike",
+      "/repo/extensions/other/goal",
+      "/repo/extensions/universal/goal-extra/index.js",
     ]);
   });
 

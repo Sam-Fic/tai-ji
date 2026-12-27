@@ -462,7 +462,7 @@ TAIJI_EXTENSION_PATHS="\
 <path-to>/pi-ask-user:\
 <path-to>/pi-goal:\
 <path-to>/pi-subagent-workflow:\
-<path-to>/pi-todo" \
+<path-to>/pi-goal" \
 pnpm run dev
 ```
 
@@ -520,7 +520,7 @@ pnpm run dev
 
 **验证目标**：extension 推送 `__gui__` → 前端 GuiComponentRenderer 渲染真实组件
 
-**前置**：用 `TAIJI_EXTENSION_PATHS` 启动 dev，安装了 pi-todo / pi-goal / pi-subagent-workflow
+**前置**：用 `TAIJI_EXTENSION_PATHS` 启动 dev，安装了 pi-goal / pi-subagent-workflow
 
 | 步骤 | 操作 | 期望 |
 |---|---|---|

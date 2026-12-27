@@ -61,14 +61,14 @@ WHITELIST_DELIVERAS = {
     # scheduler steer 直投（scheduler-steer-direct-dispatch 设计，2026-09-14 用户
     # 裁决）：提醒类豁免——不需要必达，steer 立即打断是期望行为；u6-exempt-eval
     # 终态裁决「不迁」。
-    "universal/scheduler/src/runtime.ts",
+    "universal/goal/src/scheduler/runtime.ts",
     # smart-context 五类通知（deliverAs:'nextTurn' 依赖「随下一次用户 prompt 注入」
     # 语义，port 两档队列不承载）：u6-exempt-eval 终态裁决「不迁」。
     "universal/smart-context/src/notices.ts",
     # plan 上下文注入（评审/恢复/执行提示，dialog 驱动的交互语义——非异步结果通知）。
-    "universal/plan/src/tool.ts",
-    "universal/plan/src/execution-notice.ts",
-    "universal/plan/src/index.ts",
+    "universal/goal/src/plan/tool.ts",
+    "universal/goal/src/plan/execution-notice.ts",
+    "universal/goal/src/plan/index.ts",
     # structured-output 门禁重试提醒（回喂：结构化校验失败后把错误清单发回子代理
     # 重试——hook 同步路径的活体交互通道，非异步结果通知）。
     "universal/structured-output/src/workflow-hook.ts",

@@ -62,7 +62,7 @@ interface JsonlCustomEntry {
 
 /**
  * requirement 读侧封顶上限（64KB = 64 * 1024 字节）：与 extension 写侧
- * MAX_PLAN_REQUIREMENT_LENGTH（extensions/universal/plan/src/state.ts）刻意同值——
+ * MAX_PLAN_REQUIREMENT_LENGTH（extensions/universal/goal/src/plan/state.ts）刻意同值——
  * runtime 不 import extensions/ 源码（依赖方向不允许，同 subagent-extractor:194 先例），
  * 跨包对齐靠注释互指。数值用单字面量而非 64 * 1024 乘法形态：乘法操作数仍会被
  * no-magic-numbers 逐个告警，本处以命名 + 注释承载换算语义，不加静默规则豁免

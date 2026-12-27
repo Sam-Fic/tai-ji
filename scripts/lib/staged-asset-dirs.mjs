@@ -13,7 +13,7 @@
  *    探测不到——登记表是缺失/为空的唯一 postbuild 拦截点。
  *
  * 现有条目：
- *  - plan 的 templates/ —— 内置计划模板 .md，<available-plans> 清单注入与
+ *  - goal（W3 合并包，承载原 plan）的 templates/ —— 内置计划模板 .md，<available-plans> 清单注入与
  *    select-template 的数据源（templates.ts 被 esbuild inline 进包根 index.js 后按同级
  *    templates/ 定位，双形态探测见该文件 getBuiltinTemplateDir 注释）。缺失后果：打包版
  *    templates/ 恒空（scanTemplateDir 对缺失/空目录防御性返回空清单、listTemplates 仅
@@ -33,6 +33,6 @@
  * electron-builder extraResources 整目录携带，无需改 yml。
  */
 export const PACKAGE_ASSET_DIRS = {
-	plan: ["templates"],
+	goal: ["templates"],
 	"base-tool-enhance": ["bin"],
 };

@@ -2,6 +2,7 @@
 // 别名表单测：19 条逐条 / 在场 gating 两向 / discovery 不归一 / 清单归一 / disabled 键迁移幂等。
 import { describe, expect, it } from 'vitest'
 
+import { extensionFeatureDeclarationsOf } from '../extension'
 import {
   EXTENSION_ALIASES,
   migrateDisabledKeys,
@@ -98,6 +99,25 @@ describe('resolveExtensionAlias（按目标包在场 gating）', () => {
       pkg: '@zhushanwen/pi-notify',
     })
   })
+  it('W3 真实声明：M 已声明 pi-goal features → pi-plan/pi-todo/pi-scheduler 旧名归一生效（disabled 键 / 预设名单）', () => {
+    const declared = (pkg: string, feature: string) =>
+      extensionFeatureDeclarationsOf(pkg).some((d) => d.id === feature)
+    const present = new Set(['@zhushanwen/pi-goal'])
+    expect(normalizeDisabledKey('npm:@zhushanwen/pi-plan', present, declared)).toBe(
+      'npm:@zhushanwen/pi-goal#plan',
+    )
+    expect(normalizeDisabledKey('npm:@zhushanwen/pi-todo', present, declared)).toBe(
+      'npm:@zhushanwen/pi-goal#todo',
+    )
+    expect(normalizeDisabledKey('npm:@zhushanwen/pi-scheduler', present, declared)).toBe(
+      'npm:@zhushanwen/pi-goal#scheduler',
+    )
+    expect(normalizeExtensionNameList(['@zhushanwen/pi-plan', '@zhushanwen/pi-todo'], present, declared)).toEqual([
+      '@zhushanwen/pi-goal',
+      '@zhushanwen/pi-goal',
+    ].filter((v, i, a) => a.indexOf(v) === i))
+  })
+
 })
 
 describe('normalizeExtensionName / normalizeExtensionNameList', () => {

@@ -50,7 +50,7 @@
   "sharedBy": {
     "packages/core/src/domain/overlay/__tests__/coordination.test.ts": [
       "panel",
-      "scheduler"
+      "goal"
     ]
   },
   "contracts": [

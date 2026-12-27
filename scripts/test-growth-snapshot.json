@@ -125,14 +125,6 @@
       },
       "measuredAt": "2026-12-10T16:19:30.790Z"
     },
-    "extensions/shared/exec-skills": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.78,
-        "range": 0.08
-      },
-      "measuredAt": "2026-12-08T01:22:39.605Z"
-    },
     "extensions/taiji/canvas": {
       "files": 7,
       "cpuSeconds": {
@@ -205,14 +197,6 @@
       },
       "measuredAt": "2026-12-08T01:25:30.360Z"
     },
-    "extensions/universal/plan": {
-      "files": 12,
-      "cpuSeconds": {
-        "median": 8.775,
-        "range": 0.69
-      },
-      "measuredAt": "2026-12-08T01:25:48.256Z"
-    },
     "extensions/universal/provider-aggregation": {
       "files": 3,
       "cpuSeconds": {
@@ -244,14 +228,6 @@
         "range": 0.24
       },
       "measuredAt": "2026-12-08T01:26:33.555Z"
-    },
-    "extensions/universal/scheduler": {
-      "files": 16,
-      "cpuSeconds": {
-        "median": 7.03,
-        "range": 0.22
-      },
-      "measuredAt": "2026-12-08T01:26:48.660Z"
     },
     "extensions/universal/session-manager": {
       "files": 14,
@@ -292,14 +268,6 @@
         "range": 0.91
       },
       "measuredAt": "2026-12-08T01:28:24.303Z"
-    },
-    "extensions/universal/todo": {
-      "files": 12,
-      "cpuSeconds": {
-        "median": 4.665,
-        "range": 0.36
-      },
-      "measuredAt": "2026-12-08T01:28:36.644Z"
     },
     "packages/core": {
       "files": 129,

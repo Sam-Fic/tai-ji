@@ -163,10 +163,14 @@ describe("E1 检查：src 内禁止 .status 裸赋值（必须走 transitionStat
 		// `state.status =\n transitionStatus(...)` 这类跨行白名单赋值形态，逐行实现会误报。
 		const re = /\.status\s*=(?![=>])(?!\s*transitionStatus\b)/g;
 		const srcDir = fileURLToPath(new URL("../../", import.meta.url));
+		// W3 合包后同目录并存 plan / todo / scheduler 子扩展（各自独立上下文：todo 刻意
+		// 无状态机、plan 走自己的 8 态机、scheduler 无 goal 状态机）——本扫描只覆盖
+		// goal 自身（engine/adapters/service/projection 等），跳过三个子扩展目录
+		const SKIP_DIRS = new Set(["__tests__", "plan", "todo", "scheduler"]);
 		const offenders: string[] = [];
 		const walk = (dir: string): void => {
 			for (const dirent of readdirSync(dir, { withFileTypes: true })) {
-				if (dirent.name === "__tests__") continue;
+				if (SKIP_DIRS.has(dirent.name)) continue;
 				const abs = join(dir, dirent.name);
 				if (dirent.isDirectory()) {
 					walk(abs);

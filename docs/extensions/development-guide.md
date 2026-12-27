@@ -29,7 +29,7 @@
 | 🔵 通用 | 所有 Pi extension 适用 |
 | 🟠 子代理专项 | 仅 spawn/manage 子 Pi 进程的复杂扩展适用（进阶，子代理扩展才需要） |
 
-> 对于简单的 Tool/Command 型扩展（如 `pi-todo`），只需关注 🔵 标记的章节即可。
+> 对于简单的 Tool/Command 型扩展（如 `pi-goal` 的 todo 子扩展），只需关注 🔵 标记的章节即可。
 
 ---
 
@@ -78,7 +78,7 @@ npm 包名格式：
 @scope/pi-<name>
 ```
 
-示例：`@zhushanwen/pi-goal`、`@zhushanwen/pi-todo`
+示例：`@zhushanwen/pi-goal`、`@zhushanwen/pi-notify`
 
 仓库内源码按职责分两组（分组约定与 role 字段校验详见 [extension-conventions.md](extension-conventions.md)「目录分组与 role 字段」）：
 
@@ -554,7 +554,7 @@ pi.registerTool({
 registerMyCommand(pi, () => runtime);  // command 也传 getter
 ```
 
-参考实现：`extensions/universal/ask-user/src/index.ts`（execute 内联 + 闭包变量延迟读）、`extensions/universal/scheduler/src/index.ts`（getter 模式）。
+参考实现：`extensions/universal/ask-user/src/index.ts`（execute 内联 + 闭包变量延迟读）、`extensions/universal/goal/src/scheduler/index.ts`（getter 模式）。
 
 ### 4.6 execute 返回值规范 🔵
 

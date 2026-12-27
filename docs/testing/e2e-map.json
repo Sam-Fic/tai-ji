@@ -729,7 +729,8 @@
       "id": "E2E-SCHED-01",
       "summary": "pi-scheduler 端到端真实环境实测（真 pi 进程 + 真 scheduler extension + faux LLM 演员，S1-S30 快照任务库轨：任务/调度记账落独立 JSON 快照，按 sessionId 分片、原子替换写；断言快照路径/schema/任务集/恢复/隔离 + 会话流只承载会话事实，ack 合成轮与 event sourcing entry 折叠已退役）",
       "scope": [
-        "extensions/universal/scheduler/**",
+        "extensions/universal/goal/src/scheduler/**",
+        "extensions/universal/goal/scripts/e2e-scheduler-s4.sh",
         "scripts/verify-scheduler-e2e.cjs"
       ],
       "layer": "L2.5",
@@ -742,9 +743,9 @@
       "trigger": "on-diff",
       "serial": true,
       "run": "node scripts/verify-scheduler-e2e.cjs",
-      "owner": "extensions/universal/scheduler",
+      "owner": "extensions/universal/goal",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
-      "note": "spawn 真实 pi 进程族，按 e2e 执行准则空载串行。任务库唯一持久化通道 = <PI_CODING_AGENT_DIR>/scheduler/<root>/<cwd segments>/<sessionId>.json（v2 快照，全量原子替换写，无 tmp 残留）。S1-S30 断言范围：写入（路径/schemaVersion/任务字段/无 tmp 残留/无 v1 legacy 文件）+ 恢复（resume 同分片直接读取 / 损坏改名 .corrupt-<ts> 后空集启动 / 既有快照 + cron 失效停用 / --no-session 分片键归一 'no-session' 跨重启恢复）+ 隔离（不同 sessionId 分片互不可见、fork 新分片）+ 会话流只承载会话事实（负向断言无 pi-scheduler:task 条目，dispatch 注入 pi-scheduler:dispatched 出现）。S18/S19/S20/S21 保留命令表单 / notify 语义，落盘断言改快照（S19 负向：取消后无快照写入）；ack 合成轮与 event sourcing entry 折叠已随任务库分离退役，S22/S23 相应删除。"
+      "note": "spawn 真实 pi 进程族，按 e2e 执行准则空载串行（W3 合包后 scheduler 位于 extensions/universal/goal/src/scheduler）。任务库唯一持久化通道 = <PI_CODING_AGENT_DIR>/scheduler/<root>/<cwd segments>/<sessionId>.json（v2 快照，全量原子替换写，无 tmp 残留）。S1-S30 断言范围：写入（路径/schemaVersion/任务字段/无 tmp 残留/无 v1 legacy 文件）+ 恢复（resume 同分片直接读取 / 损坏改名 .corrupt-<ts> 后空集启动 / 既有快照 + cron 失效停用 / --no-session 分片键归一 'no-session' 跨重启恢复）+ 隔离（不同 sessionId 分片互不可见、fork 新分片）+ 会话流只承载会话事实（负向断言无 pi-scheduler:task 条目，dispatch 注入 pi-scheduler:dispatched 出现）。S18/S19/S20/S21 保留命令表单 / notify 语义，落盘断言改快照（S19 负向：取消后无快照写入）；ack 合成轮与 event sourcing entry 折叠已随任务库分离退役，S22/S23 相应删除。"
     },
     {
       "id": "E2E-BATCH-05",
@@ -10260,8 +10261,6 @@
       "summary": "extensions 测试执行合并 runner（`extensions:test` = 单次 vitest multi-project 调用（32 包）+ 逐包回退 1 包（嵌套 projects 不展开），wall 32→21s；等价性靠 project extends 各包 config 原样加载，junit 按 testsuite name 拆回各包）",
       "scope": [
         "scripts/run-extensions-tests.mjs",
-        "extensions/shared/exec-skills/package.json",
-        "extensions/shared/exec-skills/vitest.config.ts",
         "extensions/shared/ext-kit/package.json",
         "extensions/shared/ext-kit/vitest.config.ts",
         "extensions/taiji/artifact/package.json",
@@ -10286,8 +10285,6 @@
         "extensions/universal/notify/vitest.config.ts",
         "extensions/universal/permission/package.json",
         "extensions/universal/permission/vitest.config.ts",
-        "extensions/universal/plan/package.json",
-        "extensions/universal/plan/vitest.config.ts",
         "extensions/universal/provider-aggregation/package.json",
         "extensions/universal/provider-aggregation/vitest.config.ts",
         "extensions/universal/provider-live-sync/package.json",
@@ -10296,8 +10293,6 @@
         "extensions/universal/rename-session/vitest.config.ts",
         "extensions/universal/retry-rules/package.json",
         "extensions/universal/retry-rules/vitest.config.ts",
-        "extensions/universal/scheduler/package.json",
-        "extensions/universal/scheduler/vitest.config.ts",
         "extensions/universal/session-manager/package.json",
         "extensions/universal/session-manager/vitest.config.ts",
         "extensions/universal/session-reader/package.json",
@@ -10308,8 +10303,6 @@
         "extensions/universal/structured-output/vitest.config.ts",
         "extensions/universal/subagent-workflow/package.json",
         "extensions/universal/subagent-workflow/vitest.config.ts",
-        "extensions/universal/todo/package.json",
-        "extensions/universal/todo/vitest.config.ts",
         "packages/pi-rpc/package.json",
         "packages/pi-rpc/vitest.config.ts",
         "packages/pi-subagent-cli/package.json",

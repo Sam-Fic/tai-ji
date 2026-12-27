@@ -248,7 +248,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'payload',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-scheduler',
+    owner: '@zhushanwen/pi-goal',
     trigger: '定时任务到期 tick（port.deliver，幂等键 ${taskId}:${epoch}；SKILL.md 成文契约）',
   },
   // 跨会话 agent 文本：send_to_session 的载荷就是要被目标 agent 处理的原文，与到期派
@@ -462,7 +462,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-todo',
+    owner: '@zhushanwen/pi-goal',
     trigger: 'before_agent_start 返回值（待办摘要 / agent_end 延迟 steer 同通道）',
   },
   {
@@ -472,7 +472,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-plan',
+    owner: '@zhushanwen/pi-goal',
     trigger: '计划模式动作 / 恢复（sendMessage {deliverAs:"steer", triggerTurn:true}，无 nextTurn 队列形）',
   },
   {
@@ -573,7 +573,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-plan',
+    owner: '@zhushanwen/pi-goal',
     trigger: '计划状态迁移',
   },
 ] as const satisfies ReadonlyArray<SystemNoticeRegistration>

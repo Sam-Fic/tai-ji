@@ -435,14 +435,14 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		writeFileSync(
 			join(root, "packages/shared/src/mandatory-extensions.json"),
 			JSON.stringify([
-				{ name: "@zhushanwen/pi-plan", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-goal", description: "fixture", tier: "feature" },
 				{ name: "@zhushanwen/pi-ask-user", description: "fixture", tier: "feature" },
 				{ name: "@zhushanwen/pi-base-tool-enhance", description: "fixture", tier: "feature" },
 			]),
 			"utf8",
 		);
 		const scoped = join(root, "staged/@zhushanwen");
-		for (const pkgDirName of ["pi-plan", "pi-ask-user", "pi-base-tool-enhance"]) {
+		for (const pkgDirName of ["pi-goal", "pi-ask-user", "pi-base-tool-enhance"]) {
 			const pkgDir = join(scoped, pkgDirName);
 			mkdirSync(pkgDir, { recursive: true });
 			writeFileSync(join(pkgDir, "index.js"), "export default {};\n", "utf8");
@@ -453,10 +453,10 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 			);
 		}
 		if (planTemplates === "empty") {
-			mkdirSync(join(scoped, "pi-plan/templates"));
+			mkdirSync(join(scoped, "pi-goal/templates"));
 		} else if (planTemplates === "nonempty") {
-			mkdirSync(join(scoped, "pi-plan/templates"));
-			writeFileSync(join(scoped, "pi-plan/templates/feature-plan.md"), "# plan\n", "utf8");
+			mkdirSync(join(scoped, "pi-goal/templates"));
+			writeFileSync(join(scoped, "pi-goal/templates/feature-plan.md"), "# plan\n", "utf8");
 		}
 		if (baseToolBin === "empty") {
 			mkdirSync(join(scoped, "pi-base-tool-enhance/bin"));
@@ -473,7 +473,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		return { run, cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) };
 	}
 
-	it("pi-plan 缺 templates/ → exit 1 + stderr 定位 templates（缺失形态）", () => {
+	it("pi-goal 缺 templates/ → exit 1 + stderr 定位 templates（缺失形态）", () => {
 		const fx = makeMirror();
 		try {
 			const r = fx.run();
@@ -484,7 +484,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-plan templates/ 空目录 → exit 1 + stderr 定位 templates（空与缺失同罪）", () => {
+	it("pi-goal templates/ 空目录 → exit 1 + stderr 定位 templates（空与缺失同罪）", () => {
 		const fx = makeMirror({ planTemplates: "empty" });
 		try {
 			const r = fx.run();
@@ -495,7 +495,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-plan templates/ 非空 → exit 0（正向对照：资产齐备不误报）", () => {
+	it("pi-goal templates/ 非空 → exit 0（正向对照：资产齐备不误报）", () => {
 		const fx = makeMirror({ planTemplates: "nonempty" });
 		try {
 			const r = fx.run();
@@ -551,7 +551,7 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		writeFileSync(
 			join(root, "packages/shared/src/mandatory-extensions.json"),
 			JSON.stringify([
-				{ name: "@zhushanwen/pi-plan", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-goal", description: "fixture", tier: "feature" },
 				{ name: "@zhushanwen/pi-ask-user", description: "fixture", tier: "feature" },
 			]),
 			"utf8",
@@ -565,7 +565,7 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		const planted = (tag) =>
 			`export default {};\n${PI_ENV_ADMISSION_GUARD_MARKERS.map((m) => `throw new Error(${JSON.stringify(`${m}: ${tag}`)});`).join("\n")}\n`;
 		const scoped = join(root, "staged/@zhushanwen");
-		for (const pkgDirName of ["pi-plan", "pi-ask-user"]) {
+		for (const pkgDirName of ["pi-goal", "pi-ask-user"]) {
 			const pkgDir = join(scoped, pkgDirName);
 			mkdirSync(pkgDir, { recursive: true });
 			writeFileSync(
@@ -581,8 +581,8 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		}
 		// plan 的 templates/ 是 verify 侧专项校验项，正向对照（exit 0）须齐备；
 		// 红灯用例门禁先行（main 内早于逐包校验），与此无关。
-		mkdirSync(join(scoped, "pi-plan/templates"), { recursive: true });
-		writeFileSync(join(scoped, "pi-plan/templates/feature-plan.md"), "# plan\n", "utf8");
+		mkdirSync(join(scoped, "pi-goal/templates"), { recursive: true });
+		writeFileSync(join(scoped, "pi-goal/templates/feature-plan.md"), "# plan\n", "utf8");
 		const enginesDir = join(root, "engines");
 		if (engines) {
 			const engineDir = join(enginesDir, "zcode");

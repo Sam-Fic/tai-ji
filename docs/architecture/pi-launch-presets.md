@@ -53,7 +53,7 @@ export const BUILTIN_TOOLS = ['read', 'write', 'bash', 'edit', 'grep', 'find', '
 // packages/shared/src/mandatory-extensions.json（tier: infrastructure / feature 两级），
 // 打包经 scripts/bundle-extensions.mjs staging 到 apps/electron/resources/extensions/。
 // infrastructure 级（pi-system-prompt / pi-host-internals 等）不受
-// extensionMode 影响；feature 级（pi-goal / pi-todo 等）与用户扩展同受筛选——见 §2.3。
+// extensionMode 影响；feature 级（pi-goal / pi-notify 等）与用户扩展同受筛选——见 §2.3。
 
 /** Pi 启动参数预设 */
 export interface PiLaunchPreset {

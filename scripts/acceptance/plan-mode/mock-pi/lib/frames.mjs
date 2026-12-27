@@ -180,7 +180,7 @@ export const BOUNDARY_FRAMES = {
 // ── session entry（plan-state 快照）────────────────────────────────
 
 /**
- * plan-state custom entry——字段集镜像 `extensions/universal/plan/src/state.ts`
+ * plan-state custom entry——字段集镜像 `extensions/universal/goal/src/plan/state.ts`
  * `persistPlanState` 的 appendEntry 载荷（现版 schema；optional 字段 undefined 时
  * JSON 序列化自然消失）。mock pi 以「pi-plan 扩展现版行为」的身份写入 session JSONL。
  */

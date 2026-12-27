@@ -208,7 +208,7 @@
     ],
     "packages/ui/src/__tests__/wave3/happy-dom-52-composerinput-dialog-request-queue-form-permission.test.ts": [
       "ask-user",
-      "scheduler"
+      "goal"
     ],
     "packages/ui/src/__tests__/wave3/happy-dom-53-blockscrollbox-composer-suite-shell-adapters.test.ts": [
       "host"
@@ -235,7 +235,7 @@
       "panel",
       "chat",
       "host",
-      "plan"
+      "goal"
     ],
     "packages/renderer/src/__tests__/composables/rd5-hardening.test.ts": [
       "handoff",
@@ -261,10 +261,9 @@
     "packages/renderer/src/__tests__/stores/stores-pure-bundle.test.ts": [
       "sidebar",
       "extension-host",
-      "plan",
+      "goal",
       "chat",
       "preset",
-      "scheduler",
       "file-tree"
     ],
     "packages/renderer/src/__tests__/root-node.test.ts": [
@@ -297,7 +296,7 @@
       "subagent"
     ],
     "packages/runtime/src/__tests__/equivalence/equivalence-bundle.test.ts": [
-      "plan",
+      "goal",
       "session-manager"
     ],
     "packages/runtime/src/__tests__/equivalence/thinking-level-effective-e2e.test.ts": [

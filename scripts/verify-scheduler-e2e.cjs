@@ -3,7 +3,7 @@
  * verify-scheduler-e2e.cjs — pi-scheduler 任务库快照轨手动 e2e（真实 pi 进程 + faux LLM 演员）
  *
  * 定位：**手动**端到端验证工具（不在 CI 编排）。驱动真实 pi CLI 进程加载真实
- * extensions/universal/scheduler，用 faux provider 脚本充当 LLM（零 token、凭证无关），
+ * extensions/universal/goal（W3 合并包，scheduler 位于 src/scheduler/），用 faux provider 脚本充当 LLM（零 token、凭证无关），
  * 断言落在 scheduler 的唯一持久化载体上：
  *
  *   <PI_CODING_AGENT_DIR>/scheduler/<root>/<cwd segments>/<sessionId>.json
@@ -11,7 +11,7 @@
  * 设计依据：.tmp/architecture-decay-audit/designs/scheduler-redesign.md 方案 B
  *（任务库与会话事实分离）。实装锚点：
  *   - packages/extension-protocol/src/extensions/scheduler/store.ts（路径推导 / 快照读写）
- *   - extensions/universal/scheduler/src/{index,backend,runtime}.ts（装配 / 恢复 / 记账）
+ *   - extensions/universal/goal/src/scheduler/{index,backend,runtime}.ts（装配 / 恢复 / 记账）
  *   - resources/plugins/scheduler-manager/index.ts（面板只读方：同一 store 模块）
  *
  * 断言面（与 store.test.ts 单测互补，不重复堆砌）：
@@ -29,7 +29,7 @@
  *     渲染由 renderer 侧测试负责；真机验收用 pnpm dev 打开同一会话目视
  *   - 投递端口（unified-delivery）受理路径——本装配只加载 scheduler + faux，端口缺席走
  *     backend 的直发兜底（warn + pi.sendMessage，at-most-once）；端口受理/幂等测试见
- *     extensions/universal/scheduler/src/__tests__/backend-delivery.test.ts
+ *     extensions/universal/goal/src/scheduler/__tests__/backend-delivery.test.ts
  *   - 同一 sessionId 双进程双写（无锁，out of scope，S16 仅登记行为）
  *
  * 场景映射表（旧「会话 entry 事件溯源 + ack 合成轮」→ 新「快照任务库」）：
@@ -119,7 +119,7 @@ const {
 
 const TAG = '[SCHED-E2E]'
 const REPO_ROOT = path.resolve(__dirname, '..')
-const EXTENSION_PATH = path.join(REPO_ROOT, 'extensions', 'universal', 'scheduler')
+const EXTENSION_PATH = path.join(REPO_ROOT, 'extensions', 'universal', 'goal')
 /** faux provider 注册 extension（与 runtime equivalence 套件同一 SSOT 文件） */
 const FAUX_LLM_EXT_PATH = path.join(
   REPO_ROOT, 'packages', 'runtime', 'src', '__tests__', 'fixtures', 'faux-llm-ext.ts',

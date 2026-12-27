@@ -141,9 +141,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`extension-features.json 读写 roun
     const written = JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8'))
     expect(written).toEqual({ '@zhushanwen/pi-goal': { plan: false, todo: false } })
 
-    // 真仓 M 现况（0 声明）→ 快照为空对象（W0 不新增声明），文件仍写出
+    // 真仓 M 现况（W3：pi-goal 已声明 plan/todo/scheduler）→ 快照含该包全部声明项
+    //（plan 经旧键别名归一关闭 / todo 关闭 / scheduler 默认开）
     writeSpawnExtensionFeaturesFile({ dataDir, settingsDir })
-    expect(JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8'))).toEqual({})
+    expect(JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8'))).toEqual({
+      '@zhushanwen/pi-goal': { plan: false, todo: false, scheduler: true },
+    })
   })
 
   it('spawn 顺序契约：rpc-client.start 写快照 → recordSpawnMarkers → spawn（源码顺序锁定）', () => {

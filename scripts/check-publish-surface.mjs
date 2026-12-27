@@ -85,22 +85,19 @@ const PUBLISHED_REGISTRY_PACKAGES = new Set([
   // 维护纪律登记（禁预登——未发布先登 = 假绿）。
   '@zhushanwen/pi-system-prompt',
   '@zhushanwen/pi-system-prompt-trace',
-  // extensions/universal 组（16）
+  // extensions/universal 组（13；pi-plan / pi-scheduler / pi-todo 已随 W3 并入 pi-goal，旧包名从清单移除）
   '@zhushanwen/pi-ask-user',
   '@zhushanwen/pi-base-tool-enhance',
   '@zhushanwen/pi-goal',
   '@zhushanwen/pi-notify',
   '@zhushanwen/pi-permission',
-  '@zhushanwen/pi-plan',
   '@zhushanwen/pi-provider-live-sync',
   '@zhushanwen/pi-rename-session',
-  '@zhushanwen/pi-scheduler',
   '@zhushanwen/pi-session-manager',
   '@zhushanwen/pi-session-reader',
   '@zhushanwen/pi-smart-context',
   '@zhushanwen/pi-structured-output',
   '@zhushanwen/pi-subagent-workflow',
-  '@zhushanwen/pi-todo',
   // extensions/shared 组（1）
   '@zhushanwen/pi-ext-kit',
   // packages 组（9）

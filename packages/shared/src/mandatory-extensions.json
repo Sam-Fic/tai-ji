@@ -6,13 +6,25 @@
   },
   {
     "name": "@zhushanwen/pi-goal",
-    "description": "Codex-style /goal command, persistent goal-driven autonomous loop",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-todo",
-    "description": "AI-driven todo list with session persistence and /todos",
-    "tier": "feature"
+    "description": "Goal-driven autonomous loop with plan mode, todo list and scheduled tasks",
+    "tier": "feature",
+    "features": [
+      {
+        "id": "plan",
+        "label": "Plan mode",
+        "default": true
+      },
+      {
+        "id": "todo",
+        "label": "Todo list",
+        "default": true
+      },
+      {
+        "id": "scheduler",
+        "label": "Scheduled tasks",
+        "default": true
+      }
+    ]
   },
   {
     "name": "@zhushanwen/pi-notify",
@@ -37,11 +49,6 @@
   {
     "name": "@zhushanwen/pi-permission",
     "description": "Permission tool for tool execution approval/denial",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-scheduler",
-    "description": "Task scheduling and delayed execution",
     "tier": "feature"
   },
   {
@@ -88,11 +95,6 @@
     "name": "@zhushanwen/pi-provider-live-sync",
     "description": "Keep the running pi process's model snapshot in sync with on-disk provider/model/credential changes",
     "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-plan",
-    "description": "Lightweight plan mode for Pi coding agent",
-    "tier": "feature"
   },
   {
     "name": "@zhushanwen/pi-canvas",

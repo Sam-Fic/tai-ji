@@ -128,7 +128,7 @@ export const layers = [
         "packages/session-delivery/tests/delivery-warn.test.ts",
         "packages/session-delivery/tests/lru.test.ts",
         "packages/session-delivery/tests/s5-kernel-anchor.test.ts",
-        "extensions/universal/scheduler/src/backend.ts",
+        "extensions/universal/goal/src/scheduler/backend.ts",
       ],
       sourceRefs: ["intent-17", "intent-19", "intent-20"],
     },

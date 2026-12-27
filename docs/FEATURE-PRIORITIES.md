@@ -132,20 +132,17 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | provider-aggregation（@zhushanwen/pi-provider-aggregation） | universal | P1 | 模型路由扩展（tier=feature 可禁用，opt-in 不强拉全体装载）。挂掉/禁用后果：未配置路由的用户零影响；运行中已绑定会话不受影响；重开会话按 resume 回落物理模型正常出话——路由自动切换能力失效、已绑定用户需手动换模型（降手动可恢复，故障契约按 P0 fail-fast 执行，ADR-0192）。§2「模型路由」功能行按最高级用例判 P0（被绑定后路由故障直接影响模型控制主链）；本包行按挂掉后果判 P1（主链完整、路由能力失效） |
 | system-prompt | taiji | P1 | 挂了 agent 裸人格、所有会话质量崩 |
 | notify（@zhushanwen/pi-notify） | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付）。**活跃差集是 goal 防线的输入**（挂掉 = goal 在后台任务运行中仍催 continuation，见 ADR-0202） |
-| plan | universal | P2 | 面板能力 + 审批闸口（修订/执行/搁置 + 降级重新提交）+ 执行方式选择（2026-09-24 状态机显式化后行为描述核对：挂掉后果不变，P 级语义不变） |
+| goal（@zhushanwen/pi-goal，W3 合并包：goal + plan + todo + scheduler） | universal | P2（子功能 plan P2 / todo P2 / goal P3 / scheduler P3） | 合并包（子开关 plan / todo / scheduler，goal 本体恒开）：plan 面板能力 + 审批闸口（修订/执行/搁置 + 降级重新提交）+ 执行方式选择；todo 面板能力；goal 目标管理；scheduler 定时调度 |
 | session-reader | universal | P2 | 通知链依赖（2026-09-21 起覆盖 zcode 引擎 subagent 回读；挂掉后果不变，zcode 引擎自身 P2 封顶） |
 | smart-context | universal | P2 | 压缩生成接管 + 后台化（ADR-0182）。挂掉后果：压缩退回 pi 原生同步行为——阻塞对话但功能不丢（接管失效时 pi 内置自动压缩兜底） |
 | structured-output | universal | P2 | workflow 模式依赖 |
-| todo | universal | P2 | 面板能力 |
 | canvas（@zhushanwen/pi-canvas） | taiji | P2 | 问题解决画布（tech-design-wf 之前的方向规划层）；挂掉 = 对话与 subagent/workflow 派发主链完整可用，用户回到无画布状态（同 btw 口径） |
 | network-proxy（@zhushanwen/pi-network-proxy） | universal | P2 | LLM 网络代理分流域（feature 组可禁）；挂掉 = 请求全部直连（无墙环境本就可用），settings 页与统计失效不动主链（§4 LLM 网络代理行） |
 | pi-wool-qoder（@zhushanwen/pi-wool-qoder） | universal | P2 | 羊毛 provider Qoder 家族（非 builtin，npm 按需安装）；挂掉 = IDE 额度接入面失效，对话主链路完整可用（§4 羊毛 provider 行） |
 | pi-wool-trae（@zhushanwen/pi-wool-trae） | universal | P2 | 羊毛 provider Trae 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
 | pi-wool-workbuddy（@zhushanwen/pi-wool-workbuddy） | universal | P2 | 羊毛 provider WorkBuddy 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
 | cache-probe（scripts/perf-probes，非扩展包） | — | P3 | 特定人群 |
-| goal | universal | P3 | 特定人群 |
 | rename-session | universal | P3 | 低频有手动路径 |
-| scheduler | universal | P3 | 特定人群 |
 | session-manager | universal | P3 | 高级编排人群 |
 | system-prompt-trace | taiji | P3 | 观测留痕 |
 | unified-hooks（deprecated） | universal | — | 已废弃，残留安装需先卸载 |

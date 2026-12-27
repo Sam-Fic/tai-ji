@@ -96,7 +96,7 @@ interface CapturedTool {
 		onUpdate: unknown,
 		ctx: ExtensionContext,
 	) => Promise<{ content: Array<{ type: "text"; text: string }>; details: GoalControlDetails }>;
-	renderResult: (result: unknown, options: { expanded: boolean }, theme: Theme) => { content: unknown };
+	renderResult: (result: unknown, options: { expanded: boolean }, theme: Theme) => { text: unknown };
 }
 
 function captureTool(): CapturedTool {
@@ -199,7 +199,7 @@ describe("goal_control renderResult", () => {
 			content: [{ type: "text", text: "Goal created.\nGoal ID: g1" }],
 			details: { action: "create", goalId: "g1", status: "active", slug: "refactor-auth", summary: "Goal created: refactor-auth" },
 		};
-		expect(tool.renderResult(result, { expanded: false }, mockTheme).content).toBe(
+		expect(tool.renderResult(result, { expanded: false }, mockTheme).text).toBe(
 			"Goal created: refactor-auth",
 		);
 	});
@@ -209,7 +209,7 @@ describe("goal_control renderResult", () => {
 			content: [{ type: "text", text: "Goal created.\nGoal ID: g1" }],
 			details: { action: "create", goalId: "g1", status: "active", slug: "refactor-auth", summary: "Goal created: refactor-auth" },
 		};
-		expect(tool.renderResult(result, { expanded: true }, mockTheme).content).toBe(
+		expect(tool.renderResult(result, { expanded: true }, mockTheme).text).toBe(
 			"Goal created.\nGoal ID: g1",
 		);
 	});
@@ -219,7 +219,7 @@ describe("goal_control renderResult", () => {
 			content: [{ type: "text", text: "Goal created." }],
 			details: { action: "complete", goalId: "g1", status: "complete" },
 		};
-		expect(tool.renderResult(result, { expanded: false }, mockTheme).content).toBe(
+		expect(tool.renderResult(result, { expanded: false }, mockTheme).text).toBe(
 			"◆ Goal Completed",
 		);
 	});

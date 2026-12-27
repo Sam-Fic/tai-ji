@@ -244,14 +244,6 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/plan",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "extensions/universal/provider-aggregation",
         "metric": "cpu-seconds",
         "tier": "coverage",
@@ -277,14 +269,6 @@
       },
       {
         "key": "extensions/universal/retry-rules",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/scheduler",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,
@@ -325,22 +309,6 @@
       },
       {
         "key": "extensions/universal/subagent-workflow",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/todo",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/exec-skills",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,

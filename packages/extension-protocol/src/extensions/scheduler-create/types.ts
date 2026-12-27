@@ -2,7 +2,7 @@
  * scheduler 创建确认弹框的协议类型（Draft / FormResult）。
  *
  * GUI 创建确认已迁移统一表单协议（ui-form 模块的 uiFormInteract + UI_FORM_MARKER，
- * 交互入口 extensions/universal/scheduler/src/tool.ts：Draft 经 initial 预填为
+ * 交互入口 extensions/universal/goal/src/scheduler/tool.ts：Draft 经 initial 预填为
  * ScheduleQuestion 单问整表单，前端 FormOverlay 的 schedule 渲染器回传
  * ScheduleFormResult）——ScheduleDraft / ScheduleFormResult 即该表单的预填与
  * 回传形状，TUI 侧 ScheduleCreateComponent 同用本类型。

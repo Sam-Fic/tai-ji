@@ -84,7 +84,7 @@
 
 参数用 typebox `Type.Object()` + `StringEnum()` 定义 schema。
 
-**多 action tool 标准范式**（参考 `extensions/universal/scheduler/src/tool.ts` 的 `ScheduleControlParams`）：
+**多 action tool 标准范式**（参考 `extensions/universal/goal/src/scheduler/tool.ts` 的 `ScheduleControlParams`）：
 
 1. **运行时 schema**：扁平 `Type.Object`，`action` 字段用 `Type.Union([Type.Literal(...)])`（字段级，等价 enum，序列化为嵌套 anyOf 合规），各分支字段全部 `Type.Optional`；
 2. **类型层**：用 `Static<typeof Schema>` 派生扁平类型（单一来源，禁止手工另写 discriminated union——会导致类型与 schema 两处同步漂移，且双形陷阱检测需跨分支访问字段，严格 union 下编译报错）；
@@ -173,7 +173,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 `"nextTurn"`（队列到下一个用户 prompt）只属于 `pi.sendMessage()` 的 `deliverAs`，`sendUserMessage` 不支持。
 
-**`nextTurn` 只允许承载「已发生、不会因后续状态变化而失真」的一次性事实**[MANDATORY]——队列要等用户下一条 prompt 才 drain，中间可能隔着压缩、模型切换、上下文回退，触发时成立的判断到投递时可能已经是假话（2026-11-29 实测：23:10 触发的「已越阈值」在 04:25 才送达，而期间的手动压缩早已把用量从 613.5K 降到 235.9K）。常驻状态类内容（「到阈值了」「当前模型不可用」「已越过窗口触线」这类）的正确形态是**触发时只记 pending、在 `before_agent_start` 投递点用实时事实复核，不成立即丢弃**（`pi.on('before_agent_start', () => ({ message: {...} }))` 返回的 message 挂本轮 prompt，display:false 不进对话流；同款先例 = @zhushanwen/pi-todo 的 todo-context）。给**用户**看的状态播报则必须触发即达（`{triggerTurn:false}` 无 deliverAs），不得进任何队列。判据与登记处见 [system-notices 登记表](../../packages/extension-protocol/src/system-notices/registry.ts) 文件头（`scripts/check-system-notice-contract.mjs` 在 pre-commit 拦违规）。
+**`nextTurn` 只允许承载「已发生、不会因后续状态变化而失真」的一次性事实**[MANDATORY]——队列要等用户下一条 prompt 才 drain，中间可能隔着压缩、模型切换、上下文回退，触发时成立的判断到投递时可能已经是假话（2026-11-29 实测：23:10 触发的「已越阈值」在 04:25 才送达，而期间的手动压缩早已把用量从 613.5K 降到 235.9K）。常驻状态类内容（「到阈值了」「当前模型不可用」「已越过窗口触线」这类）的正确形态是**触发时只记 pending、在 `before_agent_start` 投递点用实时事实复核，不成立即丢弃**（`pi.on('before_agent_start', () => ({ message: {...} }))` 返回的 message 挂本轮 prompt，display:false 不进对话流；同款先例 = @zhushanwen/pi-goal（todo 子扩展）的 todo-context）。给**用户**看的状态播报则必须触发即达（`{triggerTurn:false}` 无 deliverAs），不得进任何队列。判据与登记处见 [system-notices 登记表](../../packages/extension-protocol/src/system-notices/registry.ts) 文件头（`scripts/check-system-notice-contract.mjs` 在 pre-commit 拦违规）。
 
 **静默注入（注入但不唤醒）**：`pi.sendMessage({ customType, content, display: false }, { triggerTurn: false })` —— agent 空闲时只 append 到会话态（进下一轮 LLM 上下文）而**不触发新 turn**；`display:false` 使其不进对话流（`custom_message` entry 由前端 display 过滤隐藏）。适用「信息应进上下文但不该打断、也不该自己产生一轮 LLM 请求」的场景。注意 `sendUserMessage` **恒触发一轮**（pi 语义：Always triggers a turn）——挂在 `agent_settled`（agent 已空闲）上的提醒类注入若用它，等于用户收工后还被强行唤醒烧一整轮全量上下文（先例事故：@zhushanwen/pi-smart-context 越档提醒，2026-09-19 修复改用本形态）。
 
@@ -206,7 +206,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 ## 命令/技能获取 [MANDATORY]
 
-扩展域内任何「发现可执行 skill / 校验技能可用」一律走共享包 `@zhushanwen/pi-exec-skills`（`extensions/shared/exec-skills/`）：`detectExecSkills` 自研扫描直读磁盘 = **发现**（表单列出可用技能，技能热装即时可见，无 reload 滞后）；`resolveSkills` = **执行门禁**（pi 注册表 `pi.getCommands()` 过滤 `source === "skill"` 确认 pi 实际认得，注入前把关）——扫描与门禁两段消费语义闭环，**禁止各扩展自扫 skill 目录或直用 pi 注册表快照形成第二实现**。
+扩展域内任何「发现可执行 skill / 校验技能可用」一律走 `exec-skills`（W3 起收编为 `extensions/universal/goal/src/plan/exec-skills/`，原 `@zhushanwen/pi-exec-skills` 共享包）：`detectExecSkills` 自研扫描直读磁盘 = **发现**（表单列出可用技能，技能热装即时可见，无 reload 滞后）；`resolveSkills` = **执行门禁**（pi 注册表 `pi.getCommands()` 过滤 `source === "skill"` 确认 pi 实际认得，注入前把关）——扫描与门禁两段消费语义闭环，**禁止各扩展自扫 skill 目录或直用 pi 注册表快照形成第二实现**。
 
 - **原因**：`pi.getCommands()` 返回 resource loader 的启动加载集（reload 才刷新的滞后快照）——发现范围用它会让新装技能不可见；执行侧它才是权威（快照滞后只造成「刚装技能本 turn 门禁拒绝」，重试即过）
 - **检查**：依赖登记方向经 `check-extension-dependencies.mjs` 双向校验——包 package.json dependencies/peerDependencies 声明的 `@zhushanwen/*` / `@taiji/*` 包未登记进 extension-dependencies.json 该条目 dependsOn 即红（漏登记，含 shared 库条目存在性），dependsOn 引用的 workspace 内包无法解析同样即红（悬空引用）；pi bump 的目录/overrides 语义漂移由共享包对拍测试兜住（[docs/pi-semantics.json](../pi-semantics.json) PS-67 探针）
