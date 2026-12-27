@@ -75,6 +75,14 @@ describe('isWorkflowModelAvailable — workflow Resume 模型可用性（凭据�
       snapshotOf([providerStub({ id: AGGREGATION_PROVIDER_ID, kind: 'aggregation', enabled: false })]),
     )).toBe(false)
   })
+
+  it('F8/BL-4：discoveredFromCatalog=true 的未落盘展示条目不进 workflow 可用性也不进 isModelInRegistry', () => {
+    const provider = providerStub({ models: [{ id: 'm1', discoveredFromCatalog: true }] })
+    const m = { provider: 'custom-1', modelId: 'm1' }
+    expect(isWorkflowModelAvailable(m, snapshotOf([provider], { credentialIds: new Set(['custom-1']) }))).toBe(false)
+    const cs = { listProviders: () => [provider] } as unknown as Parameters<typeof isModelInRegistry>[0]
+    expect(isModelInRegistry(cs, 'custom-1', 'm1')).toBe(false)
+  })
 })
 
 /** 可变 session 视图（与 session-model-bundle 同款最小形态）。 */

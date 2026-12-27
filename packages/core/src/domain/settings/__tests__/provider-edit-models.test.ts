@@ -453,3 +453,34 @@ describe('save 回传规则（buildModelsPayload：B-2 只回传编辑副本 + B
     expect((payload as Array<{ id: string }>).map((x) => x.id)).toEqual(['o1'])
   })
 })
+
+describe('userLocked 锁定契约（D8 + BL-7 缺口 1）', () => {
+  it('toggleLocked 三态翻转 + buildModelsPayload 显式布尔回传 / undefined 不传键', () => {
+    const m = mountModels()
+    m.applyProvider(makeProvider({ kind: 'custom', models: [{ id: 'a', name: 'A' }] }))
+    const row = m.localModels.value[0]
+    m.toggleLocked(row)
+    expect(row.userLocked).toBe(true)
+    m.toggleLocked(row)
+    expect(row.userLocked).toBe(false)
+    const lockedPayload = buildModelsPayload([{ id: 'a', userLocked: true }, { id: 'b', userLocked: false }, { id: 'c' }])
+    expect(lockedPayload[0]).toMatchObject({ id: 'a', userLocked: true })
+    expect(lockedPayload[1]).toMatchObject({ id: 'b', userLocked: false })
+    expect(lockedPayload[2]).not.toHaveProperty('userLocked')
+  })
+
+  it('builtin 只读行 toggleLocked：暂存进 localModels（持久为 override 锁定条目），未保存再点解锁撤回', () => {
+    const m = mountModels()
+    const builtin = { id: 'b1', name: 'B1', contextWindow: 200_000, source: 'builtin' as const }
+    m.applyProvider(makeProvider({ kind: 'catalog', models: [builtin, { id: 'o1', source: 'override' }] }))
+    expect(m.localModels.value.map(x => x.id)).toEqual(['o1'])
+
+    m.toggleLocked(builtin)
+    expect(m.localModels.value.map(x => x.id)).toEqual(['o1', 'b1'])
+    expect(m.localModels.value[1].userLocked).toBe(true)
+    expect(buildModelsPayload(m.localModels.value).some(x => typeof x === 'object' && x.id === 'b1' && x.userLocked === true)).toBe(true)
+
+    m.toggleLocked(builtin)
+    expect(m.localModels.value.map(x => x.id)).toEqual(['o1'])
+  })
+})

@@ -991,10 +991,11 @@ function makeService(opts: { models?: ConfigModelsConfig['providers']; authIds?:
   } as unknown as IConfigStore
   const auth = {
     listCredentialIds: vi.fn(() => opts.authIds ?? []),
+    get: vi.fn(async () => undefined),
     hasCredentialSync: vi.fn(() => true),
     // resolver 同步判定读条目内容（RX2-01 收口）：与 listCredentialIds 同源生成可用条目
     getAllSync: vi.fn(() => Object.fromEntries((opts.authIds ?? []).map(id => [id, { type: 'api_key', key: 'k' }]))),
-  } as unknown as Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
+  } as unknown as Pick<AuthStorage, 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
   // M2fg 恒注入形态：凭据判定经 resolver 批量 sync 版（同源于上方 auth/store mock）
   const resolver = new ProviderCredentialResolver({
     authService: { getCredential: async () => undefined },
@@ -1764,7 +1765,7 @@ describe('config-service-listproviders', () => {
    */
 
   /** ConfigService 构造函数期望的 authStorage Pick（全方法，mock 只实现被调用的）。 */
-  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
+  type FullAuthPick = Pick<AuthStorage, 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
   interface MakeOpts { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     /** models.json providers（默认空）。 */
@@ -2214,7 +2215,7 @@ describe('config-service-removebykind', () => {
    * 而非 read-after-write，故 store 用最小 mock（getEnabledModels 返固定白名单即可）。
    */
 
-  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
+  type FullAuthPick = Pick<AuthStorage, 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
   interface StoreOpts { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     /** models.json providers（默认空）。 */
@@ -2584,7 +2585,7 @@ describe('config-service-toggle', () => {
   // pi-provider-store.findValidDefaultModel 同源判定）。本文件不 mock provider-catalog。
   // 真实 pi-settings-store（边界3 持久化验证用）
 
-  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
+  type FullAuthPick = Pick<AuthStorage, 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
   interface StoreOpts { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     /** models.json providers（默认空）。 */

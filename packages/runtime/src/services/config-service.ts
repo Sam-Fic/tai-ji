@@ -127,9 +127,11 @@ import {
   type CatalogRefreshResult,
 } from './provider-catalog-refresh.js'
 import { syncRemoteProviderModels } from './remote-config/remote-provider-sync.js'
+import { refreshDiscoveryTemplateCache, syncCatalogDiscovery } from './provider-catalog-discovery.js'
+import { OPENDESIGN_DISCOVERY } from '@taiji/shared/provider-catalog-discovery'
 // G-extra 存量刷新：附加段 provider 的 models.json 实例 → 快照模板（⊕ 域 5 远程补丁）同步
 // （无新定时器，挂在 refreshRemoteProviders 的既有两个触发点上）。
-import { syncTaijiExtraProviderModels } from './provider-extra-model-sync.js'
+import { syncBuiltinProviderModels } from './provider-extra-model-sync.js'
 import {
   DOMAIN as PROVIDER_METADATA_DOMAIN,
   isProviderModelMetadataConfig,
@@ -348,19 +350,51 @@ export class ConfigService implements IConfigService {
     // compat / contextWindow / maxTokens / cost）。必须在下面的实例同步**之前**落写——
     // 同步读侧走 loadRemoteConfig 纯缓存，晚拉一拍会让本次写入用上一轮补丁。
     await refreshRemoteConfig(PROVIDER_METADATA_DOMAIN, isProviderModelMetadataConfig)
-    // taiji 附加段实例模型同步（G-extra 存量刷新半边）：快照模板（⊕ 域 5 补丁）是附加段
-    // provider 模型清单的权威，但播种只在「条目无 models」时执行一次——存量实例会永远停在
-    // 播种时的快照版本，快照里修正的 reasoning / thinkingLevelMap / compat / contextWidth
-    // 对老用户无效。语义与上面的远程清单合并链同源（同 id 覆盖 + 新 id 追加 + 不删除
-    // 本地），数据源换成编译期快照 ⊕ 远程补丁。无变化零写盘，故挂在启动/进页两个既有
-    // 触发点的代价可忽略。
-    const extraSync = await syncTaijiExtraProviderModels({
+    // builtin provider 实例模型模板同步：taijiExtra（如 opendesign）以快照模板 ⊕ 域 5 补丁全量
+    // 播种/维护 models.json（不在 pi 上游 catalog，models.json 是唯一执行来源）；非 taijiExtra
+    // 的 catalog provider 的 models.json 是 override 层——只物化域 5 补丁覆盖的 id（含 removeModels
+    // 移除项），无补丁零物化零写盘，保持 override-only 边界不与快照收录退位反向争写。
+    // 同 id 覆盖对锁定条目（userLocked===true）豁免。
+    const extraSync = await syncBuiltinProviderModels({
       configStore: this.configStore,
       extrasStore: this.providerExtrasStore,
       setProvider,
     })
+    // 官网目录直拉（进设置 Provider 页 / 启动 30s 同批触发；按 provider 维度 checkedAt 1h 节流）：
+    // 生效 baseUrl 与凭据均经 resolver 唯一通道（C-proc-14）；只拉 kind==='api_key' 凭据；
+    // 新 id 追加带持久 discoveredFromCatalog 来源标记，退位只删带标记且未锁的非附加段条目。
+    const discoverySync = await syncCatalogDiscovery({
+      configStore: this.configStore,
+      setProvider,
+      resolveCredential: providerId => this.resolver().resolveProviderCredential(providerId),
+      resolveBaseUrl: providerId => this.resolver().resolveProviderBaseUrl(providerId),
+    }).catch(e => {
+      console.warn(
+        '[config-service] catalog discovery sync failed (untouched):',
+        e instanceof Error ? e.message : String(e),
+      )
+      return { updatedProviders: [] as string[] }
+    })
+    // opendesign 免 key 模板发现缓存（展示层第三路数据源）：best-effort 刷新，缓存 providers
+    // 内容变化时把 opendesign 并入 updatedProviders，驱动既有 broadcastProviderList 广播闭环。
+    const templateRefresh = await refreshDiscoveryTemplateCache()
+      .then(r => ({ changed: r.changed }))
+      .catch(e => {
+        console.warn(
+          '[config-service] discovery template cache refresh failed:',
+          e instanceof Error ? e.message : String(e),
+        )
+        return { changed: false }
+      })
     return {
-      updatedProviders: [...new Set([...result.updatedProviders, ...extraSync.updatedProviders])],
+      updatedProviders: [
+        ...new Set([
+          ...result.updatedProviders,
+          ...extraSync.updatedProviders,
+          ...discoverySync.updatedProviders,
+          ...(templateRefresh.changed ? [OPENDESIGN_DISCOVERY.providerId] : []),
+        ]),
+      ],
     }
   }
 
