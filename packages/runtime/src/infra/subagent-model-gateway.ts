@@ -54,6 +54,17 @@ export interface SubagentModelGatewayDeps { // oe-exempt:20261006:framework:网�
   /** session 扫描（resolveSessionId 定位 + 信箱读侧会话定位的唯一来源）。 */
   scanSessions(opts?: { force?: boolean }): ScannedSessionMeta[]
   /**
+   * Host Bridge 直发端口（C2 命令式控制；生产 = ProcessManager.callPiBridge）：通道
+   * READY → {ok:true,value}（value = pi 侧执行内核的结构化结果，scope 判别与结果
+   * 文件内容同形）；未 READY → {ok:false}（走旧 prompt + 结果文件链，仅未发帧前）；
+   * 已发帧后的失败原样抛出（明确失败，不回退双发）。
+   */
+  callPiBridge?(
+    sessionId: string,
+    method: string,
+    params?: unknown,
+  ): Promise<{ ok: true; value: unknown } | { ok: false }>
+  /**
    * session 存储树数据根（[session-store-layout-inversion D2/D3] 记录域换根
    * `<dataDir>/ext-sessions/<sid>/subagents/`；缺省 shared getDataDir()，测试注入
    * tmp 数据根）。旧 agentDir 锚随布局反转退役。
@@ -168,16 +179,11 @@ function mapChatReplyToWireReply(reply: Record<string, unknown>): SubagentSetMod
 }
 
 /**
- * 结果文件内容 → wire 应答映射（§7.1.1：只接 chat 两型 + scope:error 错误信封；
- * 旧 workflow-run 聚合 scope 不再消费）。
+ * 已解析应答对象 → wire 应答映射（§7.1.1：只接 chat 两型 + scope:error 错误信封；
+ * 旧 workflow-run 聚合 scope 不再消费）。结果文件路径与桥接回执路径共用本映射
+ *（桥接 value = pi 侧执行内核的结构化结果，与结果文件内容同形）。
  */
-function mapResultFileToWireReply(raw: string): SubagentSetModelReply {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch (e) {
-    throw corruptReplyError(`JSON 解析失败：${toErrorMessage(e)}`)
-  }
+function mapReplyObjectToWireReply(parsed: unknown): SubagentSetModelReply {
   if (!isObject(parsed)) throw corruptReplyError('根非对象')
   const file = parsed as {
     scope?: unknown
@@ -200,21 +206,39 @@ function mapResultFileToWireReply(raw: string): SubagentSetModelReply {
   throw corruptReplyError(`scope 未知（${String(file.scope)}）`)
 }
 
+/**
+ * 结果文件内容 → wire 应答映射（JSON 解析后与桥接回执路径共用 mapReplyObjectToWireReply）。
+ */
+function mapResultFileToWireReply(raw: string): SubagentSetModelReply {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (e) {
+    throw corruptReplyError(`JSON 解析失败：${toErrorMessage(e)}`)
+  }
+  return mapReplyObjectToWireReply(parsed)
+}
+
 /** setModel 入参形状（从端口接口提取，零镜像漂移）。 */
 type SubagentSetModelRequest = Parameters<SubagentModelSwitchGateway['setModel']>[0]
 
 /**
  * 出站点载荷组装（§7.1.1 要素 1：载荷单行 JSON——JSON 承载结构化载荷，避开定位
  * 参数文法转义负担）。可选定位/档位字段经条件展开保持「键缺席」语义。
+ * 桥接通道复用同一组装（对象形态直传，无单行 JSON 环节）。
  */
-function buildSwitchPayload(params: SubagentSetModelRequest, requestId: string): string {
-  return JSON.stringify({
+function buildSwitchPayloadObject(params: SubagentSetModelRequest, requestId: string): Record<string, unknown> {
+  return {
     requestId,
     subagentId: params.subagentId,
     provider: params.provider,
     modelId: params.modelId,
     ...(params.thinkingLevel !== undefined ? { thinkingLevel: params.thinkingLevel } : {}),
-  })
+  }
+}
+
+function buildSwitchPayload(params: SubagentSetModelRequest, requestId: string): string {
+  return JSON.stringify(buildSwitchPayloadObject(params, requestId))
 }
 
 /**
@@ -460,6 +484,23 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
       const meta = requireTargetMeta(params)
       const client = requireActiveClient(meta)
       const requestId = randomUUID()
+      // Host Bridge 直发（C2 命令式控制）：通道 READY → `subagent.model_set` 反向方法
+      //（pi 侧 handler 与 /subagent-model 命令同一执行体，桥接 params 直传解码后对象）。
+      // ok:true → value 即执行内核的结构化结果（scope 判别与结果文件内容同形，走同一
+      // wire 映射，跳过结果文件读取路径）；未 READY（{ok:false}）→ 旧 prompt + 结果
+      // 文件链逐字保留（仅未发帧前回退）；已发帧后失败 throw = 明确失败不回退（禁止
+      // 双发）——按 §7.5 通道行分型（是否已生效未知如实报，恢复动作照通道行）。
+      if (deps.callPiBridge !== undefined) {
+        let bridged: { ok: true; value: unknown } | { ok: false }
+        try {
+          bridged = await deps.callPiBridge(meta.id, 'subagent.model_set', buildSwitchPayloadObject(params, requestId))
+        } catch (e) {
+          throw channelError(`模型切换桥接调用失败（post-send failure, no fallback）：${toErrorMessage(e)}`)
+        }
+        // 映射在 try 外：scope:error 分型 reject / 形状损坏是应答语义（合法产出不是
+        // 通道失败），不得折算成桥接调用失败吞掉真实 code。
+        if (bridged.ok) return mapReplyObjectToWireReply(bridged.value)
+      }
       const resultsFile = join(
         getSubagentModelSwitchResultsDir(meta.id, deps.dataDir),
         `${requestId}.json`,

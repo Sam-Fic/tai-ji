@@ -1,7 +1,7 @@
 /** @real-impl src/infra/logger.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/rpc-client.ts, src/infra/pi/spawn-markers.ts, src/infra/subagent-model-gateway.ts, src/infra/system/trash.ts, src/services/ports/session.ts, src/transport/subagent-message-handler.ts */
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach, beforeEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebSocket as WsType } from 'ws'
@@ -809,6 +809,101 @@ describe('createSubagentModelSwitchGateway — 检查', () => {
       deps({ scanSessions: () => [scannedSession(), other as ScannedSessionMeta] }),
     )
     expect(gw.resolveSessionId({ subagentId: 'sa-big-task' })).toBe(OTHER_ID)
+  })
+})
+
+describe('createSubagentModelSwitchGateway — bridge 直发（Host Bridge subagent.model_set）', () => {
+  beforeEach(setupSubagentRoot)
+  afterEach(cleanupSubagentRoot)
+
+  it('bridge READY ok:true → 直发反向方法且不走 prompt/结果文件（wire 映射同一出口）', async () => {
+    const client = promptStub('resolve-only')
+    const callPiBridge = vi.fn(async (_sid: string, method: string, params: unknown) => {
+      expect(method).toBe('subagent.model_set')
+      // 桥接 params 直传解码后对象（同一 buildSwitchPayloadObject 组装，无单行 JSON 环节）
+      expect(params).toMatchObject({ subagentId: 'sa-1', provider: 'zai-coding-cn', modelId: 'glm-5.3-flash' })
+      expect((params as { requestId: string }).requestId).toMatch(/^[\w-]+$/)
+      return {
+        ok: true as const,
+        value: {
+          scope: 'chat',
+          reply: {
+            kind: 'effective',
+            effectiveModel: { provider: 'zai-coding-cn', modelId: 'glm-5.3' },
+            effectiveThinkingLevel: 'high',
+          },
+        },
+      }
+    })
+    const gw = createSubagentModelSwitchGateway(
+      deps({ getClient: () => client, callPiBridge: callPiBridge as NonNullable<SubagentModelGatewayDeps['callPiBridge']> }),
+    )
+
+    const reply = await gw.setModel(setModelParams('sa-1'))
+
+    expect(reply).toEqual({
+      kind: 'effective',
+      effectiveModel: { provider: 'zai-coding-cn', modelId: 'glm-5.3' },
+      effectiveThinkingLevel: 'high',
+    })
+    expect(callPiBridge).toHaveBeenCalledTimes(1)
+    // 桥接路径跳过出站点 prompt 与结果文件读取（信箱目录零写入——目录未建即最强证明）
+    expect(client.calls).toHaveLength(0)
+    expect(existsSync(resultsDir()) ? readdirSync(resultsDir()) : []).toEqual([])
+  })
+
+  it('bridge value scope:error → 真实 code/message 透传（与结果文件路径同一映射）', async () => {
+    const client = promptStub('resolve-only')
+    const callPiBridge = vi.fn(async () => ({
+      ok: true as const,
+      value: { scope: 'error', error: { code: 'engine_credential_missing', message: '模型 X 缺少 API key，切换未生效', recovery: '配置凭据后重试' } },
+    }))
+    const gw = createSubagentModelSwitchGateway(
+      deps({ getClient: () => client, callPiBridge: callPiBridge as NonNullable<SubagentModelGatewayDeps['callPiBridge']> }),
+    )
+
+    const err = await captureError(gw.setModel(setModelParams('sa-1')))
+    expect(err.code).toBe('engine_credential_missing')
+    expect(err.message).toContain('API key')
+    expect(client.calls).toHaveLength(0)
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧 prompt 链（写后读 + 映射 + 删除逐字保留）', async () => {
+    const reply = {
+      scope: 'chat',
+      reply: { kind: 'recorded', notice: '已记录，下次执行生效。' },
+    }
+    const client = promptStub('write-and-resolve', reply)
+    const callPiBridge = vi.fn(async () => ({ ok: false as const }))
+    const gw = createSubagentModelSwitchGateway(
+      deps({ getClient: () => client, callPiBridge: callPiBridge as NonNullable<SubagentModelGatewayDeps['callPiBridge']> }),
+    )
+
+    const wire = await gw.setModel(setModelParams('sa-1'))
+
+    expect(wire).toEqual({ kind: 'recorded', note: '已记录，下次执行生效。' })
+    expect(callPiBridge).toHaveBeenCalledTimes(1)
+    expect(client.calls).toHaveLength(1)
+    expect(client.calls[0]).toMatch(/^\/subagent-model \{/)
+    // 读后即删：旧链生命周期收尾不变
+    const payload = JSON.parse(client.calls[0]!.slice('/subagent-model '.length)) as { requestId: string }
+    expect(existsSync(join(resultsDir(), `${payload.requestId}.json`))).toBe(false)
+  })
+
+  it('bridge 已发帧后的失败 → 通道失败分型上抛不回退（禁止双发，prompt 未调用）', async () => {
+    const client = promptStub('resolve-only')
+    const callPiBridge = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: subagent.model_set'), { code: 'method_unavailable' })
+    })
+    const gw = createSubagentModelSwitchGateway(
+      deps({ getClient: () => client, callPiBridge: callPiBridge as NonNullable<SubagentModelGatewayDeps['callPiBridge']> }),
+    )
+
+    const err = await captureError(gw.setModel(setModelParams('sa-1')))
+    expect(err.code).toBe('subagent_model_switch_channel_failed')
+    expect(err.message).toContain('桥接调用失败')
+    expect(err.message).toContain('重试切换')
+    expect(client.calls).toHaveLength(0)
   })
 })
 

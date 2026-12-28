@@ -20,6 +20,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getSubagentModelSwitchResultsDir, GLOBAL_SLOT_KEYS, setModelConfigService } from "@zhushanwen/subagent-core";
+import { installDeferredMethods } from "@zhushanwen/extension-protocol/host-bridge";
 
 import { setupModelEvents } from "../model-events.ts";
 import { _resetWorkflowNextAssemblyForTest } from "../workflow/assembly-slot.ts";
@@ -118,7 +119,68 @@ describe("组合根 /subagent-model 注册面", () => {
 	});
 });
 
-// ── card-07-A1：model_select 挂点行为（原 model-select-hook.test.ts 并入）──────
+// ── Host Bridge `subagent.model_set` 延迟方法（与命令同一执行体）──────────────
+// 契约：桥接 params 直传解码后对象（同一 parsePayloadObject 解析面）；结果不落信箱
+// 文件，直接作为桥接回执返回；域内失败（含校验型）落 scope:error envelope 随回执返回
+//（真实 code 与命令路结果文件同形）；仅 requestId 缺失按 invalid_params 协议级失败抛出。
+describe("Host Bridge subagent.model_set 延迟方法（与 /subagent-model 命令同执行体）", () => {
+	/** 装配生产组合根并取出延迟 handler（host-bridge installDeferredMethods 同款消费面）。 */
+	function flushDeferred(): (params: unknown, signal: AbortSignal) => Promise<unknown> {
+		const { pi } = createMockPi();
+		subagentsExtension(pi);
+		const registerMethod = vi.fn(() => () => {});
+		installDeferredMethods({ registerMethod } as never);
+		const call = registerMethod.mock.calls.find((entry) => entry[1] === "subagent.model_set");
+		expect(call, "subagent.model_set deferred method must be registered").toBeDefined();
+		expect(call?.[0]).toBe("subagent-workflow");
+		return call?.[2] as (params: unknown, signal: AbortSignal) => Promise<unknown>;
+	}
+
+	function bridgePayload(overrides?: Record<string, unknown>): Record<string, unknown> {
+		return {
+			requestId: "req-bridge-1",
+			subagentId: "rec-1",
+			provider: "p",
+			modelId: "m",
+			...overrides,
+		};
+	}
+
+	it("注册在 subagent-workflow 名下；service 未装配 → subagent_runtime_not_ready envelope 直返（与命令路结果文件同 code），零文件", async () => {
+		const handler = flushDeferred();
+
+		const result = (await handler(bridgePayload(), new AbortController().signal)) as {
+			scope?: string;
+			error?: { code?: string };
+		};
+		expect(result.scope).toBe("error");
+		// 与命令路 fail-closed 回执同一分型（service 未装配；见上方注册面用例的结果文件断言）
+		expect(result.error?.code).toBe("subagent_runtime_not_ready");
+		// 桥接路跳过结果文件（信箱目录零写入）
+		expect(existsSync(join(getSubagentModelSwitchResultsDir(ROOT_SESSION_ID), "req-bridge-1.json"))).toBe(false);
+	});
+
+	it("字段校验失败（缺 subagentId）：invalid_payload envelope 直返（真实 code 透传，零文件）", async () => {
+		const handler = flushDeferred();
+
+		const result = (await handler(
+			bridgePayload({ subagentId: undefined }),
+			new AbortController().signal,
+		)) as { scope?: string; error?: { code?: string; message?: string } };
+		expect(result.scope).toBe("error");
+		expect(result.error?.code).toBe("invalid_payload");
+		expect(result.error?.message).toContain("subagentId");
+		expect(existsSync(join(getSubagentModelSwitchResultsDir(ROOT_SESSION_ID), "req-bridge-1.json"))).toBe(false);
+	});
+
+	it("requestId 缺失（runtime 恒生成，缺 = 协议集成损坏）→ invalid_params 协议级失败", async () => {
+		const handler = flushDeferred();
+
+		await expect(handler({ subagentId: "rec-1", provider: "p", modelId: "m" }, new AbortController().signal)).rejects.toThrowError(
+			expect.objectContaining({ code: "invalid_params" }),
+		);
+	});
+});
 
 type ModelSelectHandler = (event: { model: unknown }) => void;
 
@@ -131,6 +193,8 @@ function captureModelSelect(): { pi: ExtensionAPI; handlers: ModelSelectHandler[
 	} as unknown as ExtensionAPI;
 	return { pi, handlers };
 }
+
+// ── card-07-A1：model_select 挂点行为（原 model-select-hook.test.ts 并入）──────
 
 describe("model_select 挂点", () => {
 	it("切模型事件刷新 ModelConfigService 主模型缓存", () => {

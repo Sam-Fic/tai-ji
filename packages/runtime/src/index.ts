@@ -2036,6 +2036,9 @@ async function main(): Promise<void> {
   const subagentModelSwitchGateway = createSubagentModelSwitchGateway({
     getClient: (sessionId) => sessionService.getRpcClient(sessionId),
     scanSessions: (opts) => sessionStore.scanSessions(opts),
+    // Host Bridge 直发（C2 命令式控制）：callPiBridge 缺席（端口未实装）→ {ok:false}
+    // 走旧 prompt + 结果文件链（同 session-service 模式）。
+    callPiBridge: (sessionId, method, params) => pm.callPiBridge(sessionId, method, params),
   })
   // zcode 镜像同步 write-through 触发面实例（ADR-0142 镜像架构）：唯一实例、三触发面共用
   // 同一串行化队列（latest-wins，顺序契约见 createZcodeProviderMirrorSync 头注释）——
