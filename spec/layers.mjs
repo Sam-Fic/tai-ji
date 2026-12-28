@@ -353,5 +353,6 @@ export const exclusions = [
   "remote-link 代理层改动不做——proxy 纯透传天然送达 update 域帧（proxy-server.ts 已锁定佐证），remote 服务端升级零新增通道；代价：无。",
   "npm 发布线与 CI 发布管线改动不做——本交付不触版本发布、tag 与 workflow 文件；代价：无。",
   "升级包签名校验机制新增不做——沿用既有 sha256 校验（asset.digest 或 manifest 来源）；代价：维持现状校验强度，无新增。",
+  "移动端「和桌面端一样」的对齐边界 = 升级核心链（检查/下载/安装触发/进度/错误/断线恢复连接）——桌面壳专属周边（update:openManualDir 手动打开安装目录、备用下载页跳转、launch 结果查看等桌面文件系统能力）不迁移移动端，浏览器环境无对等 OS 能力；代价：移动端异常恢复依赖升级域内状态与重连，无手动目录打开入口。",
   "升级历史多版本回滚 UI 不做——preloaded 保留最新 3 份现状不变，UI 只展示最新可升级版本；代价：回滚仍走既有 update:openManualDir 手动通道。",
 ];
