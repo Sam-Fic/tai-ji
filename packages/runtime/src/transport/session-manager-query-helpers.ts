@@ -6,6 +6,7 @@
  */
 import { accessSync, constants as fsConstants, lstatSync, statSync } from 'node:fs'
 import { DeliveryPersistFailedError } from '@zhushanwen/session-delivery'
+import { isSessionManagerNotifyId } from '@zhushanwen/extension-protocol'
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ArchiveError } from '../services/archive/archive-service.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
@@ -107,6 +108,67 @@ export function formatHandlerCatchError(e: unknown): SessionManagerErrorResult {
     errorResult.hint = TARGET_NOT_FOUND_HINT
   }
   return errorResult
+}
+
+/**
+ * send/create 的 notifyId 债权 arm（notify-once D2/D6）：notifyId 畸形/缺席 → log 留痕
+ * 不 arm（willNotify:false）；重复 arm → duplicate 错误信封。从 handler 迁出（MF-11
+ * 行数预算）：纯 claims 交互，无 this 依赖。
+ */
+export function armNotifyClaim(
+  claims: ClaimLedger | undefined,
+  parentSessionId: string,
+  sessionId: string,
+  notifyId: string | undefined,
+  logAbsence: (action: 'send' | 'create') => void,
+): { armedNotifyId: string | undefined } | SessionManagerErrorResult {
+  if (!isSessionManagerNotifyId(notifyId)) {
+    logAbsence('send')
+  }
+  let armedNotifyId: string | undefined
+  if (isSessionManagerNotifyId(notifyId) && claims) {
+    const armResult = claims.arm({ parentSid: parentSessionId, notifyId, kind: 'claim', sessionId })
+    if (!armResult.ok) {
+      return { error: 'duplicate notifyId — claim already armed for this agent session' }
+    }
+    armedNotifyId = notifyId
+  }
+  return { armedNotifyId }
+}
+
+/**
+ * MF-11 bridge 面错误契约：delivery_persist_failed 业务错误信封不入 ok:true value——
+ * 折为带 code 错误 throw（MethodRouter 按 rec.code 透传产生 result{ok:false}）。
+ * marker 面不经此（handle 的 respond 保持 value 信封，外部旧扩展契约不变）。
+ */
+export function throwIfDeliveryPersistFailedEnvelope(result: unknown): void {
+  if (typeof result !== 'object' || result === null || (result as { code?: unknown }).code !== 'delivery_persist_failed') return
+  const folded = result as { error?: unknown; hint?: unknown }
+  throw Object.assign(new Error(typeof folded.error === 'string' ? folded.error : 'delivery persist failed'), {
+    code: 'delivery_persist_failed',
+    ...(typeof folded.hint === 'string' ? { hint: folded.hint } : {}),
+  })
+}
+
+/** send 受理成功结果判定（MF-11 marker 兼容面分流锚：accepted:true = bridge 新形状）。 */
+export function isAcceptedSendResult(result: unknown): result is { accepted: true; willNotify: boolean } {
+  return typeof result === 'object' && result !== null && (result as { accepted?: unknown }).accepted === true
+}
+
+/**
+ * MF-11 bridge 面错误折锥（invokeAction catch）：formatHandlerCatchError 产物组装为带
+ * code/hint/data 的错误 throw（MethodRouter 透传）；persist 失败已在上游折锥，直通。
+ */
+export function rethrowSessionManagerActionError(e: unknown): never {
+  if ((e as { code?: unknown }).code === 'delivery_persist_failed') throw e
+  const folded = formatHandlerCatchError(e)
+  const message = typeof folded.error === 'string' ? folded.error : 'session-manager action failed'
+  const notFound = folded.hint === TARGET_NOT_FOUND_HINT
+  throw Object.assign(new Error(message), {
+    code: folded.code ?? (notFound ? 'not_found' : 'invalid_params'),
+    ...(folded.hint !== undefined ? { hint: folded.hint } : {}),
+    ...(folded.sessionId !== undefined ? { data: { sessionId: folded.sessionId } } : {}),
+  })
 }
 
 /** v13.1 D8/D9 send 派发失败分型（persist 抛错回滚 armed；not-found 映射回滚；出站首败保留承诺待重放）。 */

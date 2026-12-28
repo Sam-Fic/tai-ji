@@ -324,8 +324,8 @@ export const SURFACE_READ_POINTS = new Map([
   // fix-mobile-ask-user 并入（E 程序摘要 notify 钩子插入）漂移；366→338 / 687→659 随
   // message-domain L5 注释基线门禁剥离（头部 JSDoc 等开发期注释删除）漂移，同号收口；
   // 338→368 / 659→689 随 host-bridge invokeAction 插入（+30 行）漂移，同号收口
-  ['packages/runtime/src/transport/session-manager-handler.ts:368', 'btw-address-gate'],
-  ['packages/runtime/src/transport/session-manager-handler.ts:689', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:374', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:680', 'btw-address-gate'],
   // 用途②：抑制类只读判别（W4b 收编后判别器 = session.list {surface:'btw'} 拉取缓存，
   // 入口 = btw-line-membership 模块；原 session.surfaces 派生表已按协议收缩删除）
   ['packages/renderer/src/composables/effects/useCompletionNotify.ts:59', 'suppression'],

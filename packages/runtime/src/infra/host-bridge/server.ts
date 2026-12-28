@@ -402,11 +402,15 @@ export class HostBridgeServer {
     if (conn.binding.kind === 'subagent') {
       this.registry.revoke(conn.processInstanceId)
     }
+    // MF-11：幂等缓存生命周期——断连清理该主体全部条目（settle 已解除大部分，此处
+    // 承接在途/异常残留；撤销链路同口）。
+    this.router.purgeProcess(conn.processInstanceId)
     this.onConnectionClosed?.(conn.processInstanceId, conn.binding.kind)
   }
 
-  /** 撤销主体（进程退出 / 根会话销毁）：关连接 + 清票据 + 结算所有挂起。 */
+  /** 撤销主体（进程退出 / 根会话销毁）：关连接 + 清票据 + 结算所有挂起 + 清幂等缓存。 */
   revoke(processInstanceId: string): string[] {
+    this.router.purgeProcess(processInstanceId)
     const revoked = this.registry.revoke(processInstanceId)
     for (const id of revoked) {
       const conn = this.connections.get(id)

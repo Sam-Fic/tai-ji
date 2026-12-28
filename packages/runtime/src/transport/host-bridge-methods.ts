@@ -124,7 +124,14 @@ export function registerTransportHostBridgeMethods(
         registrar(method, {
           handle: (params, ctx) => {
             const sessionId = requireOwnerSession(ctx, method)
-            return sessionManager.invokeAction(action, sessionId, toParamsRecord(params), ctx.idempotencyKey ?? '')
+            // MF-11：idempotencyKey 双通道传递——requestId 参数位置保留（watch 分支语义）
+        // 之外再经 params.__idempotencyKey 注入，handleSend 据此生成确定性 deliveryId
+        //（sendChecked 按 id 判重，跨 active 重放不产生第二条投递）。
+            const normalized = toParamsRecord(params)
+            const enriched = ctx.idempotencyKey !== undefined && ctx.idempotencyKey !== ''
+              ? { ...normalized, __idempotencyKey: ctx.idempotencyKey }
+              : normalized
+            return sessionManager.invokeAction(action, sessionId, enriched, ctx.idempotencyKey ?? '')
           },
         }),
       )

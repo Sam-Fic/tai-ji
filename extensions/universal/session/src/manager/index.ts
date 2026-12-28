@@ -24,6 +24,7 @@ import { ChannelRpcError, getHostBridgeChannel } from "@zhushanwen/extension-pro
 import { getDeliveryPort, onDeliveryPortReady, subscribeResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 import { isTaijiGuiHost } from "@zhushanwen/pi-ext-kit/guards";
+import { createHash } from "node:crypto";
 import { Type, type Static, type TObject } from "typebox";
 
 import { renderSessionManagerResult } from "./render.ts";
@@ -186,9 +187,24 @@ const BRIDGE_METHOD_BY_ACTION: Readonly<Record<SessionManagerAction, string>> = 
 };
 
 /**
+ * 幂等键稳定派生（MF-11 跨 active 幂等，pi 侧）：同 params 同键（SHA-256 前 16 hex），
+ * 重试同参不产生第二条投递（runtime handleSend 以键为确定性 deliveryId，sendChecked
+ * 按 id 判重）；不同 params 键不同（不误伤新内容）。键空间 = 实际影响投递语义的字段子集
+ * （sessionId / prompt / notifyId / create 专属字段）。
+ */
+function stableIdempotencyKey(action: SessionManagerAction, params: Record<string, unknown>): string {
+	const material = JSON.stringify([action, params.sessionId ?? "", params.prompt ?? "", params.notifyId ?? "", params.name ?? "", params.cwd ?? ""]);
+	return createHash("sha256").update(material).digest("hex").slice(0, IDEMPOTENCY_KEY_HEX_LENGTH);
+}
+
+/** 幂等键长度（16 hex = 64bit 键空间；碰撞概率对单会话重试语义可忽略）。 */
+const IDEMPOTENCY_KEY_HEX_LENGTH = 16;
+
+/**
  * 传输选路（仅调用前）：Host Bridge READY 且声明 session-manager 特性且非 watch →
- * 直发 bridge 方法（幂等键 = 每次调用新 UUID，MethodRouter required 门校验键存在性，
- * 跨请求领域查重归业务服务）；否则旧 marker 通道。已发帧后的失败不回退（禁止双发）。
+ * 直发 bridge 方法（幂等键 = 同 params 稳定派生，MethodRouter required 门校验键存在性；
+ * 跨 active 重放由 runtime 按确定性条目 id 判重，见 handleSend）；否则旧 marker 通道。
+ * 已发帧后的失败不回退（禁止双发）。
  */
 async function callSessionManagerOverTransport(
 	ctx: ExtensionContext,
@@ -200,7 +216,7 @@ async function callSessionManagerOverTransport(
 	if (ch !== undefined && ch.state === "ready" && ch.features().includes("session-manager") && action !== "watch") {
 		try {
 			const value = await ch.call(BRIDGE_METHOD_BY_ACTION[action], params, {
-				idempotencyKey: crypto.randomUUID(),
+				idempotencyKey: stableIdempotencyKey(action, params),
 			});
 			return JSON.stringify(value ?? null);
 		} catch (error) {

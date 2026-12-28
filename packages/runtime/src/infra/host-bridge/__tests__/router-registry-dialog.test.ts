@@ -37,13 +37,28 @@ describe('MethodRouter', () => {
     expect(noKey.ok).toBe(false)
     if (!noKey.ok) expect(noKey.error.code).toBe('invalid_params')
 
-    // idempotent replay returns same settled result, handler called once
+    // MF-11 幂等生命周期：并发同键合并在途 promise（handler 执行一次）；settle 后解除
+    // 缓存——顺序重放真实重执行（跨请求幂等归业务服务按确定性条目 id 判重，失败不缓存）。
     let calls = 0
     router.register('session.send', { handle: async () => ({ messageId: 'm1', accepted: true, willNotify: false, n: ++calls }) })
-    const a = await router.dispatch('session.send', {}, { ...ctx(), idempotencyKey: 'same' })
-    const b = await router.dispatch('session.send', {}, { ...ctx(), idempotencyKey: 'same' })
+    const gate = new Promise<void>((r) => setTimeout(r, 0))
+    const a = router.dispatch('session.send', {}, { ...ctx(), idempotencyKey: 'same' })
+    const b = router.dispatch('session.send', {}, { ...ctx(), idempotencyKey: 'same' })
+    await gate
     expect(a).toEqual(b)
     expect(calls).toBe(1)
+    await a
+    await b
+    // settle 后缓存已解除：顺序重放 = 真实重执行
+    const c = await router.dispatch('session.send', {}, { ...ctx(), idempotencyKey: 'same' })
+    expect(calls).toBe(2)
+    // purgeProcess：主体撤销/断连清同前缀条目（返回清理数）
+    router.register('session.send', { handle: async () => { calls++; return {} } })
+    void router.dispatch('session.send', {}, { ...ctx({ processInstanceId: 'p1' }), idempotencyKey: 'held' })
+    void router.dispatch('session.send', {}, { ...ctx({ processInstanceId: 'p9' }), idempotencyKey: 'held' })
+    expect(router.purgeProcess('p1')).toBe(1)
+    expect(router.purgeProcess('p1')).toBe(0) // 幂等
+    expect(router.purgeProcess('p9')).toBe(1)
 
     // business error code passthrough (not flattened to invalid_params)
     router.register('artifact.comment_respond', {

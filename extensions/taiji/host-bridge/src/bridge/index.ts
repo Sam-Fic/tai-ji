@@ -20,6 +20,7 @@ import {
   type BridgeBootstrapPayload,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { assertCrossSessionSendDetails } from '@zhushanwen/extension-protocol/contracts'
 import { installPiBridgeClient, type PiBridgeClient } from './client'
 
 const OWNER = 'pi-host-bridge'
@@ -127,12 +128,23 @@ function registerCrossSessionSend(pi: ExtensionAPI): () => void {
     if (p.deliverAs !== undefined && p.deliverAs !== 'steer' && p.deliverAs !== 'followUp') {
       throw Object.assign(new Error('deliverAs must be steer or followUp'), { code: 'invalid_params' })
     }
+    // MF-11：details 契约断言 fail-closed（对齐旧命令链 internals/host-commands.ts：
+    // 畸形 details 不写 session；同源函数经 extension-protocol/contracts 子出口，无手抄）。
+    let details: unknown
+    try {
+      details = assertCrossSessionSendDetails(p.details)
+    } catch (error) {
+      throw Object.assign(
+        new Error(`session.inject_custom_message rejected details: ${error instanceof Error ? error.message : String(error)}`),
+        { code: 'invalid_params' },
+      )
+    }
     pi.sendMessage(
       {
         customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
         content: p.content,
         display: true,
-        details: p.details,
+        details,
       },
       { triggerTurn: true, ...(p.deliverAs !== undefined ? { deliverAs: p.deliverAs as 'steer' | 'followUp' } : {}) },
     )

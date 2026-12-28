@@ -686,7 +686,13 @@ export function createSessionDeliveryRegistry(
     // Host Bridge 直发（C1 命令式控制）：通道 READY → session.inject_custom_message 反向
     // 方法（pi 侧 handler 直调 pi.sendMessage 落 custom_message）；未 READY（{ok:false}）→
     // 旧内部命令链（仅未发帧前）；已发帧后失败 throw = 明确失败，不回退重发（禁止双发）。
+    // MF-11 副作用对齐旧链：ensureActive（拉起冷会话）+ watchClient（断连收尸跟踪）+
+    // markDispatchingIfIdle（dispatching occupancy）+ compaction busy 延期分类——READY
+    // 前后行为一致（不因切流微变）。
     if (deps.callPiBridge !== undefined) {
+      const client = await deps.ensureActive(sessionId)
+      watchClient(sessionId, state, client)
+      markDispatchingIfIdle(sessionId)
       try {
         const bridged = await deps.callPiBridge(sessionId, 'session.inject_custom_message', {
           content: payload.content,
@@ -701,6 +707,11 @@ export function createSessionDeliveryRegistry(
         }
       } catch (e) {
         settleDispatching(sessionId, 'reject-other')
+        // compaction busy 分类对齐旧链：延期而非报错（queued 留守，compaction_end 边沿重投）
+        if (classifyBusyRejection(e) === 'compacting') {
+          warn('custom send rejected via bridge (compaction in progress) — retained queued, retry at compaction_end edge, sid=', sessionId)
+          return { accepted: false, deferred: 'compaction-wait' }
+        }
         throw e
       }
     }

@@ -6,7 +6,10 @@
  * （调用方不自动 fallback）；业务域原始错误码原样透传（不压成 invalid_params）。
  *
  * 幂等：`idempotency:'required'` 方法缺 key 即 invalid_params；同主体同方法同 key
- * 的重复请求返回同一在途/已结算结果（跨 action 的领域查重仍由业务服务负责）。
+ * 的并发请求合并在途 promise（在途合并语义：settle 后删除——跨请求幂等归业务服务
+ * 按确定性条目 id 判重（session.send 的 deliveryId = idempotencyKey），跨重启归
+ * outbox 记录；失败结果不永久缓存，重试真实执行）。主体撤销/断连时
+ * purgeProcess 清理该主体全部残留（生命周期封口，内存不单调增长）。
  */
 import {
   ChannelRpcError,
@@ -14,7 +17,6 @@ import {
   policyForMethod,
   type BridgeCallContext,
   type BridgeErrorPayload,
-  type HostBridgeFeature,
   type MethodPolicy,
 } from '@zhushanwen/extension-protocol/host-bridge'
 
@@ -40,6 +42,23 @@ function defaultPolicy(method: string): MethodPolicy {
 export class MethodRouter {
   private methods = new Map<string, { policy: MethodPolicy; handle: MethodHandler }>()
   private idempotency = new Map<string, Promise<DispatchOutcome>>()
+
+  /**
+   * MF-11 生命周期：清理某主体的全部幂等缓存条目（主体撤销 / 断连时调用——
+   * key 前缀 = processInstanceId\u0000）。该主体的在途 promise 不 reject（结果
+   * 由断连结算链各自负责），只解除缓存引用。
+   */
+  purgeProcess(processInstanceId: string): number {
+    const prefix = `${processInstanceId}\u0000`
+    let purged = 0
+    for (const key of [...this.idempotency.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.idempotency.delete(key)
+        purged++
+      }
+    }
+    return purged
+  }
 
   register(method: string, registration: MethodRegistration): () => void {
     // MF-9：方向维度二次拦截——runtime-to-pi 反向方法的消费方在 pi 侧（registerMethod），
@@ -97,6 +116,17 @@ export class MethodRouter {
       if (cached !== undefined) return cached
       const promise = this.runHandler(method, handle, params, ctx)
       this.idempotency.set(key, promise)
+      // 在途合并：settle 后解除缓存（成功不跨请求缓存——重试须真实重放，幂等由业务
+      // 条目 id 判重；失败更不缓存，否则同键重试永远拿到同一失败）。finally 持有
+      // promise 引用到 settle，无泄漏窗口。
+      void promise.then(
+        () => {
+          if (this.idempotency.get(key) === promise) this.idempotency.delete(key)
+        },
+        () => {
+          if (this.idempotency.get(key) === promise) this.idempotency.delete(key)
+        },
+      )
       return promise
     }
     return this.runHandler(method, handle, params, ctx)

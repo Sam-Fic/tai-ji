@@ -380,8 +380,14 @@ export interface SessionManagerSetModelResult {
 }
 
 /**
- * send 结果（sd-u5 起）：消息已入队/已投递——目标 busy 时在下一 turn 边界注入。
- * 失败形状走 SessionManagerErrorResult（error + hint），不再出现旧的 {blocked, rejected}。
+ * send 结果（bridge 面契约，sd-u5 起）：消息已入队/已投递——目标 busy 时在下一 turn
+ * 边界注入。失败形状走 SessionManagerErrorResult（error + hint），不再出现旧的
+ * {blocked, rejected}。
+ *
+ * 双面契约（MF-11 marker 兼容裁决）：本类型 = bridge 面（invokeAction/MethodRouter）
+ * 返回形状；marker 面（SessionManagerHandler.handle 的 select 通道 respond）恢复旧形
+ * {queued: true, willNotify}——外部旧版 session-manager 扩展按旧契约读 queued，
+ * breaking 不外溢（runtime 在 marker respond 前折叠，两通道各自稳定）。
  */
 export interface SessionManagerSendResult {
   /**

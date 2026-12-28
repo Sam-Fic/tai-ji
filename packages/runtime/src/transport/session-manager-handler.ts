@@ -67,9 +67,13 @@ import {
   buildCrossSendDetails,
   crossSessionSourceLabel,
   formatHandlerCatchError,
+  armNotifyClaim,
   formatSendDispatchFailure,
+  isAcceptedSendResult,
   listAndPaginateSessions,
+  rethrowSessionManagerActionError,
   sliceHistoryTailTurns,
+  throwIfDeliveryPersistFailedEnvelope,
 } from './session-manager-query-helpers.js'
 
 // notify-once 桥接与 settle 读链助手已拆出至 './session-manager-notify-bridge.ts'；
@@ -199,6 +203,12 @@ export class SessionManagerHandler {
       // null = watch 分支已自行收尾（fail-closed / 立即 respond / 挂等 deferred）——
       // watch 的应答键是 watchId 且多数路径晚于本次调用返回，不走常规 respond。
       if (result === null) return
+      // MF-11 marker 兼容裁决：send 成功回包恢复旧形 {queued, willNotify}（外部旧版
+      // session-manager 扩展按旧契约读 queued；bridge 面保持 {messageId, accepted, willNotify}）。
+      if (action === 'send' && isAcceptedSendResult(result)) {
+        this.respond(parentSessionId, requestId, { queued: true, willNotify: result.willNotify === true })
+        return
+      }
       this.respond(parentSessionId, requestId, result)
     } catch (e) {
       this.respond(parentSessionId, requestId, formatHandlerCatchError(e))
@@ -227,16 +237,12 @@ export class SessionManagerHandler {
       )
     }
     try {
-      return await this.dispatch(action, ownerSessionId, params, requestId)
+      const result = await this.dispatch(action, ownerSessionId, params, requestId)
+      // MF-11：persist 失败信封不入 ok:true value——折为带 code 错误 throw（MethodRouter 透传）。
+      throwIfDeliveryPersistFailedEnvelope(result)
+      return result
     } catch (e) {
-      const folded = formatHandlerCatchError(e)
-      const message = typeof folded.error === 'string' ? folded.error : 'session-manager action failed'
-      const notFound = folded.hint === TARGET_NOT_FOUND_HINT
-      throw Object.assign(new Error(message), {
-        code: folded.code ?? (notFound ? 'not_found' : 'invalid_params'),
-        ...(folded.hint !== undefined ? { hint: folded.hint } : {}),
-        ...(folded.sessionId !== undefined ? { data: { sessionId: folded.sessionId } } : {}),
-      })
+      rethrowSessionManagerActionError(e)
     }
   }
 
@@ -568,26 +574,6 @@ export class SessionManagerHandler {
   /** notify-once D2 受理点 arm：notifyId 缺省/畸形 → 不 arm + once 日志；形态合法但同键
    * 重复 → isError 回包（幂等不变量的执行点）。arm 在投递前——投递失败路径（catch 同步
    * disarm）保证失败不留幽灵记录（E7：零通知零 undelivered 计数）。 */
-  private armNotifyClaim(
-    parentSessionId: string,
-    sessionId: string,
-    notifyId: string | undefined,
-  ): { armedNotifyId: string | undefined } | SessionManagerErrorResult {
-    const claims = this.opts.claims
-    if (!isSessionManagerNotifyId(notifyId)) {
-      logNotifyIdAbsence('send')
-    }
-    let armedNotifyId: string | undefined
-    if (isSessionManagerNotifyId(notifyId) && claims) {
-      const armResult = claims.arm({ parentSid: parentSessionId, notifyId, kind: 'claim', sessionId })
-      if (!armResult.ok) {
-        return { error: 'duplicate notifyId — claim already armed for this agent session' }
-      }
-      armedNotifyId = notifyId
-    }
-    return { armedNotifyId }
-  }
-
   /**
    * send 分支（sd-u5：busy 直接拒绝 → 排队投递）。
    *
@@ -602,14 +588,19 @@ export class SessionManagerHandler {
   ): Promise<SessionManagerSendResult | SessionManagerErrorResult> {
     const { sessionId, prompt, notifyId } = params
     const sourceLabel = this.resolveSourceLabel(parentSessionId)
-    const deliveryId = randomUUID()
+    // MF-11 跨 active 幂等：bridge 面注入的 __idempotencyKey（pi 侧稳定派生，重试同参
+    // 同键）直接作为确定性条目 id——sendChecked 的 seenId 按 id 判重，同键重试天然
+    // swallowed（受理形状返回，不产生第二条投递）；marker 面无注入键 → 每次新 id
+    //（现状不变，跨请求幂等由 notifyId claim 承担）。
+    const idemKey = (params as unknown as Record<string, unknown>)['__idempotencyKey']
+    const deliveryId = typeof idemKey === 'string' && idemKey !== '' ? idemKey : randomUUID()
     const details = buildCrossSendDetails(parentSessionId, sessionId, deliveryId, sourceLabel)
     // 存在性门（session-free-interconnect）：内存在册 ‖ 磁盘在册即放行（冷会话经 delivery
     // 的 ensureActive 惰性拉起）；不在册（未知/已删/已归档）统一文案 + re-list hint。
     if (!this.sessionExists(sessionId)) {
       return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
     }
-    const armOutcome = this.armNotifyClaim(parentSessionId, sessionId, notifyId)
+    const armOutcome = armNotifyClaim(this.opts.claims, parentSessionId, sessionId, notifyId, logNotifyIdAbsence)
     if ('error' in armOutcome) return armOutcome
     const armedNotifyId = armOutcome.armedNotifyId
     const armed = armedNotifyId !== undefined

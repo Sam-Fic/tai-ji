@@ -14,15 +14,19 @@ import { SESSION_MANAGER_ACTIONS } from './marker'
  * select 通道的 wire 形态正是 JSON 字符串，协议形状即 wire 契约）。
  */
 describe('A8-protocol-types-vitest: SendResult 排队语义的协议形状', () => {
-  it('成功形状：{queued, willNotify} 是唯一合法的 SendResult', () => {
+  it('成功形状：{messageId, accepted, willNotify}（bridge 面）与 {queued, willNotify}（marker 兼容面，MF-11 裁决）', () => {
     // willNotify（notify-once D6）注入后必红适配：optional-notifyId 的 arm 结果显式化，
     // 缺省/畸形 notifyId → willNotify:false（零完成通知）而非字段缺席
     const result: SessionManagerSendResult = { messageId: 'd-1', accepted: true, willNotify: true }
     expect(result).toEqual({ messageId: 'd-1', accepted: true, willNotify: true })
-    // wire 往返（handler respond 经 JSON.stringify 走 select 通道）
+    // wire 往返（bridge invokeAction/MethodRouter result.value 通道）
     expect(JSON.parse(JSON.stringify(result))).toEqual({ messageId: 'd-1', accepted: true, willNotify: true })
     const noNotify: SessionManagerSendResult = { messageId: 'd-2', accepted: true, willNotify: false }
     expect(noNotify).toEqual({ messageId: 'd-2', accepted: true, willNotify: false })
+    // marker 兼容面（SessionManagerHandler.handle 的 select respond 值）：旧形 {queued, willNotify}
+    // 恢复——外部旧版 session-manager 扩展按旧契约读 queued；双面契约见 SessionManagerSendResult 注释。
+    const markerReply = { queued: true, willNotify: false } satisfies { queued: boolean; willNotify: boolean }
+    expect(JSON.parse(JSON.stringify(markerReply))).toEqual({ queued: true, willNotify: false })
   })
 
   it('旧形状 {blocked, rejected} 被类型系统拒绝', () => {
