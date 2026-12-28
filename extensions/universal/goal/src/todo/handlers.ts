@@ -19,7 +19,6 @@ const logger = getLogger("todo");
 // ── 常量 ────────────────────────────────────────────
 
 /** 全部完成后保留的轮数，之后再自动 clear */
-const AUTO_CLEAR_DELAY_ROUNDS = 2;
 
 // ── 辅助函数 ────────────────────────────────────────
 
@@ -66,8 +65,6 @@ export function buildBeforeAgentStartMessage(state: TodoSessionState): { message
 export function reconstructState(state: TodoSessionState, ctx: ExtensionContext): void {
 	state.todos = [];
 	state.nextId = 1;
-	state.userMessageCount = 0;
-	state.allCompletedAtCount = null;
 	state.completionSteered = false;
 	state.pendingSteerMessage = null;
 
@@ -109,27 +106,6 @@ export function reconstructState(state: TodoSessionState, ctx: ExtensionContext)
 }
 
 // ── agent_end 子函数 ────────────────────────────────
-
-/** 返回是否已清空（false 含三种形态：未全完成 / 本轮刚锚定 / 延迟未到——调用方均无需刷新） */
-export function handleAutoClear(state: TodoSessionState): boolean {
-	const allCompleted = state.todos.every((t) => t.status === "completed");
-	if (!allCompleted) {
-		state.allCompletedAtCount = null;
-		return false;
-	}
-	if (state.allCompletedAtCount === null) {
-		state.allCompletedAtCount = state.userMessageCount;
-	}
-	if (state.userMessageCount - state.allCompletedAtCount >= AUTO_CLEAR_DELAY_ROUNDS) {
-		state.todos = [];
-		state.nextId = 1;
-		state.allCompletedAtCount = null;
-		state.completionSteered = false;
-		return true;
-	}
-	return false;
-}
-
 export function handleCompletionSteer(state: TodoSessionState): boolean {
 	if (state.completionSteered) return false;
 	const allCompleted = state.todos.length > 0 && state.todos.every((t) => t.status === "completed");
@@ -156,10 +132,6 @@ export function registerTodoEventHandlers(
 		refreshDisplay(ctx);
 	});
 
-	pi.on("agent_start", async (_event: unknown, _ctx: ExtensionContext) => {
-		state.userMessageCount++;
-	});
-
 	// handler 出错由 pi ExtensionRunner.emit 逐 handler try/catch 兜底并进诊断链
 	// （runner.js），扩展侧不再叠 catch——那会把错误从诊断链转走成 debug 日志。
 	pi.on("before_agent_start", async (_event: unknown, ctx: ExtensionContext) => {
@@ -178,13 +150,11 @@ export function registerTodoEventHandlers(
 		return buildBeforeAgentStartMessage(state);
 	});
 
-	pi.on("agent_end", async (_event: unknown, ctx: ExtensionContext) => {
+	pi.on("agent_end", async (_event: unknown, _ctx: ExtensionContext) => {
 		if (state.todos.length === 0) return;
 
 		// 全部 completed → 总检查 steer（仅一次）
 		handleCompletionSteer(state);
 
-		// auto-clear（全部完成后延迟清理；已清空才需要刷新显示）
-		if (handleAutoClear(state)) refreshDisplay(ctx);
 	});
 }

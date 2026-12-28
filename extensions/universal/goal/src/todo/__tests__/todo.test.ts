@@ -202,10 +202,10 @@ describe("todo add", () => {
 	});
 });
 
-// ── todo add — auto-GC（全部 completed 后 add 自动清理旧列表）──
+// ── todo add — 编号永不回退（旧 auto-GC 清列表/重置编号已退役）──
 
-describe("todo add auto-GC", () => {
-	it("旧列表全部 completed → 清空旧列表，新 id 从 1 开始，nextId 重置", () => {
+describe("todo add 编号单调（auto-GC 退役）", () => {
+	it("旧列表全部 completed → 旧列表保留，新 id 接续递增（autoCleared 仅标记周期重置）", () => {
 		const existing: Todo[] = [
 			{ id: 1, text: "old A", status: "completed" },
 			{ id: 2, text: "old B", status: "completed" },
@@ -213,9 +213,9 @@ describe("todo add auto-GC", () => {
 		const result = addTodos(existing, 3, ["new task"]);
 
 		expect(result.autoCleared).toBe(true);
-		expect(result.newTodos).toHaveLength(1);
-		expect(result.newTodos[0]).toEqual({ id: 1, text: "new task", status: "pending" });
-		expect(result.newNextId).toBe(2);
+		expect(result.newTodos).toHaveLength(3);
+		expect(result.newTodos[2]).toEqual({ id: 3, text: "new task", status: "pending" });
+		expect(result.newNextId).toBe(4);
 	});
 
 	it("存在未完成项（pending/in_progress）→ 不清理，正常追加", () => {
@@ -237,10 +237,10 @@ describe("todo add auto-GC", () => {
 		expect(result.newTodos[0].id).toBe(1);
 	});
 
-	it("resultText 说明自动清理了旧列表", () => {
+	it("resultText 说明保留了上一任务的已完成项（不清理、编号不重置）", () => {
 		const existing: Todo[] = [{ id: 1, text: "old", status: "completed" }];
 		const result = addTodos(existing, 2, ["new task"]);
-		expect(result.resultText).toContain("Auto-cleared 1 completed todo(s)");
+		expect(result.resultText).toContain("kept in the list");
 	});
 });
 
@@ -267,16 +267,16 @@ describe("todo add over-limit reminder", () => {
 		expect(result.resultText).not.toContain("recommended max");
 	});
 
-	it("旧列表全部 completed 的 auto-GC 场景，新列表 ≤10 → 不误报提醒", () => {
-		const completed = Array.from({ length: 12 }, (_, i) => ({
+	it("旧列表全部 completed 且存量已超限 → 新增后总量超限仍提醒（不因周期标记豁免）", () => {
+		const completed = Array.from({ length: 10 }, (_, i) => ({
 			id: i + 1,
 			text: `old ${i + 1}`,
 			status: "completed" as const,
 		}));
-		const result = addTodos(completed, 13, ["fresh task"]);
+		const result = addTodos(completed, 11, ["fresh task"]);
 		expect(result.autoCleared).toBe(true);
-		expect(result.newTodos).toHaveLength(1);
-		expect(result.resultText).not.toContain("recommended max");
+		expect(result.newTodos).toHaveLength(11);
+		expect(result.resultText).toContain("recommended max");
 	});
 });
 
@@ -375,20 +375,19 @@ describe("handleSingleUpdate guards (tool single path)", () => {
 
 // ── handleAdd — auto-GC 重置完成周期跟踪 ────────────
 
-describe("handleAdd auto-GC resets completion-cycle tracking", () => {
-	it("全部 completed 后 add → completionSteered / allCompletedAtCount 重置，新一轮完成可再次 steer", () => {
+describe("handleAdd 重置完成周期跟踪（编号单调，不清理列表）", () => {
+	it("全部 completed 后 add → completionSteered 重置，旧项保留、编号接续", () => {
 		const state = createTodoSessionState();
 		state.todos = [{ id: 1, text: "old", status: "completed" }];
+		state.nextId = 2;
 		state.completionSteered = true;
-		state.allCompletedAtCount = 3;
 
 		handleAdd(state, { action: "add", texts: ["new task"] });
 
 		expect(state.completionSteered).toBe(false);
-		expect(state.allCompletedAtCount).toBeNull();
-		expect(state.todos).toHaveLength(1);
-		expect(state.todos[0].id).toBe(1);
-		expect(state.nextId).toBe(2);
+		expect(state.todos).toHaveLength(2);
+		expect(state.todos[1].id).toBe(2);
+		expect(state.nextId).toBe(3);
 	});
 
 	it("存在未完成项时 add → 完成周期跟踪不受影响", () => {

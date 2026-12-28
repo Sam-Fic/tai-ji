@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
 	buildBeforeAgentStartMessage,
-	handleAutoClear,
 	handleCompletionSteer,
 	reconstructState,
 	registerTodoEventHandlers,
@@ -65,40 +64,7 @@ describe("handleCompletionSteer", () => {
 	});
 });
 
-// ── auto-clear ──────────────────────────────────────
-
-describe("handleAutoClear", () => {
-	it("does not handle when not all completed, and resets anchor", () => {
-		const s = makeState([{ id: 1, text: "a", status: "pending" }], { allCompletedAtCount: 3 });
-		expect(handleAutoClear(s)).toBe(false);
-		expect(s.allCompletedAtCount).toBeNull();
-	});
-
-	it("anchors on first all-completed round without clearing", () => {
-		const s = makeState([{ id: 1, text: "a", status: "completed" }], { userMessageCount: 5 });
-		expect(handleAutoClear(s)).toBe(false);
-		expect(s.allCompletedAtCount).toBe(5);
-		expect(s.todos).toHaveLength(1);
-	});
-
-	it("does not clear before AUTO_CLEAR_DELAY_ROUNDS (2) elapse", () => {
-		const s = makeState([{ id: 1, text: "a", status: "completed" }], {
-			userMessageCount: 5, allCompletedAtCount: 4,
-		});
-		expect(handleAutoClear(s)).toBe(false);
-	});
-
-	it("clears and resets flags after delay elapses", () => {
-		const s = makeState([{ id: 1, text: "a", status: "completed" }], {
-			userMessageCount: 6, allCompletedAtCount: 4, completionSteered: true,
-		});
-		expect(handleAutoClear(s)).toBe(true);
-		expect(s.todos).toEqual([]);
-		expect(s.nextId).toBe(1);
-		expect(s.allCompletedAtCount).toBeNull();
-		expect(s.completionSteered).toBe(false);
-	});
-});
+// ── auto-clear 已退役（编号永不回退：清列表/重置编号机制整体移除）──────
 
 // ── before_agent_start context injection ────────────
 
@@ -228,26 +194,19 @@ describe("reconstructState", () => {
 
 // ── agent_end integration (短路顺序) ────────────────
 
-describe("agent_end short-circuit order", () => {
-	it("completion steer fires before auto-clear (completion does not short-circuit)", () => {
-		const s = makeState([{ id: 1, text: "a", status: "completed" }], { userMessageCount: 5 });
-		// 模拟 agent_end: handleCompletionSteer(不短路) → handleAutoClear
+describe("agent_end completion steer（一次性位，不自动清理列表）", () => {
+	it("completion steer fires once and keeps the list (no auto-clear)", () => {
+		const s = makeState([{ id: 1, text: "a", status: "completed" }]);
 		expect(handleCompletionSteer(s)).toBe(true);
 		expect(s.pendingSteerMessage).toContain("交付质量");
-		expect(handleAutoClear(s)).toBe(false);
-		expect(s.allCompletedAtCount).toBe(5);
+		expect(s.todos).toHaveLength(1); // 不清列表（auto-clear 退役）
 	});
 
-	it("after delay, auto-clear clears but the one-shot steer stays queued", () => {
-		// 竞态点：completion steer 早已置位，auto-clear 现在清空 todos
+	it("one-shot steer stays queued after being set", () => {
 		const s = makeState([{ id: 1, text: "a", status: "completed" }], {
-			userMessageCount: 7, allCompletedAtCount: 5,
 			completionSteered: true, pendingSteerMessage: "<queued>",
 		});
 		expect(handleCompletionSteer(s)).toBe(false); // 已 steered，不重复
-		expect(handleAutoClear(s)).toBe(true);
-		expect(s.todos).toEqual([]);
-		// pendingSteerMessage 仍保留，由下一 turn before_agent_start 消费（此时 todos 已空）
 		expect(s.pendingSteerMessage).toBe("<queued>");
 	});
 });
@@ -317,22 +276,13 @@ describe("注册体 agent_end", () => {
 		expect(refreshDisplay).not.toHaveBeenCalled();
 	});
 
-	it("全完成：置 completion steer；延迟未到不清空、不刷新", async () => {
-		const s = makeState([{ id: 1, text: "a", status: "completed" }], { userMessageCount: 1 });
+	it("全完成：置 completion steer，不自动清空、不刷新", async () => {
+		const s = makeState([{ id: 1, text: "a", status: "completed" }]);
 		const { handlers, refreshDisplay } = registerHandlers(s);
 		await handlers.get("agent_end")!({}, uiCtx().ctx);
 		expect(s.completionSteered).toBe(true);
 		expect(s.pendingSteerMessage).toContain("交付质量");
+		expect(s.todos).toHaveLength(1); // auto-clear 退役：列表保留
 		expect(refreshDisplay).not.toHaveBeenCalled();
-	});
-
-	it("auto-clear 到达延迟：清空任务并刷新显示", async () => {
-		const s = makeState([{ id: 1, text: "a", status: "completed" }], {
-			userMessageCount: 2, allCompletedAtCount: 0, completionSteered: true,
-		});
-		const { handlers, refreshDisplay } = registerHandlers(s);
-		await handlers.get("agent_end")!({}, uiCtx().ctx);
-		expect(s.todos).toEqual([]);
-		expect(refreshDisplay).toHaveBeenCalledTimes(1);
 	});
 });

@@ -205,7 +205,7 @@ interface AddResult {
 	newTodos: Todo[];
 	newNextId: number;
 	resultText: string;
-	/** 旧列表全部 completed 被自动清理时为 true（handleAdd 据此重置完成周期跟踪） */
+	/** 旧列表非空且全部 completed 时为 true（handleAdd 据此重置完成周期跟踪——只重置 steer 周期，不再清列表/重置编号） */
 	autoCleared: boolean;
 }
 
@@ -214,9 +214,10 @@ interface AddResult {
  * texts 整体 trim；任一项 trim 后为空串则 throw（不再静默 filter 丢弃——
  * 模型应学到传有效项，C1 决策）。
  *
- * auto-GC：旧列表非空且全部 completed 时视为「上一任务已结束、开启新任务」，
- * 先清空旧列表再新增（nextId 重置为 1，与 handlers.handleAutoClear 的清理
- * 语义一致），避免已完结任务长期堆积在列表里。
+ * 编号永不回退（领域对齐：nextItemNumber 单调）：旧列表全 completed 时**不**清列表、
+ * **不**重置 nextId（旧 auto-GC 清空 + startId=1 已退役——自由条目永不自动清理，
+ * 编号跨任务单调递增）；autoCleared 仅表示「上一任务全完成、开启新周期」，供
+ * handleAdd 重置完成 steer 跟踪。
  */
 export function addTodos(
 	currentTodos: Todo[],
@@ -235,8 +236,8 @@ export function addTodos(
 
 	const autoCleared =
 		currentTodos.length > 0 && currentTodos.every((t) => t.status === "completed");
-	const baseTodos = autoCleared ? [] : currentTodos;
-	const startId = autoCleared ? 1 : currentNextId;
+	const baseTodos = currentTodos;
+	const startId = currentNextId;
 
 	const newTodos = [...baseTodos];
 	let nextId = startId;
@@ -251,7 +252,7 @@ export function addTodos(
 
 	let resultText = `Added ${trimmed.length} todos (#${startId}-#${endId})`;
 	if (autoCleared) {
-		resultText += `\nAuto-cleared ${currentTodos.length} completed todo(s) from the previous task`;
+		resultText += `\nPrevious task's ${currentTodos.length} completed todo(s) kept in the list (ids keep increasing)`;
 	}
 
 	// 软上限提醒：总数超过建议值时附加提醒（不拒绝，把决策留给模型）

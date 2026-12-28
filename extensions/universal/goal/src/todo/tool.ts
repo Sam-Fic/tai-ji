@@ -102,8 +102,7 @@ export function handleAdd(state: TodoSessionState, params: TodoParamsT): string 
 	state.nextId = r.newNextId;
 	if (r.autoCleared) {
 		// 新任务周期：重置完成跟踪，否则上一任务的 completionSteered=true
-		// 会屏蔽本轮全部完成时的质量检查 steer
-		state.allCompletedAtCount = null;
+		// 会屏蔽本轮全部完成时的质量检查 steer（列表与编号不再清理——编号单调）
 		state.completionSteered = false;
 	}
 	return r.resultText;

@@ -12,9 +12,6 @@ import type { Todo } from "./model";
 export interface TodoSessionState {
 	todos: Todo[];
 	nextId: number;
-	// 用户消息轮数追踪（auto-clear 锚定用）
-	userMessageCount: number;
-	allCompletedAtCount: number | null;
 	/** 全部 completed 时已注入 steer，防止重复 */
 	completionSteered: boolean;
 	/** agent_end 设置、before_agent_start 消费的延迟 steer 消息 */
@@ -25,8 +22,6 @@ export function createTodoSessionState(): TodoSessionState {
 	return {
 		todos: [],
 		nextId: 1,
-		userMessageCount: 0,
-		allCompletedAtCount: null,
 		completionSteered: false,
 		pendingSteerMessage: null,
 	};
