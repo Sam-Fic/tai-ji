@@ -185,6 +185,9 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
     },
     mainProcessInstanceIdForSession(sessionId: string): string | undefined {
       for (const [pid, target] of mainTargets) {
+        // MF-6：跳过已退出 client 的登记残留（pi 异常退出经 destroySession → detachMain
+        // 撤销；此处兜底防死 client 占位会话路由）。
+        if ((target as { exited?: boolean }).exited === true) continue
         if (deps.resolveSessionIdOf(target) === sessionId) return pid
       }
       return undefined

@@ -225,6 +225,13 @@ export class ProcessManager implements IProcessManager {
       console.warn(`[process-manager] session ${currentId} process exited unexpectedly (code: ${code}) (kill_source=exit_converge | who: pi exited on its own (crash / external kill), not an intentional destroy | chain: exit event -> exitCallbacks -> upper onSessionExit convergence (persist stopped + occupancy reset + session.exited))`)
       this.processes.delete(currentId)
       this.clientToId.delete(client)
+      // MF-6：意外退出同样触发撤销钩子（与 destroySession 对齐）——hostBridge.detachMain
+      // 撤销票据/binding，防止死 RpcClient 闭包长期占用 mainTargets 与票据残留可重连。
+      try {
+        this.hooks?.onClientDestroyed?.(client)
+      } catch (e) {
+        console.warn('[process-manager] onClientDestroyed hook failed on unexpected exit:', toErrorMessage(e))
+      }
       // 命名消歧：this.exitCallbacks 是 ProcessManager 的 Set<(sessionId, code, stderr) => void>
       // （上层多播，process-manager.ts:123），与 RpcClient.exitCallbacks（Set<(code, stderr) => void>）
       // 是不同类、不同签名的同名字段

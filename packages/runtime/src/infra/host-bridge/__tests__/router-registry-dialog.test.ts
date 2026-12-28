@@ -120,3 +120,35 @@ describe('HostDialogQueue', () => {
     expect(queue.sizeOf('s1')).toBe(0)
   })
 })
+
+describe('MF-6 票据归属越权（issueChild root 权威派生）', () => {
+  it('main 父主体 payload 伪造他人 rootSessionId → not_authorized；省略/相等 → 继承权威值', () => {
+    const registry = new PrincipalRegistry('/tmp/hb-test.sock')
+    const main = registry.registerMain('main-1', () => 'root-A')
+    // 伪造他人 root → 拒绝
+    expect(() =>
+      registry.issueChild({ parentProcessInstanceId: 'main-1', subagentId: 'sa-1', runId: 'r1', rootSessionId: 'root-B' }),
+    ).toThrowError(/mismatch|not_authorized/i)
+    // 省略 → 权威继承
+    const grant = registry.issueChild({ parentProcessInstanceId: 'main-1', subagentId: 'sa-2', runId: 'r2' })
+    expect(grant.rootSessionId).toBe('root-A')
+    // 相等值 → 放行（幂等声明）
+    const grant2 = registry.issueChild({ parentProcessInstanceId: 'main-1', subagentId: 'sa-3', runId: 'r3', rootSessionId: 'root-A' })
+    expect(grant2.rootSessionId).toBe('root-A')
+    void main
+  })
+
+  it('subagent 父主体 rootSessionId 不等 → not_authorized（既有约束保持）', () => {
+    const registry = new PrincipalRegistry('/tmp/hb-test.sock')
+    registry.registerMain('main-1', () => 'root-A')
+    const parent = registry.issueChild({ parentProcessInstanceId: 'main-1', subagentId: 'sa-p', runId: 'rp' })
+    expect(() =>
+      registry.issueChild({
+        parentProcessInstanceId: parent.processInstanceId,
+        subagentId: 'sa-c',
+        runId: 'rc',
+        rootSessionId: 'root-B',
+      }),
+    ).toThrowError(/different root/i)
+  })
+})

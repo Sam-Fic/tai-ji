@@ -357,6 +357,11 @@ export class HostBridgeServer {
     if (conn.binding.kind === 'subagent' && conn.handlersReadyGeneration === undefined) {
       this.onChildReadyFailed?.(conn.binding.parentProcessInstanceId, conn.processInstanceId, message)
     }
+    // MF-6：断连撤销子主体票据——旧票据可持续重连顶替当前连接（同 processInstanceId 新
+    // hello 会 drop 旧连接，持旧票者可踢新连接）。撤销 = binding 删除，票据一次性。
+    if (conn.binding.kind === 'subagent') {
+      this.registry.revoke(conn.processInstanceId)
+    }
     this.onConnectionClosed?.(conn.processInstanceId, conn.binding.kind)
   }
 

@@ -92,9 +92,21 @@ export class PrincipalRegistry {
       throw Object.assign(new Error('parent principal not found'), { code: 'not_authorized' })
     }
     const rootProcessInstanceId = parent.kind === 'main' ? parent.processInstanceId : parent.rootProcessInstanceId
-    const rootSessionId = parent.kind === 'main' ? (request.rootSessionId ?? parent.resolveSessionId() ?? '') : parent.rootSessionId
-    if (parent.kind === 'subagent' && request.rootSessionId !== undefined && request.rootSessionId !== parent.rootSessionId) {
-      throw Object.assign(new Error('cannot issue child bootstrap for a different root session'), { code: 'not_authorized' })
+    // MF-6：rootSessionId 由服务端权威派生——main 父主体从 resolveSessionId() 取（payload
+    // 值仅允许相等或省略，不等即拒绝），subagent 父主体恒继承自身 rootSessionId。
+    // 原实现 main 分支「payload 优先」允许伪造跨 root 归属（越权访问他人 artifact/canvas）。
+    let rootSessionId: string
+    if (parent.kind === 'main') {
+      const authoritative = parent.resolveSessionId() ?? ''
+      if (request.rootSessionId !== undefined && request.rootSessionId !== authoritative) {
+        throw Object.assign(new Error('root session id mismatch: payload may not override the principal-derived root'), { code: 'not_authorized' })
+      }
+      rootSessionId = authoritative
+    } else {
+      if (request.rootSessionId !== undefined && request.rootSessionId !== parent.rootSessionId) {
+        throw Object.assign(new Error('cannot issue child bootstrap for a different root session'), { code: 'not_authorized' })
+      }
+      rootSessionId = parent.rootSessionId
     }
     if (rootSessionId === '') {
       throw Object.assign(new Error('root session id unavailable for child bootstrap'), { code: 'not_authorized' })
