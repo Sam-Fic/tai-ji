@@ -200,6 +200,7 @@
     "packages/runtime/src/services/session/__tests__/session-sidebar-origin.test.ts",
     "packages/runtime/src/services/session/__tests__/session-projection.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/model-snapshot-refresh.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records.test.ts",
     "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts",
     "packages/runtime/src/services/session/__tests__/session-scan.real.test.ts",

@@ -526,10 +526,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       // disabled-packages.json；未注入 extensionService 的测试构造按 fail-open 返 true）。
       isRouteExtensionLoadable: () => !(this.extensionService?.isRouteExtensionDisabled() ?? false),
       // 按需重载 pi 模型快照（自愈链唯一刷新入口）：编排见 model-snapshot-refresh.ts。
-      // 晚绑定——dispatcher 在 assembleSubmodules 中晚于本构造赋值。
+      // 晚绑定——dispatcher 在 assembleSubmodules 中晚于本构造赋值。Host Bridge 直发
+      //（C2 命令式控制）：callPiBridge 缺席（端口未实装）→ {ok:false} 走旧命令链。
       refreshModelSnapshot: (sessionId) => refreshModelSnapshotViaCommand(
         this.dispatcher ? (sid, line, req) => this.dispatcher.sendSystemCommand(sid, line, req) : undefined,
         sessionId,
+        (sid, method, params) => this.pm.callPiBridge?.(sid, method, params) ?? Promise.resolve({ ok: false as const }),
       ),
     })
     // history 读编排域（S6 迁出、turn-boundary-index 落位 history-reader.ts）：deps 窄注入——pm（在场性

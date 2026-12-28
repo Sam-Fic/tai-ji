@@ -62,6 +62,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { REFRESH_MODELS_COMMAND } from "@zhushanwen/extension-protocol";
+import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 import { injectProviderInstances } from "./instances-bridge.ts";
 
@@ -80,6 +81,13 @@ const MODELS_JSON = "models.json";
  * 消息前缀 `[provider-live-sync]` 由 logger 按 extName 自动补（getLogger 名即前缀唯一来源）。
  */
 const logger = getLogger("provider-live-sync");
+
+/**
+ * 最新 session 的 ctx（Host Bridge `models.refresh` 延迟方法的 ctx 来源）：延迟 handler 无
+ * ctx 入参，读最近一次 session_start 的 ctx（同 host-bridge currentSession 范式）；首个
+ * session_start 前为 undefined，handler 以 method_unavailable 明确失败（不静默吞）。
+ */
+let latestLiveSyncCtx: ExtensionContext | undefined;
 
 /** models.json 是否存在：ENOENT → false；其它读错误（EACCES 等）按存在处理——此时刷新无害。 */
 async function isModelsJsonPresent(): Promise<boolean> {
@@ -138,6 +146,8 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
   const instancesBridge = injectProviderInstances(pi);
 
   pi.on("session_start", async (_event, sessionCtx) => {
+    // Host Bridge models.refresh 延迟方法的 ctx 源（见 latestLiveSyncCtx 注释）
+    latestLiveSyncCtx = sessionCtx;
     try {
       // 实例对账先行（删除 / 停用 / 改字段的实例在此 unregister 或重注册）。
       if (instancesBridge !== null) instancesBridge.reconcile();
@@ -173,17 +183,44 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
    * 不做的事（划界）：不联网（恒 `allowNetwork:false`，本包的零网络语义不因这条新通道破例）、
    * 不写任何持久化报告 entry（这是高频自愈路径，落 session JSONL 会污染会话）。
    */
+  /**
+   * 宿主触发刷新的唯一执行体（`__taiji_refresh_models__` 内部命令与 Host Bridge
+   * `models.refresh` 延迟方法共用——禁止第二套逻辑）：await 刷新落定 + 失败收容进
+   * 扩展自身日志（与 session_start 通道同款收容，见上方命令注释）。
+   */
+  const runHostTriggeredRefresh = async (modelRegistry: ExtensionContext["modelRegistry"]): Promise<void> => {
+    try {
+      await syncModelSnapshot(modelRegistry, "host-triggered refresh");
+    } catch (err) {
+      // 吞错不抛：pi 对 handler 抛错仍判 handled（'sent' 照发），异常须落扩展自身日志
+      // 才可查（与上方 session_start 通道同款收容）。
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error(`host-triggered refresh failed: ${message}`);
+    }
+  };
+
   pi.registerCommand(REFRESH_MODELS_COMMAND, {
     description: "Internal: reload the model snapshot from disk (host-triggered when a model switch hits a stale engine snapshot)",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
-      try {
-        await syncModelSnapshot(ctx.modelRegistry, "host-triggered refresh");
-      } catch (err) {
-        // 吞错不抛：pi 对 handler 抛错仍判 handled（'sent' 照发），异常须落扩展自身日志
-        // 才可查（与上方 session_start 通道同款收容）。
-        const message = err instanceof Error ? err.message : String(err);
-        logger.error(`host-triggered refresh failed: ${message}`);
-      }
+      await runHostTriggeredRefresh(ctx.modelRegistry);
     },
+  });
+
+  // Host Bridge `models.refresh` 方法提供者（延迟登记）：与上方内部命令同一执行体
+  // （runHostTriggeredRefresh——同步链与收容语义逐字一致，禁止第二套逻辑），host-bridge
+  // 扩展在通道 READY 后经 installDeferredMethods 消费本登记。runtime 调用方（set_model
+  // 失败自愈链）依赖「handler 已返回 = 刷新已落定」的先后序——桥接 RPC 同样等 handler
+  // 返回才回帧，语义与命令通道等价。handler 无 ctx 入参，读最近一次 session_start 的
+  // ctx（latestLiveSyncCtx）；首个 session_start 前到达 = method_unavailable 明确失败。
+  registerDeferredMethod("provider-live-sync", "models.refresh", async () => {
+    const ctx = latestLiveSyncCtx;
+    if (ctx === undefined) {
+      throw Object.assign(
+        new Error("models.refresh: no session context yet (session_start has not fired)"),
+        { code: "method_unavailable" },
+      );
+    }
+    await runHostTriggeredRefresh(ctx.modelRegistry);
+    return { refreshed: true };
   });
 }

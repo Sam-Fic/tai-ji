@@ -17,6 +17,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { installDeferredMethods } from '@zhushanwen/extension-protocol/host-bridge'
 import providerLiveSync from '../index.ts'
 import { startWithRegistryCtx, refreshCommandHandler } from './session-sync-harness.ts'
 
@@ -234,5 +235,54 @@ describe('按需刷新内部命令', () => {
       level: 'error',
       message: expect.stringContaining('host-triggered refresh failed'),
     }))
+  })
+})
+
+// ── Host Bridge `models.refresh` 延迟方法（runtime 桥接直调的 pi 侧提供者）──
+// 契约 = 与 `__taiji_refresh_models__` 内部命令同一执行体（runHostTriggeredRefresh——
+// 同步链 + 失败收容逐字一致，禁止第二套逻辑）；桥接 RPC 等 handler 返回才回帧，runtime
+// 侧「handler 已返回 = 刷新已落定」的先后序与命令通道等价。ctx 来源 = 最近一次
+// session_start（延迟 handler 无 ctx 入参，harness 的 session_start 即注入点）。
+describe('Host Bridge models.refresh 延迟方法（与内部命令同执行体）', () => {
+  let bridgeAgentDir: string
+
+  beforeEach(() => {
+    bridgeAgentDir = mkdtempSync(join(tmpdir(), 'provider-live-sync-bridge-'))
+    piMocks.agentDir = bridgeAgentDir
+  })
+
+  afterEach(() => {
+    rmSync(bridgeAgentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  /** 从 fake channel 取出延迟 handler（host-bridge installDeferredMethods 同款消费面）。 */
+  function flushDeferred(): (params: unknown, signal: AbortSignal) => Promise<unknown> {
+    const registerMethod = vi.fn(() => () => {})
+    installDeferredMethods({ registerMethod } as never)
+    const call = registerMethod.mock.calls.find((entry) => entry[1] === 'models.refresh')
+    expect(call, 'models.refresh deferred method must be registered').toBeDefined()
+    return call?.[2] as (params: unknown, signal: AbortSignal) => Promise<unknown>
+  }
+
+  it('bridge 直调同一条同步链（models.json 在场 → refresh({ allowNetwork: false })，ctx 随 session_start 就绪）', async () => {
+    writeFileSync(join(bridgeAgentDir, 'models.json'), '{"providers":{}}')
+    const { refresh } = await startWithRegistryCtx({ appendEntry: vi.fn() })
+    const handler = flushDeferred()
+
+    const result = await handler({}, new AbortController().signal)
+
+    expect(result).toEqual({ refreshed: true })
+    expect(refresh).toHaveBeenCalledTimes(2) // session_start 1 次 + 桥接 1 次
+    expect(refresh).toHaveBeenLastCalledWith({ allowNetwork: false })
+  })
+
+  it('bridge 直调遵守 models.json 缺失护栏（缺失 → 跳过刷新，handler 正常返回不抛）', async () => {
+    const { refresh } = await startWithRegistryCtx({ appendEntry: vi.fn() })
+    const handler = flushDeferred()
+
+    const result = await handler({}, new AbortController().signal)
+
+    expect(result).toEqual({ refreshed: true })
+    expect(refresh).not.toHaveBeenCalled() // session_start 与桥接两通道均被缺失护栏跳过（同一条链）
   })
 })
