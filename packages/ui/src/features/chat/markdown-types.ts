@@ -1,3 +1,5 @@
+import type { MarkdownDocument } from './markdown-doc-types'
+
 /**
  * markdown 渲染协议类型 —— ui 单一源（SSOT）。
  *
@@ -31,6 +33,11 @@ export interface MarkdownSegment {
   lang?: string
   /** streaming-fence 专属：是否 mermaid fence */
   mermaid?: boolean
+  /** text 段专属：本段对应的文档树子树（markdown-doc-types SSOT）。渲染层（MarkdownRenderer）
+   *  优先用它走 renderMarkdownDocTree 的 VNode 路径（结构化点击路由 + 用户 HTML 节点净化），
+   *  缺省（旧产物 / 降级路径）回退 content HTML 字符串。mermaid / html-preview /
+   *  streaming-fence 段不携带（各自是组件态）。 */
+  doc?: MarkdownDocument
 }
 
 /**
@@ -101,9 +108,13 @@ export interface IncrementalMarkdownCache {
   prefixText: string
   prefixSegments: MarkdownSegment[]
   nextSegId: number
+  /** 文件列表白名单镜像（env 回填，不参与缓存失效判定）。[HISTORICAL] filePaths /
+   *  localFiles 已退出缓存签名——文件列表变化只失效 FileReferenceService 存在性缓存
+   *  （links 层），不触发整篇重解析；链接化产物随前缀缓存冻结（设计裁决：文件白名单不是
+   *  解析结果的一部分）。字段保留为回填镜像（既有协议消费方与测试读它核对同步时机）。 */
   envFilePaths?: Set<string>
   envLocalFiles?: Set<string>
-  /** 相对资源解析基准目录（设计 D4）：壳侧 env 签名第三项（值恒等），变化触发全量重建 */
+  /** 相对资源解析基准目录（设计 D4）：壳侧 env 签名项（值恒等），变化触发全量重建 */
   envResourceBaseDir?: string
   /** 取消组标志：shiki-highlight-client 的 cancelShikiHighlightGroup（组件卸载路径）置位。
    *  置位后本 cache 在途渲染 resolve 出的结果含纯文本降级 fence（取消哨兵 → 高亮留空），
