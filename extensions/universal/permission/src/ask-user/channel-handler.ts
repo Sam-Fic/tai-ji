@@ -28,9 +28,11 @@ import {
 	type AskUserQuestion,
 	type FormAnswers,
 	type FormQuestion,
+	isFormAnswers,
 	isFormQuestion,
 	uiFormInteract,
 } from "@zhushanwen/extension-protocol";
+import { callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { AskUserComponent } from "./component";
@@ -187,10 +189,15 @@ export function createAskUserChannelHandler(ctx: ExtensionContext): ChannelHandl
 	};
 }
 
-/** RPC 转发器：主进程 ctx.ui.select 经 GUI sidecar 渲染（不进 parseSpawnLine，不循环）。
+/** RPC 转发器：主进程 GUI 往返（不进 parseSpawnLine，不循环）。
  *  完整复用 uiFormInteract 的 encode/decode 契约（FormAnswers ≡ 旧 AskUserAnswers）。
- *  间接链的通道失败（含 echo 命中的旧宿主组合）折叠 cancelled + 留痕——回包形状只有
- *  {value}|{cancelled} 两态，throw 会被 dialog-queue 兜底成同一结果，日志是唯一留痕面。 */
+ *  通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 ui.form bridge 方法
+ *（params = {questions, allowCancel}）；否则旧 uiFormInteract（UI_FORM_MARKER select）。
+ *  fallback 闭包保持旧链逐字（非 ok 折 null = 旧 cancelled 语义），产出 bridge 同形状
+ *  raw（FormAnswers JSON 字符串 | null）；bridge 应答 = renderer 应答原值，null /
+ *  非法形状同折 null——间接链回包只有 {value}|{cancelled} 两态，判别信息无需透传。
+ *  间接链的通道失败（含 echo 命中的旧宿主组合）折叠 cancelled + 留痕——throw 会被
+ *  dialog-queue 兜底成同一结果，日志是唯一留痕面。 */
 async function runRpcForward(
 	formQuestions: FormQuestion[],
 	ctx: ExtensionContext,
@@ -201,9 +208,24 @@ async function runRpcForward(
 		hasUI: ctx.hasUI,
 		ui: { select: ctx.ui.select.bind(ctx.ui) },
 	};
-	const result = await uiFormInteract(guiCtx, formQuestions, {
-		allowCancel,
-		log: (msg, detail) => logger.warn(msg, detail),
-	});
-	return result.ok ? result.answers : null;
+	const raw = await callHostBridgeOrFallback(
+		"ui-dialog",
+		"ui.form",
+		{ questions: formQuestions, allowCancel },
+		async (): Promise<string | null> => {
+			const result = await uiFormInteract(guiCtx, formQuestions, {
+				allowCancel,
+				log: (msg, detail) => logger.warn(msg, detail),
+			});
+			return result.ok ? JSON.stringify(result.answers) : null;
+		},
+	);
+	if (typeof raw !== "string") return null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	return isFormAnswers(parsed) ? parsed : null;
 }

@@ -16,7 +16,12 @@
 //   - 取消（uiFormInteract 不 ok / custom 返回 null 或 cancelled）→ {cancelled: true}
 //   - 输入校验（channelPayload 缺失 / 双读两键皆空 / formQuestions 全不合法）→ {cancelled: true}
 import type { AskUserQuestion, FormQuestion } from "@zhushanwen/extension-protocol";
-import { describe, expect, it } from "vitest";
+import {
+	HOST_BRIDGE_CLIENT_SLOT_KEY,
+	HOST_BRIDGE_CLIENT_SLOT_VERSION,
+	setHostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
+import { describe, expect, it, vi } from "vitest";
 
 import { encodeAnswer } from "../answer-codec";
 import { createAskUserChannelHandler } from "../channel-handler";
@@ -331,6 +336,60 @@ describe("createAskUserChannelHandler — input 校验", () => {
 		);
 		const resp = await handler({ channelPayload: { questions: [legacySingle] } });
 		expect(resp).toEqual({ cancelled: true });
+	});
+
+	// bridge 通道（C3 切流）：ui-dialog 特性 → ui.form 方法直发，select 不被调；
+	// 应答 = FormAnswers JSON 字符串（同一 renderer 应答值），null / 非法形状折 cancelled。
+	describe("bridge 通道（ui-dialog → ui.form 直发）", () => {
+		function mountBridgeChannel(callReturn: Promise<unknown>): { call: ReturnType<typeof vi.fn> } {
+			const call = vi.fn(() => callReturn);
+			setHostBridgeChannel({
+				version: HOST_BRIDGE_CLIENT_SLOT_VERSION,
+				channel: {
+					state: "ready",
+					features: () => ["ui-dialog"],
+					call,
+					on: () => () => {},
+					registerMethod: () => () => {},
+				},
+			});
+			return { call };
+		}
+		function unmountBridgeChannel(): void {
+			delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)];
+		}
+
+		it("直发 ui.form（params = questions + allowCancel），应答 FormAnswers → {value}", async () => {
+			const { call } = mountBridgeChannel(Promise.resolve(JSON.stringify({ "Which DB?": "Postgres" })));
+			try {
+				const handler = createAskUserChannelHandler(
+					makeCtx({ mode: "rpc", selectResult: "never" }) as never,
+				);
+				const resp = await handler({ channelPayload: { questions: [legacySingle] } });
+				expect(resp).toEqual({ value: JSON.stringify({ "Which DB?": "Postgres" }) });
+				expect(call).toHaveBeenCalledOnce();
+				const [method, params] = call.mock.calls[0]!;
+				expect(method).toBe("ui.form");
+				const p = params as { questions: unknown[]; allowCancel: boolean };
+				expect(p.allowCancel).toBe(true);
+				expect(Array.isArray(p.questions)).toBe(true);
+			} finally {
+				unmountBridgeChannel();
+			}
+		});
+
+		it("bridge 终结回填 null → {cancelled: true}", async () => {
+			mountBridgeChannel(Promise.resolve(null));
+			try {
+				const handler = createAskUserChannelHandler(
+					makeCtx({ mode: "rpc", selectResult: "never" }) as never,
+				);
+				const resp = await handler({ channelPayload: { questions: [legacySingle] } });
+				expect(resp).toEqual({ cancelled: true });
+			} finally {
+				unmountBridgeChannel();
+			}
+		});
 	});
 });
 

@@ -25,6 +25,7 @@ import { type Component, matchesKey, truncateToWidth } from "@earendil-works/pi-
 // 审批 select title 首行判定键单源：runtime event-adapter 按此串精确匹配落
 // permission: true 键（侧栏等待可见性），双端 import 同一符号防文案漂移静默失联。
 import { PERMISSION_APPROVAL_TITLE } from "@zhushanwen/extension-protocol";
+import { callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
 
 import type { ApprovalRequest } from "./pipeline.js";
 import type { ToolInvocationContext, UserDecision } from "./types.js";
@@ -136,9 +137,20 @@ async function requestRpc(
 		approvalCtx.ui.notify(`[pi-permission] approval aborted before prompt: ${req.toolName}`, "warning");
 		return { approved: false, reason: "aborted before prompt (AI won the race)" };
 	}
-	// M2：把 signal 透传给 ui.select（SDK 支持 { signal } options），AI 赢 race abort 时关闭对话框。
-	const choice = await approvalCtx.ui.select(title, options, signal ? { signal } : undefined);
-	if (choice === undefined) {
+	// 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 permission.approval
+	// bridge 方法（params = {title, options}，与旧链 select 携带给 renderer 的 title/options
+	// 同形状；runtime 盖 permission:true 变体键）；否则旧 ctx.ui.select。已发帧后失败不回退
+	//（禁止双发）。signal 透传两链（AI 赢 race abort 时关闭对话框）。
+	const choice = await callHostBridgeOrFallback(
+		"ui-dialog",
+		"permission.approval",
+		{ title, options },
+		() => approvalCtx.ui.select(title, options, signal ? { signal } : undefined),
+		{ signal },
+	);
+	// 取消语义折叠（单路径）：undefined = 旧链用户解散；null = bridge 终结回填（abort /
+	// 会话销毁等 runtime 终结，取消语义）；两链契约外非字符串应答同折 dismiss（fail-closed）。
+	if (typeof choice !== "string") {
 		return { approved: false, reason: "user dismissed the prompt" };
 	}
 	if (choice.startsWith("Approve")) {

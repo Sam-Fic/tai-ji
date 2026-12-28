@@ -6,11 +6,14 @@ import {
 	type AskUserAnswers,
 	getAskUserAnswer,
 	getAskUserOther,
+	isFormAnswers,
 	isNoAskActive,
 	NO_ASK_INTERCEPT_GUIDANCE,
 	NO_ASK_INTERCEPT_TEXT,
+	type UiFormInteractResult,
 	uiFormInteract,
 } from "@zhushanwen/extension-protocol";
+import { callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { createAskUserChannelHandler } from "./channel-handler";
@@ -187,6 +190,11 @@ async function runRpcInteraction(
 	ctx: ExtensionContext,
 ): Promise<Result> {
 	const formQuestions = internalToFormQuestions(questions);
+	// 空 questions 短路（uiFormInteract 同款，两链共用前置）：「用户 Submit 空表单」语义
+	//（answers = {} 正常返回）；bridge 链不发空表单帧。
+	if (formQuestions.length === 0) {
+		return { questions, answers: {}, cancelled: false };
+	}
 	const guiCtx = {
 		mode: ctx.mode,
 		hasUI: ctx.hasUI,
@@ -194,23 +202,44 @@ async function runRpcInteraction(
 	};
 	// 通道失败留痕（select throw / echo 命中）：channel-error 折叠 throw 时透出根因
 	let lastChannelLog = "";
-	const interact = await uiFormInteract(guiCtx, formQuestions, {
-		signal,
-		allowCancel: true,
-		log: (msg, detail) => {
-			lastChannelLog = detail === undefined ? msg : `${msg} ${JSON.stringify(detail)}`;
+	// 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 ui.form bridge 方法
+	//（params = {questions, allowCancel}，runtime 摊平 formQuestions 进帧）；否则旧
+	// uiFormInteract（UI_FORM_MARKER select）。已发帧后失败不回退（禁止双发）；signal
+	// 透传两链。fallback 闭包保持旧链逐字（channel-error throw / 非 ok 折叠），产出与
+	// bridge 同形状 raw：FormAnswers JSON 字符串 | null（取消语义）。
+	const raw = await callHostBridgeOrFallback(
+		"ui-dialog",
+		"ui.form",
+		{ questions: formQuestions, allowCancel: true },
+		async (): Promise<string | null> => {
+			const interact = await uiFormInteract(guiCtx, formQuestions, {
+				signal,
+				allowCancel: true,
+				log: (msg, detail) => {
+					lastChannelLog = detail === undefined ? msg : `${msg} ${JSON.stringify(detail)}`;
+				},
+			});
+			if (!interact.ok) {
+				if (interact.reason === "channel-error") {
+					// 通道契约破坏：echo 检测命中的旧宿主组合（D7 下三角，message 携带升级指引）
+					// 或 select 抛错。throw 而非折叠 cancelled——「明确报错」让用户与 LLM 拿到
+					// 恢复动作，误报「用户取消」会诱导 LLM 俊等用户。
+					throw new Error(
+						interact.message ?? `form channel error${lastChannelLog ? ` (${lastChannelLog})` : ""}`,
+					);
+				}
+				// cancelled / timeout / non-json → 折叠为 raw null（取消语义，与尾段同一出口）
+				return null;
+			}
+			return JSON.stringify(interact.answers);
 		},
-	});
-
+		{ signal },
+	);
+	// 两链统一尾段（同一 FormAnswers 解析契约）：bridge 应答 = renderer 应答原值
+	//（FormAnswers JSON 字符串；null = runtime 终结回填取消），折叠与 uiFormInteract 同款
+	//（echo 检测不适用 bridge——帧 payload 是结构化对象，无降级回显形态）。
+	const interact = parseBridgeFormAnswers(raw);
 	if (!interact.ok) {
-		if (interact.reason === "channel-error") {
-			// 通道契约破坏：echo 检测命中的旧宿主组合（D7 下三角，message 携带升级指引）
-			// 或 select 抛错。throw 而非折叠 cancelled——「明确报错」让用户与 LLM 拿到
-			// 恢复动作，误报「用户取消」会诱导 LLM 俊等用户。
-			throw new Error(
-				interact.message ?? `form channel error${lastChannelLog ? ` (${lastChannelLog})` : ""}`,
-			);
-		}
 		// cancelled / timeout / non-json → 用户未作答或回包不可解，与旧 askUserInteract
 		// 的 null 语义一致，折叠 cancelled result
 		return { questions, answers: {}, cancelled: true };
@@ -220,6 +249,20 @@ async function runRpcInteraction(
 		answers: protoAnswersToResult(questions, interact.answers),
 		cancelled: false,
 	};
+}
+
+/** bridge ui.form raw 应答 → uiFormInteract 同一判别契约：null = 取消；字符串按
+ * FormAnswers JSON 解析（parse 失败 / 形状非法 = non-json，协议版本错配同折叠）。 */
+function parseBridgeFormAnswers(raw: unknown): UiFormInteractResult {
+	if (typeof raw !== "string") return { ok: false, reason: "cancelled" };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return { ok: false, reason: "non-json" };
+	}
+	if (!isFormAnswers(parsed)) return { ok: false, reason: "non-json" };
+	return { ok: true, answers: parsed };
 }
 
 export default function (pi: ExtensionAPI): void {

@@ -13,6 +13,11 @@ import {
 	NO_ASK_SLOT_KEY,
 } from "@zhushanwen/extension-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	HOST_BRIDGE_CLIENT_SLOT_KEY,
+	HOST_BRIDGE_CLIENT_SLOT_VERSION,
+	setHostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
 
 import factory from "../index";
 import { mockTui, stubTheme } from "./fixtures";
@@ -991,6 +996,99 @@ describe("execute — RPC mode (uiFormInteract via select channel)", () => {
 		expect(result.details.cancelled).toBe(true);
 	});
 
+});
+
+// ── bridge 通道（C3 切流：ui-dialog 特性 → ui.form 方法）──
+// Host Bridge READY 且声明 ui-dialog → 直发 ui.form bridge 方法（params =
+// {questions, allowCancel}，runtime 摊平 formQuestions 进帧），select 不被调；
+// 应答 = renderer 应答原值（FormAnswers JSON 字符串；null = runtime 终结取消），
+// 解析与旧链同一 FormAnswers 契约。无槽 / feature 未声明 → fallback 旧链
+//（上方 RPC describe 全部用例即 fallback 路径形态）。
+describe("execute — bridge 通道 (ui.form bridge method)", () => {
+	function mountBridgeChannel(callReturn: Promise<unknown>): { call: ReturnType<typeof vi.fn> } {
+		const call = vi.fn(() => callReturn);
+		setHostBridgeChannel({
+			version: HOST_BRIDGE_CLIENT_SLOT_VERSION,
+			channel: {
+				state: "ready",
+				features: () => ["ui-dialog"],
+				call,
+				on: () => () => {},
+				registerMethod: () => () => {},
+			},
+		});
+		return { call };
+	}
+	function unmountBridgeChannel(): void {
+		delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)];
+	}
+
+	it("bridge 直发 ui.form（params = questions + allowCancel），select 不被调，应答照常解析", async () => {
+		const { call } = mountBridgeChannel(Promise.resolve(JSON.stringify({ "Which DB?": "Postgres" })));
+		try {
+			const tool = getTool();
+			const selectMock = vi.fn(() => Promise.resolve("never"));
+			const ctx = {
+				mode: "rpc" as const,
+				hasUI: true,
+				signal: undefined as AbortSignal | undefined,
+				ui: {
+					select: selectMock,
+					custom: async <T = void>(): Promise<T> => undefined as T,
+				},
+			};
+			const result = await tool.execute("id", validSingle, undefined, undefined, ctx);
+			expect(result.details.cancelled).toBe(false);
+			expect(result.details.answers["Which DB?"]).toEqual({ selected: ["Postgres"], other: null });
+			expect(selectMock).not.toHaveBeenCalled();
+			expect(call).toHaveBeenCalledOnce();
+			const [method, params] = call.mock.calls[0]!;
+			expect(method).toBe("ui.form");
+			const p = params as { questions: unknown[]; allowCancel: boolean };
+			expect(p.allowCancel).toBe(true);
+			expect(Array.isArray(p.questions)).toBe(true);
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("bridge 终结回填 null → cancelled result，fallback 不触发", async () => {
+		const { call } = mountBridgeChannel(Promise.resolve(null));
+		try {
+			const tool = getTool();
+			const ctx = {
+				mode: "rpc" as const,
+				hasUI: true,
+				signal: undefined as AbortSignal | undefined,
+				ui: {
+					select: vi.fn(() => Promise.resolve("never")),
+					custom: async <T = void>(): Promise<T> => undefined as T,
+				},
+			};
+			const result = await tool.execute("id", validSingle, undefined, undefined, ctx);
+			expect(result.details.cancelled).toBe(true);
+			expect(result.content[0].text).toContain("User cancelled");
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("bridge 应答非 FormAnswers 形状 → non-json 折叠 cancelled（同一解析契约）", async () => {
+		mountBridgeChannel(Promise.resolve("[1,2,3]"));
+		try {
+			const tool = getTool();
+			const result = await tool.execute(
+				"id",
+				validSingle,
+				undefined,
+				undefined,
+				makeCtx({ mode: "rpc", selectResult: "never" }),
+			);
+			expect(result.details.cancelled).toBe(true);
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
 });
 
 // ── 输出等价锚（plan-mode-audit-remediation 批次 3 活路径去重）──
