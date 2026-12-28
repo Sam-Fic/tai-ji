@@ -39,6 +39,7 @@ import type { MessageManageService } from '../services/session/message-manage-se
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import type { PendingUIRequest, PendingUIRequestResolved } from '../services/extension-timeout-manager.js'
+import { HostDialogQueue } from '../infra/host-bridge/dialog-queue.js'
 import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHandler } from './connection-manager.js'
 import type { ArtifactService } from '../services/artifact-service.js'
 import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
@@ -284,6 +285,14 @@ export class RuntimeServer implements IMessageBroker {
   // initialized and each handler receives an explicit context object rather than
   // the `as unknown as XxxHandlerContext` cast the field-initializer needed.
   private extensionTimeoutMgr = new ExtensionTimeoutManager()
+  /**
+   * bridge dialog 串行队列（C1 对话框域）：每 rootSessionId 一条；跨队列互斥数据源 =
+   * 同一挂起单表（旧链 marker 请求计入），摘除边沿事件驱动解除等待（无轮询）。
+   */
+  private readonly dialogQueue = new HostDialogQueue({
+    pendingCountOf: (rootSessionId) => this.extensionTimeoutMgr.sessionRequestCount(rootSessionId),
+    onPendingSettled: (rootSessionId, cb) => this.extensionTimeoutMgr.onSettled(rootSessionId, cb),
+  })
   private settingsHandler!: SettingsMessageHandler
   private sessionHandler!: SessionMessageHandler
   private routableHandlers!: RoutableHandlers
@@ -982,6 +991,7 @@ export class RuntimeServer implements IMessageBroker {
       ...(this.sessionManagerHandler !== undefined ? { sessionManagerHandler: this.sessionManagerHandler } : {}),
       registerBridgeDialog: (sessionId, requestId, method, payload, respond) =>
         this.registerBridgeDialog(sessionId, requestId, method, payload, respond),
+      dialogQueue: this.dialogQueue,
     })
   }
 

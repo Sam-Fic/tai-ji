@@ -71,6 +71,7 @@ export class ExtensionTimeoutManager {
       if (entry !== undefined) {
         sessionCache.delete(requestId)
         if (sessionCache.size === 0) this.requests.delete(sid)
+        this.notifySettled(sid)
         return entry
       }
     }
@@ -85,8 +86,40 @@ export class ExtensionTimeoutManager {
     return this.requests.get(sessionId)?.size ?? 0
   }
 
+  /**
+   * 摘除边沿多播（C1 对话框域互斥用，事件驱动）：任一摘除口命中（removeRequest /
+   * invalidatePendingForSession / clearForSession）时通知该 session 的订阅者。
+   * 无轮询无 timer（ADR-0190 红线内）；返回取消订阅。
+   */
+  private settledListeners = new Map<string, Set<(sessionId: string) => void>>()
+
+  onSettled(sessionId: string, listener: (sessionId: string) => void): () => void {
+    let set = this.settledListeners.get(sessionId)
+    if (set === undefined) {
+      set = new Set()
+      this.settledListeners.set(sessionId, set)
+    }
+    set.add(listener)
+    return () => {
+      set?.delete(listener)
+    }
+  }
+
+  private notifySettled(sessionId: string): void {
+    const set = this.settledListeners.get(sessionId)
+    if (set === undefined) return
+    for (const listener of [...set]) {
+      try {
+        listener(sessionId)
+      } catch {
+        // listener 异常隔离（不影响其他订阅者与摘除主链）
+      }
+    }
+  }
+
   clearForSession(sessionId: string): void {
-    this.requests.delete(sessionId)
+    const had = this.requests.delete(sessionId)
+    if (had) this.notifySettled(sessionId)
   }
 
   /**
@@ -111,6 +144,7 @@ export class ExtensionTimeoutManager {
       sessionCache.delete(requestId)
     }
     if (sessionCache.size === 0) this.requests.delete(sessionId)
+    this.notifySettled(sessionId)
     return invalidated
   }
 

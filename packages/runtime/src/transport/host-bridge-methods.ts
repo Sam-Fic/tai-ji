@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import type { ArtifactFeatureMessageHandler } from './artifact-feature-message-handler.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
 import type { SessionManagerHandler } from './session-manager-handler.js'
+import type { HostDialogQueue } from '../infra/host-bridge/dialog-queue.js'
 
 export type HostBridgeMethodRegistration = {
   policy?: Partial<MethodPolicy>
@@ -42,6 +43,8 @@ export type TransportHostBridgeMethodDeps = {
     payload: Record<string, unknown>,
     respond: (value: unknown) => void,
   ) => void
+  /** bridge dialog 串行队列（C1；生产 = server.dialogQueue）：handler 入队，pump 串行 + 跨队列互斥。 */
+  dialogQueue?: HostDialogQueue
 }
 
 function requireOwnerSession(ctx: BridgeCallContext, method: string): string {
@@ -125,6 +128,7 @@ export function registerTransportHostBridgeMethods(
     }
   }
   const registerBridgeDialog = deps.registerBridgeDialog
+  const dialogQueue = deps.dialogQueue
   if (registerBridgeDialog !== undefined) {
     for (const method of HOST_DIALOG_METHODS) {
       const frame = HOST_DIALOG_METHOD_FRAME[method]
@@ -146,6 +150,23 @@ export function registerTransportHostBridgeMethods(
               ...(frame.variantKeys?.form === true && Array.isArray(formQuestions)
                 ? { formQuestions }
                 : {}),
+            }
+            // 经 HostDialogQueue 入队：每 root 串行（pump 到 current 才登记 pending 表 +
+            // 广播帧），跨队列互斥在 pump 内查挂起单表（旧链 marker 请求计入）。
+            if (dialogQueue !== undefined) {
+              return dialogQueue.enqueue({
+                requestId,
+                rootSessionId: sessionId,
+                originProcessInstanceId: ctx.processInstanceId,
+                actor: ctx.actor,
+                method,
+                payload,
+                signal: ctx.signal,
+                present: () =>
+                  new Promise<unknown>((resolve) => {
+                    registerBridgeDialog(sessionId, requestId, method, payload, resolve)
+                  }),
+              })
             }
             return new Promise((resolve) => {
               registerBridgeDialog(sessionId, requestId, method, payload, resolve)

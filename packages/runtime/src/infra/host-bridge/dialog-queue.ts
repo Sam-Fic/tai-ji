@@ -46,6 +46,23 @@ function cancelledError(task: DialogTask, outcome: 'not_sent' | 'unknown'): Chan
 export class HostDialogQueue {
   private queues = new Map<string, QueueItem[]>()
   private currents = new Map<string, QueueItem>()
+  /** pump 重入保护（enqueue 边沿与摘除边沿可能并发触发同一 root）。 */
+  private pumping = new Set<string>()
+  /**
+   * 跨队列互斥数据源（构造注入）：该 root 在挂起单表的条数（含旧链 marker 请求与
+   * 其他来源）；>0 = 旧链已有挂起 dialog，本队列不 present（防同 root 双框）。
+   */
+  private readonly pendingCountOf: (rootSessionId: string) => number
+  /** 摘除边沿订阅（事件驱动；旧链摘除后解除互斥等待，无轮询无 timer）。 */
+  private readonly onPendingSettled: (rootSessionId: string, cb: () => void) => () => void
+
+  constructor(options: {
+    pendingCountOf?: (rootSessionId: string) => number
+    onPendingSettled?: (rootSessionId: string, cb: () => void) => () => void
+  } = {}) {
+    this.pendingCountOf = options.pendingCountOf ?? (() => 0)
+    this.onPendingSettled = options.onPendingSettled ?? (() => () => {})
+  }
 
   /** 入队；返回该 dialog 的作答结果。 */
   enqueue(task: DialogTask): Promise<unknown> {
@@ -136,16 +153,36 @@ export class HostDialogQueue {
   }
 
   private pump(rootSessionId: string): void {
-    if (this.currents.has(rootSessionId)) return
-    const queue = this.queues.get(rootSessionId)
-    if (queue === undefined || queue.length === 0) {
-      this.cleanupRoot(rootSessionId)
-      return
-    }
-    const item = queue.shift() as QueueItem
-    item.state = 'current'
-    this.currents.set(rootSessionId, item)
-    void (async () => {
+    if (this.currents.has(rootSessionId) || this.pumping.has(rootSessionId)) return
+    this.pumping.add(rootSessionId)
+    void this.pumpLoop(rootSessionId).finally(() => {
+      this.pumping.delete(rootSessionId)
+      // loop 退出可能留下可推进的队列（cancel 摘 current 后 pump 被占用期间入队等）；
+      // 仅在确有余项且无 current 时重入，否则自旋（空转微任务风暴）。
+      const queue = this.queues.get(rootSessionId)
+      if (queue !== undefined && queue.length > 0 && !this.currents.has(rootSessionId)) {
+        this.pump(rootSessionId)
+      }
+    })
+  }
+
+  private async pumpLoop(rootSessionId: string): Promise<void> {
+    for (;;) {
+      if (this.currents.has(rootSessionId)) return
+      const queue = this.queues.get(rootSessionId)
+      if (queue === undefined || queue.length === 0) {
+        this.cleanupRoot(rootSessionId)
+        return
+      }
+      // 跨队列互斥（议题 3）：挂起单表已有该 root 的挂起（旧链 marker 请求等）→ 本队列
+      // 不 present，等摘除边沿后重查（事件驱动；item 留队列，取消经 cancelItem 正常结算）。
+      if (this.pendingCountOf(rootSessionId) > 0) {
+        await this.waitForPendingSettledEdge(rootSessionId)
+        continue
+      }
+      const item = queue.shift() as QueueItem
+      item.state = 'current'
+      this.currents.set(rootSessionId, item)
       try {
         const value = await item.task.present()
         this.settle(item, () => item.resolve(value))
@@ -153,8 +190,17 @@ export class HostDialogQueue {
         this.settle(item, () => item.reject(err))
       }
       this.currents.delete(rootSessionId)
-      this.pump(rootSessionId)
-    })()
+    }
+  }
+
+  /** 互斥等待（一次性订阅摘除边沿；resolve 即退订，无泄漏）。 */
+  private waitForPendingSettledEdge(rootSessionId: string): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const off = this.onPendingSettled(rootSessionId, () => {
+        off()
+        resolve()
+      })
+    })
   }
 
   private settle(item: QueueItem, fn: () => void): void {

@@ -161,3 +161,68 @@ describe('registerTransportHostBridgeMethods（interactive dialog）', () => {
     await expect(router.dispatch('ui.select', {}, ctx({ ownerSessionId: 's1' }))).resolves.toEqual({ ok: true, value: null })
   })
 })
+
+describe('registerTransportHostBridgeMethods（dialogQueue 串行 + 互斥）', () => {
+  it('serializes two calls on the same root through the queue (second registers only after first settles)', async () => {
+    const router = new MethodRouter()
+    const { HostDialogQueue } = await import('../dialog-queue')
+    const registrations: string[] = []
+    const resolvers: Array<(v: unknown) => void> = []
+    const queue = new HostDialogQueue()
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      {
+        dialogQueue: queue,
+        registerBridgeDialog: (_sid, requestId, _method, _payload, respond) => {
+          registrations.push(requestId)
+          resolvers.push(respond)
+        },
+      },
+    )
+    const first = router.dispatch('ui.select', { title: 'a' }, ctx())
+    const second = router.dispatch('ui.confirm', { title: 'b' }, ctx())
+    await Promise.resolve()
+    expect(registrations).toHaveLength(1)
+    resolvers[0]!({ choice: 'a' })
+    await first
+    await Promise.resolve()
+    expect(registrations).toHaveLength(2)
+    resolvers[1]!({ ok: true })
+    await expect(second).resolves.toEqual({ ok: true, value: { ok: true } })
+  })
+
+  it('waits for the pending-table mutual-exclusion edge before presenting (event-driven, no polling)', async () => {
+    const router = new MethodRouter()
+    const { HostDialogQueue } = await import('../dialog-queue')
+    let pendingCount = 1
+    const settledCbs: Array<() => void> = []
+    const registrations: string[] = []
+    const queue = new HostDialogQueue({
+      pendingCountOf: () => pendingCount,
+      onPendingSettled: (_root, cb) => {
+        settledCbs.push(cb)
+        return () => {}
+      },
+    })
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      {
+        dialogQueue: queue,
+        registerBridgeDialog: (_sid, requestId, _m, _p, respond) => {
+          registrations.push(requestId)
+          respond('answered')
+        },
+      },
+    )
+    const call = router.dispatch('ui.select', {}, ctx())
+    await Promise.resolve()
+    // 旧链挂起未清：不登记（未 present），等待摘除边沿
+    expect(registrations).toHaveLength(0)
+    expect(settledCbs).toHaveLength(1)
+    pendingCount = 0
+    settledCbs[0]!()
+    await Promise.resolve()
+    expect(registrations).toHaveLength(1)
+    await expect(call).resolves.toEqual({ ok: true, value: 'answered' })
+  })
+})
