@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getRemoteConfigCachePath } from '@taiji/shared/provider-store-paths'
-import * as extraModels from '../../../../../../extensions/universal/provider-live-sync/src/taiji-extra-models.ts'
+import * as extraModels from '../../../../../../extensions/universal/provider/src/live-sync/taiji-extra-models.ts'
 import type { RetryableErrorRule } from '@taiji/shared'
 import type { IConfigStore } from '../../ports/config.js'
 import type { ProviderExtras } from '../../provider-extras-store.js'

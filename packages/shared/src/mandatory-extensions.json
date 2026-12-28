@@ -96,28 +96,35 @@
     "tier": "infrastructure"
   },
   {
-    "name": "@zhushanwen/pi-retry-rules",
-    "description": "Retryable error rules: message_end rewrite (appended [taiji-retry: marker) routes throttling-class provider errors into pi's native retry loop, with configurable rules (baseline + remote overlay + user custom) and ReDoS-guarded matching",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-provider-live-sync",
-    "description": "Keep the running pi process's model snapshot in sync with on-disk provider/model/credential changes",
-    "tier": "infrastructure"
-  },
-  {
     "name": "@zhushanwen/pi-canvas",
     "description": "Problem-solving canvas toolface: six deferred canvas_* tools bridging the agent to the runtime CanvasService via the CANVAS_MARKER channel",
     "tier": "feature"
   },
   {
-    "name": "@zhushanwen/pi-network-proxy",
-    "description": "LLM network proxy: rule-based per-hostname traffic splitting via an undici global dispatcher (proxied vs direct), with request counters",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-provider-aggregation",
-    "description": "Model aggregation routing: one virtual model backed by multiple provider endpoints, routed per request by time-window / quota / retry rules",
-    "tier": "feature"
+    "name": "@zhushanwen/pi-provider",
+    "description": "Provider runtime: aggregation model routes (virtual models routed per request + quota watch), model snapshot live sync with provider instance bridge, LLM network proxy and retryable-error rules",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "routes",
+        "label": "Model routes",
+        "default": true
+      },
+      {
+        "id": "quotaWatch",
+        "label": "Quota watch",
+        "default": true
+      },
+      {
+        "id": "networkProxy",
+        "label": "Network proxy",
+        "default": true
+      },
+      {
+        "id": "retryRules",
+        "label": "Retry rules",
+        "default": true
+      }
+    ]
   }
 ]

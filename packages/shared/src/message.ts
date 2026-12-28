@@ -750,7 +750,7 @@ export interface QuotaWatchFinishedNotify {
 /**
  * 防御性解析 customType:"quota-watch:finished" 的 details → 完成通知三态。
  *
- * 生产端：extensions/universal/provider-aggregation/src/quota-watch/deliver.ts
+ * 生产端：extensions/universal/provider/src/quota-watch/deliver.ts
  * buildWatchDetails（details = {sessionId, providerId, reason, untilMs, expectedResetAt,
  * fiveHour}，契约 = contracts/quota-watch__finished）。
  *

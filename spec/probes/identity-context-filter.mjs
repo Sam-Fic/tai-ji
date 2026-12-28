@@ -13,7 +13,7 @@ check('index 不再装配 registerMsgIdMapper', !idx.includes('registerMsgIdMapp
 check('taiji.client-msg-id 契约文件已删', !exists('packages/extension-protocol/src/contracts/taiji.client-msg-id.ts'))
 const contracts = read('packages/extension-protocol/src/contracts/index.ts')
 check('契约索引不再登记 taiji.client-msg-id', !contracts.includes('taiji.client-msg-id'))
-const quota = read('extensions/universal/provider-aggregation/src/quota-watch/command.ts')
+const quota = read('extensions/universal/provider/src/quota-watch/command.ts')
 check('quota-watch 窄镜像同步新 uuid 形态（旧宽松 token 正则已删）', !quota.includes('[A-Za-z0-9-]+'))
 
 finish()

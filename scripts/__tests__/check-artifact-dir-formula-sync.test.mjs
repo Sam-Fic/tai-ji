@@ -207,7 +207,7 @@ ${decl}`, RUNTIME_PATTERN_CONST).value).toBe(DEFAULT_REGEX)
     expect(template.value).toEqual({ configSeg: 'config', pkgParam: 'pkgName', fileSuffix: '-ext-config.json' })
     expect(extractConfigPathTemplateSegments('return join(getAgentDir(), "config", file)').error).toBeDefined()
 
-    const pkgJson = JSON.stringify({ taiji: { startupConfig: [{ path: 'config/retry-rules-ext-config.json' }] } })
+    const pkgJson = JSON.stringify({ taiji: { startupConfig: [{ path: 'config/network-proxy-ext-config.json' }, { path: 'config/retry-rules-ext-config.json' }] } })
     expect(extractStartupConfigPath(pkgJson).value).toBe('config/retry-rules-ext-config.json')
     expect(extractStartupConfigPath('{}').error).toBeDefined()
     expect(extractStartupConfigPath('{bad json').error).toBeDefined()
@@ -502,7 +502,7 @@ const llmSharedConfigSrc = ({ configSeg = 'config', fileSuffix = '-ext-config.js
   ].join('\n')
 
 const retryRulesExtPkgJson = ({ path = 'config/retry-rules-ext-config.json' } = {}) =>
-  JSON.stringify({ taiji: { startupConfig: [{ path }] } })
+  JSON.stringify({ taiji: { startupConfig: [{ path: 'config/network-proxy-ext-config.json' }, { path }] } })
 
 // 第十组（域 11，dmg-r1-6）fixture：provider-store-paths 守望目录公式（树根段常量 /
 // assertPiSessionId 内联正则 / joinPath 三段拼路径；drift 注入任一字面量观察域 11 各轴红）
@@ -591,7 +591,7 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'packages/runtime/src/services/remote-config/remote-retry-rules.ts': runtimeRetryRulesSrc(retryRules),
       'packages/pi-subagent-cli/src/retry-rules-classification.ts': engineRetryRulesSrc(retryRulesEngine),
       'extensions/shared/ext-kit/src/config/config.ts': llmSharedConfigSrc(llmShared),
-      'extensions/universal/retry-rules/package.json': retryRulesExtPkgJson(retryRulesPkg),
+      'extensions/universal/provider/package.json': retryRulesExtPkgJson(retryRulesPkg),
       'packages/extension-protocol/src/provider-store-paths.ts': providerStorePathsSrc(psp),
       'packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts': coreSessionArtifactsDirSrc(coreArtifacts),
       'packages/subagent-core/src/workflow/persistence/paths.ts': coreSpillSrc(spill),

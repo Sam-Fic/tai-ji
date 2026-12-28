@@ -22,7 +22,7 @@ import { homedir, tmpdir } from 'node:os'
 import { atomicReplaceDirSync } from '../utils/atomic-replace-dir.js'
 import { ensureDir } from '../utils/fs-utils.js'
 import type { ExtensionInfo } from '@taiji/shared'
-import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions, extensionFeatureDeclarationsOf, formatExtensionFeatureKey, migrateDisabledKeys } from '@taiji/shared'
+import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions, extensionFeatureDeclarationsOf, formatExtensionFeatureKey, migrateDisabledKeys, normalizeDisabledKey } from '@taiji/shared'
 import semver from 'semver'
 import type { IInstaller, IExtensionResolver, DiscoveredExtension } from './ports/installer.js'
 import { resolveExtensions, dedupeLoadedExtensions, readPkgMeta, type ResolvedExtension } from './extension-filter.js'
@@ -48,6 +48,10 @@ const DISCOVERY_TEMP_PREFIX = 'ext-scan-'
 // eslint-disable-next-line no-magic-numbers
 const ORPHAN_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000 // 24 hours
 const ALLOWED_GIT_PREFIXES = ['https://', 'ssh://', 'git@'] as const
+
+/** 模型路由扩展包名 + 子开关（W6 合包：provider-aggregation → @zhushanwen/pi-provider#routes）。 */
+const ROUTE_EXTENSION_NAME = '@zhushanwen/pi-provider'
+const ROUTE_FEATURE_ID = 'routes'
 
 // ── Error classes ─────────────────────────────────────────────────
 
@@ -223,11 +227,11 @@ export class ExtensionService {
   }
 
   /**
-   * 模型路由扩展（provider-aggregation）是否被禁用（U3/D9 禁用态分型 + 默认模型裁定共用）。
+   * 模型路由子系统是否被禁用（U3/D9 禁用态分型 + 默认模型裁定共用）。
    *
-   * 与 pi 进程装载态一致的判据：路由扩展是 tier=feature 的 builtin 包（mandatory-extensions
-   * SSOT 登记，u-pi-extension 交付），extension-filter 对该层扩展的 loadable = !disabled.has
-   * （resolveExtension :86-88 同款判定），disabled key 形态 = `npm:<包名>`。禁用状态落
+   * W6 起模型路由是 @zhushanwen/pi-provider（infrastructure）的 routes 子开关：整包键对
+   * infrastructure 恒不生效，禁用语义落在子键 `npm:@zhushanwen/pi-provider#routes`（旧键
+   * npm:@zhushanwen/pi-provider-aggregation 经 shared 别名归一命中同一子键）。禁用状态落
    * disabled-packages.json（IExtensionSettings port，同步可读）。preset 过滤是会话级装载
    * 旋钮（按会话 preset 二次筛选），不在本判定——设计 D9 禁用态分型只点名扩展禁用态。
    *
@@ -235,11 +239,18 @@ export class ExtensionService {
    * findValidDefaultModel 路由可用性注入（D9 ③）。
    */
   isRouteExtensionDisabled(): boolean {
-    // 包名锚点 = impl-plan U2 定形的扩展包名（@zhushanwen/pi-provider-aggregation，
-    // extensions/universal/provider-aggregation）；禁用 key 命名空间 = settings/npm 源的
-    // `npm:` 前缀（extension-filter resolveExtension :85 同款）。
-    const ROUTE_EXTENSION_NAME = '@zhushanwen/pi-provider-aggregation'
-    return this.extSettings.getDisabled().includes(`npm:${ROUTE_EXTENSION_NAME}`)
+    // W6 合包后模型路由 = @zhushanwen/pi-provider 的 routes 子开关（infrastructure 包整包
+    // 禁用不生效，禁用语义落在子键 `npm:@zhushanwen/pi-provider#routes`）。旧键
+    // npm:@zhushanwen/pi-provider-aggregation 经 shared 别名表归一（extension-aliases.ts，
+    // 目标包已声明 routes 才归一）到同一子键——与 spawn 快照 / extension-filter 共用同一
+    // 归一入口，单一判据。
+    const present = new Set(mandatoryExtensions.map((entry) => entry.name))
+    const featureDeclared = (pkg: string, feature: string): boolean =>
+      extensionFeatureDeclarationsOf(pkg).some((decl) => decl.id === feature)
+    const routeKey = formatExtensionFeatureKey(ROUTE_EXTENSION_NAME, ROUTE_FEATURE_ID)
+    return [...this.extSettings.getDisabled()].some(
+      (key) => normalizeDisabledKey(key, present, featureDeclared) === routeKey,
+    )
   }
 
   /**

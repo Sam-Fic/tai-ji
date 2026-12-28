@@ -478,7 +478,7 @@ function buildCatalogProviderInfo(
  * ∪ 实例 apiKey 直判（实例凭据唯一落点，构造性不依赖 resolver 注入）；直判用「可用凭据」
  * 同一判据（hasUsableInstanceApiKey：空白串与 command 形态不算凭据——pi 侧实例桥对
  * command 形态读侧拒绝不注册，这里若仍报已配置，显示与 pi 实际行为背离。实装锚点：
- * extensions/universal/provider-live-sync/src/instances-bridge.ts:602
+ * extensions/universal/provider/src/live-sync/instances-bridge.ts:602
  * entryLevelRejection——command 凭据 isCommandCredential 命中即 skippedPlan error
  * 不注册；实例桥变更时随实装版重验）。
  * enabled 合成：实例 enabled 字段（R1 注册层过滤语义）∧ enabledModels 白名单派生（DM3）

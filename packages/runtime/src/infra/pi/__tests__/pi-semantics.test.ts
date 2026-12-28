@@ -1129,7 +1129,7 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
       expect(win, 'PS-102 漂移：getRetrySettings 方法消失/改名——复核 PS-102 锚点 dist/core/settings-manager.js:659-666').not.toBe('')
       expect(
         win.includes('maxRetries: this.settings.retry?.maxRetries ?? SETTINGS_DEFAULTS.retry.maxRetries,'),
-        'PS-102 漂移：maxRetries 缺省值读取形态变化——taiji DEFAULT_MAX_RETRIES=3 影子副本与实际预算分裂（「链内失败计数 ≥ 预算 → burnt → failover」阈值偏移，用户侧 failover 时机静默变化），复核 PS-102 并同步 extensions/universal/provider-aggregation/src/index.ts',
+        'PS-102 漂移：maxRetries 缺省值读取形态变化——taiji DEFAULT_MAX_RETRIES=3 影子副本与实际预算分裂（「链内失败计数 ≥ 预算 → burnt → failover」阈值偏移，用户侧 failover 时机静默变化），复核 PS-102 并同步 extensions/universal/provider/src/aggregation/index.ts',
       ).toBe(true)
       const defaultsSrc2 = readDist(PI_DIST_m2!, 'core/settings-defaults.js')
       expect(
@@ -1154,7 +1154,7 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
       expect(shadow, 'PS-102 漂移：provider-aggregation index.ts 的 DEFAULT_MAX_RETRIES 常量消失/改名——taiji 侧影子副本锚点丢失，复核 PS-102').not.toBeNull()
       expect(
         Number(shadow![1]),
-        'PS-102 漂移：taiji DEFAULT_MAX_RETRIES 与 pi 缺省值分裂——「超过 pi 的重试次数即 failover」阈值偏移，复核 PS-102 并同步 extensions/universal/provider-aggregation/src/index.ts',
+        'PS-102 漂移：taiji DEFAULT_MAX_RETRIES 与 pi 缺省值分裂——「超过 pi 的重试次数即 failover」阈值偏移，复核 PS-102 并同步 extensions/universal/provider/src/aggregation/index.ts',
       ).toBe(Number(distDefault![1]))
       // 停用形态：enabled=false = 零次重试（预算读 0）——与 pi 缺省 true 互补的 taiji 侧判据
       expect(

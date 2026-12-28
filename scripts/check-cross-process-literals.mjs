@@ -7,7 +7,7 @@
  * 同步，无任何机器信号——本脚本把「多侧同步改」变成可机检的失败：
  *   - '<!--taiji:msg:'：投递标记前缀（消息域重构）——shared message-identity
  *     单源（构造/提取/剥离）与 host-bridge internals marker-context-filter、
- *     provider-aggregation quota-watch command 两处窄镜像（各自独立发布不依赖
+ *     pi-provider quota-watch command 两处窄镜像（各自独立发布不依赖
  *     @taiji/shared）；窄镜像以常量拼接构造正则（RegExp 字面量对 AST 字符串
  *     提取不可见，故强制常量前缀形态，本组锁该前缀字面量）；剥离语义对拍由
  *     pi-semantics-bundle-1 源码重建用例锁定
@@ -65,7 +65,7 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const GROUPS = [
   {
     // 消息身份标记前缀（消息域重构）：shared message-identity 单源与
-    // host-bridge internals marker-context-filter、provider-aggregation quota-watch
+    // host-bridge internals marker-context-filter、pi-provider quota-watch
     // command 两处窄镜像（各自独立发布不依赖 @taiji/shared），定义点互不可
     // import——含串断言锁字面量（窄镜像必须是常量前缀拼接，正则字面量形态对
     // AST 字符串提取不可见）；剥除语义对拍（宽松标记体 / 前导分隔符）由
@@ -74,7 +74,7 @@ const GROUPS = [
     files: [
       'packages/shared/src/message-identity.ts',
       'extensions/taiji/host-bridge/src/internals/marker-context-filter.ts',
-      'extensions/universal/provider-aggregation/src/quota-watch/command.ts',
+      'extensions/universal/provider/src/quota-watch/command.ts',
     ],
   },
   {

@@ -1781,7 +1781,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1798,7 +1798,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1821,7 +1821,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1838,7 +1838,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1855,7 +1855,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/sdk-contract.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/sdk-contract.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1884,7 +1884,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1919,7 +1919,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2545,7 +2545,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-builtin-catalog.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-builtin-catalog.test.ts"
     },
     "verifiedWith": "1.8.0"
   },

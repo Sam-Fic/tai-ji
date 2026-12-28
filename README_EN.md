@@ -200,9 +200,7 @@ The following 12 extensions are usable standalone outside taiji (all published t
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | Structured output (JSON Schema) |
 | [`pi-notify`](extensions/universal/notify/README.md) | Async claim ledger + unified delivery port (pending_notifications / collect_results + delivery-port) |
 | [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | Bash tool enhancement |
-| [`pi-provider-live-sync`](extensions/universal/provider-live-sync/README.md) | Provider config real-time sync |
-| [`pi-network-proxy`](extensions/universal/network-proxy/README.md) | LLM network proxy (per-hostname traffic splitting + request counters) |
-| [`pi-retry-rules`](extensions/universal/retry-rules/README.md) | LLM retryable-error rules (auto-retry for provider throttling errors) |
+| [`pi-provider`](extensions/universal/provider/README.md) | Provider runtime: aggregation routes + quota watch + config live sync + LLM network proxy + retryable-error rules (W6 merged) |
 
 The remaining 3 (`provider-aggregation` / `canvas` / `host-bridge`; `canvas` and `host-bridge` are taiji-integration-specific, source code under `extensions/taiji/`). For extension development, see [docs/extensions/development-guide.md](docs/extensions/development-guide.md).
 

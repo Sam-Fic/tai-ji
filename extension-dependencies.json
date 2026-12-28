@@ -216,63 +216,6 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-provider-live-sync",
-      "directory": "extensions/universal/provider-live-sync",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import——轮询日志走共享 logger 双通道：error 落 pi.appendEntry 持久化 + TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志，不依赖 pi 不捕获的 extension stderr），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import（两个位点）——src/index.ts top-level import REFRESH_MODELS_COMMAND：按需刷新内部命令名的跨包单源，写侧 = 本包 registerCommand、读侧 = runtime SessionModelControl 自愈触发，名字错配会静默双向失效（runtime 发一条无人注册的命令、扩展注册一条无人调用的命令，两边都不报错），故必须同源而非字面量锤定；src/instances-bridge.ts top-level import getProviderInstancesPath：provider-instances.json 路径公式 SSOT，runtime ProviderInstancesStore 写侧同源消费，公式漂移结构上不可能，provider-aggregation 同款先例；任一位点缺失时模块加载抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-provider-aggregation",
-      "directory": "extensions/universal/provider-aggregation",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import——损坏/对账日志走共享 logger 双通道：warn/error 落 pi.appendEntry 持久化 + TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志，不依赖 pi 不捕获的 extension stderr），缺失时模块加载抛 Cannot find module，是强依赖；代码层静态 import toErrorMessage（src/quota-watch/arm.ts、src/quota-watch/command.ts top-level import），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import aggregation 契约与 provider-store-paths 路径公式（src/index.ts、src/router.ts、src/config-store.ts、src/quota-cache-reader.ts、src/virtual-model-definitions.ts top-level import——路由配置域契约根 + providers.json/quota-cache.json 路径公式 SSOT；extension-protocol 是发布契约包，universal 扩展经 npm 可解析依赖消费；private 的 @taiji/shared 不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位，其运行时值消费经 devDependencies 声明 + staged bundle 构建期内联存活——登记见下方 @taiji/shared 条目），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-notify",
-          "type": "package",
-          "reason": "代码层静态 import getDeliveryPort（src/quota-watch/deliver.ts top-level import——守望唤醒/失败消息经投递端口确认式送达，C-ext-19 结果语义通道），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/state-machine",
-          "type": "package",
-          "reason": "代码层静态 import defineStateMachine（src/quota-watch/watch-machine.ts top-level import——守望状态机按 ADR 声明式转移表，表外转移被拒），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/subagent-engine-sdk",
-          "type": "package",
-          "reason": "代码层静态 import resolveEngineNodeLaunch/hostKindOf（src/quota-watch/arm.ts top-level import——守望 CLI 启动经 node 执行器矩阵，pi 宿主打包态走注入执行器），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@taiji/shared",
-          "type": "runtime",
-          "reason": "运行时值 import（非类型）：src/quota-watch/fetcher-view.ts top-level import QUOTA_PRESETS/isQuotaPreset（@taiji/shared/quota-presets 子路径——quota-fetcher 基线与 preset 形状 guard 数据源），src/quota-watch/fetcher-resolve.ts top-level import resolveQuotaFetcherId（@taiji/shared/quota-refresh-targets 子路径——G13① provider→fetcher 规则单源，扩展 resolveWatchFetcherId 改委托 shared，quota-watch 源码已无 matchQuotaPreset import），src/router.ts top-level import PI_THINKING_LEVELS（pi-preset 子路径，先于本分支已在）。声明位 devDependencies（@taiji/shared 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
-        },
-        {
-          "package": "@taiji/quota-fetchers",
-          "type": "runtime",
-          "reason": "运行时值 import（非类型）：src/quota-watch/arm.ts top-level import buildQuotaFetcherRegistry（守望引擎装配——overlay 段取 provider fetcher 注册表，配额终值与 fetcherIds 面数据源），src/quota-watch/cli/cli-main.ts top-level import buildQuotaFetcherRegistry/setQuotaEngineWarnSink（CLI 子进程侧同一装配 + 引擎 warn sink 单槽注入），src/quota-watch/watch-registry.ts top-level import isQuotaFetchersRemoteConfig（remote 配置形状 guard，与 runtime 读侧共用能力层同一个域 guard）。声明位 devDependencies（@taiji/quota-fetchers 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
-        }
-      ]
-    },
-    {
       "name": "@zhushanwen/pi-canvas",
       "directory": "extensions/taiji/canvas",
       "dependsOn": [
@@ -295,28 +238,6 @@
           "package": "@zhushanwen/pi-subagent-workflow",
           "type": "runtime",
           "reason": "代码层零 import——reviewer 派发的运行时载体：canvas_review(run) 经 getSubagentService() 官方访问器读 globalThis service 槽（槽内 SubagentService 由 subagent-workflow 组合根 configureCore 装配）调 executeAndAwait 派 reviewer；缺失时槽缺位，canvas_review(run) 返回结构化错误（review_dispatch_unavailable），其余五工具不受影响"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-network-proxy",
-      "directory": "extensions/universal/network-proxy",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import loadConfig/getConfigPath（src/config.ts、src/index.ts top-level import，配置读取与路径推导），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import toErrorMessage（src/stats.ts、src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger/setPiHandle（src/stats.ts、src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import withFileLockSync（src/stats.ts flushStats 与 runtime 截断/重置同一把跨进程锁，top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-retry-rules",
-      "directory": "extensions/universal/retry-rules",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import loadConfig（src/config.ts:24 读 retry-rules-ext-config.json，llm-shared getConfigPath 推导 + mtime 热重载契约）；代码层静态 import getLogger/setPiHandle（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },
@@ -349,6 +270,47 @@
           "package": "@zhushanwen/session-delivery",
           "type": "package",
           "reason": "peerDependency + 代码层 import createDelivery 与 type-only import 内核契约类型（src/delivery-port/delivery-port.ts——本包即该内核的 port 半区装配，unified-delivery 设计 §3.7），缺失时模块加载即抛 Cannot find module，是强依赖"
+        }
+      ]
+    },
+    {
+      "name": "@zhushanwen/pi-provider",
+      "directory": "extensions/universal/provider",
+      "dependsOn": [
+        {
+          "package": "@zhushanwen/pi-ext-kit",
+          "type": "package",
+          "reason": "代码层静态 import getLogger/setPiHandle（src/aggregation/index.ts、src/live-sync/index.ts、src/network-proxy/index.ts、src/retry-rules/index.ts top-level import——各子域日志走共享 logger 双通道：warn/error 落 pi.appendEntry 持久化 + TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志，不依赖 pi 不捕获的 extension stderr），缺失时模块加载抛 Cannot find module，是强依赖；代码层静态 import toErrorMessage（src/quota-watch/arm.ts、src/quota-watch/command.ts、src/network-proxy/index.ts、src/network-proxy/stats.ts top-level import），缺失时模块加载抛 Cannot find module，是强依赖；代码层静态 import loadConfig/getConfigPath（src/network-proxy/config.ts、src/retry-rules/config.ts top-level import，配置读取与路径推导）与 withFileLockSync（src/network-proxy/stats.ts flushStats 与 runtime 截断/重置同一把跨进程锁，top-level import），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/extension-protocol",
+          "type": "package",
+          "reason": "代码层静态 import aggregation 契约与 provider-store-paths 路径公式（src/aggregation/index.ts、src/aggregation/router.ts、src/aggregation/config-store.ts、src/aggregation/quota-cache-reader.ts、src/aggregation/virtual-model-definitions.ts top-level import——路由配置域契约根 + providers.json/quota-cache.json 路径公式 SSOT；extension-protocol 是发布契约包，universal 扩展经 npm 可解析依赖消费；private 的 @taiji/shared 不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位，其运行时值消费经 devDependencies 声明 + staged bundle 构建期内联存活——登记见下方 @taiji/shared 条目）；src/live-sync/index.ts top-level import REFRESH_MODELS_COMMAND（按需刷新内部命令名跨包单源）；src/live-sync/instances-bridge.ts top-level import getProviderInstancesPath（provider-instances.json 路径公式 SSOT）；任一位点缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-notify",
+          "type": "package",
+          "reason": "代码层静态 import getDeliveryPort（src/quota-watch/deliver.ts top-level import——守望唤醒/失败消息经投递端口确认式送达，C-ext-19 结果语义通道），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/state-machine",
+          "type": "package",
+          "reason": "代码层静态 import defineStateMachine（src/quota-watch/watch-machine.ts top-level import——守望状态机按 ADR 声明式转移表，表外转移被拒），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/subagent-engine-sdk",
+          "type": "package",
+          "reason": "代码层静态 import resolveEngineNodeLaunch/hostKindOf（src/quota-watch/arm.ts top-level import——守望 CLI 启动经 node 执行器矩阵，pi 宿主打包态走注入执行器），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@taiji/shared",
+          "type": "runtime",
+          "reason": "运行时值 import（非类型）：src/quota-watch/fetcher-view.ts top-level import QUOTA_PRESETS/isQuotaPreset（@taiji/shared/quota-presets 子路径——quota-fetcher 基线与 preset 形状 guard 数据源），src/quota-watch/fetcher-resolve.ts top-level import resolveQuotaFetcherId（@taiji/shared/quota-refresh-targets 子路径——G13① provider→fetcher 规则单源，扩展 resolveWatchFetcherId 改委托 shared，quota-watch 源码已无 matchQuotaPreset import），src/aggregation/router.ts top-level import PI_THINKING_LEVELS（pi-preset 子路径）。声明位 devDependencies（@taiji/shared 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
+        },
+        {
+          "package": "@taiji/quota-fetchers",
+          "type": "runtime",
+          "reason": "运行时值 import（非类型）：src/quota-watch/arm.ts top-level import buildQuotaFetcherRegistry（守望引擎装配——overlay 段取 provider fetcher 注册表，配额终值与 fetcherIds 面数据源），src/quota-watch/cli/cli-main.ts top-level import buildQuotaFetcherRegistry/setQuotaEngineWarnSink（CLI 子进程侧同一装配 + 引擎 warn sink 单槽注入），src/quota-watch/watch-registry.ts top-level import isQuotaFetchersRemoteConfig（remote 配置形状 guard，与 runtime 读侧共用能力层同一个域 guard）。声明位 devDependencies（@taiji/quota-fetchers 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
         }
       ]
     }

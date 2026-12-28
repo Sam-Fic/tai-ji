@@ -781,7 +781,7 @@
       "id": "E2E-MODELS-02",
       "summary": "provider-live-sync 真机链：运行中新增/删除 provider·模型·凭据 → 经刷新命令即时可直接切换（真实 pi 进程 + 本地 mock LLM，零外网零 token）",
       "scope": [
-        "extensions/universal/provider-live-sync/**",
+        "extensions/universal/provider/**",
         "packages/runtime/src/services/session/session-model-control.ts",
         "packages/runtime/src/transport/model-message-handler.ts",
         "packages/runtime/src/services/provider-config-helper.ts"
@@ -2516,7 +2516,7 @@
       "id": "E2E-NETPROXY-01",
       "summary": "LLM 网络代理域：mock 代理 / 最小 SOCKS5 服务自测（CONNECT 记录 + 隧道桥接 + gzip/SSE mock 端点 + RFC 1928/1929 认证）+ 分流前提漂移探针 + network-proxy extension 测试三连",
       "scope": [
-        "extensions/universal/network-proxy/**",
+        "extensions/universal/provider/**",
         "scripts/network-proxy-mocks/**",
         "scripts/network-proxy-drift-probe.mjs"
       ],
@@ -2544,7 +2544,7 @@
       "run": "node scripts/network-proxy-mocks/mock-proxy.mjs --selftest && node scripts/network-proxy-mocks/socks5-server.mjs --selftest && node scripts/network-proxy-drift-probe.mjs && pnpm extensions:typecheck && pnpm extensions:lint && pnpm extensions:test",
       "owner": "extensions/universal/network-proxy",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "来源设计 llm-network-proxy §4/§5（设计档案在 .tmp 不入库，authority 回退 TEST-STRATEGY 三态锚点，E2E-MODELREF-01 同款先例）。mock 工具 = 验收场景 1/3/8/9 的工具形态（CONNECT 记录 + 一律桥接 mock LLM 端点 + block-upstream + SOCKS5 RFC 1928 握手/RFC 1929 认证 + WS upgrade 端点构造——场景 8 的 WS 建连经 CONNECT 隧道回归防线由 mock-proxy selftest D 全链路承载），自测子命令内置全链路断言（零 npm 依赖 + 零真实 LLM 调用）；漂移探针 = 场景 7 的 Node 级断言（外部 undici setGlobalDispatcher ↔ Node 内置 fetch 槽共享，前提 P2）。run 的 extensions 三连覆盖 extensions/universal/network-proxy/** 触发范围——该目录代码由 u-extension 单元落地，落地前目录不存在属预期（scope glob 只做触发圈定，无磁盘校验）；工具脚本与探针的触发范围 = scope 精确路径与 scripts/network-proxy-mocks/** 目录 glob。"
+      "note": "来源设计 llm-network-proxy §4/§5（设计档案在 .tmp 不入库，authority 回退 TEST-STRATEGY 三态锚点，E2E-MODELREF-01 同款先例）。mock 工具 = 验收场景 1/3/8/9 的工具形态（CONNECT 记录 + 一律桥接 mock LLM 端点 + block-upstream + SOCKS5 RFC 1928 握手/RFC 1929 认证 + WS upgrade 端点构造——场景 8 的 WS 建连经 CONNECT 隧道回归防线由 mock-proxy selftest D 全链路承载），自测子命令内置全链路断言（零 npm 依赖 + 零真实 LLM 调用）；漂移探针 = 场景 7 的 Node 级断言（外部 undici setGlobalDispatcher ↔ Node 内置 fetch 槽共享，前提 P2）。run 的 extensions 三连覆盖 extensions/universal/provider/** 触发范围——该目录代码由 u-extension 单元落地，落地前目录不存在属预期（scope glob 只做触发圈定，无磁盘校验）；工具脚本与探针的触发范围 = scope 精确路径与 scripts/network-proxy-mocks/** 目录 glob。"
     },
     {
       "id": "E2E-NETPROXY-02",
@@ -6943,7 +6943,7 @@
         "packages/runtime/src/services/zcode-provider-sync.ts",
         "packages/runtime/src/services/zcode-provider-sync-wiring.ts",
         "packages/runtime/src/infra/pi/pi-provider-store.ts",
-        "extensions/universal/provider-live-sync/**",
+        "extensions/universal/provider/**",
         "packages/ui/src/features/settings/provider/ProviderQuickSetup.vue",
         "scripts/provider-instances/**"
       ],
@@ -7020,7 +7020,7 @@
       "summary": "provider-instances 阴性静态扫描（acceptance branch pi-files-hygiene L1-L3：L1 runtime 生产代码的 models.json 写入入口不出现在处理实例数据的函数里 / L2 auth.json 凭据写入入口不出现在处理实例数据的函数里 / L3 provider-instances.json 路径引用者全部登记角色、写方恰好一个、组合根只把路径喂给写方构造器、extensions/ 读侧零变更调用且位于注册表注入调用点白名单的实例桥包 provider-live-sync；TypeScript 语法级 AST 判定，直跑 node，零进程零 token；触发条件 = 扫描对象（runtime 生产代码 / provider-live-sync src / 路径公式模块）或脚本自身 diff）",
       "scope": [
         "packages/runtime/src/**",
-        "extensions/universal/provider-live-sync/src/**",
+        "extensions/universal/provider/src/live-sync/**",
         "packages/extension-protocol/src/provider-store-paths.ts",
         "scripts/provider-instances/static-pi-files-clean.mjs",
         "scripts/provider-instances/static-single-writer.mjs",
@@ -8046,39 +8046,39 @@
       "id": "E2E-QWATCH-01",
       "summary": "provider-aggregation 守望（quota-watch）：staged CLI 直跑（恢复/无窗口/首查失败/连续失败/无宿主收尾/终止 + 手写 fetcher opendesign/未知 fetcherId 拒绝）+ /quota-wait 命令真机链（免模型起守望、到点退出、session 树状态文件 schema、缺省窗口重置+缓冲、opendesign 配置起守望、真没配置零进程拒绝）+ 检测兜底真机链（提醒静默注入/边沿去重/工具起守望）+ 静态扫描（零定时器/引擎内核纯度/能力层包与 CLI 引用/数据目录防线/技能路径消灭/守望侧零名单外写族调用）",
       "scope": [
-        "extensions/universal/provider-aggregation/**",
+        "extensions/universal/provider/**",
         "packages/quota-fetchers/src/**"
       ],
       "layer": "L2.5",
       "assets": [
         {
           "kind": "script",
-          "ref": "extensions/universal/provider-aggregation/e2e/run-cli.mjs"
+          "ref": "extensions/universal/provider/e2e/run-cli.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/provider-aggregation/e2e/run-arm.mjs"
+          "ref": "extensions/universal/provider/e2e/run-arm.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/provider-aggregation/e2e/static-scan.mjs"
+          "ref": "extensions/universal/provider/e2e/static-scan.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/provider-aggregation/e2e/run-gui.mjs"
+          "ref": "extensions/universal/provider/e2e/run-gui.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/provider-aggregation/e2e/run-reconcile.mjs"
+          "ref": "extensions/universal/provider/e2e/run-reconcile.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/provider-aggregation/e2e/run-detect.mjs"
+          "ref": "extensions/universal/provider/e2e/run-detect.mjs"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "node extensions/universal/provider-aggregation/e2e/static-scan.mjs no-timers && node extensions/universal/provider-aggregation/e2e/static-scan.mjs engine-core-imports && node extensions/universal/provider-aggregation/e2e/static-scan.mjs cli-package-import && node extensions/universal/provider-aggregation/e2e/static-scan.mjs data-dir-guard && node extensions/universal/provider-aggregation/e2e/static-scan.mjs no-skill-cli-path && node extensions/universal/provider-aggregation/e2e/static-scan.mjs watch-registry-read-only && node extensions/universal/provider-aggregation/e2e/run-cli.mjs recover && node extensions/universal/provider-aggregation/e2e/run-cli.mjs opendesign && node extensions/universal/provider-aggregation/e2e/run-arm.mjs recover && node extensions/universal/provider-aggregation/e2e/run-arm.mjs unresolved && node extensions/universal/provider-aggregation/e2e/run-detect.mjs partial",
+      "run": "node extensions/universal/provider/e2e/static-scan.mjs no-timers && node extensions/universal/provider/e2e/static-scan.mjs engine-core-imports && node extensions/universal/provider/e2e/static-scan.mjs cli-package-import && node extensions/universal/provider/e2e/static-scan.mjs data-dir-guard && node extensions/universal/provider/e2e/static-scan.mjs no-skill-cli-path && node extensions/universal/provider/e2e/static-scan.mjs watch-registry-read-only && node extensions/universal/provider/e2e/run-cli.mjs recover && node extensions/universal/provider/e2e/run-cli.mjs opendesign && node extensions/universal/provider/e2e/run-arm.mjs recover && node extensions/universal/provider/e2e/run-arm.mjs unresolved && node extensions/universal/provider/e2e/run-detect.mjs partial",
       "owner": "extensions/universal/provider-aggregation",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "trunk case T1-T5 + C 族机制。run-cli 十二场景：recover/no-window/first-query-failed/poll-failed/host-gone/terminated = C1-C6，bad-frame/no-reset-no-until/host-gone-until/terminated-early = B-cli 枝内边界（exit 2 不写结果 / 无重置点无 until 按无窗口收尾 / 无宿主钳制 min(重置+缓冲, until) / 首查在途终止优先），opendesign/unknown-fetcher = W2/W6（fetcherId 走能力层注册表：手写实现经注册表解析检出恢复信号 / id 不在注册表 exit 2 不写结果）；run-arm 十三场景：recover/deadline/files/deadline-default = T2/T3/T4/T5，route-all-blocked/route-partial/route-explicit/physical-default = R1/R2/R3/R5（set_model 切聚合路由或物理模型，fixture 见 lib/harness.mjs setupRouteWatchDataDir：routes 域 + 模型目录 + quota-cache 新鲜快照），unresolved = R4 七子情形（路由停用/全员窗外/无模型/截止写法不合法 + provider 无 quota 配置/quota 停用/quota 指向注册表外 fetcher 名，断言 error 回执 + zero-spawn 无 watch.json），opendesign = W3（quota 配置指向 opendesign 的 provider 起守望，回执核对 receipt-ok），duplicate/stop-then-arm/stop = L1/L2/L3（单名额回执与子进程计数 / stop 后解除重起 / stop 不投递），cli-failure = L10（首查 401 → CHILD_EXIT failed 路径投递失败消息）；run-reconcile 七场景 = B-lifecycle 生命周期面：pid-reuse = L4（stop 前 pid 身份核对，bystander 存活）、host-exit = L5（SIGKILL 宿主 pi 后子进程无宿主收尾守到 deadline）、host-exit-opendesign = W5（opendesign 守望同 host-exit 语义，child-outlives-host=1）、redeliver/redeliver-idempotent = L6/L7（--session-id 固定会话身份，重启对账补送 + 幂等键下消息总数为 1）、dead-no-result = L8（running 无进程无结果 → failed + 失败消息 + 可重起）、port-fallback = L9（端口缺席 → 不直发（C-ext-19），warn 留痕 + delivered 保持 false + 零唤醒消息，留 session_start/agent_settled/input 三边沿对账补送；再装载投递端口扩展（base-tool-enhance）重启同会话对账补送 delivered=true）；run-detect 八场景 = B-detect 检测兜底面：partial = D1（部分回落多轮只注入一条 display:false 提醒、无可见行），no-candidate = D2（无可用端点错误文案带 /quota-wait 指引 + 零提醒），suppressed = D3（被挡 provider 已有守望 → 静默不消耗机会），re-edge = D4（恢复后再挡提醒再现，quota-cache 中途改写），quiet = D5（无额度阻塞零提醒，负向），no-candidate-zero-injection = D6（模型上下文零注入 + 恢复后 LLM 消息无提醒文本），tool-arm = D7（提醒进上下文 → mock LLM 读到工具清单与提醒后真实调用 quota_wait_arm → 守望 explicit prov-a → 唤醒投递全链），tool-single-slot = D8（工具撞运行中守望回已在运行 child-count=1，stop 后经工具重起）；检测场景 mock LLM 走 openai-completions SSE 脚本应答并记录请求 messages/tools，提示计数按会话文件 quota-watch:hint 条目；run-gui = T1（verify-taiji 隔离 dev 实例 GUI 冒烟，独占资源，人工触发）。static-scan cli-package-import = C5 伴随模式（守望 CLI 入口源码 import 能力层包、扩展源码零 runtime quota-providers 路径引用、能力层包源码零 node:fs）；scope 含能力层包 packages/quota-fetchers/src/**（引擎/注册表/手写 fetcher/随迁测试），包内改动即触发本 rule。真机探针 spawn 真实 pi 进程族，按 e2e 执行准则空载串行；断言只读退出码 / 文件系统 / 会话文件条目 / rpc 通道 notify 回执帧。static-scan watch-registry-read-only = card-08-2 缺口二模式（守望侧源码零名单外写族 fs 调用，写面契约名单 = watch-store.ts 与 cli/cli-main.ts；rr2-9 接线进本命令链、rr2-10 扩全名册）。"
@@ -10273,20 +10273,20 @@
         "extensions/universal/base-tool-enhance/vitest.config.ts",
         "extensions/universal/goal/package.json",
         "extensions/universal/goal/vitest.config.ts",
-        "extensions/universal/network-proxy/package.json",
-        "extensions/universal/network-proxy/vitest.config.ts",
+        "extensions/universal/provider/package.json",
+        "extensions/universal/provider/vitest.config.ts",
         "extensions/universal/notify/package.json",
         "extensions/universal/notify/vitest.config.ts",
         "extensions/universal/permission/package.json",
         "extensions/universal/permission/vitest.config.ts",
-        "extensions/universal/provider-aggregation/package.json",
-        "extensions/universal/provider-aggregation/vitest.config.ts",
-        "extensions/universal/provider-live-sync/package.json",
-        "extensions/universal/provider-live-sync/vitest.config.ts",
+        "extensions/universal/provider/package.json",
+        "extensions/universal/provider/vitest.config.ts",
+        "extensions/universal/provider/package.json",
+        "extensions/universal/provider/vitest.config.ts",
         "extensions/universal/session/package.json",
         "extensions/universal/session/vitest.config.ts",
-        "extensions/universal/retry-rules/package.json",
-        "extensions/universal/retry-rules/vitest.config.ts",
+        "extensions/universal/provider/package.json",
+        "extensions/universal/provider/vitest.config.ts",
         "extensions/universal/session/package.json",
         "extensions/universal/session/vitest.config.ts",
         "extensions/universal/session/package.json",

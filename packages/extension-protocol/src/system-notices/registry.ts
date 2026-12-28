@@ -218,7 +218,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'phrase',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-base-tool-enhance',
+    owner: '@zhushanwen/pi-base-tools',
     trigger: '后台 bash 终态边沿',
   },
   // MF-1 回归锁：写侧 engine-awareness.ts 的 sendMessage 落 `display:true`（改造前透传
@@ -323,7 +323,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'phrase',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-provider-aggregation',
+    owner: '@zhushanwen/pi-provider',
     trigger: '守望子进程 exit 边沿 / 重启对账补送（port.deliver，steer 档）',
   },
   // 压缩完成回执：分界行（compactionSummary entry → ui 的行）已经是用户侧的唯一呈现，
@@ -442,7 +442,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-provider-aggregation',
+    owner: '@zhushanwen/pi-provider',
     trigger: 'route 求值（部分回落的额度边沿；sendMessage display:false + triggerTurn:false）',
   },
   {
@@ -482,7 +482,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-structured-output',
+    owner: '@zhushanwen/pi-base-tools',
     trigger: 'turn_end（校验失败）',
   },
   // ── entry：纯状态留痕（appendEntry，不进 LLM 上下文也不进对话流）────────

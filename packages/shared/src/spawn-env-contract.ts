@@ -267,7 +267,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     piConsumerAnchors: [
       '@earendil-works/pi-coding-agent dist/core/provider-composer.js composeApiKeyAuth.resolve → '
       + 'dist/core/resolve-config-value.js resolveConfigValueOrThrow（扩展注册 apiKey 的模板展开读 pi 进程 env）',
-      'extensions/universal/provider-live-sync/src/instances-bridge.ts（实例 apiKey 原样透传注册，'
+      'extensions/universal/provider/src/live-sync/instances-bridge.ts（实例 apiKey 原样透传注册，'
       + '$ENV 由 pi 原生解析，桥不展开）',
     ],
   },

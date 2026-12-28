@@ -120,7 +120,7 @@ const virtualRoots = [
       }
     }),
 ]
-const isProviderAggregation = (f) => f.includes(join('extensions', 'universal', 'provider-aggregation'))
+const isProviderAggregation = (f) => f.includes(join('extensions', 'universal', 'provider'))
 const virtualFiles = virtualRoots.flatMap((r) => collectSrcFiles(r))
 // 调用形态判定在注释 + 字符串剥除后进行：runtime 的 pi-semantics 探针测试以字符串
 // 断言 pi dist 源文本（'registerVirtualModel(definition)' 等），未剥除会误判为调用。

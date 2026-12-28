@@ -186,13 +186,13 @@ const QUOTA_WATCH_CLI_ENTRY = join(
 	REPO_ROOT,
 	"extensions",
 	"universal",
-	"provider-aggregation",
+	"provider",
 	"src",
 	"quota-watch",
 	"cli",
 	"cli-main.ts",
 );
-const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider-aggregation", "quota-watch-cli.js");
+const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider", "quota-watch-cli.js");
 
 const SUBAGENT_CORE_WORKFLOWS_DIR = join(REPO_ROOT, "packages", "subagent-core", "workflows");
 const WORKFLOW_DIR_PACKAGES = new Set(["subagent-workflow"]);
@@ -437,7 +437,7 @@ async function bundleAllExtensions() {
  */
 async function bundleQuotaWatchCli() {
 	console.log("");
-	console.log("=== bundle quota-watch CLI (provider-aggregation bundled watcher) ===");
+	console.log("=== bundle quota-watch CLI (pi-provider bundled watcher) ===");
 	const result = await build({
 		entryPoints: [QUOTA_WATCH_CLI_ENTRY],
 		bundle: true,

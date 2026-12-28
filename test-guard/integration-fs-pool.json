@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-27T23:25:57.731Z",
-    "totalFiles": 333
+    "generatedAt": "2026-12-28T00:05:48.964Z",
+    "totalFiles": 334
   },
   "packages": {
     "packages/core": [
@@ -65,6 +65,7 @@
       "src/infra/system/__tests__/watchers.part2.real.test.ts",
       "src/infra/system/__tests__/watchers.real.test.ts",
       "src/services/__tests__/extension-features-settings.test.ts",
+      "src/services/__tests__/extension-route-disabled.test.ts",
       "src/services/__tests__/file-listdir-real-io.test.ts",
       "src/services/__tests__/file-live-fs.integration.test.ts",
       "src/services/__tests__/file-readbinary-real-io.test.ts",
@@ -325,32 +326,26 @@
       "src/scheduler/__tests__/scheduler-runtime-bundle.test.ts",
       "src/scheduler/__tests__/widget-push.test.ts"
     ],
-    "extensions/universal/network-proxy": [
-      "src/__tests__/network-proxy-bundle.test.ts"
-    ],
     "extensions/universal/notify": [
       "src/delivery-port/__tests__/reconcile-judgement.test.ts"
     ],
     "extensions/universal/permission": [
       "src/__tests__/config-extension-bundle.test.ts"
     ],
-    "extensions/universal/provider-aggregation": [
-      "src/__tests__/hot-reload-quota-bundle.test.ts",
-      "src/__tests__/quota-watch-arm.test.ts",
-      "src/__tests__/quota-watch-fs.test.ts",
-      "src/__tests__/quota-watch-store.test.ts"
-    ],
-    "extensions/universal/provider-live-sync": [
-      "src/__tests__/instances-bridge-invariants.test.ts",
-      "src/__tests__/instances-bridge-pi-runtime.test.ts",
-      "src/__tests__/instances-bridge.test.ts",
-      "src/__tests__/model-sync.test.ts",
-      "src/__tests__/pi-semantics-builtin-catalog.test.ts",
-      "src/__tests__/pi-semantics-registry.test.ts",
-      "src/__tests__/sdk-contract.test.ts"
-    ],
-    "extensions/universal/retry-rules": [
-      "src/__tests__/config-message-end-bundle.test.ts"
+    "extensions/universal/provider": [
+      "src/aggregation/__tests__/hot-reload-quota-bundle.test.ts",
+      "src/live-sync/__tests__/instances-bridge-invariants.test.ts",
+      "src/live-sync/__tests__/instances-bridge-pi-runtime.test.ts",
+      "src/live-sync/__tests__/instances-bridge.test.ts",
+      "src/live-sync/__tests__/model-sync.test.ts",
+      "src/live-sync/__tests__/pi-semantics-builtin-catalog.test.ts",
+      "src/live-sync/__tests__/pi-semantics-registry.test.ts",
+      "src/live-sync/__tests__/sdk-contract.test.ts",
+      "src/network-proxy/__tests__/network-proxy-bundle.test.ts",
+      "src/quota-watch/__tests__/quota-watch-arm.test.ts",
+      "src/quota-watch/__tests__/quota-watch-fs.test.ts",
+      "src/quota-watch/__tests__/quota-watch-store.test.ts",
+      "src/retry-rules/__tests__/config-message-end-bundle.test.ts"
     ],
     "extensions/universal/session": [
       "e2e/harness.test.mjs",

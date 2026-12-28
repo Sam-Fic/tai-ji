@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-27T23:25:57.784Z",
+  "generatedAt": "2026-12-28T00:05:49.018Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -525,6 +525,13 @@
     },
     {
       "testFile": "packages/runtime/src/services/__tests__/extension-features-settings.test.ts",
+      "impl": [
+        "packages/runtime/src/services/extension-filter.ts",
+        "packages/runtime/src/services/extension-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/extension-route-disabled.test.ts",
       "impl": [
         "packages/runtime/src/services/extension-filter.ts",
         "packages/runtime/src/services/extension-service.ts"

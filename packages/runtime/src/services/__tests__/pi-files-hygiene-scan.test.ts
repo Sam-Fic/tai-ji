@@ -615,7 +615,7 @@ function readerWithFiles(addition: string): SourceFileInput[] {
 const REGISTRY_FILES = () => readSourceSet(REPO_ROOT, Object.keys(PATH_ROLE_REGISTRY))
 const SERVICE = 'packages/runtime/src/services/provider-instances-service.ts'
 const HANDLER = 'packages/runtime/src/transport/provider-message-handler.ts'
-const BRIDGE = 'extensions/universal/provider-live-sync/src/instances-bridge.ts'
+const BRIDGE = 'extensions/universal/provider/src/live-sync/instances-bridge.ts'
 const COMPOSITION_ROOT = 'packages/runtime/src/index.ts'
 
 describe('登记表与真实源码', () => {

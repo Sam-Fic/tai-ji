@@ -507,7 +507,7 @@ function getPiExecutableCatalogModels(providerId: string): InstanceExecutableRes
  * 回归。并列修复方向（显式 debt）：把 models.json 模型源注入 services 层，两处一并消除。
  *
  * 跨端一致性断言（后缀形态推导集 ⊆ pi 侧注册集；同 id 形态 = pi 真可见集）在
- * extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts。
+ * extensions/universal/provider/src/live-sync/__tests__/instances-bridge-pi-runtime.test.ts。
  * 为什么必须只有一个取数点：runtime 侧几处各取各的会在同一份实例配置上给出不同可见模型
  * （设置页列出 A、默认模型裁定认 B、zcode 镜像又一套）。
  */

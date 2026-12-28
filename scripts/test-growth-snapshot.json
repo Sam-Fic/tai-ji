@@ -133,22 +133,6 @@
       },
       "measuredAt": "2026-12-08T01:23:32.225Z"
     },
-    "extensions/universal/ask-user": {
-      "files": 17,
-      "cpuSeconds": {
-        "median": 5.685,
-        "range": 0.28
-      },
-      "measuredAt": "2026-12-08T01:24:10.373Z"
-    },
-    "extensions/universal/base-tool-enhance": {
-      "files": 8,
-      "cpuSeconds": {
-        "median": 3.84,
-        "range": 0
-      },
-      "measuredAt": "2026-12-10T16:19:30.790Z"
-    },
     "extensions/universal/goal": {
       "files": 26,
       "cpuSeconds": {
@@ -157,46 +141,6 @@
       },
       "measuredAt": "2026-12-08T01:24:49.695Z"
     },
-    "extensions/universal/network-proxy": {
-      "files": 9,
-      "cpuSeconds": {
-        "median": 4.115,
-        "range": 0.3
-      },
-      "measuredAt": "2026-12-08T01:25:02.207Z"
-    },
-    "extensions/universal/permission": {
-      "files": 25,
-      "cpuSeconds": {
-        "median": 8.8,
-        "range": 0.28
-      },
-      "measuredAt": "2026-12-08T01:25:30.360Z"
-    },
-    "extensions/universal/provider-aggregation": {
-      "files": 3,
-      "cpuSeconds": {
-        "median": 1.71,
-        "range": 0.17
-      },
-      "measuredAt": "2026-12-08T01:25:59.071Z"
-    },
-    "extensions/universal/provider-live-sync": {
-      "files": 3,
-      "cpuSeconds": {
-        "median": 1.93,
-        "range": 0.21
-      },
-      "measuredAt": "2026-12-08T01:26:08.823Z"
-    },
-    "extensions/universal/retry-rules": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 2.09,
-        "range": 0.24
-      },
-      "measuredAt": "2026-12-08T01:26:33.555Z"
-    },
     "extensions/universal/smart-context": {
       "files": 14,
       "cpuSeconds": {
@@ -204,14 +148,6 @@
         "range": 0.25
       },
       "measuredAt": "2026-12-08T01:27:32.981Z"
-    },
-    "extensions/universal/structured-output": {
-      "files": 10,
-      "cpuSeconds": {
-        "median": 2.72,
-        "range": 0.2
-      },
-      "measuredAt": "2026-12-08T01:27:42.225Z"
     },
     "extensions/universal/subagent-workflow": {
       "files": 37,

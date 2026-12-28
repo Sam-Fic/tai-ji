@@ -200,9 +200,7 @@ taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](e
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | 结构化输出（JSON Schema） |
 | [`pi-notify`](extensions/universal/notify/README.md) | 异步债权账本 + 统一投递端口（pending_notifications / collect_results + delivery-port） |
 | [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | bash 工具增强 |
-| [`pi-provider-live-sync`](extensions/universal/provider-live-sync/README.md) | Provider 配置实时同步 |
-| [`pi-network-proxy`](extensions/universal/network-proxy/README.md) | LLM 网络代理（按域名分流 + 请求计数） |
-| [`pi-retry-rules`](extensions/universal/retry-rules/README.md) | LLM 可重试错误规则（provider 限流类错误自动重试） |
+| [`pi-provider`](extensions/universal/provider/README.md) | Provider 运行时：模型聚合路由 + 额度守望 + 配置实时同步 + LLM 网络代理 + 可重试错误规则（W6 合包） |
 
 其余 3 个（`provider-aggregation` / `canvas` / `host-bridge`；其中 `canvas` / `host-bridge` 为 taiji 集成专用，源码在 `extensions/taiji/` 下）。扩展开发见 [docs/extensions/development-guide.md](docs/extensions/development-guide.md)。
 
