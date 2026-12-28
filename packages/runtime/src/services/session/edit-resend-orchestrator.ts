@@ -48,6 +48,7 @@ import {
 } from './session-tree-snapshot.js'
 import type { DeliverySubmitResult, SessionDeliveryRegistry } from './session-delivery-registry.js'
 import type { SystemCommandOutcome } from './message-dispatcher.js'
+import { toErrorMessage } from '../../utils/errors.js'
 
 /** legacy wire targetId 的 `u-` 前缀（乐观气泡 id 词形）：剥除后按裸 uuid messageId 定位。 */
 const LEGACY_CLIENT_UUID_PREFIX = 'u-'
@@ -76,6 +77,16 @@ export interface EditResendOrchestratorDeps { // oe-exempt:20261201:framework:�
     commandLine: string,
     requireCommand: string,
   ): Promise<SystemCommandOutcome>
+  /**
+   * Host Bridge 直发端口（C1 命令式控制；生产 = ProcessManager.callPiBridge）：通道
+   * READY → {ok:true,value}；未 READY → {ok:false}（走旧命令链，仅未发帧前）。已发
+   * 帧后的失败 throw（明确失败，不回退重发——禁止双发）。
+   */
+  callPiBridge?(
+    sessionId: string,
+    method: string,
+    params?: unknown,
+  ): Promise<{ ok: true; value: unknown } | { ok: false }>
   /**
    * 编辑后文本的投递入口（MessageDispatcher.sendMessage = BeforeSend hook + submitToKernel，
    * 与 delivery.submit 同一受理面——hook veto / transform 对编辑稿生效，非第二提交通道）。
@@ -314,6 +325,22 @@ export class EditResendOrchestrator {
     targetId: string,
     located: { entryId: string },
   ): Promise<PhaseFailure | { ok: true }> {
+    // Host Bridge 直发（C1 命令式控制）：通道 READY → session.navigate_tree 反向方法
+    //（pi 侧 handler 直调 navigateTree，返回 {cancelled}——树状态由阶段 3 复核兜底）；
+    // 未 READY（{ok:false}）→ 旧命令链（仅未发帧前）；已发帧后失败 throw = 明确失败
+    //（nav-failed，不回退重发——禁止双发）。
+    if (this.deps.callPiBridge !== undefined) {
+      try {
+        const bridged = await this.deps.callPiBridge(sessionId, 'session.navigate_tree', {
+          entryId: located.entryId,
+          label: TAIJI_NAV_LABEL_EDITED,
+        })
+        if (bridged.ok) return { ok: true }
+      } catch (e) {
+        warn(`nav-failed: bridge navigate_tree failed (post-send failure, no fallback), sid=${sessionId}, entryId=${located.entryId}, message=${toErrorMessage(e)}`)
+        return { ok: false, outcome: { ok: false, error: 'nav-failed', reason: 'nav bridge call failed' } }
+      }
+    }
     const outcome = await this.deps.sendSystemCommand(
       sessionId,
       `/${TAIJI_NAV_COMMAND} ${located.entryId} ${TAIJI_NAV_LABEL_EDITED}`,

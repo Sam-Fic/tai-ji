@@ -1349,6 +1349,8 @@ async function main(): Promise<void> {
   const sessionDelivery = createSessionDeliveryRegistry({
     getSession: (sid) => sessionService.getSession(sid),
     ensureActive: (sid) => sessionService.ensureActive(sid),
+    // Host Bridge 直发（C1 命令式控制）：pm.callPiBridge 缺席（端口未实装）→ {ok:false} 走旧链。
+    callPiBridge: (sid, method, params) => pm.callPiBridge?.(sid, method, params) ?? Promise.resolve({ ok: false as const }),
     subscribeAgentSettled: subscribeAgentSettledIn(agentSettledListeners),
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     // 磁盘投递记录装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore

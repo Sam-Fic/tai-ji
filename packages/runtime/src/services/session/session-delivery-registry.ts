@@ -76,6 +76,16 @@ export interface SessionDeliveryDeps {
   onDispatchAccepted?: (sessionId: string, msg: DeliveryMessage) => void
   isSessionArchived?: (sessionId: string) => boolean
   archiveTarget?: (sessionId: string) => Promise<void>
+  /**
+   * Host Bridge 直发端口（C1 命令式控制；生产 = ProcessManager.callPiBridge）：custom
+   * 投递经 session.inject_custom_message 反向方法。未 READY → {ok:false}（走旧内部命令
+   * 链）；已发帧后失败 throw（明确失败，不回退重发——禁止双发）。
+   */
+  callPiBridge?(
+    sessionId: string,
+    method: string,
+    params?: unknown,
+  ): Promise<{ ok: true; value: unknown } | { ok: false }>
 }
 
 // ── 磁盘投递记录生产装配（组合根唯一调用点；波 4 §3.8 文本行） ──────────────
@@ -673,6 +683,27 @@ export function createSessionDeliveryRegistry(
     }
     const behavior = toStreamingBehavior(intent)
     userStoppedGate.consumeForExplicitDelivery(sessionId)
+    // Host Bridge 直发（C1 命令式控制）：通道 READY → session.inject_custom_message 反向
+    // 方法（pi 侧 handler 直调 pi.sendMessage 落 custom_message）；未 READY（{ok:false}）→
+    // 旧内部命令链（仅未发帧前）；已发帧后失败 throw = 明确失败，不回退重发（禁止双发）。
+    if (deps.callPiBridge !== undefined) {
+      try {
+        const bridged = await deps.callPiBridge(sessionId, 'session.inject_custom_message', {
+          content: payload.content,
+          details: payload.details,
+          deliverAs: behavior === 'followUp' ? 'followUp' : 'steer',
+        })
+        if (bridged.ok) {
+          anchorDispatchAccepted(sessionId, msg)
+          markSessionActive(sessionId)
+          notifySummaryUpsertSafe(sessionId)
+          return { accepted: true }
+        }
+      } catch (e) {
+        settleDispatching(sessionId, 'reject-other')
+        throw e
+      }
+    }
     const client = await deps.ensureActive(sessionId)
     watchClient(sessionId, state, client)
     if (typeof client.sendCustomMessage !== 'function') {

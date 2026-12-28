@@ -703,6 +703,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       notifyEntryInvalidation: (sessionId) => this.revocationSignalNotifier?.(sessionId),
       registry: () => this.deliveryRegistry,
       sendSystemCommand: (sid, cmd, req) => this.dispatcher.sendSystemCommand(sid, cmd, req),
+      // Host Bridge 直发（C1 命令式控制）：callPiBridge 缺席（端口未实装）→ {ok:false} 走旧命令链。
+      callPiBridge: (sid, method, params) => this.pm.callPiBridge?.(sid, method, params) ?? Promise.resolve({ ok: false as const }),
       sendMessage: (sid, content, images, clientUuid) =>
         this.sendMessage(sid, content, images, clientUuid),
     })
