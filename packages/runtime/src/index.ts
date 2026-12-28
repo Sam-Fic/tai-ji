@@ -220,6 +220,7 @@ import { getEngineRootsSpawnEnv } from './services/session/engine-roots.js'
 // runtime 的承接面（u-m3-control）。env 注入在 process-manager（getControlSpawnEnv，
 // 与 server 激活状态联动）。
 import { initControlServer, deinitControlServer, getActiveControlServer } from './infra/subagent-control/control-server.js'
+import { createHostBridgeRuntime } from './infra/host-bridge/wiring.js'
 import { toErrorMessage } from './utils/errors.js'
 import { spawnDataDirContractViolation } from './utils/runtime-env.js'
 // W8 宿主接线：runtime 协议客户端的自持引擎实例 dispose 钩子（idle 5min 复用的
@@ -541,7 +542,21 @@ async function main(): Promise<void> {
   const runtimeToken = resolveRuntimeToken()
 
   // Infrastructure
-  const pm = new ProcessManager(effectiveRoot)
+  // Host Bridge（C1）：runtime 侧 IPC 服务端 + 主主体登记/撤销；进程钩子在 pm 构造时注入
+  // （钩子闭包在 spawn 后才求值 hostBridge，声明顺序安全）
+  const pm = new ProcessManager(effectiveRoot, {
+    onClientStarted: (client) => {
+      hostBridge.attachMain(client)
+    },
+    onClientDestroyed: (client) => {
+      hostBridge.detachMain(client)
+    },
+  })
+  const hostBridge = createHostBridgeRuntime({
+    dataDir: getDataDir(),
+    resolveSessionIdOf: (target) => pm.getSessionIdByClient(target as never),
+    onLog: (msg, detail) => console.warn(`[host-bridge] ${msg}`, detail ?? ''),
+  })
 
   // Transport layer
   // remote-access U0.1 装配（D1/D2/D3/D9）：host / remoteTokenProvider / mobileStaticHandler
@@ -2122,6 +2137,7 @@ async function main(): Promise<void> {
       // 同为「watch 资源收尾防阻塞退出」语义；触发器的窗口收尾 timer 随之撤销。
       gitHeadWatcher.dispose()
       gitChangeTrigger?.dispose()
+      await hostBridge.stop().catch(() => {})
       // realtime-file-refresh：关 cwd watcher（递归 fs.watch 句柄，挂载集合随 runtime 进程消失）
       cwdWatcher.dispose()
       // realtime-file-refresh：关输出文件 watcher（订阅句柄；订阅表随 runtime 进程消失）
@@ -2250,6 +2266,12 @@ async function main(): Promise<void> {
   // 全部移入下方后台初始化块（06 §3.3 D8-1）。listen 前仅剩：同步迁移 + 服务构造 +
   // setServices + control server 初始化（后者顺序约束见上方 m-rt-6 注释）。
   const tListen = performance.now()
+  try {
+    await hostBridge.start()
+  } catch (err) {
+    // 监听失败不阻断 runtime（legacy 兼容模式仍可运行），诊断显式留痕
+    console.warn('[host-bridge] listen failed, continuing in legacy mode:', toErrorMessage(err))
+  }
   try {
     await server.start()
   } catch (err) {

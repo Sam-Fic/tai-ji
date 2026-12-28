@@ -15,6 +15,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isFeatureEnabled } from "@zhushanwen/pi-ext-kit/config";
 
 import artifactExtension from "./src/artifact/index.ts";
+import { registerHostBridge } from "./src/bridge/index.ts";
 import internalsExtension from "./src/internals/index.ts";
 import systemPromptExtension from "./src/system-prompt/index.ts";
 import systemPromptTraceExtension from "./src/trace/index.ts";
@@ -23,6 +24,7 @@ export const PI_HOST_BRIDGE_PACKAGE_NAME = "@zhushanwen/pi-host-bridge";
 
 export default function piHostBridgeExtension(pi: ExtensionAPI): void {
   internalsExtension(pi);
+  registerHostBridge(pi);
   systemPromptExtension(pi);
   if (isFeatureEnabled(PI_HOST_BRIDGE_PACKAGE_NAME, "trace", true)) {
     systemPromptTraceExtension(pi);

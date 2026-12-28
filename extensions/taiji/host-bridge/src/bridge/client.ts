@@ -70,6 +70,25 @@ export class PiBridgeClient implements HostBridgeChannel {
     return this._state
   }
 
+  get processInstanceId(): string {
+    return this.payload.processInstanceId
+  }
+
+  /** 向 runtime 发事件帧（pi → runtime，如 host.lifecycle handlers_ready）。 */
+  emitEvent(stream: string, payload: unknown, seq?: number): boolean {
+    if (this.socket === null || this._state !== 'ready') return false
+    this.enqueue(
+      encodeBridgeFrame({
+        v: HOST_BRIDGE_PROTOCOL_VERSION,
+        type: 'event',
+        stream,
+        ...(seq !== undefined ? { seq } : {}),
+        payload,
+      }),
+    )
+    return true
+  }
+
   features(): readonly HostBridgeFeature[] {
     return this._features
   }

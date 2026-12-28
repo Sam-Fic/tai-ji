@@ -76,7 +76,15 @@ export class ProcessManager implements IProcessManager {
   private piVersionCache: string | null = null
   private readonly heldResumes = new Map<string, number>()
 
-  constructor(private readonly projectRoot: string) {
+  constructor(
+    private readonly projectRoot: string,
+    private readonly hooks?: {
+      /** pi 进程 spawn 完成、映射落位后回调（Host Bridge 主主体登记 + bootstrap 下发） */
+      onClientStarted?: (client: RpcClient) => void
+      /** 主动销毁（destroySession）回调——exit 回调被抑制，Host Bridge 撤销主体走此口 */
+      onClientDestroyed?: (client: RpcClient) => void
+    },
+  ) {
     // 懒初始化：不在构造函数中执行同步 I/O，避免阻塞事件循环
     // piPath 在首次 createSession 时才解析
     // W9：runtime 自身发现逻辑 env 补齐（幂等；staged 引擎根存在才写）——打包态无
@@ -236,6 +244,12 @@ export class ProcessManager implements IProcessManager {
       cwd,
     })
     this.clientToId.set(client, sessionId)
+    try {
+      this.hooks?.onClientStarted?.(client)
+    } catch (e) {
+      // 桥装配失败不阻断 spawn（legacy 兼容模式仍可运行），诊断留痕后继续
+      console.warn('[process-manager] onClientStarted hook failed:', toErrorMessage(e))
+    }
 
     return client
   }
@@ -354,6 +368,12 @@ export class ProcessManager implements IProcessManager {
     // 幂等：Map 无条目时（并发 deleteSession / 强杀分支已先行）静默跳过，不重复 kill。
     this.processes.delete(sessionId)
     this.clientToId.delete(proc.client)
+    try {
+      this.hooks?.onClientDestroyed?.(proc.client)
+    } catch (e) {
+      // 撤销钩子失败不阻断 kill 链（进程清理必须继续），诊断留痕后继续
+      console.warn('[process-manager] onClientDestroyed hook failed:', toErrorMessage(e))
+    }
     try {
       await proc.client.kill()
     // eslint-disable-next-line taste/no-silent-catch -- kill failure (process still alive) is an environment error: session cleanup must proceed, orphan risk logged below
