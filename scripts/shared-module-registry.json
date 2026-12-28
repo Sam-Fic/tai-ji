@@ -302,6 +302,10 @@
       "purpose": "语音合成朗读（TTS）契约类型 —— shared 协议层 SSOT。"
     },
     {
+      "file": "update-domain.ts",
+      "purpose": "WS update 域契约 SSOT：status/check/download/install 四 RPC 与 progress/error 广播帧的字面量常量、payload/reply 形状、升级状态机转移表判定与帧校验纯函数——runtime 升级域、electron main 与客户端三端同源消费，禁止本地重抄形状。"
+    },
+    {
       "file": "update.ts",
       "purpose": "自动升级相关共享类型（前端 + main + preload 三方共享）。"
     },

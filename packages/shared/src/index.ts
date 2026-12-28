@@ -681,6 +681,8 @@ export {
 export type { UpdateSource, UpdateSourcePref, CompatDecision, CompatFace, CompatChainLink, CompatAnchor, CompatEntry, CompatEntrySkipped, CompatManifest, CompatVerdictSummary, CompatibleRestartCapability, PiGuidance, PiInterruptionLabel, LatestReleaseInfo, ReleaseAsset, UpdateStage, UpdateState, IProxyConfig, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResultStatus, LaunchResult, UpdateCheckResult, UpdateInstallResult } from './update'
 export { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel, releaseChangesPi } from './update'
 export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
+export type { UpdatePhase, UpdateTransitionEvent, UpdateProgress, UpdateErrorInfo, UpdateProgressFrame, UpdateActionReceipt, UpdateStatusSnapshotBase, UpdateStatusSnapshot, UpdateErrorSnapshot } from './update-domain'
+export { UPDATE_STATUS_FRAME_TYPE, UPDATE_CHECK_FRAME_TYPE, UPDATE_DOWNLOAD_FRAME_TYPE, UPDATE_INSTALL_FRAME_TYPE, UPDATE_CLIENT_FRAME_TYPES, UPDATE_PROGRESS_FRAME_TYPE, UPDATE_ERROR_FRAME_TYPE, UPDATE_SERVER_FRAME_TYPES, UPDATE_PHASES, UPDATE_TRANSITION_EVENTS, UPDATE_PHASE_TRANSITIONS, UPDATE_PROGRESS_PHASES, applyUpdatePhaseTransition, isUpdateProgress, isUpdateStatusSnapshot, isUpdateErrorSnapshot, isUpdateProgressFrame, isUpdateActionReceipt, isUpdateRpcRequestPayload } from './update-domain'
 // 用量统计类型（W1 数据层）
 export type { UsageMetrics } from './usage-stats'
 // 用量账本域出口（行格式五型 + 来源/引擎词表 + 分析 RPC 形状 + 分位口径；runtime 与 renderer 同源）

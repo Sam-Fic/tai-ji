@@ -29,6 +29,7 @@ import type { PluginInfo } from './plugin'
 import type { RecentWorkspaceRecord } from './workspace'
 import type { LlmRetryConfig } from './llm-retry'
 import type { RuntimeHostInfo, RemoteLinkStatus } from './remote-link'
+import type { UpdateStatusSnapshot, UpdateErrorSnapshot, UpdateProgressFrame, UpdateActionReceipt } from './update-domain'
 // 重试规则域（subagent-observability §3.3.12）：形状 SSOT 在 ./retry-rules，本文件仅登记
 // type→payload 映射
 import type { RetryableErrorRule } from './retry-rules'
@@ -548,6 +549,7 @@ export type ClientMessageType =
   // 准，ADR-0122）。帧字面量常量 SSOT = ./remote-link
   // REMOTE_REMOTE_ACCESS_FRAME_TYPE / REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE。
   | 'runtime.remoteAccess'
+  | 'update.status' | 'update.check' | 'update.download' | 'update.install'
 
 // ── ClientMessageType 运行时清单（类型 ↔ 清单双向锁死）──────────────────────
 // 对账消费方：runtime 路由对账测试（全部 handler 认领面 vs 本清单，漏登记差集即红灯）。
@@ -663,6 +665,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'tool.always_allow', 'tool.approve', 'tool.deny',
   // ── tts 域 ──
   'tts.configure', 'tts.getCapabilities', 'tts.getConfig', 'tts.speak',
+  'update.check', 'update.download', 'update.install', 'update.status',
   // ── usage 域 ──
   'usage.getAnalysis', 'usage.clearLedger',
   // ── workspace 域 ──
@@ -1995,6 +1998,10 @@ export interface ClientMessageMap {
   // ClientMessageType 条目注释）。enabled = 目标开态（true 重绑 0.0.0.0 / false 重绑
   // 127.0.0.1 并踢非回环）；开关权威态仍在 remote-access.json（main 先写文件后发帧）。
   'runtime.remoteAccess': { enabled: boolean }
+  'update.status': Record<string, never>
+  'update.check': Record<string, never>
+  'update.download': Record<string, never>
+  'update.install': Record<string, never>
 }
 
 // ClientMessage 由 ClientMessageMap 直接派生：每个 type 字面量映射到
@@ -2453,6 +2460,8 @@ export type ServerMessageType =
   | 'artifact.updated' | 'artifact.present'
   | 'artifact.list' | 'comment.list' | 'comment.execute' | 'comment.injectDeliveryReceipt'
   | 'comment.updated'
+  | 'update.status' | 'update.check' | 'update.download' | 'update.install'
+  | 'update.progress' | 'update.error'
 
 /** skill 缓存失效广播的作用域：global=全局 skill 变动，project=某项目 cwd 的 skill 变动。 */
 export type SkillCacheScope = 'global' | 'project'
@@ -4533,6 +4542,12 @@ export interface ServerMessageMapBase {
   // renderer 侧经 ROUTE_TABLE crossSession 声明进跨会话通道，消费方 use-canvas-sync
   // 模块级单订阅按归属过滤）；收到后重新拉取。
   'canvas.updated': { canvasId: string; sessionId: string; evType: CanvasEventType; eventId: string; summary: string }
+  'update.status': UpdateStatusSnapshot
+  'update.check': UpdateStatusSnapshot
+  'update.download': UpdateActionReceipt
+  'update.install': UpdateActionReceipt
+  'update.progress': UpdateProgressFrame
+  'update.error': UpdateErrorSnapshot
   // ── artifact / comment 域 ──
   'artifact.updated': ArtifactInvalidation
   'artifact.present': { key: ArtifactKey; sessionId: string }
@@ -5097,6 +5112,10 @@ export interface ReplyPayloadMap {
   'comment.list': ServerMessageMap['comment.list']
   'comment.execute': ServerMessageMap['comment.execute']
   'comment.injectDeliveryReceipt': ServerMessageMap['comment.injectDeliveryReceipt']
+  'update.status': ServerMessageMap['update.status']
+  'update.check': ServerMessageMap['update.check']
+  'update.download': ServerMessageMap['update.download']
+  'update.install': ServerMessageMap['update.install']
 }
 
 /**

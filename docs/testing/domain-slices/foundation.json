@@ -26,7 +26,8 @@
       "packages/shared/src/fs-semantics.ts",
       "packages/shared/src/pi-distribution.ts",
       "packages/shared/src/platform-kind.ts",
-      "packages/shared/src/ipc-endpoint.ts"
+      "packages/shared/src/ipc-endpoint.ts",
+      "packages/shared/src/update-domain.ts"
     ],
     "protocol": [
       "packages/extension-protocol/src/core/**",
@@ -163,7 +164,8 @@
     "packages/ui/src/primitives/__tests__/segmented-control.test.ts",
     "packages/ui/src/primitives/__tests__/sheet.test.ts",
     "packages/ui/src/primitives/__tests__/status-pill.test.ts",
-    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts"
+    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
+    "packages/shared/src/__tests__/update-domain.test.ts"
   ],
   "sharedBy": {
     "packages/core/src/transport/api/__tests__/errors.test.ts": [
