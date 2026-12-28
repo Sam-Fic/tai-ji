@@ -1144,7 +1144,7 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
     })
 
     it('taiji 影子副本对拍：DEFAULT_MAX_RETRIES 与 dist 缺省值一致，readMaxRetries 的 enabled===false→0 在场', () => {
-      const extSrc = readFileSync(join(REPO_ROOT_ps102 as string, 'extensions', 'universal', 'provider-aggregation', 'src', 'index.ts'), 'utf-8')
+      const extSrc = readFileSync(join(REPO_ROOT_ps102 as string, 'extensions', 'universal', 'provider', 'src', 'aggregation', 'index.ts'), 'utf-8')
       // 1.8.0：缺省值实体在 settings-defaults.js，从那里取真值对拍 taiji 的影子常量
       const distDefault = /retry:\s*\{[^}]*maxRetries:\s*(\d+)/.exec(
         readDist(PI_DIST_m2!, 'core/settings-defaults.js'),
