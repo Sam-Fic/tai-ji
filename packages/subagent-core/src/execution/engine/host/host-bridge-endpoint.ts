@@ -20,8 +20,12 @@ import type {
 import { GLOBAL_SLOT_KEYS } from "../../../shared/global-slots.ts";
 
 export type HostBridgeEndpoint = {
-  openChildBridge(params: HostOpenHostBridgeParams): Promise<HostOpenHostBridgeResult>;
-  awaitChildReady(params: HostBridgeReadyParams): Promise<HostBridgeReadyResult>;
+  openChildBridge(
+    params: HostOpenHostBridgeParams,
+  ): Promise<HostOpenHostBridgeResult | { unsupported: true }>;
+  awaitChildReady(
+    params: HostBridgeReadyParams,
+  ): Promise<HostBridgeReadyResult | { unsupported: true }>;
 };
 
 const ENDPOINT_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.hostBridgeEndpoint);
