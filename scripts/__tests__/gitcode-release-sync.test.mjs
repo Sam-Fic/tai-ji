@@ -659,7 +659,7 @@ describe('断点续传下载（cacheDirForTag / buildDownloadCurlCommand / downl
     const direct = mod.buildDownloadCurlCommand('https://example.com/a.exe', '/tmp/a.exe.part', '')
     expect(direct).toContain("--noproxy '*'")
     expect(direct).toContain('-C -')
-    expect(direct).toContain('--speed-limit 1024 --speed-time 60')
+    expect(direct).toContain('--speed-limit 65536 --speed-time 60')
     expect(direct).not.toContain('--retry')
     const proxied = mod.buildDownloadCurlCommand('https://example.com/a.exe', '/tmp/a.exe.part', 'http://127.0.0.1:7890')
     expect(proxied).toContain("-x 'http://127.0.0.1:7890'")
@@ -671,9 +671,13 @@ describe('断点续传下载（cacheDirForTag / buildDownloadCurlCommand / downl
   function makeDeps(behavior) {
     const files = new Map(behavior?.initialFiles ?? [])
     const commands = []
+    let tick = 0
     const deps = {
+      now: behavior?.nowSteps ? () => (tick < behavior.nowSteps.length ? behavior.nowSteps[tick++] : behavior.nowSteps.at(-1)) : undefined,
       exec: async (cmd) => {
         commands.push(cmd)
+        const rej = behavior?.execReject?.(commands.length)
+        if (rej) throw rej
         if (behavior?.execOnce) behavior.execOnce(commands.length, files, cmd)
       },
       sleep: async () => {},
@@ -737,5 +741,64 @@ describe('断点续传下载（cacheDirForTag / buildDownloadCurlCommand / downl
     await expect(mod.downloadAssetResumable(ASSET, '/tmp/d', '', deps)).rejects.toThrow(
       /断点续传 2 轮未完成.*重跑从未断点继续/s,
     )
+  })
+
+  const SLOW_ERR = Object.assign(new Error('curl (28)'), { code: 28 })
+
+  it('TAIJI_GITHUB_DL_SLOW_BPS 覆写 speed-limit 值（call 时读 env，可标定）', async () => {
+    const mod = await loadModule()
+    const saved = process.env.TAIJI_GITHUB_DL_SLOW_BPS
+    process.env.TAIJI_GITHUB_DL_SLOW_BPS = '131072'
+    try {
+      const cmd = mod.buildDownloadCurlCommand('https://example.com/a.exe', '/tmp/a.exe.part', '')
+      expect(cmd).toContain('--speed-limit 131072 --speed-time 60')
+    } finally {
+      if (saved === undefined) delete process.env.TAIJI_GITHUB_DL_SLOW_BPS
+      else process.env.TAIJI_GITHUB_DL_SLOW_BPS = saved
+    }
+  })
+
+  it('直连慢速（exit 28 且 60s 窗口）且无代理 → fail-fast 带代理指引，不磨后续轮', async () => {
+    const mod = await loadModule()
+    const { deps, commands } = makeDeps({
+      maxRounds: 5,
+      execReject: (n) => (n === 1 ? SLOW_ERR : undefined),
+      nowSteps: [1000, 62000, 62000],
+    })
+    await expect(mod.downloadAssetResumable(ASSET, '/tmp/d', '', deps)).rejects.toThrow(
+      /直连慢速.*TAIJI_GITHUB_DL_PROXY.*断点续传|直连慢速.*断点已保留/s,
+    )
+    expect(commands).toHaveLength(1)
+  })
+
+  it('直连慢速且有代理 → 同轮改走代理完成；后续轮次跳过直连', async () => {
+    const mod = await loadModule()
+    const { deps, commands } = makeDeps({
+      maxRounds: 2,
+      execReject: (n) => (n === 1 ? SLOW_ERR : undefined),
+      execOnce: (n, fs) => { if (n === 3) fs.set('/tmp/d/app.dmg.part', 1000) },
+      nowSteps: [1000, 62000, 62000],
+    })
+    const r = await mod.downloadAssetResumable(ASSET, '/tmp/d', 'http://p:1', deps)
+    expect(r).toEqual({ rounds: 2, viaProxy: true })
+    expect(commands).toHaveLength(3)
+    expect(commands[0]).toContain('--noproxy')
+    expect(commands[1]).toContain('-x')
+    expect(commands[2]).toContain('-x')
+    expect(commands.slice(1).every((c) => !c.includes('--noproxy'))).toBe(true)
+  })
+
+  it('代理通道慢速 → 不 fail-fast，按轮预算续传重试', async () => {
+    const mod = await loadModule()
+    const { deps, commands } = makeDeps({
+      maxRounds: 2,
+      execReject: (n) => (n <= 2 ? SLOW_ERR : undefined),
+      execOnce: (n, fs) => { if (n === 3) fs.set('/tmp/d/app.dmg.part', 1000) },
+      nowSteps: [1000, 62000, 63000, 124000, 125000, 186000, 186000],
+    })
+    const r = await mod.downloadAssetResumable(ASSET, '/tmp/d', 'http://p:1', deps)
+    expect(r).toEqual({ rounds: 2, viaProxy: true })
+    expect(commands).toHaveLength(3)
+    expect(commands.slice(1).every((c) => c.includes('-x'))).toBe(true)
   })
 })
