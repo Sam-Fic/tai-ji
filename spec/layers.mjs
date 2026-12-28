@@ -93,6 +93,9 @@ export const layers = [
         "packages/runtime/src/services/update/pi/**",
         "packages/runtime/src/services/update/__tests__/**",
         "spec/probes/runtime-update-download-preloaded.mjs",
+        "packages/runtime/package.json",
+        "packages/runtime/tsup.config.ts",
+        "pnpm-lock.yaml",
       ],
       tests: [
         "packages/runtime/src/services/update/__tests__/download-asset.test.ts",
