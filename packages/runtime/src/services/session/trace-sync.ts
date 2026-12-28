@@ -397,6 +397,22 @@ export class TraceSync {
     if (isGeneratingTurn(active?.occupancy?.turn) || active?.occupancy?.compacting === true) {
       throw Object.assign(new Error(`Session ${sessionId} is busy`), { code: 'session_busy' })
     }
+    // [Host Bridge C1 · 命令式控制域] system_prompt.get_current 优先直调主 pi 桥方法
+    // （handler 直接返回 fullText，不经 custom entry 落盘 + getEntries 回读）；
+    // 通道未 READY（未登记 handlers）回退旧内部命令路径（仅未发帧前；已发后失败原样抛）。
+    const bridged = await this.deps.pm.callPiBridge?.(sessionId, 'system_prompt.get_current', {})
+    if (bridged !== undefined && bridged.ok) {
+      const value: unknown = bridged.value
+      const rec = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined
+      if (rec !== undefined && typeof rec.fullText === 'string') {
+        return {
+          sessionId,
+          fullText: rec.fullText,
+          charCount: typeof rec.charCount === 'number' ? rec.charCount : rec.fullText.length,
+          fetchedAt: new Date().toISOString(),
+        }
+      }
+    }
     const baseline = await this.ensurePromptBaseline(sessionId, client)
     await client.prompt('/__taiji_get_system_prompt__')
     // 单次拉取（时间机制删除裁决：过渡轮询退役——pi 无「命令完成」事件，不做轮询等待）。

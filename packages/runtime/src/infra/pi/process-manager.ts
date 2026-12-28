@@ -12,6 +12,7 @@ import type { IProcessManager } from '../../services/ports/pi-engine.js'
 import { SETTINGS_CORRUPTED, errorWithCode, toErrorMessage } from '../../utils/errors.js'
 import { isPackaged } from '../../utils/runtime-env.js'
 import { buildOutboundChildEnv } from '../spawn-env.js'
+import { getHostBridgeRuntime } from '../host-bridge/dispatch.js'
 // E-2（subagent-realtime-channel §4.2/§4.4）：findPiExecutable 抽出为共享函数
 // （引擎受托 spawn 真实 pi 复用同一决策链），原调用点行为零变化。
 import { findPiExecutable } from './find-pi-executable.js'
@@ -390,6 +391,17 @@ export class ProcessManager implements IProcessManager {
   }
 
   /** Get session ID by client instance (O(1) reverse lookup). */
+  async callPiBridge(
+    sessionId: string,
+    method: string,
+    params?: unknown,
+  ): Promise<{ ok: true; value: unknown } | { ok: false }> {
+    const runtime = getHostBridgeRuntime()
+    if (runtime === undefined || !runtime.isMainReady(sessionId)) return { ok: false }
+    const value = await runtime.callPiForSession(sessionId, method, params, { waitReady: false })
+    return { ok: true, value }
+  }
+
   getSessionIdByClient(client: RpcClient): string | undefined {
     return this.clientToId.get(client)
   }

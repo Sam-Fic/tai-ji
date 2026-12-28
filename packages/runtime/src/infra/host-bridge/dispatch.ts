@@ -13,6 +13,10 @@ export function setHostBridgeRuntime(runtime: HostBridgeRuntime | undefined): vo
   activeRuntime = runtime
 }
 
+export function getHostBridgeRuntime(): HostBridgeRuntime | undefined {
+  return activeRuntime
+}
+
 export type BridgeCallOptions = {
   signal?: AbortSignal
 }
