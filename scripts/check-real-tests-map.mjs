@@ -80,12 +80,12 @@ export const STATIC_IO_WHITELIST = {
 }
 
 const IMPORT_SPECIFIER_PATTERNS = [
-  /\bfrom\s*['"]([^'"]+)['"]/g,
-  /\bimport\s*['"]([^'"]+)['"]/g,
-  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-  /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  /\bfrom\s*[\x27\x22]([^'"]+)[\x27\x22]/g,
+  /\bimport\s*[\x27\x22]([^'"]+)[\x27\x22]/g,
+  /\bimport\s*\(\s*[\x27\x22]([^'"]+)[\x27\x22]\s*\)/g,
+  /\brequire\s*\(\s*[\x27\x22]([^'"]+)[\x27\x22]\s*\)/g,
 ]
-const MOCK_SPECIFIER_PATTERNS = [/\bvi\.(?:mock|doMock)\s*\(\s*['"]([^'"]+)['"]/g]
+const MOCK_SPECIFIER_PATTERNS = [/\bvi\.(?:mock|doMock)\s*\(\s*[\x27\x22]([^'"]+)[\x27\x22]/g]
 
 function collectSpecifiersByPatterns(code, patterns) {
   const specs = new Set()
