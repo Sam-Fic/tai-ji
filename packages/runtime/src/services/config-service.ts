@@ -43,6 +43,7 @@ import {
   type NetworkProxyValidationResult,
   type AggregationRoute,
   type ProviderInstancesCorruption,
+  type ProviderModelRefreshReply,
 } from '@taiji/shared'
 import type { IConfigService } from '../interfaces.js'
 import type { RenamePromptSnapshot } from './rename-session-config.js'
@@ -128,6 +129,7 @@ import {
 } from './provider-catalog-refresh.js'
 import { syncRemoteProviderModels } from './remote-config/remote-provider-sync.js'
 import { refreshDiscoveryTemplateCache, syncCatalogDiscovery } from './provider-catalog-discovery.js'
+import { refreshSingleProviderModels, readDiscoveryCheckedAtMap } from './provider-model-refresh.js'
 import { OPENDESIGN_DISCOVERY } from '@taiji/shared/provider-catalog-discovery'
 // G-extra 存量刷新：附加段 provider 的 models.json 实例 → 快照模板（⊕ 域 5 远程补丁）同步
 // （无新定时器，挂在 refreshRemoteProviders 的既有两个触发点上）。
@@ -296,7 +298,54 @@ export class ConfigService implements IConfigService {
 
   listProviders(): ProviderInfo[] {
     // 显式检查 = 恒注入前提（组合根 index.ts 装配序测试锁定；M2fg 删降级后无回退）
-    return listProvidersImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), this.providerInstancesStore)
+    const rows = listProvidersImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), this.providerInstancesStore)
+    // 模型列表最后成功拉取时间：来自 discovery state 文件 checkedAt 唯一真值源，失败/未拉过不附键
+    const refreshedAtMap = readDiscoveryCheckedAtMap()
+    return rows.map(row => refreshedAtMap[row.id] !== undefined
+      ? { ...row, modelCatalogRefreshedAt: refreshedAtMap[row.id] }
+      : row)
+  }
+
+  /**
+   * 手动强制刷新单个 provider（行 id，含实例 id）的官网 /models 模型列表。
+   * 绕过 checkedAt 节流；成功落盘并记录时间戳后返回真值 modelCount，失败保留旧数据与旧时间戳。
+   */
+  async refreshProviderModels(providerId: string): Promise<ProviderModelRefreshReply> {
+    const core = await refreshSingleProviderModels({
+      getInstance: id => this.providerInstancesStore?.getSync(id),
+      writeInstanceDiscoveredModels: async (id, models) =>
+        this.providerInstancesStore ? this.providerInstancesStore.update(id, { discoveredModels: models }) : false,
+      getModelsJsonConfig: id => {
+        const cfg = this.configStore.getProviderConfig(id)
+        return cfg ? { api: cfg.api, models: cfg.models } : undefined
+      },
+      writeModelsJsonModels: (id, models) => this.setProvider(id, { models }),
+      resolveCredential: id => this.resolver().resolveProviderCredential(id),
+      resolveBaseUrl: id => this.resolver().resolveProviderBaseUrl(id),
+    }, providerId)
+
+    const current = this.listProviders().find(p => p.id === providerId)
+    const modelCount = current?.models.length ?? 0
+    const lastRefreshAt = current?.modelCatalogRefreshedAt ?? core.lastRefreshAt
+    if (!core.success) {
+      return {
+        providerId,
+        success: false,
+        modelCount,
+        addedCount: 0,
+        addedIds: [],
+        ...(lastRefreshAt !== undefined ? { lastRefreshAt } : {}),
+        error: core.error ?? '模型列表刷新失败',
+      }
+    }
+    return {
+      providerId,
+      success: true,
+      modelCount,
+      addedCount: core.addedCount,
+      addedIds: core.addedIds,
+      ...(lastRefreshAt !== undefined ? { lastRefreshAt } : {}),
+    }
   }
 
   /**

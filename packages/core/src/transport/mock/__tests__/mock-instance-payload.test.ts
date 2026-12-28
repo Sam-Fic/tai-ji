@@ -33,3 +33,14 @@ describe('mock 实例 create/update：协议外键拒绝与 runtime 同判据', 
     await expect(config.updateProviderInstance(created.providerId as ProviderId, { name: '改名' })).resolves.toMatchObject({ providerId: created.providerId })
   })
 })
+
+describe('mock 单 provider 手动模型刷新回显', () => {
+  it('返回 success=true、目标 providerId 与刷新时间戳，不改动模型集合', async () => {
+    const r = await config.refreshProviderModels('deepseek-2')
+    expect(r.providerId).toBe('deepseek-2')
+    expect(r.success).toBe(true)
+    expect(r.addedCount).toBe(0)
+    expect(r.addedIds).toEqual([])
+    expect(typeof r.lastRefreshAt).toBe('number')
+  })
+})

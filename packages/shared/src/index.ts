@@ -1,6 +1,6 @@
 export type {
   ClientMessageType, ClientMessage, ClientMessageMap,
-  SetProviderData,
+  SetProviderData, ProviderModelRefreshReply,
   ServerMessageType, ServerMessage, ServerMessageMap, ServerMessageMapBase, ServerMessageUnion,
   // chat-log 方案 A（log-core 契约前移）：快照在飞块 / 拍批 delta 类型（core 折叠器与
   // renderer 消费方跨包具名消费）
@@ -195,7 +195,7 @@ export {
 } from './archive'
 export type {
   ProviderStatus, ProviderInfo, BuiltinProviderTemplate, BuiltinOAuthConfig, ModelInfo,
-  ProviderInstance, ProviderInstancesFile,
+  ProviderInstance, ProviderInstancesFile, DiscoveredModelDefinition,
   SkillInfo, AgentInfo,
   ScanSourceType, ScannedSkillInfo, ScannedAgentInfo,
   DiscoveryConfig, DiscoveryConfigV1, SkillDirConfig,

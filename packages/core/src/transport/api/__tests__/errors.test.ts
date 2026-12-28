@@ -926,6 +926,11 @@ describe("domains", () => {
 
       mockCommand.mockResolvedValueOnce({ providers: [{ id: 'p' }] })
       await expect(config.listProviders()).resolves.toEqual({ providers: [{ id: 'p' }], scopedModels: undefined })
+
+      const refreshReply = { providerId: 'deepseek-2', success: true, modelCount: 8, addedCount: 2, addedIds: ['m1', 'm2'], lastRefreshAt: 1720000000000 }
+      mockCommand.mockResolvedValueOnce(refreshReply)
+      await expect(config.refreshProviderModels('deepseek-2')).resolves.toEqual(refreshReply)
+      expect(mockCommand).toHaveBeenLastCalledWith('config.refreshProviderModels', { providerId: 'deepseek-2' })
     })
 
     it('quota presets 下发（W3c 新增 config.* RPC 封装）', async () => {

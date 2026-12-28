@@ -309,7 +309,7 @@ export type ClientMessageType =
   | 'delivery.peek' | 'delivery.edit'
   | 'message.bash' | 'message.abortBash'
   | 'config.getProviders' | 'config.setProvider' | 'config.deleteProvider' | 'config.setToolPermissions'
-  | 'config.refreshProviderCatalogs'
+  | 'config.refreshProviderCatalogs' | 'config.refreshProviderModels'
   | 'config.listQuotaPresets'
   | 'config.discoverModels' | 'config.setDefaultModel'
   | 'config.scanSkills' | 'config.setSkill' | 'config.deleteSkill'
@@ -579,7 +579,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'config.listBuiltinProviders', 'config.listQuotaPresets', 'config.oauthCancel', 'config.oauthLogin',
   'config.oauthLogout', 'config.previewImportProviders', 'config.providerInstances.create',
   'config.providerInstances.delete', 'config.providerInstances.setEnabled', 'config.providerInstances.update',
-  'config.refreshProviderCatalogs',
+  'config.refreshProviderCatalogs', 'config.refreshProviderModels',
   'config.removeProviderByKind', 'config.resetNetworkProxyStats', 'config.revealProviderApiKey',
   'config.scanAgents', 'config.scanSessionSkills', 'config.scanSkills', 'config.sessions', 'config.setAgent',
   'config.setAgentDirs', 'config.setAutoRenameEnabled', 'config.setBareSetupScript', 'config.setCodemodeEnabled',
@@ -1537,6 +1537,8 @@ export interface ClientMessageMap {
   'config.getProviders': Record<string, never>
   // 进入 Settings Provider 页时触发远程模型目录刷新（无参：刷新列表内全部 catalog provider）
   'config.refreshProviderCatalogs': Record<string, never>
+  // 手动强制刷新单个 provider（行 id，支持实例 id）的官网 /models 模型列表；绕过 checkedAt 节流
+  'config.refreshProviderModels': { providerId: string }
   // quota presets 合并视图拉取（基线 ⊕ 远程 quota-fetchers.json presets；remote-config 域 2）
   'config.listQuotaPresets': Record<string, never>
   'config.setProvider': { providerId: ProviderId } & SetProviderData
@@ -2171,7 +2173,7 @@ export type ServerMessageType =
   | 'session.stats_update'
   | 'config.providers' | 'config.providerUpdated' | 'config.discoveredModels' | 'config.defaults'
   | 'config.toolPermissionsSaved'
-  | 'config.providerCatalogsRefreshed'
+  | 'config.providerCatalogsRefreshed' | 'config.refreshProviderModels'
   | 'config.quotaPresets'
   | 'config.scopedModels'
   // aggregation.* reply/广播帧（provider-aggregation F2 契约前移）：routeView = getRouteView
@@ -3211,6 +3213,17 @@ export interface ChatLogNoticeDiagnostics {
   budgetBytes: number
 }
 
+/** config.refreshProviderModels 回执载荷（payload 消费型同名 reply 的 ServerMessageMap 真值类型）。 */
+export interface ProviderModelRefreshReply {
+  providerId: string
+  success: boolean
+  modelCount: number
+  addedCount: number
+  addedIds: string[]
+  lastRefreshAt?: number
+  error?: string
+}
+
 export interface ServerMessageMapBase {
   // ── sendInitialState 推送 / domain 订阅（精确）──
   // corrupted = models.json 损坏降级态（原位文件已隔离为 .corrupt-* 副本，providers 为
@@ -3241,6 +3254,10 @@ export interface ServerMessageMapBase {
     corrupt?: Array<'own' | 'pi'>
     persistFailed?: boolean
   }
+  // 单 provider 手动模型列表刷新 reply（payload 消费型同名 reply）：
+  // success=false 是领域失败答复（端点/凭据/解析/写盘失败），error 携带可读原因，
+  // 不覆盖 models.json / 实例存储与旧 lastRefreshAt；modelCount 为刷新后列表真值口径。
+  'config.refreshProviderModels': ProviderModelRefreshReply
   // quota presets 合并视图（runtime 基线 ⊕ 远程；前端缓存 + 聊天面板/设置页消费）
   'config.quotaPresets': { presets: QuotaPreset[] }
   'config.skills': { skills: SkillInfo[] }
@@ -4667,6 +4684,7 @@ export interface ReplyPayloadMap {
   'config.discoverModels': ServerMessageMap['config.discoveredModels']
   'config.getProviders': ServerMessageMap['config.providers']
   'config.refreshProviderCatalogs': ServerMessageMap['config.providerCatalogsRefreshed']
+  'config.refreshProviderModels': ServerMessageMap['config.refreshProviderModels']
   'config.scanAgents': ServerMessageMap['config.scannedAgents']
   'config.scanSkills': ServerMessageMap['config.scannedSkills']
   'config.detectSources': ServerMessageMap['config.sourcesDetected']

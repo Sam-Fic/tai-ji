@@ -34,6 +34,7 @@ export function createSettingsTransport(): SettingsTransport {
     listBuiltinProviders: () => config.listBuiltinProviders(),
     detectSources: () => config.detectSources(),
     refreshProviderCatalogs: () => config.refreshProviderCatalogs(),
+    refreshProviderModels: (providerId: string) => config.refreshProviderModels(providerId),
     listQuotaPresets: () => config.listQuotaPresets(),
     scanSkills: (sources) => config.scanSkills(sources),
     scanAgents: (sources) => config.scanAgents(sources),
