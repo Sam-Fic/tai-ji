@@ -15,6 +15,7 @@ import {
 // extension-protocol markers.test.ts），单源化后双端文案漂移在编译期即报错
 import { PERMISSION_APPROVAL_TITLE } from "@zhushanwen/extension-protocol";
 import {
+	ChannelRpcError,
 	HOST_BRIDGE_CLIENT_SLOT_KEY,
 	HOST_BRIDGE_CLIENT_SLOT_VERSION,
 	setHostBridgeChannel,
@@ -311,6 +312,32 @@ describe("requestUserApproval: bridge 通道", () => {
 			expect(decision).toEqual({ approved: true, reason: "approved via rpc" });
 			expect(selectMock).toHaveBeenCalledOnce();
 			expect(call).not.toHaveBeenCalled();
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("signal abort（pi 本地取消帧 reject）→ 折叠 dismiss，不 throw（realUserPromise 无 catch）", async () => {
+		const { call } = mountBridgeChannel(
+			Promise.reject(
+				new ChannelRpcError({
+					code: "cancelled",
+					message: "call cancelled locally",
+					method: "permission.approval",
+					requestId: "t1",
+					outcome: "answered",
+				}),
+			),
+		);
+		try {
+			const approvalCtx = makeApprovalCtx({
+				mode: "rpc",
+				ui: { notify: vi.fn(), select: vi.fn(), custom: vi.fn() },
+			});
+			const decision = await requestUserApproval(req, ctx, new AbortController().signal, approvalCtx);
+			expect(decision.approved).toBe(false);
+			expect(decision.reason).toContain("dismissed");
+			expect(call).toHaveBeenCalledOnce();
 		} finally {
 			unmountBridgeChannel();
 		}

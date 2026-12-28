@@ -13,7 +13,7 @@ import {
 	type UiFormInteractResult,
 	uiFormInteract,
 } from "@zhushanwen/extension-protocol";
-import { callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
+import { ChannelRpcError, callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { createAskUserChannelHandler } from "./channel-handler";
@@ -207,34 +207,47 @@ async function runRpcInteraction(
 	// uiFormInteract（UI_FORM_MARKER select）。已发帧后失败不回退（禁止双发）；signal
 	// 透传两链。fallback 闭包保持旧链逐字（channel-error throw / 非 ok 折叠），产出与
 	// bridge 同形状 raw：FormAnswers JSON 字符串 | null（取消语义）。
-	const raw = await callHostBridgeOrFallback(
-		"ui-dialog",
-		"ui.form",
-		{ questions: formQuestions, allowCancel: true },
-		async (): Promise<string | null> => {
-			const interact = await uiFormInteract(guiCtx, formQuestions, {
-				signal,
-				allowCancel: true,
-				log: (msg, detail) => {
-					lastChannelLog = detail === undefined ? msg : `${msg} ${JSON.stringify(detail)}`;
-				},
-			});
-			if (!interact.ok) {
-				if (interact.reason === "channel-error") {
-					// 通道契约破坏：echo 检测命中的旧宿主组合（D7 下三角，message 携带升级指引）
-					// 或 select 抛错。throw 而非折叠 cancelled——「明确报错」让用户与 LLM 拿到
-					// 恢复动作，误报「用户取消」会诱导 LLM 俊等用户。
-					throw new Error(
-						interact.message ?? `form channel error${lastChannelLog ? ` (${lastChannelLog})` : ""}`,
-					);
+	let raw: unknown;
+	try {
+		raw = await callHostBridgeOrFallback(
+			"ui-dialog",
+			"ui.form",
+			{ questions: formQuestions, allowCancel: true },
+			async (): Promise<string | null> => {
+				const interact = await uiFormInteract(guiCtx, formQuestions, {
+					signal,
+					allowCancel: true,
+					log: (msg, detail) => {
+						lastChannelLog = detail === undefined ? msg : `${msg} ${JSON.stringify(detail)}`;
+					},
+				});
+				if (!interact.ok) {
+					if (interact.reason === "channel-error") {
+						// 通道契约破坏：echo 检测命中的旧宿主组合（D7 下三角，message 携带升级指引）
+						// 或 select 抛错。throw 而非折叠 cancelled——「明确报错」让用户与 LLM 拿到
+						// 恢复动作，误报「用户取消」会诱导 LLM 俊等用户。
+						throw new Error(
+							interact.message ?? `form channel error${lastChannelLog ? ` (${lastChannelLog})` : ""}`,
+						);
+					}
+					// cancelled / timeout / non-json → 折叠为 raw null（取消语义，与尾段同一出口）
+					return null;
 				}
-				// cancelled / timeout / non-json → 折叠为 raw null（取消语义，与尾段同一出口）
-				return null;
-			}
-			return JSON.stringify(interact.answers);
-		},
-		{ signal },
-	);
+				return JSON.stringify(interact.answers);
+			},
+			{ signal },
+		);
+	} catch (error) {
+		// signal abort（turn abort 级联）→ pi 本地取消帧 reject：旧链 select 同场景
+		// resolve undefined → cancelled result（本工具取消不是错误），折叠 raw null 同出口。
+		// 非 cancelled 通道错误（method_not_found 等）原样抛——与旧链 channel-error throw
+		// 同语义（明确报错带恢复动作，不误报用户取消）。
+		if (error instanceof ChannelRpcError && error.code === "cancelled") {
+			raw = null;
+		} else {
+			throw error;
+		}
+	}
 	// 两链统一尾段（同一 FormAnswers 解析契约）：bridge 应答 = renderer 应答原值
 	//（FormAnswers JSON 字符串；null = runtime 终结回填取消），折叠与 uiFormInteract 同款
 	//（echo 检测不适用 bridge——帧 payload 是结构化对象，无降级回显形态）。
