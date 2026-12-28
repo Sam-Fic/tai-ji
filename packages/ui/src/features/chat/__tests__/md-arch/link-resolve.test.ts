@@ -60,13 +60,13 @@ describe('classifyLinkTarget：协议白名单', () => {
       const t = requireUnknown(classifyLinkTarget(dest))
       expect(t.destination).toBe(dest)
       expect(t.scheme).toBe(dest.slice(0, dest.indexOf(':')))
-      expect(t.reason.length).toBeGreaterThan(0)
+      expect(t.reason).toBe(`scheme ${dest.slice(0, dest.indexOf(':'))}: is not allowed`)
     }
   })
 
   it('空 destination 归 unknown（带 reason）', () => {
     const t = requireUnknown(classifyLinkTarget(''))
-    expect(t.reason.length).toBeGreaterThan(0)
+    expect(t.reason).toBe('empty destination')
   })
 
   it('#anchor 归 AnchorLink（去掉前导 #）', () => {
