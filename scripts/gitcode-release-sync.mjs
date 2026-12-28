@@ -666,18 +666,32 @@ export function cacheDirForTag(baseDir, tag) {
 }
 
 /**
+ * 慢速通道判定阈值（B/s）：curl --speed-time 60 --speed-limit <本值> 原生实现
+ * 「1 分钟窗口平均速度低于阈值即中断本次尝试」。默认 64KB/s：无代理跨境直连实测
+ * ~50KB/s（v0.13.20 发布 2026-12-28 实录：四文件并行摊薄后每文件 ~50KB/s，永远达不到
+ * 旧阈值 1KB/s 的断流判据，60 分钟白磨）；LAN 代理实测 MB/s 级不会误伤。阈值只影响
+ * 「中断换通道」时机，不影响正确性（.part 断点续传、正式文件大小校验不变）。
+ * 可用 TAIJI_GITHUB_DL_SLOW_BPS 覆写（异常网络环境标定用）。
+ */
+function slowSpeedBps() {
+  const v = Number(process.env.TAIJI_GITHUB_DL_SLOW_BPS || 65536);
+  return Number.isFinite(v) && v > 0 ? v : 65536;
+}
+
+/**
  * 单次下载 curl 命令构造（proxy 为空串 = 直连形态）。
  * [HISTORICAL] 不带 curl --retry：curl 内置重试沿用启动时探测的续传偏移，与 -C - 组合
  * 会把 .part 回卷重写（2026-10-22 v0.11.13 发布实测 119MB 回卷至 28MB）——重试职责
  * 全在外层循环 downloadAssetResumable，每轮 curl 重新探测 .part 大小续传。
- * --speed-limit/--speed-time：60s 低于 1KB/s 判定断流即中断（跨境 stall 常态，靠
- * 续传重连收敛）；--max-time 900 单轮兜底。
+ * --speed-limit/--speed-time：60s 窗口平均低于 slowSpeedBps()（默认 64KB/s）即中断
+ * ——慢通道不再磨满整轮，由外层切换代理或 fail-fast（判定语义见 slowSpeedBps 注）；
+ * --max-time 900 单轮兜底。
  */
 export function buildDownloadCurlCommand(url, partFile, proxy) {
   const head = proxy
     ? `curl -sSL -x ${shellQuote(proxy)}`
     : `curl -sSL --noproxy '*'`;
-  return `${head} -C - --speed-limit 1024 --speed-time 60 --max-time 900 -o ${shellQuote(partFile)} ${shellQuote(url)}`;
+  return `${head} -C - --speed-limit ${slowSpeedBps()} --speed-time 60 --max-time 900 -o ${shellQuote(partFile)} ${shellQuote(url)}`;
 }
 
 /**
@@ -695,23 +709,51 @@ export async function downloadAssetResumable(asset, dir, proxyUrl, deps = {}) {
   const renameFn = deps.rename ?? ((from, to) => renameSync(from, to));
   const log = deps.log ?? ((msg) => { console.log(`[sync-from-github] ${msg}`); });
   const maxRounds = deps.maxRounds ?? 15;
+  const nowFn = deps.now ?? Date.now;
   const finalPath = join(dir, asset.name);
   const partPath = `${finalPath}.part`;
   if (fileExists(finalPath) && statSize(finalPath) === asset.size) return { skipped: true };
   const curlOptions = { timeout: 920000, shell: '/bin/bash', maxBuffer: 10 * 1024 * 1024 };
+  const partSize = () => (fileExists(partPath) ? statSize(partPath) : 0);
+  // 慢速中断判定：curl --speed-limit/--speed-time 触发的中断 = 退出码 28 且未到
+  // --max-time 900 的时限（870s 留调度余量）。命中即判「通道慢」——终止本次尝试，
+  // 由下方逻辑切换通道：直连慢且有代理 = 后续轮次跳过直连；无代理可切 = fail-fast
+  // 带恢复指引（不再按 15 轮白磨，2026-12-28 v0.13.20 发布实录 60 分钟磨 200MB）。
+  const isSlowAbort = (err, startedAt) => {
+    const elapsedSec = (nowFn() - startedAt) / 1000;
+    return err && err.code === 28 && elapsedSec >= 50 && elapsedSec < 870;
+  };
+  let directSlow = false;
   for (let round = 1; round <= maxRounds; round++) {
-    const before = fileExists(partPath) ? statSize(partPath) : 0;
-    for (const attempt of [{ label: '直连', proxy: '' }, { label: '代理', proxy: proxyUrl }]) {
-      if (attempt.label === '代理' && !proxyUrl) continue;
-      await execFn(buildDownloadCurlCommand(asset.url, partPath, attempt.proxy), curlOptions).catch(() => {});
-      if (fileExists(partPath) && statSize(partPath) === asset.size) {
+    const before = partSize();
+    for (const attempt of [{ label: '直连', proxy: '', skip: directSlow }, { label: '代理', proxy: proxyUrl, skip: !proxyUrl }]) {
+      if (attempt.skip) continue;
+      const startedAt = nowFn();
+      const attemptErr = await execFn(buildDownloadCurlCommand(asset.url, partPath, attempt.proxy), curlOptions).then(() => null, (e) => e);
+      if (partSize() === asset.size) {
         renameFn(partPath, finalPath);
         log(`已下载：${asset.name}（${(asset.size / 1048576).toFixed(1)}MB，第 ${round} 轮${attempt.label === '代理' ? '·代理' : ''}）`);
         return { rounds: round, viaProxy: attempt.label === '代理' };
       }
+      if (isSlowAbort(attemptErr, startedAt)) {
+        const delta = partSize() - before;
+        if (attempt.label === '直连' && !proxyUrl) {
+          throw new Error(
+            `${asset.name} 直连慢速：${Math.round((nowFn() - startedAt) / 1000)}s 仅推进 ${delta} 字节（60s 窗口平均低于 ${slowSpeedBps()} B/s 判慢），`
+            + `无代理可切换、继续直连将耗时过久。缓存断点已保留（${partPath}），`
+            + `配置 --proxy <url> 或 TAIJI_GITHUB_DL_PROXY 后重跑即从断点以代理续传。`,
+          );
+        }
+        if (attempt.label === '直连') {
+          directSlow = true;
+          log(`${asset.name} 直连慢速（60s 窗口平均 < ${slowSpeedBps()} B/s，60s 仅推进 ${delta} 字节），改走代理，后续轮次跳过直连`);
+        } else {
+          log(`${asset.name} 代理通道慢速（60s 窗口平均 < ${slowSpeedBps()} B/s），续传重试`);
+        }
+      }
     }
-    const now = fileExists(partPath) ? statSize(partPath) : 0;
-    log(`${asset.name} 第 ${round}/${maxRounds} 轮未完成（${now}/${asset.size} 字节${now < before ? `，较上轮回退 ${before}→${now}，续传继续` : ''}）`);
+    const nowSize = partSize();
+    log(`${asset.name} 第 ${round}/${maxRounds} 轮未完成（${nowSize}/${asset.size} 字节${nowSize < before ? `，较上轮回退 ${before}→${nowSize}，续传继续` : ''}）`);
     await sleep(3000);
   }
   throw new Error(
