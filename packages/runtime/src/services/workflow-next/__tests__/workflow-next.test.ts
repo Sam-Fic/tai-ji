@@ -918,8 +918,9 @@ describe('共享协议面对齐（protocol / core api / core mock 三方一致�
 describe('workflow.control bridge 直发路径', () => {
   const RUN_OK = 'wf-11111111-1111-4111-8111-111111111111'
 
-  function bridgedClient(): { getCommands: () => Promise<Array<{ name: string }>>; prompt: ReturnType<typeof vi.fn> } {
-    return { getCommands: async () => [{ name: 'workflows' }], prompt: vi.fn(() => Promise.resolve('handled')) }
+  function bridgedClient(): { getCommands: () => Promise<Array<{ name: string }>>; prompt: (text: string) => Promise<unknown> } {
+    const prompt = vi.fn(() => Promise.resolve('handled'))
+    return { getCommands: async () => [{ name: 'workflows' }], prompt: prompt as (text: string) => Promise<unknown> }
   }
 
   it('bridge READY → 直发 workflow.control 且不走 prompt / 回执文件', async () => {

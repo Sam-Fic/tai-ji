@@ -211,6 +211,36 @@ export class SessionManagerHandler {
   }
 
   /**
+   * Host Bridge `session.*` / `message.manage` 入口（C1 机器 RPC）：与 marker 通道共用
+   * 同一 dispatch（同一业务 handler，不形成两套执行体）。成功返回结构化结果；失败
+   * throw 携 code 错误（MethodRouter 原样透传，不压成 invalid_params）。
+   * watch 例外：应答键是 watchId 且经 select 通道回写，bridge 面登记为 unsupported_capability。
+   */
+  async invokeAction(action: SessionManagerAction, ownerSessionId: string, params: Record<string, unknown>, requestId: string): Promise<unknown> {
+    if (!(SESSION_MANAGER_ACTIONS as readonly string[]).includes(action)) {
+      throw Object.assign(new Error(`unknown session-manager action '${action}'`), { code: 'invalid_params' })
+    }
+    if (action === 'watch') {
+      throw Object.assign(
+        new Error('session.watch responds via the marker select channel only; use the marker channel for watch'),
+        { code: 'unsupported_capability' },
+      )
+    }
+    try {
+      return await this.dispatch(action, ownerSessionId, params, requestId)
+    } catch (e) {
+      const folded = formatHandlerCatchError(e)
+      const message = typeof folded.error === 'string' ? folded.error : 'session-manager action failed'
+      const notFound = folded.hint === TARGET_NOT_FOUND_HINT
+      throw Object.assign(new Error(message), {
+        code: folded.code ?? (notFound ? 'not_found' : 'invalid_params'),
+        ...(folded.hint !== undefined ? { hint: folded.hint } : {}),
+        ...(folded.sessionId !== undefined ? { data: { sessionId: folded.sessionId } } : {}),
+      })
+    }
+  }
+
+  /**
    * watch 应答写回（boolean 传导，D7①）：true = 已写入发起方 pi 进程 stdin（写入失败
    * false 传导），pi 侧无独立消费确认（resolve 机制锚见上方 WatchRespondFn JSDoc）。
    * respond 失败（client 缺失 / 写入失败）→ false 交回执循环转 orphaned + 计数。

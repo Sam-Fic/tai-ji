@@ -7,8 +7,10 @@
  * 不信 payload 里的 sessionId。
  */
 import type { BridgeCallContext, MethodPolicy } from '@zhushanwen/extension-protocol/host-bridge'
+import { SESSION_MANAGER_ACTIONS, type SessionManagerAction } from '@zhushanwen/extension-protocol'
 import type { ArtifactFeatureMessageHandler } from './artifact-feature-message-handler.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
+import type { SessionManagerHandler } from './session-manager-handler.js'
 
 export type HostBridgeMethodRegistration = {
   policy?: Partial<MethodPolicy>
@@ -21,6 +23,7 @@ export type HostBridgeMethodRegistrar = (method: string, registration: HostBridg
 export type TransportHostBridgeMethodDeps = {
   artifactFeatureHandler?: ArtifactFeatureMessageHandler
   canvasHandler?: CanvasMessageHandler
+  sessionManagerHandler?: SessionManagerHandler
 }
 
 function requireOwnerSession(ctx: BridgeCallContext, method: string): string {
@@ -30,6 +33,13 @@ function requireOwnerSession(ctx: BridgeCallContext, method: string): string {
   return ctx.ownerSessionId
 }
 
+/** params 顶层必须是非数组对象（fail-closed guard，畸形折叠为空对象交业务校验拒）。 */
+function toParamsRecord(params: unknown): Record<string, unknown> {
+  return typeof params === 'object' && params !== null && !Array.isArray(params)
+    ? (params as Record<string, unknown>)
+    : {}
+}
+
 /** artifact 四个机器 RPC 方法 ↔ marker action 一一对应（publish 无 bridge 方法，见 method contract map）。 */
 const ARTIFACT_METHOD_ACTIONS = {
   'artifact.register': 'register',
@@ -37,6 +47,21 @@ const ARTIFACT_METHOD_ACTIONS = {
   'artifact.comments_list': 'comments_list',
   'artifact.comment_respond': 'comment_respond',
 } as const
+
+/** session-manager action ↔ bridge 方法名（词表 SSOT = SESSION_MANAGER_ACTIONS；watch 不入 bridge 面）。 */
+const SESSION_MANAGER_METHOD_BY_ACTION: Readonly<Record<SessionManagerAction, string>> = {
+  create: 'session.create',
+  send: 'session.send',
+  history: 'session.history',
+  status: 'session.status',
+  list: 'session.list',
+  abort: 'session.abort',
+  delete: 'session.delete',
+  archive: 'session.archive',
+  watch: 'session.watch',
+  manage: 'message.manage',
+  setModel: 'session.set_model',
+}
 
 export function registerTransportHostBridgeMethods(
   registrar: HostBridgeMethodRegistrar,
@@ -66,6 +91,20 @@ export function registerTransportHostBridgeMethods(
         },
       }),
     )
+  }
+  const sessionManager = deps.sessionManagerHandler
+  if (sessionManager !== undefined) {
+    for (const action of SESSION_MANAGER_ACTIONS) {
+      const method = SESSION_MANAGER_METHOD_BY_ACTION[action]
+      offs.push(
+        registrar(method, {
+          handle: (params, ctx) => {
+            const sessionId = requireOwnerSession(ctx, method)
+            return sessionManager.invokeAction(action, sessionId, toParamsRecord(params), ctx.idempotencyKey ?? '')
+          },
+        }),
+      )
+    }
   }
   return () => {
     for (const off of offs) off()

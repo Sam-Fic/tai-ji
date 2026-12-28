@@ -20,6 +20,7 @@ import {
 	type SessionManagerAction,
 } from "@zhushanwen/extension-protocol";
 import { MODEL_TIER_USAGE_HINT, expandTierParam, tierMissHintLine, type ExpandTierParamOutcome } from "@zhushanwen/extension-protocol/model-tiers";
+import { ChannelRpcError, getHostBridgeChannel } from "@zhushanwen/extension-protocol/host-bridge";
 import { getDeliveryPort, onDeliveryPortReady, subscribeResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 import { isTaijiGuiHost } from "@zhushanwen/pi-ext-kit/guards";
@@ -168,6 +169,61 @@ function callSessionManager(
 	});
 }
 
+/** session-manager action ↔ Host Bridge 方法名（词表闭集映射；watch 不入 bridge 面——
+ * 应答键是 watchId 且经 select 通道回写，marker 通道唯一）。 */
+const BRIDGE_METHOD_BY_ACTION: Readonly<Record<SessionManagerAction, string>> = {
+	create: "session.create",
+	send: "session.send",
+	history: "session.history",
+	status: "session.status",
+	list: "session.list",
+	abort: "session.abort",
+	delete: "session.delete",
+	archive: "session.archive",
+	watch: "session.watch",
+	manage: "message.manage",
+	setModel: "session.set_model",
+};
+
+/**
+ * 传输选路（仅调用前）：Host Bridge READY 且声明 session-manager 特性且非 watch →
+ * 直发 bridge 方法（幂等键 = 每次调用新 UUID，MethodRouter required 门校验键存在性，
+ * 跨请求领域查重归业务服务）；否则旧 marker 通道。已发帧后的失败不回退（禁止双发）。
+ */
+async function callSessionManagerOverTransport(
+	ctx: ExtensionContext,
+	action: SessionManagerAction,
+	params: Record<string, unknown>,
+): Promise<string> {
+	const viaMarker = (): Promise<MarkerRpcResult> => callSessionManager(ctx, action, params);
+	const ch = getHostBridgeChannel();
+	if (ch !== undefined && ch.state === "ready" && ch.features().includes("session-manager") && action !== "watch") {
+		try {
+			const value = await ch.call(BRIDGE_METHOD_BY_ACTION[action], params, {
+				idempotencyKey: crypto.randomUUID(),
+			});
+			return JSON.stringify(value ?? null);
+		} catch (error) {
+			if (error instanceof ChannelRpcError) {
+				throw new Error(
+					`Session manager ${action} 被拒绝 [${error.code}] ${error.message}` +
+						(error.hint !== undefined && error.hint !== "" ? ` 恢复动作：${error.hint}` : ""),
+				);
+			}
+			throw error;
+		}
+	}
+	const result = await viaMarker();
+	if (!result.ok) {
+		throw new Error(
+			result.reason === "non-json"
+				? `Session manager ${action}: non-JSON response from runtime (protocol mismatch — redeploy same-version runtime + extension; see extension logs).`
+				: `Session manager ${action}: cancelled or channel error — check the taiji runtime connection first; if it is up, retrying the call is safe. Exception: if a call fails with a duplicate-notifyId conflict, do not retry it as-is — issue a new call instead (a new call carries a fresh notifyId).`,
+		);
+	}
+	return result.value;
+}
+
 /** notifyId 生成（notify-once D2）：`sm-` + UUID4——与协议 isSessionManagerNotifyId
  *  同形态（runtime 受理点按该形态判 arm）。 */
 function newNotifyId(): string {
@@ -220,23 +276,11 @@ async function executeTool(
 	onResult?: (ctx: ExtensionContext, params: Record<string, unknown>, result: unknown) => void,
 	toSummary?: (params: Record<string, unknown>, result: unknown) => string,
 ): Promise<{ content: Array<{ type: "text"; text: string }>; details: { summary: string } | undefined }> {
-	const result = await callSessionManager(ctx, action, params);
-	if (!result.ok) {
-		// 行为微变①（D8，有意）：非 JSON 回包从「catch 后
-		// parsed=undefined 静默当成功文本返回」改为 throw + 提示文本（留痕由原语
-		// 经注入的 logger.error 承担）；不传 timeout 后剩余 cancelled/channel-error 两态折叠。
-		const text =
-			result.reason === "non-json"
-				? `Session manager ${action}: non-JSON response from runtime (protocol mismatch — redeploy same-version runtime + extension; see extension logs).`
-				: `Session manager ${action}: cancelled or channel error — check the taiji runtime connection first; if it is up, retrying the call is safe. Exception: if a call fails with a duplicate-notifyId conflict, do not retry it as-is — issue a new call instead (a new call carries a fresh notifyId).`;
-		throw new Error(text);
-	}
-	const raw = result.value;
-	// 合法性已由原语检测（ok:true ⇒ 同一字符串 JSON.parse 必成功），parse 只为字段检测。
-	// runtime 错误闭环（respond({error}) 走同一 select 通道）——检测与文本拼接单源于
-	// protocol 的 isChannelErrorResult / formatChannelErrorText（D8）：命中即 throw
-	//（extension-conventions「禁止错误成功模式」：agent 需能区分成功与同步失败以决定
-	// 重试/放弃，不能靠读 content 文本自行判错）。
+	const raw = await callSessionManagerOverTransport(ctx, action, params);
+	// 合法性：marker 原语已检测（ok:true ⇒ JSON.parse 必成功），bridge 路径返回值为
+	// runtime handler 结果直接序列化。runtime 错误闭环（respond({error}) / bridge
+	// ChannelRpcError）已在上游折成 throw——此处仅复检 marker 通道的结构化错误信封
+	//（isChannelErrorResult / formatChannelErrorText 单源于 protocol，D8）。
 	const parsed: unknown = JSON.parse(raw);
 	if (isChannelErrorResult(parsed)) {
 		throw new Error(formatChannelErrorText(parsed));

@@ -932,6 +932,7 @@ export class RuntimeServer implements IMessageBroker {
         ? { artifactFeatureHandler: this.routableHandlers.artifactFeatureHandler }
         : {}),
       ...(this.canvasHandler !== undefined ? { canvasHandler: this.canvasHandler } : {}),
+      ...(this.sessionManagerHandler !== undefined ? { sessionManagerHandler: this.sessionManagerHandler } : {}),
     })
   }
 
