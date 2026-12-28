@@ -55,7 +55,8 @@ export {
 export type { BridgeBootstrapPayload } from './bootstrap'
 
 export {
-  awaitChildBridgeReady
+  awaitChildBridgeReady,
+  subscribeHostLifecycle,
 } from './child-ready'
 export type { ChildReadySettlement } from './child-ready'
 

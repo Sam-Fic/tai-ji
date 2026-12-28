@@ -16,6 +16,7 @@ import {
   getHostBridgeChannel,
   HOST_BRIDGE_PROTOCOL_VERSION,
   installDeferredMethods,
+  subscribeHostLifecycle,
   type BridgeBootstrapPayload,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
@@ -156,6 +157,9 @@ export function registerHostBridge(pi: ExtensionAPI): void {
       }
       client = installPiBridgeClient(payload)
       await client.connect()
+      // MF-4①：channel 可用即订阅 host.lifecycle 事实缓存——child.ready 先于首次
+      // bridgeReady 调用到达不丢失（事件驱动结算，无轮询）。
+      subscribeHostLifecycle(client)
       installDeferredMethods(client)
       if (currentSession !== undefined) {
         registerSessionMethods(currentSession.ctx)

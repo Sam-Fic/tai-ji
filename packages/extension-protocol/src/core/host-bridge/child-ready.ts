@@ -55,6 +55,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/**
+ * 早期订阅（MF-4①）：channel 可用（bootstrap connect 成功）即装事实缓存订阅——
+ * runtime 的 child.ready 事件可能先于首次 bridgeReady 调用到达，晚订阅会永久丢帧
+ * （等待者永挂）。幂等；awaitChildBridgeReady 内部再次调用是 no-op。
+ */
+export function subscribeHostLifecycle(channel: HostBridgeChannel): void {
+  subscribe(channel)
+}
+
 function subscribe(channel: HostBridgeChannel): void {
   const s = slot()
   if (s.subscribedChannel === channel) return

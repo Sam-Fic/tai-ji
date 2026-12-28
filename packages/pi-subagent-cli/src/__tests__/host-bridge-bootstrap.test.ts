@@ -22,6 +22,7 @@ function makeFakeChild(): FakeChild {
     },
     once: (event: string, cb: (...args: unknown[]) => void) => emitter.once(event, cb),
     removeListener: (event: string, cb: (...args: unknown[]) => void) => emitter.removeListener(event, cb),
+    removeAllListeners: (event?: string) => emitter.removeAllListeners(event),
   } as unknown as ChildProcess;
   return { child, writes, emitExit: () => emitter.emit("exit", 1) };
 }
@@ -157,6 +158,65 @@ describe("bootstrapChildHostBridge", () => {
     await Promise.resolve();
     fake.emitExit();
     const result = await pending;
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe("bootstrapChildHostBridge — MF-4② 子进程 exit 竞态（事件驱动，无 timer）", () => {
+  it("bridgeReady 挂起期间子进程 exit → 竞态结算失败（required 拒发 prompt）", async () => {
+    const fake = makeFakeChild();
+    const listeners = listenerRegistry();
+    let pending: Promise<unknown> = new Promise<unknown>(() => {});
+    const bootstrap = bootstrapChildHostBridge({
+      child: fake.child,
+      subagentId: "sa-1",
+      runId: "sa-1",
+      childPid: 100,
+      callbacks: {
+        openHostBridge: async () => grant,
+        bridgeReady: () => pending, // 永挂等待（真实 = host.lifecycle 事件结算）
+      },
+      addResponseListener: listeners.add,
+      required: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    // 应答 verify 阶段 get_commands（命令在册）→ 进入 bridgeReady 等待
+    listeners.answer({ commands: [{ name: "__taiji_host_bridge_bootstrap__" }] });
+    await Promise.resolve();
+    // 子进程在 bridgeReady 挂起期间 exit（真实时序：未连 socket 即死）→ race 结算
+    fake.emitExit();
+    const result = await bootstrap;
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toContain("child exited before bridge ready");
+  });
+
+  it("exit 后到达的 bridgeReady 结算不改变已失败结果（race 已定）", async () => {
+    const fake = makeFakeChild();
+    const listeners = listenerRegistry();
+    let release: ((v: unknown) => void) | undefined;
+    const bootstrap = bootstrapChildHostBridge({
+      child: fake.child,
+      subagentId: "sa-1",
+      runId: "sa-1",
+      childPid: 100,
+      callbacks: {
+        openHostBridge: async () => grant,
+        bridgeReady: () => new Promise<unknown>((resolve) => {
+          release = resolve;
+        }),
+      },
+      addResponseListener: listeners.add,
+      required: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    listeners.answer({ commands: [{ name: "__taiji_host_bridge_bootstrap__" }] });
+    await Promise.resolve();
+    fake.emitExit();
+    // race 已定（失败）；迟到结算不再改变结果
+    release?.({ ready: true });
+    const result = await bootstrap;
     expect(result.ok).toBe(false);
   });
 });
