@@ -80,14 +80,11 @@ export function createFileReferenceService(host: FileReferenceHost): FileReferen
 
     const resolvedPath = relativeToBaseDir(absolutePath, base.baseDir)
     const exists = await host.exists(absolutePath)
-    if (!exists) {
-      const missing: CacheEntry = { status: 'missing', absolutePath }
-      if (resolvedPath !== undefined) missing.resolvedPath = resolvedPath
-      return missing
+    return {
+      status: exists ? 'exists' : 'missing',
+      absolutePath,
+      ...(resolvedPath !== undefined ? { resolvedPath } : {}),
     }
-    const found: CacheEntry = { status: 'exists', absolutePath }
-    if (resolvedPath !== undefined) found.resolvedPath = resolvedPath
-    return found
   }
 
   function peek(ref: FileRef, base: LinkResolutionBase): FileResolutionState | undefined {

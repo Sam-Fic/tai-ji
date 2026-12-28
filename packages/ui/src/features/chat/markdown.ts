@@ -76,7 +76,7 @@ import { cjkEmphasisPlugin } from './markdown-cjk-emphasis'
 import { scanInlineLinks } from './links/scan'
 import { classifyLinkTarget } from './links/classify'
 import type { InlineLinkSpan, LinkTarget, ScanInlineLinksOptions } from './links/types'
-import { buildMarkdownDocTreeWithSpans } from './markdown-doc-tree'
+import { buildMarkdownDocTreeWithSpans, firstWord } from './markdown-doc-tree'
 
 // shiki 装配面 SSOT 已迁 ./shiki-highlight-core（批3 B-worker：worker 与主线程降级路径
 // 共用同一导出，产物逐字节一致）。以下 re-export 维持既有公开路径不变
@@ -160,8 +160,7 @@ async function resolveFenceHighlightsForTokens(tokens: Token[], env: MarkdownEnv
   const seen = new Set<string>()
   for (const token of tokens) {
     if (token.type !== 'fence') continue
-    const info = token.info ? token.info.trim() : ''
-    const lang = info.split(/(\s+)/)[0] ?? ''
+    const lang = firstWord(token.info)
     const lower = lang.toLowerCase()
     if (lower === 'mermaid' || lower === 'html-preview') continue
     const key = fenceHighlightKey(token.content, lang)
@@ -201,8 +200,8 @@ async function getMarkdown(): Promise<MarkdownIt> {
   if (cachedMarkdown) return cachedMarkdown
   const md = new MarkdownIt({
     // 解析内嵌 HTML（README 排版 HTML/AI 输出表格等呈现为元素而非源代码）。XSS 主防线
-    // 移至 renderMarkdown 出口的净化层（markdown-sanitize.ts：两级白名单 + 可信段摘出-回填），
-    // html:true 只是「放行解析」，不再承担安全职责
+    // 在 html_block/html_inline 的 renderer rule（markdown-sanitize.ts 的 sanitizeUserHtml：
+    // 两级白名单），html:true 只是「放行解析」，不再承担安全职责
     html: true,
     // 内置 linkify 关闭：裸 URL 识别在 inline 解析后由 links 语义层统一扫 text token
     // （内置 linkify 会把 CJK 全角标点吞进 href，并与显式 destination 共用同一套改写规则）
@@ -226,8 +225,7 @@ async function getMarkdown(): Promise<MarkdownIt> {
   // 本规则只读；缓存未命中落转义纯文本降级：内容不丢、结构不变）。
   md.renderer.rules.fence = (tokens, idx, _options, env): string => {
     const token = tokens[idx]
-    const info = token.info ? token.info.trim() : ''
-    const lang = info.split(/(\s+)/)[0] ?? ''
+    const lang = firstWord(token.info)
     const code = token.content
 
     // mermaid 块：输出占位容器，由 MermaidRenderer 异步渲染成 SVG（不调 shiki）

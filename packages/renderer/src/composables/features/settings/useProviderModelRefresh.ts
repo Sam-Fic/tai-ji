@@ -24,27 +24,33 @@ export function useProviderModelRefresh() {
   const toast = useToast()
   const modelRefreshStates = ref<Record<string, ProviderModelRefreshRowState>>({})
 
+  function setRowState(key: string, state: ProviderModelRefreshRowState): void {
+    modelRefreshStates.value = { ...modelRefreshStates.value, [key]: state }
+  }
+
+  /** 失败统一出口：行内错误 + toast（reply 失败与请求异常同形态） */
+  function failRow(key: string, error: string): void {
+    setRowState(key, { loading: false, error })
+    toast.error(error)
+  }
+
   async function refreshProviderModels(providerId: ProviderId | string): Promise<void> {
     const key = String(providerId)
     // 防双击：in-flight 期间再次触发直接拦截（按钮本身亦 disabled，双保险在 handler 层）
     if (modelRefreshStates.value[key]?.loading) return
-    modelRefreshStates.value = { ...modelRefreshStates.value, [key]: { loading: true } }
+    setRowState(key, { loading: true })
     try {
       const res = await transport.refreshProviderModels(key)
       if (!res.success) {
-        const error = res.error || t('settings.provider.modelsRefreshFailed')
-        modelRefreshStates.value = { ...modelRefreshStates.value, [key]: { loading: false, error } }
-        toast.error(error)
+        failRow(key, res.error || t('settings.provider.modelsRefreshFailed'))
         return
       }
       const notice = res.addedCount > 0
         ? t('settings.provider.modelsRefreshAdded', { count: res.addedCount })
         : t('settings.provider.modelsRefreshLatest')
-      modelRefreshStates.value = { ...modelRefreshStates.value, [key]: { loading: false, notice } }
+      setRowState(key, { loading: false, notice })
     } catch (e) {
-      const error = e instanceof Error ? e.message : String(e)
-      modelRefreshStates.value = { ...modelRefreshStates.value, [key]: { loading: false, error } }
-      toast.error(error)
+      failRow(key, e instanceof Error ? e.message : String(e))
     }
   }
 

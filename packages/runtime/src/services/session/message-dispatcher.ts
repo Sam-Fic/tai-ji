@@ -73,7 +73,6 @@ interface OutputStallNoticeFacts {
   abortedOk: boolean
   injectedOk: boolean
   userStopped: boolean
-  stallCount: number
 }
 
 function outputStallNoticeText(facts: OutputStallNoticeFacts): string {
@@ -714,17 +713,17 @@ export class MessageDispatcher {
   }
 
   /**
-   * 输出速率判卡自动中断编排（output-stall-guard 动作段）：abort → 引导注入（仅首次判卡）→
-   * notice。检测器在 services/session（output-stall-detector.ts，与本件同层），动作集中在此：
+   * 输出速率判卡自动中断编排（output-stall-guard 动作段）：abort → 引导注入 → notice。
+   * 检测器在 services/session（output-stall-detector.ts，与本件同层），动作集中在此：
    * ① abort 走 abort(sid,'stall') 全编排（终态留痕 + message.complete 广播 + occupancy
    *    复位 + 对账），不绕行 client.abort 裸调；② notice 复用 stream-warn kind（core
    *    投影链现成，零前端改动）；③ 引导 prompt 在 abort await 之后发（此时 client 必空闲，
    *    默认忙时抛错语义不会误拒）；④ notice 在全部动作落定后按各步实际结果出文案
    *   （ADR-0122 ⑨成功才呈现，不乐观回显）。
    *
-   * 有界性（output-stall-detector.ts 头注「有界性」的同侧约束）：引导注入仅首次判卡
-   * （stallCount === 1）执行——后续判卡只中断不再注入，guard 不自产新 run，循环天然
-   * 终止；再推进必须由用户输入驱动。判卡计数跨 run 累积由检测器负责。
+   * 动作策略（output-stall-detector.ts 头注「动作策略」的同侧约束）：每次判卡均中断 +
+   * 注入分片引导自动继续任务（次数不设上限），唯一例外是 userStoppedGate 有手动停止标记
+   * 时不注入——不覆盖用户停止决策。判卡计数跨 run 累积由检测器负责。
    *
    * 每步独立吞错：判卡动作的任何一步失败都不应级联炸掉检测器回调链（回调方在 pi 事件
    * 流 listener 内同步调用，抛错会侵入 rpc-client 分发循环）。
@@ -760,7 +759,7 @@ export class MessageDispatcher {
     }
 
     // notice 最后发（动作全部落定后），文案跟随事实：中断成败 × 注入分界各自有准确表述。
-    const text = outputStallNoticeText({ abortedOk, injectedOk, userStopped, stallCount })
+    const text = outputStallNoticeText({ abortedOk, injectedOk, userStopped })
     try {
       this.messageBus?.publish(
         sessionId,

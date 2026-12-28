@@ -48,7 +48,8 @@ interface InlineParseResult { // oe-exempt:20261221:framework:类型契约先行
   next: number
 }
 
-function firstWord(info: string): string {
+/** fence info 首词（空 info 归一为空串；markdown.ts 的 fence 规则与高亮预解析共用同一判定） */
+export function firstWord(info: string): string {
   const trimmed = info.trim()
   if (trimmed === '') return ''
   return trimmed.split(/\s+/)[0] ?? ''

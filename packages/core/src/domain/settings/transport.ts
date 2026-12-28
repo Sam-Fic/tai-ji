@@ -111,9 +111,6 @@ export interface DiscoverModelsResponse {
 }
 
 /** 远程模型目录刷新回包（refreshProviderCatalogs；failed 非空 = 目录可能过期）。 */
-/** 单 provider 手动模型列表刷新回包（与 protocol ServerMessageMap['config.refreshProviderModels'] 同源）。 */
-export type ProviderModelRefreshResult = ServerMessage<'config.refreshProviderModels'>['payload']
-
 export interface ProviderCatalogsRefreshResult {
   refreshed: string[]
   failed: Array<{ providerId: string; reason: string }>
@@ -122,6 +119,9 @@ export interface ProviderCatalogsRefreshResult {
   /** RT-7#8：刷新结果落盘失败（内存有效，下次进入页面重刷）。 */
   persistFailed?: boolean
 }
+
+/** 单 provider 手动模型列表刷新回包（与 protocol ServerMessageMap['config.refreshProviderModels'] 同源）。 */
+export type ProviderModelRefreshResult = ServerMessage<'config.refreshProviderModels'>['payload']
 
 /** OAuth 事件 payload（token 永不出现在 payload，脱敏红线）。 */
 export type AuthDeviceCodePayload = ServerMessage<'auth.deviceCode'>['payload']

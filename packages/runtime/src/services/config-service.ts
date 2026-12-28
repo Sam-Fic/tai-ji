@@ -325,27 +325,18 @@ export class ConfigService implements IConfigService {
     }, providerId)
 
     const current = this.listProviders().find(p => p.id === providerId)
-    const modelCount = current?.models.length ?? 0
     const lastRefreshAt = current?.modelCatalogRefreshedAt ?? core.lastRefreshAt
-    if (!core.success) {
-      return {
-        providerId,
-        success: false,
-        modelCount,
-        addedCount: 0,
-        addedIds: [],
-        ...(lastRefreshAt !== undefined ? { lastRefreshAt } : {}),
-        error: core.error ?? '模型列表刷新失败',
-      }
-    }
-    return {
+    const reply = {
       providerId,
-      success: true,
-      modelCount,
+      modelCount: current?.models.length ?? 0,
       addedCount: core.addedCount,
       addedIds: core.addedIds,
       ...(lastRefreshAt !== undefined ? { lastRefreshAt } : {}),
     }
+    if (!core.success) {
+      return { ...reply, success: false, addedCount: 0, addedIds: [], error: core.error ?? '模型列表刷新失败' }
+    }
+    return { ...reply, success: true }
   }
 
   /**

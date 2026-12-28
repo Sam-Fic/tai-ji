@@ -151,18 +151,6 @@ function definedPatch(d: DiscoveredModel): Partial<DiscoveredModelDefinition> {
  * 实例增量完整模型条目合成：官网响应富字段 > 既有条目/模板同构字段 > 显式解析的 api/baseUrl
  * 与 pi 默认值兜底。保证每条都有 api、baseUrl、contextWindow、input，注册进 pi 不依赖 base 折叠。
  */
-function optionalDiscoveredExtras(
-  d: DiscoveredModel,
-  tierMap: DiscoveredModel['thinkingLevelMap'],
-  inheritCompat: Record<string, unknown> | undefined,
-): Partial<DiscoveredModelDefinition> {
-  const extras: Partial<DiscoveredModelDefinition> = {}
-  if (d.maxTokens !== undefined) extras.maxTokens = d.maxTokens
-  if (tierMap) extras.thinkingLevelMap = { ...tierMap }
-  if (inheritCompat !== undefined) extras.compat = inheritCompat
-  return extras
-}
-
 function buildInstanceDiscoveredEntry(
   baseId: string,
   d: DiscoveredModel,
@@ -170,7 +158,7 @@ function buildInstanceDiscoveredEntry(
   endpointDefaults: { api: string; baseUrl: string },
 ): DiscoveredModelDefinition {
   const inheritFrom = references[0]
-  const extras = optionalDiscoveredExtras(d, d.thinkingLevelMap ?? resolveTierMap(baseId), inheritFrom?.compat)
+  const tierMap = d.thinkingLevelMap ?? resolveTierMap(baseId)
   return {
     id: d.id,
     name: d.name ?? inheritFrom?.name ?? d.id,
@@ -179,7 +167,9 @@ function buildInstanceDiscoveredEntry(
     contextWindow: d.contextWindow ?? minPositiveContextWindow(references) ?? FALLBACK_CONTEXT_WINDOW,
     reasoning: d.reasoning ?? true,
     input: d.input ?? inheritFrom?.input ?? [...DEFAULT_INPUT],
-    ...extras,
+    ...(d.maxTokens !== undefined ? { maxTokens: d.maxTokens } : {}),
+    ...(tierMap ? { thinkingLevelMap: { ...tierMap } } : {}),
+    ...(inheritFrom?.compat !== undefined ? { compat: inheritFrom.compat } : {}),
     discoveredFromCatalog: true,
   }
 }

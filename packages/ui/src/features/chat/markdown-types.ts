@@ -12,7 +12,7 @@ import type { MarkdownDocument } from './markdown-doc-types'
  * - html-preview 段（chat-html-support §6.3 D3 / §7「fence 段」行，v16 内联容器）：content 为
  *   被预览 HTML 文件的路径字符串（fence info 首词 = 'html-preview'，单行路径；绝对路径直用、
  *   相对路径按 resourceBaseDir ?? sessionCwdOf(sessionId) 矩阵解析）。容器 DOM 由
- *   HtmlPreviewInline 组件产出，**不进 v-html / DOMPurify 信任槽**——纯路径载荷。
+ *   HtmlPreviewInline 组件产出，**不进 v-html / DOMPurify 净化通道**——纯路径载荷。
  * - streaming-fence 段（D-5 增量渲染，W22 协议 / W23 消费）：未结束 fence 的流式态
  *   ——content 为 fence 内已到达源码，lang 为语言名，mermaid 标记是否 mermaid fence；
  *   UI 由 MarkdownRenderer 分流：代码 fence → StreamingFenceBlock（已到达源码纯文本实时呈现 +
@@ -63,8 +63,8 @@ export interface MarkdownSegment {
  *   t deps token 同族先例）；未注入时按钮省略 title 属性。每次渲染调用求值，locale
  *   切换后下一帧即生效（增量前缀缓存内已 bake 的段随前缀冻结，属既有机制语义）。
  *
- * 净化层信任槽（Symbol 键）挂 env 但不属于本公开类型——管线内部自产自销，不随
- * markdown-types 镜像/序列化泄漏、不参与增量轴 env 签名，见 markdown-sanitize.ts。
+ * 渲染管线内部键（Symbol，如 markdown.ts 的 fence 高亮缓存）挂 env 但不属于本公开类型
+ * ——管线内部自产自销，不随 markdown-types 镜像/序列化泄漏、不参与增量轴 env 签名。
  */
 export interface MarkdownEnv {
   /** 含/路径识别的白名单（FileNode.path 集合，相对 cwd，无前导 /） */

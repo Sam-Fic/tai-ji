@@ -22,8 +22,6 @@ import type {
   CodeBlockNode,
   CodeInlineNode,
   HeadingNode,
-  HtmlBlockNode,
-  HtmlInlineNode,
   ImageNode,
   InlineNode,
   LinkNode,
@@ -341,7 +339,7 @@ function renderInline(node: InlineNode, options: RenderDocTreeOptions): VNodeChi
     case 'math_inline':
       return renderMathInline(node)
     case 'html_inline':
-      return renderUserHtml((node as HtmlInlineNode).html, 'span', options)
+      return renderUserHtml(node.html, 'span', options)
     case 'soft_break':
       return '\n'
     case 'hard_break':
@@ -382,7 +380,7 @@ function renderBlock(node: BlockNode, options: RenderDocTreeOptions): VNodeChild
     case 'streaming_fence':
       return renderStreamingFence(node)
     case 'html_block':
-      return renderUserHtml((node as HtmlBlockNode).html, 'div', options)
+      return renderUserHtml(node.html, 'div', options)
   }
 }
 
