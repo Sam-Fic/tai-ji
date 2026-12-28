@@ -15,6 +15,11 @@ vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 
 import { handlePlanComplete } from "../execution-notice.js";
 import { ARTIFACT_MARKER, PLAN_REVIEW_MARKER, UI_FORM_MARKER } from "@zhushanwen/extension-protocol";
+import {
+	HOST_BRIDGE_CLIENT_SLOT_KEY,
+	HOST_BRIDGE_CLIENT_SLOT_VERSION,
+	setHostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
 import { detectExecSkills } from "../exec-skills/index.js";
 import type { PlanDocMeta } from "@zhushanwen/extension-protocol";
 import type { PlanState } from "../state.js";
@@ -410,8 +415,71 @@ describe("E3 降级态用户输入重提（放行语义，F-W3-1 另一半）", 
   });
 });
 
+// ── bridge 通道（C3 切流：ui-dialog 特性 → plan.review 方法）──
+// Host Bridge READY 且声明 ui-dialog → 直发 plan.review bridge 方法（params =
+// {docs, selfReview}，旧链 options[0] JSON 同形状的对象形态），select 不被调；
+// 应答 = 三键审批 JSON 字符串（同一 renderer 应答值），null 折叠取消分支。
+// 无槽 / feature 未声明 → fallback 旧链（上方 taiji host describe 全部用例即
+// fallback 路径形态）。
+describe("submit-review — bridge 通道 (plan.review bridge method)", () => {
+	function mountBridgeChannel(callReturn: Promise<unknown>): { call: ReturnType<typeof vi.fn> } {
+		const call = vi.fn(() => callReturn);
+		setHostBridgeChannel({
+			version: HOST_BRIDGE_CLIENT_SLOT_VERSION,
+			channel: {
+				state: "ready",
+				features: () => ["ui-dialog"],
+				call,
+				on: () => () => {},
+				registerMethod: () => () => {},
+			},
+		});
+		return { call };
+	}
+	function unmountBridgeChannel(): void {
+		delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)];
+	}
+
+	it("bridge 直发 plan.review（params = docs + selfReview），select 不被调，approve JSON 照常消费", async () => {
+		vi.stubEnv("TAIJI_AGENT_EXT_LOG", "1");
+		const approveResponse = JSON.stringify({ decision: "approve", version: 1 });
+		const { call } = mountBridgeChannel(Promise.resolve(approveResponse));
+		try {
+			const { exec, ctx } = setupActive();
+			const res = await exec({ action: "submit-review", selfReview: SELF_REVIEW });
+			// approve 分支消费链完整走通（executeComplete 入口）
+			expect(ctx.ui.select).not.toHaveBeenCalled();
+			expect(call).toHaveBeenCalledOnce();
+			const [method, params] = call.mock.calls[0]!;
+			expect(method).toBe("plan.review");
+			const p = params as { docs: unknown[]; selfReview: string };
+			expect(p.docs).toEqual([expect.objectContaining({ fileName: "design.md", version: 1 })]);
+			expect(p.selfReview).toBe(SELF_REVIEW);
+			expect(res.details).toMatchObject({ action: "review-approved" });
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("bridge 终结回填 null → 折叠取消分支（review-interrupted 收尾），fallback 不触发", async () => {
+		vi.stubEnv("TAIJI_AGENT_EXT_LOG", "1");
+		const { call } = mountBridgeChannel(Promise.resolve(null));
+		try {
+			const { exec, ctx, pi } = setupActive();
+			const res = await exec({ action: "submit-review", selfReview: SELF_REVIEW });
+			expect(ctx.ui.select).not.toHaveBeenCalled();
+			expect(res.content[0].text).toContain("review was interrupted");
+			// 取消收尾：reviewing --review_aborted--> planning 落盘（非 'self' 外部解散同路径）
+			const entries = persistedEntries(pi);
+			expect(entries.at(-1)).toMatchObject({ state: "planning" });
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+});
+
 describe("turn abort 级联（execute signal → 挂起 select 解散，MF-1-8）", () => {
-  /** select mock 对齐 pi 实装 createDialogPromise 语义（rpc-mode.js:48）：signal 已 abort 首行短路 resolve undefined；挂起中 abort → resolve undefined */
+	/** select mock 对齐 pi 实装 createDialogPromise 语义（rpc-mode.js:48）：signal 已 abort 首行短路 resolve undefined；挂起中 abort → resolve undefined */
   function selectHonoringSignal(ctx: { ui: { select: unknown } }): void {
     (ctx.ui.select as ReturnType<typeof vi.fn>).mockImplementation(
       (_title: string, _options: string[], opts: { signal?: AbortSignal }) =>

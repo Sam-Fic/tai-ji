@@ -11,6 +11,7 @@ import {
   truncateSelfReview,
   uiFormInteract,
 } from "@zhushanwen/extension-protocol";
+import { callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
 import type {
   ChoiceQuestion,
   PlanReviewRequest,
@@ -849,9 +850,21 @@ async function executeSubmitReview(
   const { value: ask, pending } = await askInteractively(ctx, planCtx, sessionId, signal, {
     gui: async (pendingSignal): Promise<SubmitReviewAskResult> => {
       // selfReview 随 payload 映射（D9③：截断点 = payload 构造单点，透传层不截）
-      const payload = JSON.stringify({ docs: state.docs, selfReview: boundedSelfReview } satisfies PlanReviewRequest);
-      const choice = await ctx.ui.select(PLAN_REVIEW_MARKER, [payload], { signal: pendingSignal });
-      return { kind: "select", choice, payload };
+      const request = { docs: state.docs, selfReview: boundedSelfReview } satisfies PlanReviewRequest;
+      const payload = JSON.stringify(request);
+      // 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 plan.review bridge
+      // 方法（params = request，旧链 options[0] JSON 同形状的对象形态；runtime 盖
+      // planReview 变体键）；否则旧 PLAN_REVIEW_MARKER select。已发帧后失败不回退
+      //（禁止双发）；signal 透传两链（E10）。应答同形状：三键审批 JSON 字符串；
+      // bridge 终结回填 null 与旧链 undefined（解散）折叠进同一取消分支（非字符串收窄）。
+      const choice = await callHostBridgeOrFallback(
+        "ui-dialog",
+        "plan.review",
+        request,
+        () => ctx.ui.select(PLAN_REVIEW_MARKER, [payload], { signal: pendingSignal }),
+        { signal: pendingSignal },
+      );
+      return { kind: "select", choice: typeof choice === "string" ? choice : undefined, payload };
     },
     tui: async (): Promise<SubmitReviewAskResult> => ({ kind: "text-gate" }),
   });
