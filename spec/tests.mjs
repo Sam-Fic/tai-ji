@@ -93,7 +93,7 @@ export const cases = [ // oe-exempt:20261228:framework:tree-plant 规格导出�
   },
   {
     id: "C-RTU-2",
-    场景: "下载与 preloaded 管理正反（fixture 提供资产字节流与 sha256 digest）：全量下载写 preloaded（preloaded-update.json 登记在场且产物落 mkdtemp 注入的 <dataDir>/update/）；断点续传（截断已有部分文件后续传补全，终态字节 sha256 一致）；摘要不匹配 → 拒绝写入 preloaded 且显式错误；preloaded 保留最新 3 份（连续下载第 4 份后目录条目计数前后对比 ≤3 且最旧被清）",
+    场景: "下载与 preloaded 管理正反（fixture 提供资产字节流与 sha256 digest）：全量下载写 preloaded（preloaded-update.json 登记在场且产物落 mkdtemp 注入的 <dataDir>/update/）；断点续传（截断已有部分文件后续传补全，终态字节 sha256 一致）；摘要不匹配 → 拒绝写入 preloaded 且显式错误；preloaded 保留最新 3 份（连续下载第 4 份后目录条目计数前后对比 ≤3 且最旧被清）；下载中阶段 status 快照含进度值（与 progress 广播同源，供页面重载后拉取）",
     命令: "node spec/probes/runtime-update-download-preloaded.mjs",
     预期: "exit:0;contains:PASS",
     前置: "",
@@ -216,7 +216,7 @@ export const cases = [ // oe-exempt:20261228:framework:tree-plant 规格导出�
   },
   {
     id: "C-UI-2",
-    场景: "移动端 SettingsScreen 升级入口：升级段渲染（版本展示 + 检查/下载/安装触发与确认框，均走 core api WS 域零 IPC 依赖）；preloaded 状态分流展示（已预载 → 直接安装态；下载中 → 进度态）；不支持态显式（无升级能力时入口不可用且文案明确，不留假入口）；触发 install 后改位在场（供 C-UI-3 重连循环的前置态）",
+    场景: "移动端 SettingsScreen 升级入口：升级段渲染（版本展示 + 检查/下载/安装触发与确认框，均走 core api WS 域零 IPC 依赖）；preloaded 状态分流展示（已预载 → 直接安装态；下载中 → 进度态）；不支持态显式（无升级能力时入口不可用且文案明确，不留假入口）；触发 install 后改位在场（供 C-UI-3 重连循环的前置态）；页面重载（刷新/重连后重拉 status）下载中进度仍可见（阶段 + 百分比）；下载完成自动切「点击重启」态（downloaded 既有语义 UI 自动切换）",
     命令: "node spec/probes/mobile-update-settings-screen.mjs",
     预期: "exit:0;contains:PASS",
     前置: "",
@@ -226,7 +226,7 @@ export const cases = [ // oe-exempt:20261228:framework:tree-plant 规格导出�
     上限cpu: "unknown",
     超时: 60000,
     豁免证据链接: "run/reviews/slow-attack.md",
-    验收锚: "layers.mjs l4-mobile-update goal（SettingsScreen 升级段：版本展示 + 检查/下载/安装触发与确认框 + 进度/错误状态展示——现无入口（r2-s3 G5 刻意不留假入口），本次以真实能力面接入）+ upstream-findings §1 未裁决项（移动端按 preloaded 状态分流展示推荐形态）+ 纪律①：preloaded/下载中/不支持三态分流正反 + 纪律⑤：in-process 挂载自清理",
+    验收锚: "layers.mjs l4-mobile-update goal（SettingsScreen 升级段：版本展示 + 检查/下载/安装触发与确认框 + 进度/错误状态展示——现无入口（r2-s3 G5 刻意不留假入口），本次以真实能力面接入）+ upstream-findings §1 未裁决项（移动端按 preloaded 状态分流展示推荐形态，2026-12-28 用户已裁决支持）+ 用户原话形态细化（同批裁决）：点击下载异步触发、页面可见进度、重新加载页面还是能直接看到进度、下载完自动是「点击重启」+ 纪律①：preloaded/下载中/不支持三态分流正反 + 纪律⑤：in-process 挂载自清理",
     关联层: "client-uis",
   },
   {

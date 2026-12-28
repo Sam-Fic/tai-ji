@@ -29,7 +29,7 @@ export const layers = [
       // （升级编排不涉进程生死——换装与 quit 由 main 执行），故走 server.ts 业务 handler
       // 注册（24 域同形），不新增拦截位。
       id: "l0-ws-update-contract",
-      goal: "定 WS update 域契约：status/check/download/install 四 RPC 与 progress/error 广播帧的字面量常量、payload/reply 形状、升级状态枚举（status 快照含当前版本/远端最新/preloaded 在场/阶段/错误；SSOT = shared 单文件，帧登记先例 protocol.ts:536-544 runtime.restart）",
+      goal: "定 WS update 域契约：status/check/download/install 四 RPC 与 progress/error 广播帧的字面量常量、payload/reply 形状、升级状态枚举（status 快照含当前版本/远端最新/preloaded 在场/阶段/错误，下载中阶段快照含进度值——百分比必需、字节量可选，页面重载/重连后经 status 拉取仍可见，progress 广播与快照同源；download 受理即返——后台进行，进度经广播与 status 双通道可见；SSOT = shared 单文件，帧登记先例 protocol.ts:536-544 runtime.restart）",
       writes: [
         "packages/shared/src/update-domain.ts",
         "packages/shared/src/protocol.ts",
@@ -98,7 +98,7 @@ export const layers = [
       // 不改语义只换宿主；visibility 补查不迁（visibility 是客户端事件，runtime 无对应物），
       // 客户端恢复可见即拉 status（拉为主 ADR-0097），15min 服务端缓存兜底防频刷。
       id: "l1-update-state",
-      goal: "承接 l0-ws-update-contract：升级状态机与 autocheck 调度（状态判定以磁盘为事实源：preloaded-update.json / pending-update.json / update-result.json 读取与快照推导，形状 = l0 status 快照；autocheck 宿主自 renderer 迁入：30s 首查 + 15min 周期 + 静默预下载（下载成功写 preloaded 不推 progress 的现行语义保持））",
+      goal: "承接 l0-ws-update-contract：升级状态机与 autocheck 调度（状态判定以磁盘为事实源：preloaded-update.json / pending-update.json / update-result.json 读取与快照推导，形状 = l0 status 快照；快照推导含下载中阶段进度值——源 = runtime 内存下载状态，与 progress 广播同源推进，页面重载后进度可见的承载点；autocheck 宿主自 renderer 迁入：30s 首查 + 15min 周期 + 静默预下载（下载成功写 preloaded 不推 progress 的现行语义保持））",
       writes: [
         "packages/runtime/src/services/update/state/**",
         "packages/runtime/src/services/update/__tests__/**",
