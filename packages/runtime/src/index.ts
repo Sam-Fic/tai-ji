@@ -2247,6 +2247,7 @@ async function main(): Promise<void> {
   })
   updateBridge.start()
   updateAutoCheck.start()
+  server.attachUpdateOrchestrator({ orchestrator: updateOrchestrator, state: updateState })
   // B2 subagent-stream-chunk §4.1：session.getSubagentStreamState 数据源组合根接线。
   // [M3 relay-spawn-transport] 数据源 = control 镜像 tee（runtime transport 的实际
   //  供数面，degraded 标注随 tee 状态）。句柄归 index.ts（services 层不 value import

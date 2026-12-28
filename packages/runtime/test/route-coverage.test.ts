@@ -27,6 +27,7 @@ import { PluginMessageHandler } from '../src/transport/plugin-message-handler.js
 import { PresetMessageHandler } from '../src/transport/preset-message-handler.js'
 import { ProjectMessageHandler } from '../src/transport/project-message-handler.js'
 import { QuotaMessageHandler } from '../src/transport/quota-message-handler.js'
+import { UpdateMessageHandler } from '../src/transport/update-message-handler.js'
 import { SessionMessageHandler } from '../src/transport/session-message-handler.js'
 import { SettingsMessageHandler } from '../src/transport/settings-message-handler.js'
 import { SubagentMessageHandler } from '../src/transport/subagent-message-handler.js'
@@ -45,10 +46,6 @@ const ROUTE_COVERAGE_EXEMPT: ReadonlyMap<ClientMessageType, string> = new Map([
   ['runtime.restart', '远程受控重启 RPC（desktop-remote-connect M1）：connection-manager 在路由分发之前拦截处理——受理后按约定退出码受控退出是传输层职责（进程生死语义，非业务 handler），与 auth 同位'],
   ['runtime.remoteAccess', '远程访问开关免重启示换绑 RPC（desktop-remote-connect M2）：connection-manager 在路由分发之前拦截处理——监听 socket 换绑（close→listen）与关态踢非回环是传输层职责（监听拓扑语义，非业务 handler），与 runtime.restart 同位'],
   ['runtime.readiness', 'startup-readiness-and-current-state 设计 M0 契约期预留，实装随 M2/U6（见 protocol.ts 条目注释）'],
-  ['update.status', 'WS update 域 RPC（统一升级域 l0 契约期预留）：实装随 L2 l2-update-rpc（transport/update-message-handler.ts 分发表认领，届时移除豁免）'],
-  ['update.check', 'WS update 域 RPC（统一升级域 l0 契约期预留）：实装随 L2 l2-update-rpc（transport/update-message-handler.ts 分发表认领，届时移除豁免）'],
-  ['update.download', 'WS update 域 RPC（统一升级域 l0 契约期预留）：实装随 L2 l2-update-rpc（transport/update-message-handler.ts 分发表认领，届时移除豁免）'],
-  ['update.install', 'WS update 域 RPC（统一升级域 l0 契约期预留）：实装随 L2 l2-update-rpc（transport/update-message-handler.ts 分发表认领，届时移除豁免）'],
   ['tool.approve', '已删除的 no-op 占位：工具审批走 extension_ui_request 通道，renderer 从不发送（settings-message-handler 注释在案）'],
   ['tool.deny', '同 tool.approve：已删除的 no-op 占位'],
   ['tool.always_allow', '同 tool.approve：已删除的 no-op 占位（「总是允许」由 config.setToolPermissions 声明式配置覆盖）'],
@@ -90,6 +87,7 @@ function collectClaimedTypes(): Set<ClientMessageType> {
   addAll(new WorktreeMessageHandler(minimalCtx()).handles)
   addAll(new TerminalMessageHandler(minimalCtx()).handles)
   addAll(new QuotaMessageHandler(minimalCtx()).handles)
+  addAll(new UpdateMessageHandler(minimalCtx()).handles)
   addAll(new TtsMessageHandler(minimalCtx()).handles)
   addAll(new UsageMessageHandler(minimalCtx()).handles)
   addAll(new PresetMessageHandler(minimalCtx()).handles)

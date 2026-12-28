@@ -12,7 +12,7 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, PendingUiTerminationReason, ServerMessage, ServerMessageType, SkillCacheScope } from '@taiji/shared'
-import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PENDING_UI_TERMINATION_REASONS, isSubagentVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
+import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PENDING_UI_TERMINATION_REASONS, isSubagentVirtualId, VID_RPC_REJECTED_CODE, UPDATE_PROGRESS_FRAME_TYPE, UPDATE_ERROR_FRAME_TYPE, isUpdateErrorSnapshot } from '@taiji/shared'
 import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/extension-protocol'
 import type { ISessionService, IConfigService, IModelService, IMessageBroker, IExtensionService, IPluginService, IAuthService, SubagentModelSwitchGateway } from '../interfaces.js'
 
@@ -76,6 +76,13 @@ import type { GenStatsService } from '../services/session/gen-stats-service.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
 import type { ITerminalService } from '../services/ports/terminal-service.js'
 import type { QuotaService } from '../services/quota-service.js'
+// 统一升级域 l2（update RPC 门面）：UpdateMessageHandler 在 setServices 链内恒装配
+//（handles 进中央分发表），orchestrator 实例由组合根在 update 域装配段（server.start 之后
+// 才存在）经 attachUpdateOrchestrator 后置绑定。type-only import services（transport 不以值
+// 导入碰 services 模块槽，runtime-layering §2）。
+import { UpdateMessageHandler } from './update-message-handler.js'
+import type { UpdateOrchestratorApi } from '../services/update/orchestrator.js'
+import type { UpdateStateApi } from '../services/update/state/update-state.js'
 // AggregationQuotaRefresher（provider-aggregation D3/U4，M2）：额度供给编排实例。
 // type-only：实例由组合根构造（deps 注入 quotaService/configService/sessionService），
 // 经 setServices optional 注入两处 ctx 钩子触发点（①routes 保存/删除 ②绑定路由）。
@@ -298,6 +305,9 @@ export class RuntimeServer implements IMessageBroker {
    */
   private routes!: Map<ClientMessageType, RouteHandler>
 
+  /** update 域 RPC 门面（assembleUpdateHandler 装配；orchestrator 后置经 attachUpdateOrchestrator）。 */
+  private updateHandler: UpdateMessageHandler | null = null
+
   constructor(port: number, projectRoot?: string, authToken: string | null = null, options: RuntimeServerOptions = {}) {
     this.projectRoot = projectRoot ?? process.cwd()
     // 远程访问服务形态（remote-access U0.1）：host 存字段供 start() 传入 ConnectionManager
@@ -344,6 +354,7 @@ export class RuntimeServer implements IMessageBroker {
     this.createBroker(optional.appInfo, optional.replyGuardResolver)
     this.assembleHandlers(optional)
     this.routes = this.buildRoutes()
+    this.assembleUpdateHandler()
   }
 
   /** 阶段 1：核心 service 字段装配（含 D6a onSessionDestroyed 汇聚清理注册）。 */
@@ -652,6 +663,52 @@ export class RuntimeServer implements IMessageBroker {
       sessionHandler: this.sessionHandler,
       canvasHandler: this.canvasHandler,
       routable: this.routableHandlers,
+    })
+  }
+
+  /**
+   * update 域 RPC 门面装配（统一升级域 l2-update-rpc）：4 条 update.* 路由进中央分发表
+   * （handler.handles 展开 + 重复注册 fail-fast，与 buildServerRoutes 同语义）。
+   *
+   * orchestrator 不经 setServices optional 注入：update 域实例（bridge/state/orchestrator）
+   * 在组合根 server.start() 之后的 update 域装配段才创建（B1 通道依赖 process IPC 就绪），
+   * optional 注入通道时序不可达。handler 恒装配 + 后置绑定（对齐 subagentModelSwitchGateway
+   * 先例：缺席时 case 内回 UPDATE_UNWIRED 可操作错误，不落 unknown_type）；启动窗口（listen
+   * 后到组合根 attach 前）内 update.* 同样回 UPDATE_UNWIRED。
+   */
+  private assembleUpdateHandler(): void {
+    const handler = new UpdateMessageHandler(this.createMessaging())
+    for (const type of handler.handles) {
+      if (this.routes.has(type)) {
+        throw new Error(`[server] duplicate route registration: ${type} — handler handles lists must be disjoint`)
+      }
+      this.routes.set(type, (msg, ws) => handler.handleUpdateMessage(msg, ws))
+    }
+    this.updateHandler = handler
+  }
+
+  /**
+   * update 域编排实例后置绑定（统一升级域 l2-update-rpc；组合根 update 域装配段调用）：
+   * ① orchestrator 交给 handler（update.* 4 RPC 出口）；② 广播接线——state 域 progress/error
+   * 事件订阅 → broker 全员广播（update.progress / update.error 帧，payload 无 sessionId，
+   * 桌面 renderer 与移动端是直连 runtime 的平级 WS 客户端，双端同见）。progress 帧透传
+   * state 事件实参（与 status 快照下载中阶段同源推进）；error 帧在 onError 边沿重读快照
+   * （UpdateErrorSnapshot 需要完整快照形状），快照非 error 态不发帧（UI 跟随事实，不造错误帧）。
+   */
+  attachUpdateOrchestrator(facility: { orchestrator: UpdateOrchestratorApi; state: UpdateStateApi }): void {
+    if (!this.updateHandler) {
+      throw new Error('[server] update handler not assembled (setServices must run before attachUpdateOrchestrator)')
+    }
+    this.updateHandler.attachOrchestrator(facility.orchestrator)
+    facility.state.onProgress((frame) => {
+      const msg: ServerMessage = { type: UPDATE_PROGRESS_FRAME_TYPE, id: this.broker.nextPushId(), payload: frame }
+      this.broker.broadcast(msg)
+    })
+    facility.state.onError(() => {
+      const snapshot = facility.orchestrator.getSnapshot()
+      if (!isUpdateErrorSnapshot(snapshot)) return
+      const msg: ServerMessage = { type: UPDATE_ERROR_FRAME_TYPE, id: this.broker.nextPushId(), payload: snapshot }
+      this.broker.broadcast(msg)
     })
   }
 
