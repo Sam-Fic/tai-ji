@@ -4053,9 +4053,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       }))
 
       const errMsg = await errorPromise
+      // MF-5 重排后 miss 判定前置：req-err 未在挂起表登记 → unknown_request（mobile-pending-
+      // reconcile 根修语义——迟到提交显式回错，优先于 client 在场判定）。
       expect(errMsg.payload).toMatchObject({
-        code: 'extension_response_send_failed',
-        message: 'No active session for extension response: unknown-session',
+        code: 'extension_response_unknown_request',
         sessionId: 'unknown-session',
       })
     })
