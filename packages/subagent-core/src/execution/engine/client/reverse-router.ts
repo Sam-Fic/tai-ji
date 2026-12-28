@@ -138,10 +138,12 @@ function handleHostBridgeSetupRequest(deps: ReverseRouterDeps, frame: { id: stri
     },
     (err) => {
       if (deps.isDisposed()) return;
-      logger.warn(`[engine-client:${deps.engineId}] ${frame.method} failed`, {
-        detail: err instanceof Error ? err.message : String(err),
-      });
-      deps.sendResponse(frame.id, { error: err instanceof Error ? err.message : String(err) });
+      const reason = err instanceof Error ? err.message : String(err);
+      logger.warn(`[engine-client:${deps.engineId}] ${frame.method} failed`, { detail: reason });
+      // MF-3b：失败以显式判别联合回包（{ok:false, reason}）——此前回 {error} 会被
+      // sendResponse 包成 {id, result:{error}}，引擎侧把 result 整体当成功值 resolve，
+      // required 门禁被静默击穿（bootstrap 误判 bridged 并发任务 prompt）。
+      deps.sendResponse(frame.id, { ok: false, reason });
     },
   );
 }

@@ -111,6 +111,8 @@ describe("host bridge child bootstrap reverse channels", () => {
     });
     await Promise.resolve();
     await Promise.resolve();
-    expect(sent[0]?.result).toEqual({ error: "child disconnected before ready" });
+    // MF-3b：失败以显式判别联合回包（{ok:false, reason}）——伪 result {error} 会被
+    // 引擎侧整体 resolve 击穿 required 门禁。
+    expect(sent[0]?.result).toEqual({ ok: false, reason: "child disconnected before ready" });
   });
 });
