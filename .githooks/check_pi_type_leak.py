@@ -136,6 +136,10 @@ ALLOWLIST_FILES = {
     # 非 pi RPC 协议词汇泄漏；本域即 pi 设施域，不存在「翻译后进 services」的形态
     "services/update/pi/pi-prefetch.ts",
     "services/update/pi/pi-runtime-cache.ts",
+    # services/update/net/registry-sources.ts：pi registry 排序探测（l1-update-check 自
+    # main update/ 整迁）——PiArch/PiPlatform 是 pi 安装包平台/架构参数的领域词汇，
+    # 非 pi RPC 协议词汇泄漏；与 update/pi/ 同属 pi 设施域，同理由不存在翻译形态
+    "services/update/net/registry-sources.ts",
 }
 
 PI_TYPE_RE = re.compile(r"\bPi[A-Z]\w*")
