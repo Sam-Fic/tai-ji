@@ -51,7 +51,7 @@ function makePi() {
 }
 
 describe("W4 pi-host-bridge 合并包工具面", () => {
-  it("子开关全开：4 个 artifact_* deferred 工具 + 3 个内部命令 + 恒在 hook", () => {
+  it("子开关全开：4 个 artifact_* deferred 工具 + 4 个内部命令（含 Host Bridge bootstrap） + 恒在 hook", () => {
     featureState.trace = true;
     featureState.artifact = true;
     const { pi, tools, commands, events } = makePi();
@@ -66,6 +66,7 @@ describe("W4 pi-host-bridge 合并包工具面", () => {
     expect([...commands].sort()).toEqual([
       "__taiji_cross_session_send__",
       "__taiji_get_system_prompt__",
+      "__taiji_host_bridge_bootstrap__",
       "__taiji_nav__",
     ]);
     expect(commands.has("__taiji_compact__")).toBe(false);
