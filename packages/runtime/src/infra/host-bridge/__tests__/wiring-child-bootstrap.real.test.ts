@@ -17,6 +17,7 @@ import { createHostBridgeRuntime, type BootstrapTarget, type HostBridgeRuntime }
 
 type Raw = {
   socket: net.Socket
+  frames: BridgeFrame[]
   send(frame: BridgeFrame): void
   next(): Promise<BridgeFrame>
   close(): void
