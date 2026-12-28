@@ -495,8 +495,13 @@ export interface EventInterpreterOptions {
    * undefined（实例已 dispose，markDirty 本也是 no-op），安全跳过。
    */
   thinkingLevelState?: () => { markDirty: () => void } | undefined
-  /** extension 交互式 UI 请求（注册前端超时 + 缓存 pending 请求）。组合根注入 server.registerExtensionTimeout。 */
-  onExtensionUIRequest?: (requestId: string, sessionId: string, method: string, payload: Record<string, unknown>) => void
+  /**
+   * extension 交互式 UI 请求（注册前端超时 + 缓存 pending 请求）。组合根注入
+   * server.registerExtensionTimeout。返回 true = 请求因 root 忙（bridge dialog 在场）
+   * 被 runtime 挂起（MF-10 双向互斥）：本批紧随的 extension.dialog 帧由 runtime 在
+   * root 空闲边沿补投，interpreter 跳过 adapter 帧（防双播/双框）。
+   */
+  onExtensionUIRequest?: (requestId: string, sessionId: string, method: string, payload: Record<string, unknown>) => boolean | void
   /**
    * session-manager 请求（agent-managed session）。select 通道 + SESSION_MANAGER_MARKER。
    * fire-and-forget（不 await），由 SessionManagerHandler 异步处理并回写 response。
@@ -652,6 +657,12 @@ export class EventInterpreter {
   private diffChain: Promise<void> = Promise.resolve()
   /** 回合代际检查：turn-start 自增；链上执行时 gen 不匹配 → 丢弃 accumulating（ready 绕过恒推，见 sendDiffFileChanges） */
   private turnGen = 0
+  /**
+   * MF-10：已挂起 dialog 的 requestId 集（server 挂起回执）——本批/后续批次中
+   * requestId 命中的 extension.dialog adapter 帧跳过（帧由 server 在 root 空闲边沿补投）。
+   * dialogRequestEvents 的 ①登记与 ②帧共享 payload.requestId，同一 pi 事件内相邻。
+   */
+  private readonly deferredDialogFrameIds = new Set<string>()
   // ── 协作对象（T4 拆分：构造时装配，状态与逻辑见各自文件；本类只持委托挂点）──
   /** composer-gen-stats LLM 请求窗口状态机（genstats-speed-llm-window D1/D3，登记方向 ①）。 */
   private readonly llmWindows: LlmWindowSampler
@@ -716,6 +727,12 @@ export class EventInterpreter {
    */
   interpret(events: PiTranslatedEvent[]): void {
     for (const ev of events) {
+      // MF-10 双向互斥：已挂起 dialog 的 adapter 帧跳过（帧由 server 补投，防同 root 双帧）。
+      // dialogRequestEvents 的 ①登记先于 ②帧处理，挂起回执已在本循环前置登记。
+      if (this.deferredDialogFrameIds.size > 0 && ev.kind === 'message' && ev.message.type === 'extension.dialog') {
+        const rid = (ev.message.payload as { requestId?: unknown } | undefined)?.requestId
+        if (typeof rid === 'string' && this.deferredDialogFrameIds.delete(rid)) continue
+      }
       // W1：per-event try-catch —— 对每个事件的编排（hook/diff/WS 转发）单独隔离。
       // 若第 N 个事件触发 handler 抛错（如 send 回调抛、某 details 形状异常），
       // 裸 for 循环会被中断，后续事件（含关键的 turn-end / agent_end）被吞掉，导致：
@@ -1127,9 +1144,15 @@ export class EventInterpreter {
         // 应答（内部服务类 marker：不经前端、无降级，session-manager 同款纪律）。
         this.opts.onCanvasRequest?.(ev.requestId, ev.sessionId, ev.action, ev.params)
         return true
-      case 'extension-ui':
-        this.opts.onExtensionUIRequest?.(ev.requestId, ev.sessionId, ev.method, ev.payload)
+      case 'extension-ui': {
+        // MF-10 双向互斥：返回 true = server 已挂起（bridge busy），挂起 dialog 的
+        // extension.dialog 帧改由 server 补投——本批紧随的 adapter 帧按 requestId 跳过
+        //（dialogRequestEvents 的 ①② 同 payload.requestId，见 interpret 前置 skip）。
+        if (this.opts.onExtensionUIRequest?.(ev.requestId, ev.sessionId, ev.method, ev.payload) === true) {
+          this.deferredDialogFrameIds.add(ev.requestId)
+        }
         return true
+      }
       default:
         return false
     }

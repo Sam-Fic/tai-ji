@@ -1131,13 +1131,15 @@ async function main(): Promise<void> {
       afterChatTick: () => reader().tick(),
       fileChangeDiff,
       onExtensionUIRequest: (requestId, sid, method, payload) => {
-        server.registerExtensionTimeout(sid, requestId, method, payload)
+        const deferred = server.registerExtensionTimeout(sid, requestId, method, payload)
         // [BU2 / D1 闲置豁免生产通道·置位推送] btw 线的挂起交互请求 →
         // setPendingInteraction(true)（豁免不计闲置）；解除 = 终态派生（respond/expired/失效
         // 清空中转 pending 表 → hasPendingUiRequests 见空即解除）。
         // W4a 判别器 = registry 成员查询（getLine，键 = 线 session id = piSessionId；旧
         // isBtwVirtualId 前缀判别对 piId 形态恒 false，随键切换同批替换，§3.3.6 迁移表）。
         if (btwService.getLine(sid) !== undefined) btwService.setPendingInteraction(sid, true)
+        // MF-10：挂起回执透传给 interpreter（跳过 adapter 帧，帧由 server 补投）。
+        return deferred
       },
       // session-manager 请求路由：fire-and-forget 调 server.handleSessionManagerRequest
       //（由 SessionManagerHandler 异步处理并回写 pi response）。

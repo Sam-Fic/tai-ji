@@ -120,6 +120,84 @@ describe('HostDialogQueue', () => {
     await expect(p3).resolves.toBe('done')
     expect(queue.sizeOf('s1')).toBe(0)
   })
+
+  // MF-10 双向互斥：旧链展示期（外部占位）挡住 bridge pump；占位释放（旧链摘除）后推进。
+  it('external hold blocks the bridge pump; release resumes it (legacy → bridge direction)', async () => {
+    const queue = new HostDialogQueue()
+    const shown: string[] = []
+    const releaseExternal = queue.occupyExternal('s1', 'legacy-req-1')
+    const promise = queue.enqueue({
+      requestId: 'hb-1',
+      rootSessionId: 's1',
+      originProcessInstanceId: 'main',
+      actor: { kind: 'main' },
+      method: 'ui.select',
+      payload: {},
+      signal: new AbortController().signal,
+      present: async () => {
+        shown.push('hb-1')
+        return 'answered'
+      },
+    })
+    await Promise.resolve()
+    expect(shown).toEqual([])
+    expect(queue.busyOf('s1')).toBe(true)
+    releaseExternal()
+    await expect(promise).resolves.toBe('answered')
+    expect(shown).toEqual(['hb-1'])
+    expect(queue.busyOf('s1')).toBe(false)
+  })
+
+  // MF-10 双向互斥：bridge current 在场时 root 忙，root 空闲边沿（onRootFree）只在
+  // current 让位且队列清空后触发（旧链挂起 dialog 的补投唤醒源）。
+  it('onRootFree fires only after current yields and the queue drains (bridge → legacy direction)', async () => {
+    const queue = new HostDialogQueue()
+    const freeEvents: string[] = []
+    let resolvePresent: ((v: unknown) => void) | undefined
+    queue.onRootFree('s1', () => freeEvents.push('free'))
+    const promise = queue.enqueue({
+      requestId: 'hb-1',
+      rootSessionId: 's1',
+      originProcessInstanceId: 'main',
+      actor: { kind: 'main' },
+      method: 'ui.select',
+      payload: {},
+      signal: new AbortController().signal,
+      present: () => new Promise((resolve) => { resolvePresent = resolve }),
+    })
+    await Promise.resolve()
+    expect(freeEvents).toEqual([])
+    resolvePresent?.('ok')
+    await expect(promise).resolves.toBe('ok')
+    await Promise.resolve()
+    // 持续边沿订阅：current 让位后的每次空闲均触发（≥1；消费者按需消费）
+    expect(freeEvents.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('release is idempotent and wakes mutual-exclusion waiters', async () => {
+    const queue = new HostDialogQueue()
+    const shown: string[] = []
+    const release = queue.occupyExternal('s1', 'legacy-1')
+    const promise = queue.enqueue({
+      requestId: 'hb-1',
+      rootSessionId: 's1',
+      originProcessInstanceId: 'main',
+      actor: { kind: 'main' },
+      method: 'ui.select',
+      payload: {},
+      signal: new AbortController().signal,
+      present: async () => {
+        shown.push('hb-1')
+        return 'ok'
+      },
+    })
+    await Promise.resolve()
+    expect(shown).toEqual([])
+    release()
+    release() // 幂等释放（计数不重复回落）
+    await expect(promise).resolves.toBe('ok')
+    expect(queue.externalCountOf('s1')).toBe(0)
+  })
 })
 
 describe('MF-6 票据归属越权（issueChild root 权威派生）', () => {

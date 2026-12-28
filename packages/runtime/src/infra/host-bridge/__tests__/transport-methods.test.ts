@@ -8,6 +8,7 @@ import {
 import type { ArtifactFeatureMessageHandler } from '../../../transport/artifact-feature-message-handler'
 import type { CanvasMessageHandler } from '../../../transport/canvas-message-handler'
 import type { SessionManagerHandler } from '../../../transport/session-manager-handler'
+import { PLAN_REVIEW_MARKER, SCHEDULE_CREATE_MARKER, UI_FORM_MARKER } from '@zhushanwen/extension-protocol'
 
 function ctx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
   return {
@@ -150,14 +151,25 @@ describe('registerTransportHostBridgeMethods（interactive dialog）', () => {
         },
       },
     )
-    await router.dispatch('plan.review', { planReview: false, docs: [] }, ctx({ ownerSessionId: 's1' }))
-    expect(payload).toMatchObject({ sessionId: 's1', dialogKind: 'select', planReview: true })
+    // MF-10 帧单源断言：plan.review 不透传 docs；scheduler 帧恒带 expectTurn:false；
+    // ui.form 走 isFormQuestion 过滤 + allowCancel 归一（与 legacy 同规则）。
+    await router.dispatch('plan.review', { planReview: false, docs: [{ id: 'd1' }], selfReview: 'ok' }, ctx({ ownerSessionId: 's1' }))
+    expect(payload).toMatchObject({ sessionId: 's1', dialogKind: 'select', planReview: true, selfReview: 'ok' })
+    expect(payload).not.toHaveProperty('docs')
     await router.dispatch('permission.approval', {}, ctx({ ownerSessionId: 's1' }))
     expect(payload).toMatchObject({ dialogKind: 'select', permission: true })
     await router.dispatch('scheduler.create', { scheduleCreate: false, cron: '* * * * *' }, ctx({ ownerSessionId: 's1' }))
-    expect(payload).toMatchObject({ dialogKind: 'select', scheduleCreate: true, cron: '* * * * *' })
-    await router.dispatch('ui.form', { questions: [{ id: 'q1' }] }, ctx({ ownerSessionId: 's1' }))
-    expect(payload).toMatchObject({ dialogKind: 'select', form: true, formQuestions: [{ id: 'q1' }] })
+    expect(payload).toMatchObject({ dialogKind: 'select', scheduleCreate: true, cron: '* * * * *', expectTurn: false })
+    const validQuestion = { type: 'text', question: 'q?' }
+    await router.dispatch('ui.form', { questions: [validQuestion, { notAQuestion: true }], allowCancel: false }, ctx({ ownerSessionId: 's1' }))
+    expect(payload).toMatchObject({ dialogKind: 'select', form: true, formQuestions: [validQuestion], allowCancel: false })
+    // expectTurn 缺省（undefined/true）不落键；显式 false 透传
+    await router.dispatch('ui.form', { questions: [validQuestion], expectTurn: true }, ctx({ ownerSessionId: 's1' }))
+    expect(payload).not.toHaveProperty('expectTurn')
+    // 全不合法问题 → fail-visible invalid_params（bridge 无降级普通 select 通道）
+    const outcome = await router.dispatch('ui.form', { questions: [{ notAQuestion: true }] }, ctx({ ownerSessionId: 's1' }))
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.error.code).toBe('invalid_params')
     // 终结回填 null（取消缺省语义）
     await expect(router.dispatch('ui.select', {}, ctx({ ownerSessionId: 's1' }))).resolves.toEqual({ ok: true, value: null })
   })
@@ -225,5 +237,94 @@ describe('registerTransportHostBridgeMethods（dialogQueue 串行 + 互斥）', 
     await Promise.resolve()
     expect(registrations).toHaveLength(1)
     await expect(call).resolves.toEqual({ ok: true, value: 'answered' })
+  })
+})
+
+// ── MF-10 帧同源对拍：同一业务输入走 legacy event-adapter 与 bridge 通道，帧 payload
+// 关键键全等（除 requestId / sessionId 身份字段）——单源规则在 rich-interaction-frame.ts。
+
+describe('MF-10 frame parity（event-adapter ↔ bridge）', () => {
+  const PARITY_CASES = [
+    {
+      name: 'ui.form',
+      // legacy options[0]：{formQuestions, allowCancel, expectTurn}；bridge params：{questions, allowCancel, expectTurn}
+      legacyOptions0: { formQuestions: [{ type: 'text', question: 'q1' }, { bogus: true }], allowCancel: false, expectTurn: false },
+      bridgeParams: { questions: [{ type: 'text', question: 'q1' }, { bogus: true }], allowCancel: false, expectTurn: false },
+      method: 'ui.form',
+      variantKeys: { form: true },
+    },
+    {
+      name: 'plan.review（docs 不入帧；selfReview 条件落键）',
+      legacyOptions0: { docs: [{ id: 'd1' }], selfReview: 'looks good' },
+      bridgeParams: { docs: [{ id: 'd1' }], selfReview: 'looks good' },
+      method: 'plan.review',
+      variantKeys: { planReview: true },
+    },
+  ] as const
+
+  for (const c of PARITY_CASES) {
+    it(`parity: ${c.name}`, async () => {
+      const { translate } = await import('../../../infra/pi/event-adapter.js')
+      const sid = 's-parity'
+      const legacyEvents = translate(
+        { type: 'extension_ui_request', id: 'pi-1', method: 'select', title: c.name === 'ui.form' ? UI_FORM_MARKER : PLAN_REVIEW_MARKER, options: [JSON.stringify(c.legacyOptions0)] } as never,
+        sid,
+      )
+      const legacyFrame = legacyEvents.find((e): e is Extract<typeof e, { kind: 'message' }> => e.kind === 'message' && (e.message as { type?: string }).type === 'extension.dialog')
+      expect(legacyFrame).toBeDefined()
+      const legacyPayload = (legacyFrame!.message as { payload: Record<string, unknown> }).payload
+
+      const router = new MethodRouter()
+      let bridgePayload: Record<string, unknown> | undefined
+      registerTransportHostBridgeMethods(
+        (method, registration) => router.register(method, registration),
+        {
+          registerBridgeDialog: (_sid, _rid, _m, p, respond) => {
+            bridgePayload = p
+            respond(null)
+          },
+        },
+      )
+      const outcome = await router.dispatch(c.method, c.bridgeParams, ctx({ ownerSessionId: sid }))
+      expect(outcome.ok).toBe(true)
+      expect(bridgePayload).toBeDefined()
+
+      // 关键键全等（除身份字段 requestId / sessionId——两通道各自的登记请求身份）
+      const strip = (p: Record<string, unknown>): Record<string, unknown> => {
+        const { requestId: _r, sessionId: _s, ...rest } = p
+        return rest
+      }
+      expect(strip(bridgePayload!)).toEqual(strip(legacyPayload as Record<string, unknown>))
+    })
+  }
+
+  it('parity: scheduler.create bridge 帧与 legacy questions 源帧的 expectTurn:false 语义对齐（draft 源为已裁决例外）', async () => {
+    const { translate } = await import('../../../infra/pi/event-adapter.js')
+    const sid = 's-parity-sched'
+    // legacy 主通路 = uiFormInteract questions 源（SCHEDULE_CREATE_MARKER 分支只是旧 npm
+    // 扩展版本偏斜窗口兼容）：帧经 tryTranslateFormSelect，expectTurn:false 透传。
+    const legacyEvents = translate(
+      { type: 'extension_ui_request', id: 'pi-1', method: 'select', title: UI_FORM_MARKER, options: [JSON.stringify({ formQuestions: [{ type: 'text', question: 'q?' }], allowCancel: true, expectTurn: false })] } as never,
+      sid,
+    )
+    const legacyFrame = legacyEvents.find((e): e is Extract<typeof e, { kind: 'message' }> => e.kind === 'message' && (e.message as { type?: string }).type === 'extension.dialog')
+    expect(legacyFrame).toBeDefined()
+    expect((legacyFrame!.message as { payload: { expectTurn?: boolean } }).payload.expectTurn).toBe(false)
+
+    const router = new MethodRouter()
+    let bridgePayload: Record<string, unknown> | undefined
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      {
+        registerBridgeDialog: (_sid, _rid, _m, p, respond) => {
+          bridgePayload = p
+          respond(null)
+        },
+      },
+    )
+    // bridge 帧恒带 expectTurn:false（draft 源已裁决例外；提交后前端 pendingSend 收口行为与 legacy 一致）
+    const draft = { kind: 'recurring', schedule: '* * * * *', prompt: 'echo hi', name: 'n', models: [] }
+    await router.dispatch('scheduler.create', { scheduleDraft: draft }, ctx({ ownerSessionId: sid }))
+    expect(bridgePayload).toMatchObject({ expectTurn: false, scheduleCreate: true, form: true, scheduleDraft: draft })
   })
 })

@@ -55,6 +55,15 @@ export class HostDialogQueue {
   /** pump 重入保护（enqueue 边沿与摘除边沿可能并发触发同一 root）。 */
   private pumping = new Set<string>()
   /**
+   * MF-10 双向互斥的外部占位（旧链登记口 occupy、摘除口 release）：旧链 dialog
+   * 在本队列无 current 时也需要占住 root（防 bridge pump 在旧链展示期 pop 新项）；
+   * 计数形态允许同 root 多个 holder（不同 requestId 的旧链 dialog 理论上串行，
+   * 计数只作安全冗余）。
+   */
+  private externalHolders = new Map<string, Set<string>>()
+  /** root 空闲边沿订阅（MF-10：旧链挂起 dialog 等 bridge current 让位后登记广播）。 */
+  private freeWaiters = new Map<string, Set<() => void>>()
+  /**
    * 跨队列互斥数据源（构造注入）：该 root 在挂起单表的条数（含旧链 marker 请求与
    * 其他来源）；>0 = 旧链已有挂起 dialog，本队列不 present（防同 root 双框）。
    */
@@ -96,6 +105,66 @@ export class HostDialogQueue {
   /** 当前正在展示的 requestId（root 维度）；无则 undefined。 */
   currentOf(rootSessionId: string): string | undefined {
     return this.currents.get(rootSessionId)?.task.requestId
+  }
+
+  /**
+   * MF-10 双向互斥：旧链登记口占位（发布弹窗前原子占住 root，防 bridge pump 在旧链
+   * 展示期 pop 新项）；返回 release 闭包（摘除口调用——计数回落 + 触发 root 空闲边沿）。
+   * 幂等释放（重复 release 同 holder 无副作用）。
+   */
+  occupyExternal(rootSessionId: string, holder: string): () => void {
+    let holders = this.externalHolders.get(rootSessionId)
+    if (holders === undefined) {
+      holders = new Set()
+      this.externalHolders.set(rootSessionId, holders)
+    }
+    holders.add(holder)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const set = this.externalHolders.get(rootSessionId)
+      if (set !== undefined) {
+        set.delete(holder)
+        if (set.size === 0) this.externalHolders.delete(rootSessionId)
+      }
+      this.notifyRootFreeIfIdle(rootSessionId)
+      this.wakeMutualExclusionWaiters(rootSessionId)
+    }
+  }
+
+  /** 外部占位计数（诊断/测试；>0 = 旧链 dialog 占住 root）。 */
+  externalCountOf(rootSessionId: string): number {
+    return this.externalHolders.get(rootSessionId)?.size ?? 0
+  }
+
+  /**
+   * root 是否忙（bridge current ∨ 队列待弹项 ∨ 外部占位）。旧链登记口在 busy 时不
+   * 广播，挂起等 onRootFree 边沿（MF-10 双向互斥的旧链侧）。
+   */
+  busyOf(rootSessionId: string): boolean {
+    return (
+      this.currents.has(rootSessionId) ||
+      (this.queues.get(rootSessionId)?.length ?? 0) > 0 ||
+      this.externalCountOf(rootSessionId) > 0
+    )
+  }
+
+  /**
+   * root 空闲边沿（current 让位 + 队列空 + 无外部占位；持续订阅——每次空闲边沿均触发，
+   * 消费方按需消费：server 挂起队列逐条补投即依赖同一订阅被多次唤醒）。
+   */
+  onRootFree(rootSessionId: string, cb: () => void): () => void {
+    let set = this.freeWaiters.get(rootSessionId)
+    if (set === undefined) {
+      set = new Set()
+      this.freeWaiters.set(rootSessionId, set)
+    }
+    set.add(cb)
+    return () => {
+      set.delete(cb)
+      if (set.size === 0) this.freeWaiters.delete(rootSessionId)
+    }
   }
 
   /** 队列中（含 current）条数。 */
@@ -155,6 +224,7 @@ export class HostDialogQueue {
         } finally {
           this.settle(item, () => item.reject(cancelledError(item.task, 'unknown')))
           this.currents.delete(root)
+          this.notifyRootFreeIfIdle(root)
           this.pump(root)
         }
         return true
@@ -194,12 +264,14 @@ export class HostDialogQueue {
       const queue = this.queues.get(rootSessionId)
       if (queue === undefined || queue.length === 0) {
         this.cleanupRoot(rootSessionId)
+        this.notifyRootFreeIfIdle(rootSessionId)
         return
       }
-      // 跨队列互斥（议题 3）：挂起单表已有该 root 的挂起（旧链 marker 请求等）→ 本队列
-      // 不 present，等摘除边沿后重查（事件驱动；item 留队列，取消经 cancelItem 正常结算）。
-      if (this.pendingCountOf(rootSessionId) > 0) {
-        await this.waitForPendingSettledEdge(rootSessionId)
+      // 跨队列互斥（议题 3 + MF-10 双向）：挂起单表已有该 root 的挂起（旧链 marker 请求）
+      // 或外部占位（旧链已展示 dialog）→ 本队列不 present，等摘除边沿后重查（事件驱动；
+      // item 留队列，取消经 cancelItem 正常结算）。
+      if (this.pendingCountOf(rootSessionId) > 0 || this.externalCountOf(rootSessionId) > 0) {
+        await this.waitForMutualExclusionEdge(rootSessionId)
         continue
       }
       const item = queue.shift() as QueueItem
@@ -212,17 +284,60 @@ export class HostDialogQueue {
         this.settle(item, () => item.reject(err))
       }
       this.currents.delete(rootSessionId)
+      this.notifyRootFreeIfIdle(rootSessionId)
     }
   }
 
-  /** 互斥等待（一次性订阅摘除边沿；resolve 即退订，无泄漏）。 */
-  private waitForPendingSettledEdge(rootSessionId: string): Promise<void> {
+  /**
+   * 互斥等待（一次性订阅两源边沿：旧链摘除回调 + 外部占位 release；任一触发即重查，
+   * resolve 即退订，无泄漏无轮询）。
+   */
+  private waitForMutualExclusionEdge(rootSessionId: string): Promise<void> {
     return new Promise<void>((resolve) => {
-      const off = this.onPendingSettled(rootSessionId, () => {
+      let settled = false
+      const done = (): void => {
+        if (settled) return
+        settled = true
         off()
         resolve()
-      })
+      }
+      const offPending = this.onPendingSettled(rootSessionId, done)
+      const offExternal = this.subscribeExternalRelease(rootSessionId, done)
+      const off = (): void => {
+        offPending()
+        offExternal()
+      }
     })
+  }
+
+  /** 外部占位 release 边沿（occupyExternal 的 release 闭包经此唤醒 waiter）。 */
+  private externalReleaseWaiters = new Map<string, Set<() => void>>()
+
+  private subscribeExternalRelease(rootSessionId: string, cb: () => void): () => void {
+    let set = this.externalReleaseWaiters.get(rootSessionId)
+    if (set === undefined) {
+      set = new Set()
+      this.externalReleaseWaiters.set(rootSessionId, set)
+    }
+    set.add(cb)
+    return () => {
+      set.delete(cb)
+      if (set.size === 0) this.externalReleaseWaiters.delete(rootSessionId)
+    }
+  }
+
+  private wakeMutualExclusionWaiters(rootSessionId: string): void {
+    const set = this.externalReleaseWaiters.get(rootSessionId)
+    if (set === undefined) return
+    for (const cb of [...set]) cb()
+  }
+
+  /** root 空闲判定（无 current + 队列空 + 无外部占位）满足时 fire 一次性订阅者。 */
+  private notifyRootFreeIfIdle(rootSessionId: string): void {
+    if (this.busyOf(rootSessionId)) return
+    const set = this.freeWaiters.get(rootSessionId)
+    if (set === undefined) return
+    for (const cb of [...set]) cb()
   }
 
   private settle(item: QueueItem, fn: () => void): void {
