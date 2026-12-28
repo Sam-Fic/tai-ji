@@ -101,8 +101,10 @@
           :data-model-id="c.model.id"
           :title="chipTitle(c.model)"
         >
-          <span class="min-w-0 flex-1 truncate font-medium text-neutral-fg">{{ c.model.id }}</span>
-EOF
+          <!-- id span 最小宽度地板：chip 是窄网格列，可编辑行的徽章 + 图标钮会把 flex-1 span 压到单字符
+               （2026-01 EOF 事故：min-w-0 使 span 在换行判定中虚构宽度为 0，永不触发 flex-wrap 换行）；
+               地板让超宽时尾部图标钮换行、id 始终可读 -->
+          <span class="min-w-16 flex-1 truncate font-medium text-neutral-fg">{{ c.model.id }}</span>
           <span
             v-if="c.readonly && c.model.discoveredFromCatalog"
             data-testid="model-badge-discovered"

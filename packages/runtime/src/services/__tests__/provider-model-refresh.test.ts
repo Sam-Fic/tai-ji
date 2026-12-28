@@ -4,7 +4,7 @@
  * userLocked 豁免、anthropic 端点与 x-api-key 鉴权推导、checkedAt 仅成功落盘、失败零写盘保旧时间。
  */
 import { describe, expect, it, vi } from 'vitest'
-import type { ProviderId, ProviderInstance } from '@taiji/shared'
+import type { DiscoveredModelDefinition, ProviderId, ProviderInstance } from '@taiji/shared'
 import {
   refreshSingleProviderModels,
   planInstanceDiscoveredModels,
@@ -102,6 +102,30 @@ describe('refreshSingleProviderModels（单 provider 手动强制刷新）', () 
     expect(deps.writeModelsJsonModels).not.toHaveBeenCalled()
   })
 
+  it('opendesign 实例行：手动刷新对齐 opendesign-models profile，metadata.context_limit 等富字段可解析（不缺省落 rich-openai）', async () => {
+    const instance: ProviderInstance = { id: 'opendesign-2', instanceOf: 'opendesign' as ProviderId, apiKey: '$OD_KEY', enabled: true }
+    const deps = baseDeps({
+      getInstance: id => (id === 'opendesign-2' ? instance : undefined),
+      getModelsJsonConfig: () => undefined,
+      resolveCredential: async id => (id === 'opendesign-2' ? { key: 'od-key', source: 'instances', kind: 'api_key' } : undefined),
+      resolveBaseUrl: () => 'https://amr-link.open-design.ai/v1',
+      fetchCatalog: vi.fn(async () => ({
+        data: [{ id: 'glm-5.4', metadata: { context_limit: 1_048_576 }, architecture: { input_modalities: ['text', 'image'] } }],
+      })),
+    })
+    const r = await refreshSingleProviderModels(deps, 'opendesign-2')
+
+    expect(r.success).toBe(true)
+    expect(deps.fetchCatalog).toHaveBeenCalledWith('https://amr-link.open-design.ai/v1/models', { authorization: 'Bearer od-key' })
+    const models = vi.mocked(deps.writeInstanceDiscoveredModels).mock.calls[0][1]
+    expect(models[0]).toMatchObject({
+      id: 'glm-5.4',
+      name: 'glm-5.4',
+      contextWindow: 1_048_576,
+      input: ['text', 'image'],
+    })
+  })
+
   it('anthropic 系 custom 行：anthropic-messages 推导 /v1/models 且用 x-api-key 头；未登记 base 走 rich-openai 解析富字段', async () => {
     const deps = baseDeps({
       getModelsJsonConfig: () => ({ api: 'anthropic-messages', models: [] }),
@@ -169,6 +193,44 @@ describe('planInstanceDiscoveredModels / mergeDiscoveredIntoInstanceModels（纯
     expect(plan.next).toHaveLength(1)
     expect(plan.next[0].name).toBe('User Named')
     expect(plan.next[0].contextWindow).toBe(64_000)
+  })
+
+  it('name 兜底只落自身 id，不继承 references[0] 的 name（claude-haiku-5.5 污染事故回归）', () => {
+    const before: DiscoveredModelDefinition[] = [
+      {
+        id: 'claude-haiku-5.5', name: 'claude-haiku-5.5', api: 'openai-completions', baseUrl: 'https://amr-link.open-design.ai/v1',
+        contextWindow: 262_000, input: ['text'], reasoning: true, discoveredFromCatalog: true,
+      },
+    ]
+    const { next, addedIds } = planInstanceDiscoveredModels(
+      'opendesign',
+      'opendesign-models',
+      before,
+      [{ id: 'deepseek-v4-pro' }],
+      { api: 'openai-completions', baseUrl: 'https://amr-link.open-design.ai/v1' },
+    )
+
+    expect(addedIds).toEqual(['deepseek-v4-pro'])
+    const added = next.find(m => m.id === 'deepseek-v4-pro')
+    expect(added?.name).toBe('deepseek-v4-pro')
+  })
+
+  it('已有 discovered 条目的继承污染 name 在 rich 刷新时归真为 id', () => {
+    const before: DiscoveredModelDefinition[] = [
+      {
+        id: 'glm-5.4', name: 'claude-haiku-5.5', api: 'openai-completions', baseUrl: 'https://amr-link.open-design.ai/v1',
+        contextWindow: 262_000, input: ['text'], reasoning: true, discoveredFromCatalog: true,
+      },
+    ]
+    const { next } = planInstanceDiscoveredModels(
+      'opendesign',
+      'opendesign-models',
+      before,
+      [{ id: 'glm-5.4' }],
+      { api: 'openai-completions', baseUrl: 'https://amr-link.open-design.ai/v1' },
+    )
+
+    expect(next[0]?.name).toBe('glm-5.4')
   })
 
   it('runtime 展示合并：base 同 id 优先、新 id 追加，且 catalogFetched 标记不影响执行身份', () => {

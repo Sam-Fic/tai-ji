@@ -24,8 +24,10 @@ import {
   resolveDiscoveryConfig,
   resolveModelsEndpoint,
   resolveTierMap,
+  OPENDESIGN_DISCOVERY,
   type CatalogDiscoveryProfile,
   type DiscoveredModel,
+  type ProviderDiscoveryConfig,
 } from '@taiji/shared/provider-catalog-discovery'
 import type { DiscoveredModelDefinition, ProviderInstance } from '@taiji/shared'
 import { join } from 'node:path'
@@ -150,6 +152,8 @@ function definedPatch(d: DiscoveredModel): Partial<DiscoveredModelDefinition> {
 /**
  * 实例增量完整模型条目合成：官网响应富字段 > 既有条目/模板同构字段 > 显式解析的 api/baseUrl
  * 与 pi 默认值兜底。保证每条都有 api、baseUrl、contextWindow、input，注册进 pi 不依赖 base 折叠。
+ * name 兜底只落自身 id，绝不继承同族其它条目的 name（name 是 per-model 语义，从 references[0]
+ * 继承会把整族 discovered 条目改名成第一个条目的显示名——claude-haiku-5.5 事故根因）。
  */
 function buildInstanceDiscoveredEntry(
   baseId: string,
@@ -161,7 +165,7 @@ function buildInstanceDiscoveredEntry(
   const tierMap = d.thinkingLevelMap ?? resolveTierMap(baseId)
   return {
     id: d.id,
-    name: d.name ?? inheritFrom?.name ?? d.id,
+    name: d.name ?? d.id,
     api: endpointDefaults.api,
     baseUrl: endpointDefaults.baseUrl,
     contextWindow: d.contextWindow ?? minPositiveContextWindow(references) ?? FALLBACK_CONTEXT_WINDOW,
@@ -205,9 +209,21 @@ export function planInstanceDiscoveredModels(
     }
     const cur = next[idx]
     if (isUserLocked(cur) || !rich) continue
-    next[idx] = { ...cur, ...definedPatch(d) }
+    // name 归真：discoveredModels 全部系统写入（实例行 UI 只读，无用户手编通道），
+    // 官网未给 name 时归位为 id——洗掉继承污染的旧值（同 claude-haiku-5.5 事故）。
+    next[idx] = { ...cur, ...definedPatch(d), name: d.name ?? d.id }
   }
   return { next, addedIds }
+}
+
+/**
+ * opendesign 不在 PROVIDER_CATALOG_DISCOVERY 登记表（双 profile provider，配置在 OPENDESIGN_DISCOVERY），
+ * 自动同步 discoveryTargets() 显式追加其 /models profile；手动单 provider 刷新在此对齐同源 profile。
+ * 不对齐会缺省落 'rich-openai'，读不到 metadata.context_limit / architecture.input_modalities 富字段。
+ */
+function resolveManualDiscoveryConfig(baseId: string): ProviderDiscoveryConfig | undefined {
+  if (baseId !== OPENDESIGN_DISCOVERY.providerId) return undefined
+  return { providerId: OPENDESIGN_DISCOVERY.providerId, profile: OPENDESIGN_DISCOVERY.modelsProfile }
 }
 
 function resolveSnapshotApi(baseId: string): string | undefined {
@@ -252,7 +268,7 @@ function resolveManualFetchTarget(
   apiKey: string,
 ): FetchTargetResolution {
   const instance = deps.getInstance(providerId)
-  const discoveryCfg = resolveDiscoveryConfig(baseId)
+  const discoveryCfg = resolveDiscoveryConfig(baseId) ?? resolveManualDiscoveryConfig(baseId)
   const baseUrl = deps.resolveBaseUrl(providerId)
   if (!baseUrl) return { ok: false, error: '未能解析该 provider 的 baseUrl，无法推导模型端点' }
 
