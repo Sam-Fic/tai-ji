@@ -2911,16 +2911,21 @@ describe('MessageDispatcher.abortForOutputStall — 判卡动作分界与事实�
     expect(notice?.payload.details).toMatchObject({ stallCount: 1, abortedOk: true, guidanceInjected: true })
   })
 
-  it('第二次判卡（stallCount=2）：只中断不再注入引导（guard 不自产新 run），notice 明示归人', async () => {
+  it('后续判卡次数不设上限（stallCount=2/3/10）：每次都中断并注入引导恢复，notice 不归人', async () => {
     const h = makeHarness({
       sessionByClient: { occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } },
     })
-    await h.dispatcher.abortForOutputStall('s1', { stallCount: 2 })
-    await h.flush()
-    expect(h.client.prompt).not.toHaveBeenCalled()
-    const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { text?: string; details?: Record<string, unknown> } } | undefined
-    expect(notice?.payload.text).toContain('不再自动注入引导')
-    expect(notice?.payload.details).toMatchObject({ stallCount: 2, guidanceInjected: false })
+    for (const count of [2, 3, 10]) {
+      h.published.length = 0
+      await h.dispatcher.abortForOutputStall('s1', { stallCount: count })
+      await h.flush()
+      expect(h.client.prompt).toHaveBeenCalledTimes(count === 2 ? 1 : count === 3 ? 2 : 3)
+      const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { text?: string; details?: Record<string, unknown> } } | undefined
+      expect(notice?.payload.text).toContain('已注入分片输出引导')
+      expect(notice?.payload.text).not.toContain('不再自动注入引导')
+      expect(notice?.payload.text).not.toContain('请手动处理')
+      expect(notice?.payload.details).toMatchObject({ stallCount: count, guidanceInjected: true })
+    }
   })
 
   it('用户停止标记在场（userStoppedGate）：首次判卡也不注入（尊重用户停止意图）', async () => {
@@ -2931,7 +2936,7 @@ describe('MessageDispatcher.abortForOutputStall — 判卡动作分界与事实�
     userStoppedGate.configure({ marks: makeMarkStore(), abortSession: vi.fn(async () => {}) })
     userStoppedGate.markUserStopped('s1', 'user_force_quit')
     try {
-      await h.dispatcher.abortForOutputStall('s1', { stallCount: 1 })
+      await h.dispatcher.abortForOutputStall('s1', { stallCount: 7 })
       await h.flush()
       expect(h.client.prompt).not.toHaveBeenCalled()
       const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { text?: string } } | undefined

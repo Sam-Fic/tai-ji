@@ -1,4 +1,4 @@
-/** @real-impl src/infra/pi/event-adapter.ts, src/infra/pi/pi-paths.ts, src/services/background-task/background-task-service.ts, src/services/background-task/output-tail.ts, src/services/background-task/process-probe.ts, src/services/reap-orphan-pi.ts, src/services/session/background-task-reaper.ts, src/services/session/session-service.ts, src/services/startup-background-init.ts, src/utils/file-lock.ts */
+/** @real-impl src/infra/pi/event-adapter.ts, src/infra/pi/pi-paths.ts, src/services/background-task/background-task-service.ts, src/services/background-task/registry-source.ts, src/services/background-task/output-tail.ts, src/services/background-task/process-probe.ts, src/services/reap-orphan-pi.ts, src/services/session/background-task-reaper.ts, src/services/session/session-service.ts, src/services/startup-background-init.ts, src/utils/file-lock.ts */
 /**
  * BackgroundTaskService / reaper / event-adapter / output-tail / process-probe 合并测试文件
  * （机械合并产物；外层 describe = 源文件基名，节内 hooks 收进各自 describe 保持源作用域等价）。
@@ -12,6 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -444,7 +445,7 @@ function makeDeps(overrides: Partial<BackgroundTaskServiceDeps> = {}): Backgroun
   const isPidAlive = overrides.isPidAlive ?? vi.fn((pid: number) => pid === TASK_PID || pid === OWNER_PID)
   const killProcessTree = overrides.killProcessTree ?? vi.fn()
   const probeProcessStartTimeMs = overrides.probeProcessStartTimeMs ?? vi.fn(async () => STARTED_AT) // 缺省：进程启于登记前（降级档恒过）
-  return { isPidAlive, killProcessTree, probeProcessStartTimeMs }
+  return { isPidAlive, killProcessTree, probeProcessStartTimeMs, ...(overrides.watchDir ? { watchDir: overrides.watchDir } : {}) }
 }
 
 function makeService(deps: BackgroundTaskServiceDeps, onTasksChanged = vi.fn()): BackgroundTaskService {
@@ -582,6 +583,139 @@ describe('D2/D8: 变更检测共享 last-seen 单广播源 + watched 生命周�
     utimesSync(registryPath(), 3000, 3000)
     service.checkForChanges()
     expect(onTasksChanged).not.toHaveBeenCalled()
+  })
+})
+
+// ── 子代理后台任务聚合（主会话合并展示 + 跨进程推送 + kill 落子代理 registry） ──
+
+describe('子代理后台任务聚合视图', () => {
+  const SUB_PI_A = '01a2b93e-8cef-765e-a36b-fb81636b89f5'
+  const SUB_PI_B = '01a2bab0-ef76-7565-8a3b-1c971a531b76'
+
+  function subRegistryPath(subPiSid: string): string {
+    return join(dataDir, 'ext-sessions', subPiSid, 'background-tasks', 'registry.json')
+  }
+
+  function writeSubRegistry(subPiSid: string, entries: BackgroundTaskRegistryEntry[]): void {
+    mkdirSync(dirname(subRegistryPath(subPiSid)), { recursive: true })
+    writeFileSync(subRegistryPath(subPiSid), `${JSON.stringify({ version: 1, entries }, null, 2)}\n`, 'utf8')
+  }
+
+  /** 写子代理会话 jsonl（sa-* 文件名 ≠ pi 内部 sessionId，首行 header.id 才是子代理 pi sessionId）。 */
+  function writeSubagentSessionFile(saFile: string, subPiSid: string, mainSid = SID): void {
+    const dir = join(dataDir, 'ext-sessions', mainSid, 'subagents', 'sessions')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, saFile),
+      `${JSON.stringify({ type: 'session', version: 3, id: subPiSid, timestamp: '2026-12-28T00:00:00.000Z', cwd: dataDir })}\n`,
+      'utf8',
+    )
+  }
+
+  it('listTasks 合并主会话与本会话子代理任务（去重、文件名映射正确、不串别的主会话子代理）', () => {
+    const service = makeService(makeDeps())
+    try {
+      writeRegistry([makeEntry({ taskId: 'bt-main-1', sessionId: SID })])
+      writeSubagentSessionFile('sa-task-a.jsonl', SUB_PI_A)
+      writeSubagentSessionFile('sa-task-b.jsonl', SUB_PI_B)
+      writeSubRegistry(SUB_PI_A, [
+        makeEntry({ taskId: 'bt-sub-1', sessionId: SUB_PI_A, command: 'sub-a-1' }),
+        makeEntry({ taskId: 'bt-sub-2', sessionId: SUB_PI_A, command: 'sub-a-2', state: 'exited', exitCode: 0 }),
+      ])
+      writeSubRegistry(SUB_PI_B, [
+        makeEntry({ taskId: 'bt-sub-3', sessionId: SUB_PI_B, command: 'sub-b-3' }),
+        makeEntry({ taskId: 'bt-sub-1', sessionId: SUB_PI_B, command: 'dup-should-ignore' }),
+      ])
+      // 另一个主会话的子代理任务不得混入
+      const OTHER_MAIN = '01a2ba97-258d-7427-aadb-251b379368c1'
+      const OTHER_SUB = '01a2b970-72db-75e1-913f-0b4714ece6d3'
+      writeSubagentSessionFile('sa-other.jsonl', OTHER_SUB, OTHER_MAIN)
+      writeSubRegistry(OTHER_SUB, [makeEntry({ taskId: 'bt-other-main', sessionId: OTHER_SUB })])
+
+      const result = service.listTasks(SID)
+      expect(result.corrupted).toBe(false)
+      expect(result.entries.map((e) => e.taskId).sort()).toEqual(['bt-main-1', 'bt-sub-1', 'bt-sub-2', 'bt-sub-3'])
+    } finally {
+      service.dispose()
+    }
+  })
+
+  it('fs.watch 事件驱动子代理任务推送：回调触发重算监听目录+签名去重广播，dispose 关闭全部句柄', () => {
+    interface FakeHandle {
+      dir: string
+      listener: () => void
+      errorCb?: (err: unknown) => void
+      closed: boolean
+    }
+    const handles = new Map<string, FakeHandle>()
+    const allHandles: FakeHandle[] = []
+    const fakeWatchDir = (dir: string, listener: () => void) => {
+      const h: FakeHandle = { dir, listener, closed: false }
+      handles.set(dir, h)
+      allHandles.push(h)
+      return {
+        on: (ev: string, cb: (err: unknown) => void) => {
+          if (ev === 'error') h.errorCb = cb
+        },
+        close: () => {
+          if (!h.closed) {
+            h.closed = true
+            if (handles.get(dir) === h) handles.delete(dir)
+          }
+        },
+      } as unknown as FSWatcher
+    }
+
+    const onTasksChanged = vi.fn()
+    const service = makeService(makeDeps({ watchDir: fakeWatchDir }), onTasksChanged)
+    service.markWatched(SID)
+    // 子代理目录尚不存在 → 全部回落监听现存祖先目录 <dataDir>
+    expect([...handles.keys()]).toEqual([dataDir])
+
+    // 子代理进程写侧：新会话头 + 新 registry.json，随后 OS 向已挂监听目录投递事件
+    writeSubagentSessionFile('sa-live.jsonl', SUB_PI_A)
+    writeSubRegistry(SUB_PI_A, [makeEntry({ taskId: 'bt-sub-live', sessionId: SUB_PI_A, command: 'sub-live' })])
+    const rootHandle = handles.get(dataDir)
+    expect(rootHandle).toBeDefined()
+    rootHandle?.listener()
+
+    // 推送恰一次且会话归属主会话；监听集重算下移：补上子代理 registry 目录、撤掉不再引用的根祖先句柄
+    expect(onTasksChanged).toHaveBeenCalledTimes(1)
+    expect(onTasksChanged).toHaveBeenLastCalledWith(SID)
+    expect(rootHandle?.closed).toBe(true)
+    expect(handles.has(dirname(subRegistryPath(SUB_PI_A)))).toBe(true)
+
+    // 同签名无新写入时再次收到目录事件不重播
+    const handleAfter = handles.get(dirname(subRegistryPath(SUB_PI_A)))
+    handleAfter?.listener()
+    expect(onTasksChanged).toHaveBeenCalledTimes(1)
+
+    // watcher error 分支：移除失效句柄不抛出；dispose 关闭其余全部活跃句柄
+    handleAfter?.errorCb?.(new Error('simulated watcher dir removed'))
+    expect(handleAfter?.closed).toBe(true)
+    service.dispose()
+    expect([...handles.keys()]).toEqual([])
+    expect(allHandles.every((h) => h.closed)).toBe(true)
+  })
+
+  it('killTask 从主会话入口终止子代理任务：killing 预写落在子代理 registry，主 registry 不受影响', async () => {
+    writeRegistry([makeEntry({ taskId: 'bt-main-keep', sessionId: SID })])
+    writeSubagentSessionFile('sa-kill.jsonl', SUB_PI_A)
+    writeSubRegistry(SUB_PI_A, [makeEntry({ taskId: 'bt-sub-kill', sessionId: SUB_PI_A })])
+    const deps = makeDeps()
+    const service = makeService(deps)
+    try {
+      const result = await service.killTask(SID, 'bt-sub-kill')
+      expect(result).toEqual({ killed: true, reason: 'killed' })
+      expect(deps.killProcessTree).toHaveBeenCalledTimes(1)
+      const subEntries = readRegistryEntriesWithStatus(subRegistryPath(SUB_PI_A)).entries
+      expect(subEntries).toHaveLength(1)
+      expect(subEntries[0].state).toBe('killing')
+      expect(readRawEntries()).toHaveLength(1)
+      expect(readRawEntries()[0].state).toBe('running')
+    } finally {
+      service.dispose()
+    }
   })
 })
 
