@@ -262,6 +262,7 @@
       "src/__tests__/subagent.test.ts",
       "src/__tests__/terminal-id.test.ts",
       "src/__tests__/terminal-instance-contract.test.ts",
+      "src/__tests__/update-b1-ipc.test.ts",
       "src/__tests__/update-domain.test.ts",
       "src/__tests__/vid-rpc-gate.test.ts",
       "src/__tests__/virtual-session-id.test.ts",
