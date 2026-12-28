@@ -1,5 +1,11 @@
 # @zhushanwen/pi-rename-session
 
+## 0.14.20
+
+### Patch Changes
+
+- 10005e2974: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.1.0 → @zhushanwen/extension-protocol@3.1.1)
+
 ## 0.14.19
 
 ### Patch Changes

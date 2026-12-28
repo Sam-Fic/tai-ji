@@ -1,5 +1,11 @@
 # @zhushanwen/pi-subagent-cli
 
+## 0.15.3
+
+### Patch Changes
+
+- 10005e2974: Load `classifyPendingEntryEvent` from the `./pending-entries` leaf subpath so the CLI binary's node-native TypeScript fallback resolves it without extension-protocol's barrel.
+
 ## 0.15.2
 
 ### Patch Changes

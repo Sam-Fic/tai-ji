@@ -1,5 +1,11 @@
 # @zhushanwen/pi-goal
 
+## 0.18.7
+
+### Patch Changes
+
+- 10005e2974: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.1.0 → @zhushanwen/extension-protocol@3.1.1)
+
 ## 0.18.6
 
 ### Patch Changes

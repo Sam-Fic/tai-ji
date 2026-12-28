@@ -1,5 +1,11 @@
 # @zhushanwen/subagent-core
 
+## 6.0.1
+
+### Patch Changes
+
+- 10005e2974: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.1.0 → @zhushanwen/extension-protocol@3.1.1)
+
 ## 6.0.0
 
 ### Major Changes
