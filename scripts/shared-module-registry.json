@@ -356,6 +356,10 @@
     {
       "file": "provider-catalog-discovery.ts",
       "purpose": "Provider 官网目录直拉域纯语义 SSOT：解析 profile 词表 + per-provider 直拉登记表 + 全 null 打底黑名单档位默认表 + parseCatalog/buildDiscoveredEntry/mergeDiscoveryIntoInstance 纯函数（追加落 discoveredFromCatalog 来源标记 / rich 已有条目仅更显式字段 / id-only 不动已有 / 锁定跳过）+ isUserLocked 判定。消费方 = runtime provider-catalog-discovery 同步服务与 provider-catalog 展示合并；条目字段类型契约经 shared provider.ts 供 core/ui 消费。"
+    },
+    {
+      "file": "update-b1-ipc.ts",
+      "purpose": "B1 Node IPC 消息契约 SSOT：main→runtime 的 check/download 委托请求、runtime→main 的 install 请求与进度事件、install 受理凭据与通用终态回执（action×outcome 判别，磁盘终态引用指向 update-result.json / preloaded-update.json）的消息类型常量、帧形状与校验纯函数——electron main（受理/凭据/回执侧）与 runtime 升级域（请求/进度侧）两端同源消费，方向由帧 type 集合与 B1_RESULT_ACTION_DIRECTIONS 判别表承载，通道分工语义见 ipc-channels UPDATE_CHANNEL_SEMANTICS，禁止本地重抄形状。"
     }
   ]
 }
