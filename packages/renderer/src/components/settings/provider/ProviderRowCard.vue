@@ -117,6 +117,26 @@
 
       <span class="flex-1" />
 
+      <!-- 模型目录最后刷新时间 + 手动刷新紧凑组（方案 B：行头模型数/路由摘要后、删除前，不另占整行） -->
+      <div v-if="!isNew" class="flex shrink-0 items-center gap-1.5">
+        <span
+          class="whitespace-nowrap text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
+          :title="lastRefreshTitle"
+          data-testid="provider-models-refreshed-at"
+        >{{ lastRefreshText }}</span>
+        <Button
+          variant="ghost"
+          class="h-[28px] w-[28px] shrink-0 rounded-md p-0 text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg [&_svg]:size-[14px]"
+          :disabled="modelRefresh?.loading === true"
+          :title="modelRefresh?.loading ? t('settings.provider.modelsRefreshing') : t('settings.provider.refreshModelsTitle')"
+          :aria-label="t('settings.provider.refreshModelsTitle')"
+          data-testid="provider-refresh-models-btn"
+          @click.stop="emit('refresh-models', provider.id)"
+        >
+          <RefreshCw :class="modelRefresh?.loading ? 'animate-spin' : ''" />
+        </Button>
+      </div>
+
       <!-- 删除按钮（demo .btn.icon.danger-hover：28px 方钮 / neutral-mid / hover danger；
            wave4 TC5：title 按差异收窄——catalog=移除/custom=删除）。K8 未配置定义行无删除
            （builtinDefinitionRow：定义行是目录占位非用户资产，未配置时无可清凭据、移除后
@@ -138,6 +158,20 @@
         class="size-[14px] shrink-0 text-neutral-mid transition-transform duration-[var(--duration-fast)]"
         :class="expanded ? '' : '-rotate-90'"
       />
+    </div>
+
+    <!-- 手动模型刷新结果反馈（成功新增/已最新用 accent 灰度系、失败 danger；无定时清除，下次刷新重置）。
+         失败不覆盖上方最后刷新时间——时间戳真值只来自 settingsStore 的 modelCatalogRefreshedAt。 -->
+    <div
+      v-if="!isNew && (modelRefresh?.error || modelRefresh?.notice)"
+      class="mt-[6px] flex items-center gap-1.5 text-[length:var(--text-2xs)]"
+      :class="modelRefresh?.error ? 'text-danger' : 'text-accent'"
+      :data-state="modelRefresh?.error ? 'error' : 'notice'"
+      data-testid="provider-models-refresh-feedback"
+    >
+      <AlertCircle v-if="modelRefresh?.error" class="size-3 shrink-0" />
+      <Check v-else class="size-3 shrink-0" />
+      <span class="truncate" :title="modelRefresh?.error ?? modelRefresh?.notice">{{ modelRefresh?.error ?? modelRefresh?.notice }}</span>
     </div>
 
     <!-- 展开就地编辑体（R4；demo 展开体 = 行内 border-top hairline + pt 12px）。
@@ -239,7 +273,7 @@
 <script setup lang="ts">
 import { computed, inject, provide, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, Trash2 } from '@lucide/vue'
+import { AlertCircle, Check, ChevronDown, RefreshCw, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { PopoverTrigger } from '@/components/ui/popover'
@@ -249,6 +283,7 @@ import { VIEW_HOST_SOURCE_KEY, ViewHost } from '@taiji/ui/extension-host'
 import { ACTION_EXECUTOR_KEY, UI_EVENT_SENDER_KEY } from '@taiji/ui/rendering-protocol'
 import type { AggregationProviderRouteRefs, PluginViewScope, ProviderId, ProviderInfo, ProviderStatus, QuotaPreset } from '@taiji/shared'
 import { authBadgeClass, authBadgeTextKey } from './provider-badge'
+import { formatModelCatalogRefreshedAt, formatModelRefreshFullTime } from './model-refresh-time'
 import { createPluginActionExecutor, createPluginUiEventSender, type CredentialStatusPayload, type PluginEntryInfo } from './PluginProviderSource'
 
 /** 条目扩展区挂载位 id（core bootstrap 注册 + 本组件消费，同字面量即约定）。 */
@@ -271,6 +306,8 @@ const props = defineProps<{
   defaultModel?: string
   /** 启用开关 in-flight（防双击，父侧 toggling 集合含该 id） */
   toggling: boolean
+  /** 手动模型列表刷新行状态（loading 旋转防连点；error/notice 行内反馈；undefined = 尚未触发） */
+  modelRefresh?: { loading?: boolean; error?: string; notice?: string }
   /** OAuth presence 三态（undefined=未查询/查询失败，见 useProviderOAuth） */
   oauthPresent?: boolean
   /** 该 provider 支持 OAuth 登录（父侧按 builtinProviders 模板判定） */
@@ -300,6 +337,8 @@ const emit = defineEmits<{
   toggle: [id: string]
   /** 启用开关拨动 → 父侧 useApiKeyAutoEnable 乐观更新 + 持久化 */
   'toggle-enabled': [enabled: boolean]
+  /** 行头刷新按钮点击 → 父页强制拉取该 provider（支持实例行 id）最新模型列表 */
+  'refresh-models': [providerId: ProviderId]
   /** 默认 pill 选模型（payload 透传 ModelSelectPopover select）→ setDefaultModel */
   'set-default': [payload: { modelId: string; provider: ProviderId }]
   /** 删除/移除按钮点击（父侧弹 ConfirmDialog 二次确认） */
@@ -328,6 +367,13 @@ const { t } = useI18n()
 const isInstance = computed(() => props.provider.kind === 'instance')
 /** 名称可点展开（新建合成行不可展开） */
 const rowExpandable = computed(() => !props.isNew)
+const lastRefreshText = computed(() => formatModelCatalogRefreshedAt(props.provider.modelCatalogRefreshedAt, Date.now(), t))
+const lastRefreshTitle = computed(() => {
+  const ts = props.provider.modelCatalogRefreshedAt
+  return ts !== undefined
+    ? t('settings.provider.lastRefreshAtTitle', { time: formatModelRefreshFullTime(ts) })
+    : t('settings.provider.lastRefreshNever')
+})
 
 function statusDot(status: ProviderStatus): string {
   const map = { connected: 'bg-success', not_configured: 'bg-neutral-dim', error: 'bg-danger' }

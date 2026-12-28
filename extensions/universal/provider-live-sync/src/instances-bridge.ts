@@ -180,6 +180,8 @@ export type ProviderInstance = {
 	apiKey?: string;
 	/** 可选 override 预留位（一期添加流不产生）；读侧宽容支持（存在即整表覆盖）。 */
 	models?: Record<string, unknown>[];
+	/** 官网 /models 直拉落盘的实例增量完整模型定义（镜像 runtime ProviderInstance.discoveredModels）。 */
+	discoveredModels?: Record<string, unknown>[];
 	/** 缺省 true；false = 注册层过滤不注册进 pi。 */
 	enabled?: boolean;
 };
@@ -274,6 +276,13 @@ function describeInstanceShapeProblem(entry: unknown): string | null {
 	for (const [field, expected] of OPTIONAL_FIELD_TYPES) {
 		const value = entry[field];
 		if (value !== undefined && typeof value !== expected) return `${field} must be a ${expected}`;
+	}
+	// 与 runtime provider-instances-store describeInstanceShapeProblem 字面量镜像（改一侧同步另一侧）
+	if (entry.discoveredModels !== undefined && (
+		!Array.isArray(entry.discoveredModels)
+		|| entry.discoveredModels.some(m => !isRecordObject(m) || typeof m.id !== "string" || m.id === "")
+	)) {
+		return "discoveredModels must be an array of objects with a non-empty string id";
 	}
 	return null;
 }
@@ -593,6 +602,78 @@ function isChatModel(model: ProviderModelConfig): boolean {
 }
 
 /**
+ * 实例 `discoveredModels` 并入注册模型清单：同 id 已有 base/selection 条目优先，只追加新 id。
+ * 条目是 runtime 写入的完整模型定义（含 api / baseUrl），不经 stripLegacyEndpointFields
+ * 剥 baseUrl（pi extensionModelFromDefinition 允许模型级 baseUrl，后缀实例无 provider 级
+ * baseUrl 时必须靠模型级 baseUrl 自足）。非 pi 模型字段（userLocked / discoveredFromCatalog）不携带。
+ */
+const DISCOVERED_FALLBACK_CONTEXT_WINDOW = 128_000;
+const DISCOVERED_FALLBACK_MAX_TOKENS = 16_384;
+
+function appendDiscoveredModels(
+	baseModels: ProviderModelConfig[],
+	discovered: Array<Record<string, unknown>> | undefined,
+): ProviderModelConfig[] {
+	if (!Array.isArray(discovered) || discovered.length === 0) return baseModels;
+	const ids = new Set(baseModels.map(m => m.id));
+	const out = [...baseModels];
+	for (const raw of discovered) {
+		if (!isModelOverrideEntry(raw) || ids.has(raw.id)) continue;
+		const api = typeof raw.api === "string" && raw.api !== "" ? raw.api : undefined;
+		const baseUrl = typeof raw.baseUrl === "string" && raw.baseUrl !== "" ? raw.baseUrl : undefined;
+		const input = Array.isArray(raw.input)
+			? raw.input.filter((v): v is "text" | "image" => v === "text" || v === "image")
+			: [];
+		const rawCost = isRecordObject(raw.cost) ? raw.cost : undefined;
+		const costNum = (v: unknown): number => typeof v === "number" && Number.isFinite(v) ? v : 0;
+		const tierEntries = isRecordObject(raw.thinkingLevelMap)
+			? Object.entries(raw.thinkingLevelMap).filter((kv): kv is [string, string | null] => kv[1] === null || typeof kv[1] === "string")
+			: [];
+		const entry: Extract<ProviderModelConfig, { type?: "chat" }> = {
+			id: raw.id,
+			name: typeof raw.name === "string" && raw.name !== "" ? raw.name : raw.id,
+			...(api !== undefined ? { api: api as Extract<ProviderModelConfig, { type?: "chat" }>["api"] } : {}),
+			...(baseUrl !== undefined ? { baseUrl } : {}),
+			input: input.length > 0 ? input : ["text"],
+			contextWindow: typeof raw.contextWindow === "number" && raw.contextWindow > 0 ? raw.contextWindow : DISCOVERED_FALLBACK_CONTEXT_WINDOW,
+			maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : DISCOVERED_FALLBACK_MAX_TOKENS,
+			reasoning: typeof raw.reasoning === "boolean" ? raw.reasoning : true,
+			cost: rawCost !== undefined
+				? { input: costNum(rawCost.input), output: costNum(rawCost.output), cacheRead: costNum(rawCost.cacheRead), cacheWrite: costNum(rawCost.cacheWrite) }
+				: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			...(tierEntries.length > 0 ? { thinkingLevelMap: Object.fromEntries(tierEntries) } : {}),
+			...(isRecordObject(raw.compat) ? { compat: raw.compat as Extract<ProviderModelConfig, { type?: "chat" }>["compat"] } : {}),
+		};
+		ids.add(entry.id);
+		out.push(entry);
+	}
+	return out;
+}
+
+/**
+ * 把实例 `discoveredModels` 合并进 `config.models` 与 `refreshModels` 钩子返回值：
+ * 后缀 / 附加段钩子原本只发 base 清单，若只改初始 `config.models`，pi 下一次 `refresh()`
+ * 会把直拉新模型冲掉——故钩子返回值同步包装合并。同 id 无 override 的继承形态一旦携带
+ * `discoveredModels` 则转显式 `config.models`（base 快照清单 + 增量），保证实例注册清单自洽。
+ */
+function applyInstanceDiscoveredModels(config: ProviderConfig, instance: ProviderInstance, baseId: string): void {
+	if (!Array.isArray(instance.discoveredModels) || instance.discoveredModels.length === 0) return;
+	if (config.models === undefined) {
+		config.models = suffixModelSet(baseId, currentBaseModels(baseId));
+		carryBaseOperations(config, baseId);
+	}
+	config.models = appendDiscoveredModels(config.models, instance.discoveredModels);
+	if (config.refreshModels) {
+		const prevHook: RefreshModelsFn = config.refreshModels;
+		const wrapped: RefreshModelsFn = async (context) => {
+			const refreshed = await prevHook(context);
+			return refreshed ? appendDiscoveredModels(refreshed, instance.discoveredModels) : refreshed;
+		};
+		config.refreshModels = wrapped as ProviderConfig["refreshModels"];
+	}
+}
+
+/**
  * 实例条目 → 注册计划。字段级问题走 skipped（R4：跳过该条不影响其余）。
  * 导出供真机组合测试（instances-bridge-pi-runtime.test.ts）复用同一映射单源。
  *
@@ -765,6 +846,7 @@ export function toRegistrationPlan(
 	if (config.models === undefined) {
 		applyInheritedModels(instance, config, baseId, extraTemplate, taijiExtra);
 	}
+	applyInstanceDiscoveredModels(config, instance, baseId);
 
 	return {
 		status: "ok",

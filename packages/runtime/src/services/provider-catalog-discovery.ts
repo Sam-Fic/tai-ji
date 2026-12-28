@@ -50,7 +50,7 @@ import { getBuiltinTemplateModels, isTaijiExtraProvider } from './provider-catal
 const REQUEST_TIMEOUT_MS = 4000
 /** checkedAt 节流窗（拉取节流非判死逻辑，ADR-0190 合规；对齐 remote-config-fetch）。 */
 const REFRESH_INTERVAL_MS = 3_600_000
-const STATE_FILE = 'provider-catalog-discovery-state.json'
+export const STATE_FILE = 'provider-catalog-discovery-state.json'
 const TEMPLATE_CACHE_FILE = 'provider-catalog-discovery.json'
 const JSON_INDENT = 2
 
@@ -71,7 +71,7 @@ export const nodeDiscoveryFileIo: DiscoveryFileIo = {
   ensureDir: dirPath => ensureDir(dirPath),
 }
 
-const defaultFetchCatalog: FetchCatalogFn = async (url, headers) => {
+export const defaultFetchCatalog: FetchCatalogFn = async (url, headers) => {
   const res = await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
@@ -154,7 +154,7 @@ export function validateDiscoveryState(value: unknown): { state: DiscoveryState;
   }
 }
 
-function readState(fs: DiscoveryFileIo, path: string): DiscoveryState {
+export function readState(fs: DiscoveryFileIo, path: string): DiscoveryState {
   const res = fs.readJson(path)
   if (res.kind === 'missing') return emptyDiscoveryState()
   if (res.kind === 'corrupt') {
@@ -175,7 +175,7 @@ function isThrottled(checkedAt: number | undefined, now: number): boolean {
 // 模块内 Promise 串行链：状态 RMW（读整文件→改字段→原子重写）不并发交错丢字段；失败只 warn 不上抛。
 let stateWriteChain: Promise<void> = Promise.resolve()
 
-function enqueueStateUpdate(
+export function enqueueStateUpdate(
   fs: DiscoveryFileIo,
   dataDir: string,
   mutate: (state: DiscoveryState) => DiscoveryState,
@@ -289,11 +289,11 @@ export function applyDiscoveryDeltaToLatest(
   return out
 }
 
-function isRichProfile(profile: CatalogDiscoveryProfile): boolean {
+export function isRichProfile(profile: CatalogDiscoveryProfile): boolean {
   return profile !== 'id-only' && profile !== 'opendesign-prices'
 }
 
-interface ProviderDiscoveryPlan { // oe-exempt:20261226:framework:单 provider 纯规划结果（差量与写盘判定消费）
+export interface ProviderDiscoveryPlan { // oe-exempt:20261226:framework:单 provider 纯规划结果（差量与写盘判定消费）
   next: DiscoveryModelEntry[]
   addedIds: string[]
   updatedIds: string[]
@@ -302,7 +302,7 @@ interface ProviderDiscoveryPlan { // oe-exempt:20261226:framework:单 provider �
 }
 
 /** 纯规划：退位直拉旧条目 → 过滤快照内 id（taijiExtra 除外）→ 合并官网发现。 */
-function planProviderDiscovery(
+export function planProviderDiscovery(
   providerId: string,
   profile: CatalogDiscoveryProfile,
   before: readonly DiscoveryModelEntry[],

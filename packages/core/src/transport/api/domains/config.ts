@@ -88,6 +88,23 @@ export async function refreshProviderCatalogs(): Promise<{
   return { refreshed: reply.refreshed, failed: reply.failed, corrupt: reply.corrupt, persistFailed: reply.persistFailed }
 }
 
+/**
+ * 手动强制刷新单个 provider 的官网 /models 模型列表（绕过 1h checkedAt 节流）。
+ * 成功列表变更经 runtime config.providers / model.list 广播推回 store；失败 reply.success=false
+ * 携带 error 原因（不覆盖旧模型与旧 lastRefreshAt）。
+ */
+export async function refreshProviderModels(providerId: string): Promise<{
+  providerId: string
+  success: boolean
+  modelCount: number
+  addedCount: number
+  addedIds: string[]
+  lastRefreshAt?: number
+  error?: string
+}> {
+  return command('config.refreshProviderModels', { providerId })
+}
+
 /** quota presets 合并视图（runtime 基线 ⊕ 远程；remote-config 域 2 下发通道）。 */
 export async function listQuotaPresets(): Promise<QuotaPreset[]> {
   const reply = await command('config.listQuotaPresets', {})

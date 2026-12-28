@@ -85,6 +85,8 @@
           :is-default="p.id === defaultProviderId"
           :default-model="settingsStore.defaultModel.value"
           :toggling="toggling.has(p.id)"
+          :model-refresh="modelRefreshStates[p.id]"
+          @refresh-models="refreshProviderModels"
           :oauth-present="oauthPresenceStatus(p.id)"
           :oauth-supported="p.kind === 'instance' ? false : isOauthSupported(p.id)"
           :quota-presets="settingsStore.quotaPresets.value"
@@ -211,6 +213,7 @@ import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertCircle, Settings } from '@lucide/vue'
 import { useProviderCatalogsStale } from '@/composables/features/settings/useProviderCatalogsStale'
+import { useProviderModelRefresh } from '@/composables/features/settings/useProviderModelRefresh'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import type {
@@ -291,6 +294,7 @@ const quickSetupSubmitting = ref(false)
 
 // RD-4#10：远程模型目录陈旧标记（refreshProviderCatalogs failed[] / reject → 「目录可能过期」）
 const { catalogsStale, refreshCatalogs } = useProviderCatalogsStale()
+const { modelRefreshStates, refreshProviderModels } = useProviderModelRefresh()
 
 onMounted(async () => {
   try {

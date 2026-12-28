@@ -270,6 +270,29 @@ describe('ProviderPage', () => {
     expect(useToast().toasts.value.some(t => t.message.includes('Coding Plan'))).toBe(false)
   }
 
+  describe('行头手动刷新模型按钮（方案 B 页面接线）', () => {
+    it('点击行内刷新按钮 → 调 transport.refreshProviderModels 并渲染 notice，行内最后刷新时间可见', async () => {
+      const refreshProviderModels = vi.fn(async (providerId: string) => ({
+        providerId, success: true, modelCount: 3, addedCount: 1, addedIds: ['m-new'], lastRefreshAt: 1700000000000,
+      }))
+      provideSettingsTransport(makeSettingsTransportStub({ ...configMock, refreshProviderModels }))
+      const p: ProviderInfo = {
+        id: 'deepseek-2' as ProviderInfo['id'], name: 'DeepSeek-2', apiKeySet: true, status: 'connected',
+        kind: 'instance', instanceOf: 'deepseek' as ProviderInfo['id'], enabled: true,
+        models: [{ id: 'm1' }], modelCatalogRefreshedAt: Date.now() - 5 * 60_000,
+      }
+      wrapper = mountPage([p])
+      await flushPromises()
+      const timeEl = wrapper.find('[data-testid="provider-models-refreshed-at"]')
+      expect(timeEl.exists()).toBe(true)
+      expect(timeEl.text()).toContain('分钟前')
+      await wrapper.get('[data-testid="provider-refresh-models-btn"]').trigger('click')
+      await flushPromises()
+      expect(refreshProviderModels).toHaveBeenCalledWith('deepseek-2')
+      expect(wrapper.get('[data-testid="provider-models-refresh-feedback"]').text()).toContain('新增 1 个模型')
+    })
+  })
+
   // ══ TC1: onToggleEnabled 走 config.toggleProviderEnabled（wave3 RPC） ══════════════════
 
   describe('TC1: onToggleEnabled 走 config.toggleProviderEnabled（不再 setProvider({enabled})）', () => {

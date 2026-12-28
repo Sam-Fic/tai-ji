@@ -261,6 +261,8 @@
                    （点击 → 既有 override 手动表单预填 id，contextWindow 留默认可改；保存前不落盘） -->
               <span v-if="m.discoveredFromCatalog" data-testid="model-badge-discovered"
                 class="ml-auto shrink-0 rounded-sm bg-accent-soft px-1.5 py-0.5 text-[9px] font-medium text-accent">{{ t('settings.providerEdit.modelSourceDiscovered') }}</span>
+              <span v-else-if="m.catalogFetched" data-testid="model-badge-catalog-fetched"
+                class="ml-auto shrink-0 rounded-sm bg-accent-soft px-1.5 py-0.5 text-[9px] font-medium text-accent">{{ t('settings.providerEdit.modelSourceDiscovered') }}</span>
               <span v-else data-testid="model-badge-builtin"
                 class="ml-auto shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[9px] font-medium text-neutral-mid">{{ t('settings.providerEdit.modelSourceBuiltin') }}</span>
               <!-- builtin 行锁定入口（BL-7 缺口 1）：锁定经 toggleLocked 暂存进 localModels，随既有保存写 models.json -->
