@@ -105,7 +105,7 @@
 
 **run 的事件时序不变量**：事件 emit 完成先于 run resolve（不变量 5——live 事件转发与终态时序依赖此序；coarse 事件在终态收敛处补发）——引擎不得在 run 应答发出后再补发该 run 的事件。**进程自灭义务**：stdin 关闭（宿主退出/杀链断管）后引擎进程必须自行退出（SDK `armEngineSelfDestruct` 检查，`spawn.ts:163`；bin 级 e2e 断言⑤「dispose 幂等 + 进程随 stdin 关闭退出」）。**显式 dispose 承诺按进程形态分形**（`processModel`，§1）：per-window 引擎随窗口收尾被宿主显式 dispose（受理即返回 + 按进程组终止兜底）；shared-service 引擎宿主不承诺逐实例显式 dispose，stdin EOF 自灭链承载宿主停机路径。
 
-### 2.2 反向通道 5 条（`protocol/reverse-channels.ts:24-55`；超时二分 `engine-protocol.ts:85-92`）
+### 2.2 反向通道 7 条（`protocol/reverse-channels.ts:35-71`；超时二分 `engine-protocol.ts:119`）
 
 | 通道 | 超时类 | 载荷要点 | 用途与义务 |
 |---|---|---|---|
@@ -114,8 +114,10 @@
 | `host/streamDelta` | data-plane | runId + delta（:85-88） | UI 实时渲染加速（与 event 通知并行；关联键恒 runId） |
 | `host/childSpawned` | data-plane | pid + subagentId（:105-108） | 一次性子进程注册（isResumable 镜像谓词 + 诊断留痕）；**不供杀链/收割**（收割只靠进程组）；常驻进程不报（归 dispose） |
 | `host/childStateChanged` | data-plane | pid + subagentId + state + `killed`（**必含**）:115-123 | 子进程状态上报（宿主镜像 `hasLiveProcessHandle`/`isResumable` 同步读，不跨进程查询） |
+| `host/openHostBridge` | data-plane | `subagentId` + `runId`（可选 `rootSessionId` / `callerSessionId` / `childPid`）：138-145 → `HostOpenHostBridgeResult`（含独立 `ticket`，敏感禁入日志）:147-156 | 孙 pi Host Bridge 票据签发：经主 pi Host Bridge 调 `host.issue_child_bootstrap`；宿主不支持或未登记应答端回 `{unsupported:true}`，引擎按 `hostBridgeRequired` 决定失败或降级 |
+| `host/bridgeReady` | data-plane | `processInstanceId`：163-165 → `{ready:true}`：167-169 | 孙 pi Host Bridge 就绪长等待（无墙钟）；宿主侧由 `child.ready` / `child.ready_failed` 生命周期事件驱动 |
 
-反向通道一律无墙钟——引擎故障呈现为 stdout 协议帧停发或进程退出，归崩溃路径取证（stderr 尾部缓冲）。已退役通道（已删通道名按检查惯例不加反引号，避免被当作现行代码符号）：host/permission（骨架未接线死通道）、host/poolResolved（池抽象降级）与 host/handleReady（pi 派发即知 sessionFile / zcode 锚随 run 应答 handle.data.sessionRef 回传——回合末回填：首回合运行中 engineHandle 未回填，drawer 历史落 outcome-only；续聊回合运行中 engineHandle 停留上一回合锚）已删，通道集收敛为 5。
+反向通道一律无墙钟——引擎故障呈现为 stdout 协议帧停发或进程退出，归崩溃路径取证（stderr 尾部缓冲）。已退役通道（已删通道名按检查惯例不加反引号，避免被当作现行代码符号）：host/permission（骨架未接线死通道）、host/poolResolved（池抽象降级）与 host/handleReady（pi 派发即知 sessionFile / zcode 锚随 run 应答 handle.data.sessionRef 回传——回合末回填：首回合运行中 engineHandle 未回填，drawer 历史落 outcome-only；续聊回合运行中 engineHandle 停留上一回合锚）已删，通道集现为 7。
 
 **SDK 协议码的 core 侧处置表**（引擎作者需知的失败语义，`error-codes.ts:7-20`）：
 
@@ -339,7 +341,7 @@
 
 1. 读 [architecture.md](architecture.md) §1-§3（拓扑 + 协议范围）。
 2. 按 §1 准入形态建包：manifest 必填三字段 + capabilities 必需（缺键即保守值降级）+ `processModel`（缺省 `per-window`；重服务单例引擎显式声明 `shared-service`）、依赖红线（只依赖 SDK，消费入口仅 `.` / `./protocol` / `./server`）；落点按 §1 发现根选择——入仓引擎放 `packages/`（staging 按 manifest 动态发现、`extraResources` 目录映射，均不写死清单，打包布局改动时同批核对两文件）；GUI icon 经 **ENGINE_ICON_REGISTRY** 单点登记（新引擎加一行，未登记 id 防御回中性圆点，C-ext-18）。
-3. 按 §2 实现 11 方法 + 5 反向通道（控制范围超时上限记牢；run 无墙钟；conformance 过 + bin 级协议 e2e 五断言）；**未知正向 method 必回 error 帧 `engine_method_unsupported`**（§2.1 应答义务）——该码引擎侧实装与对应 conformance 用例随各引擎适配层立项同批带上。`setModel` / `steer` 方法按引擎真实能力决定实现与否：实现须与对应 capabilities 位 = 'native' 同批声明（位与方法成对进出，§3）；不实现的引擎保持位缺省（= unsupported），被误调时按 §2.1 回结构化错误而非崩。
+3. 按 §2 实现 11 方法 + 7 反向通道（控制范围超时上限记牢；run 无墙钟；conformance 过 + bin 级协议 e2e 五断言）；**未知正向 method 必回 error 帧 `engine_method_unsupported`**（§2.1 应答义务）——该码引擎侧实装与对应 conformance 用例随各引擎适配层立项同批带上。`setModel` / `steer` 方法按引擎真实能力决定实现与否：实现须与对应 capabilities 位 = 'native' 同批声明（位与方法成对进出，§3）；不实现的引擎保持位缺省（= unsupported），被误调时按 §2.1 回结构化错误而非崩。
 4. 按 §3 声明 capabilities（引擎类 + package.json 两镜像同批；头注同批写依据）。
 5. 按 §4 登记错误码（引擎合成码进宿主枚举 + 恢复模板，漏登记编译失败）。
 6. 按 §5-§9 落 params/事件/生命周期/读取/env 义务（接管点复刻、内容历史自持义务、写侧登记逐条过）。
