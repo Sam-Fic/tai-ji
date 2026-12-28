@@ -9,9 +9,8 @@
  * 2. 正常：注入 contextInjectionPrompt
  *
  * 窗口占用治理（0.85 wrap-up）已删：上下文窗口占用归 pi-smart-context（阈值提醒 +
- * 后台自动压缩），goal 只管成本预算（tokenBudget）；原分支在高压轮提前 return 挤掉了
- * 当轮 goal-context 注入，且与 smart-context 的提醒/压缩策略冲突。历史 JSONL 里的
- * goal-context-exceeded 消息仍由 index.ts 的 renderer 渲染。
+ * 后台自动压缩）；历史 JSONL 里的 goal-context-exceeded 消息不再有渲染器（D50 随
+ * 预算族退役）。
  *
  * 无 ESC 检查（before_agent_start 是 agent 开始前的信号，此时无 aborted 可能）。
  *
@@ -59,7 +58,7 @@ export async function handleBeforeAgentStart(
 	if (!isActiveStatus(session.state.status)) return;
 
 	// 正常 context injection（精简版，≤600 chars）。
-	// plan 引导 / 详尽审计（intent≠evidence、预算耗尽≠完成、Fidelity）收敛到 continuationPrompt。
+	// plan 引导 / 详尽审计（intent≠evidence、Fidelity）收敛到 continuationPrompt。
 	// pending 感知由 LLM 自行调 pending_notifications tool（mandatory）查询当前活跃异步操作，
 	// goal 不在此注入——避免与 tool 查询结果形成双信息源不一致（tool 是 EventBus+entries 维护的权威源）。
 	return {

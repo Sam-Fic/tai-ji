@@ -5,7 +5,7 @@
  * before_agent_start 的 AUTO_CLEAR/context wrap-up。
  *
  * 全解耦后不再测 allTasksDone followUp（原依赖 pi.__todoGetList，已删）。
- * agent_end 流程简化为：budget 检查 → continuation 去抖。
+ * agent_end 流程简化为：continuation 去抖（D50：budget 检查已随预算族退役）。
  *
  * 用 fake pi + fake ctx（不 import Pi SDK）。handler 签名 (pi, session, ctx) → void/result。
  */
@@ -95,7 +95,6 @@ function allCalls(piCalls: RecordedCall[], ctxCalls: RecordedCall[]): RecordedCa
 function makeRunningState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState {
 	return {
 		...createGoalState("test objective"),
-		timeStartedAt: 0, // 关闭时间累计（避免测试随机性）
 		...overrides,
 	};
 }
@@ -103,18 +102,19 @@ function makeRunningState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeSta
 // ── handleAgentEnd：ESC 检查 ──────────────────────────
 
 describe("handleAgentEnd — FR-6.7 ESC 检查", () => {
-	it("aborted=true：不发 continuation、不做 budget 检查、goal 保持 active", async () => {
+	it("aborted=true：不发 continuation、goal 保持 active", async () => {
 		const { pi, calls: piCalls, states } = makeFakePi();
 		const { ctx, calls: ctxCalls } = makeFakeCtx({ aborted: true });
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 1000, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 1000, lastTurn: 0 };
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
 
 		// 不发 continuation（无 sendContext custom message）
 		expect(all.filter((c) => c.kind === "sendContext")).toHaveLength(0);
-		// 不做 budget 检查（无 notify 关于 budget）
+		// 无任何 notify（budget 预警已随预算族退役）
 		expect(all.filter((c) => c.kind === "notify")).toHaveLength(0);
 		// goal 保持 active（status 不变）
 		expect(session.state!.status).toBe("active");
@@ -145,10 +145,8 @@ describe("handleAgentEnd — continuation", () => {
 		const { pi, calls: piCalls } = makeFakePi();
 		const { ctx, calls: ctxCalls } = makeFakeCtx();
 		const session = createGoalSession();
-		session.state = makeRunningState({
-			tokensUsed: 100,
-			lastTurnTokensUsed: 100, // tokenDelta = 0
-		});
+		session.state = makeRunningState();
+		session.usage = { cumulative: 100, lastTurn: 100 }; // tokenDelta = 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
@@ -161,10 +159,8 @@ describe("handleAgentEnd — continuation", () => {
 		const { pi, calls: piCalls } = makeFakePi();
 		const { ctx, calls: ctxCalls } = makeFakeCtx();
 		const session = createGoalSession();
-		session.state = makeRunningState({
-			tokensUsed: 200,
-			lastTurnTokensUsed: 0, // tokenDelta = 200 > 0
-		});
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
@@ -184,7 +180,8 @@ describe("handleAgentEnd — continuation", () => {
 			],
 		});
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 200, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
@@ -204,7 +201,8 @@ describe("handleAgentEnd — continuation", () => {
 			],
 		});
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 200, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
@@ -223,7 +221,8 @@ describe("handleAgentEnd — continuation", () => {
 			],
 		});
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 200, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
@@ -243,7 +242,8 @@ describe("handleAgentEnd — continuation", () => {
 			],
 		});
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 200, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 
@@ -267,7 +267,8 @@ describe("handleAgentEnd — continuation", () => {
 			],
 		});
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 200, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
@@ -293,7 +294,8 @@ describe("handleAgentEnd — continuation", () => {
 			],
 		});
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 200, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);
@@ -309,7 +311,8 @@ describe("handleAgentEnd — continuation", () => {
 		const { pi, calls: piCalls } = makeFakePi();
 		const { ctx, calls: ctxCalls } = makeFakeCtx(); // getEntries 默认空
 		const session = createGoalSession();
-		session.state = makeRunningState({ tokensUsed: 200, lastTurnTokensUsed: 0 });
+		session.state = makeRunningState();
+		session.usage = { cumulative: 200, lastTurn: 0 }; // tokenDelta = 200 > 0
 
 		await handleAgentEnd(pi, session, ctx);
 		const all = allCalls(piCalls, ctxCalls);

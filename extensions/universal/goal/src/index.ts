@@ -45,7 +45,7 @@ export default function goalExtension(
 
 	pi.registerCommand("goal", {
 		description:
-			"Goal-driven mode: /goal <objective> [--tokens N] | /goal resume | /goal pause | /goal clear | /goal update <new-objective> [--criteria <text>] | /goal status | /goal history",
+			"Goal-driven mode: /goal <objective> | /goal resume | /goal pause | /goal clear | /goal update <new-objective> [--criteria <text>] | /goal status | /goal history",
 		handler: async (args: string | undefined, ctx: ExtensionCommandContext) => {
 			await handleGoalCommand(pi, session, args, ctx);
 		},
@@ -129,15 +129,13 @@ export default function goalExtension(
 
 	// ── Message Renderers ──────────────────────────────
 
-	const goalMessageTypes = ["goal-context", "goal-context-exceeded"];
+	// D50：goal-context-exceeded（预算窗口超限历史 customType）随预算族退役，不再注册渲染器
+	const goalMessageTypes = ["goal-context"];
 	for (const customType of goalMessageTypes) {
 		pi.registerMessageRenderer(
 			customType,
 			(message, _options, theme) => {
-				const prefix =
-					message.customType === "goal-context-exceeded"
-						? theme.fg("error", "[GOAL Budget] ")
-						: theme.fg("accent", "[GOAL] ");
+				const prefix = theme.fg("accent", "[GOAL] ");
 				const content =
 					typeof message.content === "string" ? message.content : JSON.stringify(message.content);
 				return new Text(prefix + theme.fg("dim", content), 0, 0);
@@ -162,4 +160,4 @@ export default function goalExtension(
 
 // ── 包内 goal 桥类型（供同包 plan 与外部编译消费；原 goalInit slot 已退役）──────────
 
-export type { GoalInitBudget, GoalInitFn } from "./bridge";
+export type { GoalInitFn } from "./bridge";

@@ -1,7 +1,7 @@
 /**
  * index.ts 测试 — 工厂入口 + 包内 goal 桥（createGoalBridge；原 goalInit slot 已退役）
  *
- * 覆盖 T1.8 (NFR-AC-8)：goalInit 签名 (objective, budget, ctx, slug?, successCriteria?)，
+ * 覆盖 T1.8 (NFR-AC-8)：goalInit 签名 (objective, ctx, slug?, successCriteria?)（D50：budget 参数退役），
  * 结构上无法接收 tasks（task CRUD 已删除，D-16/FR-4 双轨消除）。active 检查由 service.test.ts 覆盖。
  *
  * 用最小 fake pi + fake ctx 实例化 goalExtension 工厂，取返回的 GoalSession 构造包内桥

@@ -3,7 +3,8 @@
  *
  * 零 Pi 依赖。
  *
- * 仅 token 维度预算（time budget 已移除）。预警 flag 为 token 70/90 两个独立 flag。
+ * D50：预算族（token/time 记账与预警 flag）整体退役——消耗记账改会话内存
+ *（engine/usage-memory.ts，不持久化），持久化状态只承载方向与进度语义。
  */
 
 // ── Goal 状态枚举 ────────────────────────────────────
@@ -13,22 +14,12 @@ export type GoalStatus =
 	| "paused"
 	| "blocked"
 	| "complete"
-	| "budget_limited"
 	| "cancelled";
 
 export const TERMINAL_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set([
 	"complete",
-	"budget_limited",
 	"cancelled",
 ]);
-
-// ── 预算配置 ────────────────────────────────────────
-
-export interface BudgetConfig {
-	tokenBudget?: number;
-}
-
-export const DEFAULT_BUDGET: BudgetConfig = {};
 
 // ── 运行时状态（也是持久化格式）─────────────────────
 
@@ -54,16 +45,7 @@ export interface GoalRuntimeState {
 	 */
 	slug?: string;
 	status: GoalStatus;
-	tokensUsed: number;
-	timeStartedAt: number;
-	timeUsedSeconds: number;
-	budget: BudgetConfig;
-	budgetLimitSteeringSent: boolean;
 	lastBlockerReason: string | null;
-	// token 维度预警 flag（time budget 已移除，仅 token 70/90 两个 flag）
-	tokenWarning70Sent: boolean;
-	tokenWarning90Sent: boolean;
-	lastTurnTokensUsed: number;
 	currentTurnIndex: number;
 	// ── defer 记账（随 state 持久化）──
 	/** defer 通知去重锚：最近一次 defer 时的活跃 pending id 集合（排序后快照）。 */

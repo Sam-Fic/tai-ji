@@ -119,7 +119,6 @@ function tryGoalInit(planFilePath: string, ctx: ExtensionContext, goalBridge: Go
     const started = goalBridge
       ? goalBridge.initFromPlan(
           objective,
-          undefined,
           ctx,
           buildPlanSlug(planFilePath),
           buildPlanSuccessCriteria(planFilePath, tasks),

@@ -8,12 +8,13 @@
  * FR-6.4: 删除 hasPendingInjection（僵尸字段）
  * FR-6.7: 删除 pendingPause（ESC 改用 aborted 检查）
  * FR-8.1 G-006: session append-only——entry GC 不生效（生产），history 显示侧截断
- * FR-3: 崩溃后保持原状态（active 重启计时；paused/blocked 保持；终态保持）
+ * FR-3: 崩溃后保持原状态（paused/blocked 保持；终态保持）
  */
 
 import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 
 import type { GoalRuntimeState } from "./engine/types";
+import type { SessionUsage } from "./engine/usage-memory";
 import { deserializeState, ENTRY_TYPE } from "./persistence";
 import type { SessionEntryLike, UiPort } from "./ports";
 
@@ -21,6 +22,11 @@ import type { SessionEntryLike, UiPort } from "./ports";
 
 export interface GoalSession {
 	state: GoalRuntimeState | null;
+	/**
+	 * 会话内存 token 记账（D50：不持久化——仅作本轮消耗判据，agent_end 空 turn
+	 * 去抖 / no-progress 计数门消费）。进程重启后归零重启计数，无恢复语义。
+	 */
+	usage: SessionUsage;
 	/** 防重入标志：agent_end / before_agent_start 等事件处理器入口检查 */
 	isProcessing: boolean;
 }
@@ -28,6 +34,7 @@ export interface GoalSession {
 export function createGoalSession(): GoalSession {
 	return {
 		state: null,
+		usage: { cumulative: 0, lastTurn: 0 },
 		isProcessing: false,
 	};
 }
@@ -68,8 +75,8 @@ export interface ActivePathSessionView {
  * 无法修改真实 entries。Entry GC（goal-state 留 1、goal-history 留 20）在生产
  * 不生效：本函数只读最新一条 goal-state，不删旧 entry；history 显示侧用
  * .slice(-MAX_HISTORY_ENTRIES) 截断（handleHistory）。长期需 compaction API。
- * FR-3: 崩溃后状态保持原状——active 重启计时（timeStartedAt = now），
- *   paused/blocked 保持（用户/agent 主动叫停不被抹除），终态保持。
+ * FR-3: 崩溃后状态保持原状——paused/blocked 保持（用户/agent 主动叫停不被抹除），
+ *   终态保持。
  * FR-8.1 G-024: deserialize throw → state=null（部分损坏全丢）
  */
 export function reconstructGoalState(session: GoalSession, sessionPort: ActivePathSessionView): void {
@@ -103,12 +110,8 @@ export function reconstructGoalState(session: GoalSession, sessionPort: ActivePa
 	if (!session.state) return;
 
 	// FR-3: 崩溃后状态保持。
-	// - active：重启计时（timeStartedAt = now，开启新运行段）
 	// - paused/blocked：保持原状（对称设计——用户/agent 主动叫停的状态不被崩溃抹除）
 	// - 终态：保持终态（不会被强制激活）
-	if (session.state.status === "active") {
-		session.state.timeStartedAt = Date.now();
-	}
 }
 
 function isGoalStateEntry(entry: SessionEntryLike): boolean {

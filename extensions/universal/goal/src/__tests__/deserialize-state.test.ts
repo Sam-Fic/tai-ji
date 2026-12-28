@@ -2,7 +2,7 @@
  * FR-5/FR-7.3: deserializeState — 严格解析（必填缺失 throw；旧格式容忍面见 persistence.ts 各迁移点注释）
  *
  * round-trip property 覆盖全字段 serialize→deserialize 双向一致性，替代手写还原用例。
- * 保留：throw 路径（缺必填）+ 向后兼容（缺 optional）+ 旧 tasks 字段忽略。
+ * 保留：throw 路径（缺必填）+ 向后兼容（缺 optional）+ 旧 tasks / 预算族字段忽略。
  *
  * persistence-no-progress-turns.test.ts 已并入本文件（test-growth files 并簇，2026-12-11）；
  * 其 it 用例经本文件 @fast-check/vitest 的 it 透传（普通用例行为与 vitest it 等价）。
@@ -15,7 +15,7 @@ import { deserializeState, serializeState } from "../persistence";
 import { isTerminalStatus } from "../engine/goal";
 import type { GoalRuntimeState, GoalStatus } from "../engine/types";
 
-const STATUS_VALUES: GoalStatus[] = ["active", "paused", "blocked", "complete", "budget_limited", "cancelled"];
+const STATUS_VALUES: GoalStatus[] = ["active", "paused", "blocked", "complete", "cancelled"];
 
 // GoalRuntimeState 全字段生成器（optional 字段用 fc.option 覆盖有/无两态）。
 // successCriteria 生成域对齐 schema 语义（review nit 11）：元素非空且不含换行、
@@ -32,15 +32,7 @@ const goalStateArb = fc.record({
 	),
 	slug: fc.option(fc.string({ minLength: 1 })),
 	status: fc.constantFrom(...STATUS_VALUES),
-	tokensUsed: fc.nat(),
-	timeStartedAt: fc.integer({ min: 0 }),
-	timeUsedSeconds: fc.nat(),
-	budget: fc.record({ tokenBudget: fc.option(fc.integer({ min: 0 })) }),
-	budgetLimitSteeringSent: fc.boolean(),
 	lastBlockerReason: fc.option(fc.string(), { nil: null }), // string | null
-	tokenWarning70Sent: fc.boolean(),
-	tokenWarning90Sent: fc.boolean(),
-	lastTurnTokensUsed: fc.nat(),
 	currentTurnIndex: fc.nat(),
 	// defer 通知去重锚：round-trip 双向一致性覆盖
 	lastDeferredPendingIds: fc.array(fc.string()),
@@ -48,23 +40,63 @@ const goalStateArb = fc.record({
 	noAsk: fc.option(fc.boolean(), { nil: undefined }),
 }) as unknown as fc.Arbitrary<GoalRuntimeState>;
 
-// 旧 entry 模拟（含已废弃 tasks 字段，验证向后兼容忽略）
+// 新格式完整数据（含旧 tasks 字段，验证向后兼容忽略）
 const FULL_DATA: Record<string, unknown> = {
 	goalId: "g1",
 	objective: "test",
 	status: "active",
 	tasks: [{ id: 1, description: "task 1", status: "completed", lastUpdatedTurn: 5 }],
-	tokensUsed: 0,
-	timeStartedAt: 1000,
-	timeUsedSeconds: 0,
-	budget: {},
-	budgetLimitSteeringSent: false,
 	lastBlockerReason: null,
-	tokenWarning70Sent: false,
-	tokenWarning90Sent: false,
-	lastTurnTokensUsed: 0,
 	currentTurnIndex: 0,
 };
+
+// D50 退役的预算族键全集（旧 entry wire 兼容验收 fixture 用）：
+// 序列化侧已不输出；deserialize 侧白名单忽略（含 budget_limited status 映射 cancelled）。
+const RETIRED_BUDGET_KEYS: Record<string, unknown> = {
+	tokensUsed: 1234,
+	timeStartedAt: 1000,
+	timeUsedSeconds: 42,
+	budget: { tokenBudget: 10000 },
+	budgetLimitSteeringSent: true,
+	tokenWarning70Sent: true,
+	tokenWarning90Sent: true,
+	lastTurnTokensUsed: 555,
+};
+
+describe("deserializeState — wire 兼容验收（D50：旧 entry 不丢 Goal）", () => {
+	it("旧 entry（budget_limited status + 全部预算键）→ status=cancelled、不 throw、字段不丢", () => {
+		const legacy = {
+			...FULL_DATA,
+			...RETIRED_BUDGET_KEYS,
+			status: "budget_limited",
+			lastBlockerReason: "ran out of budget",
+			currentTurnIndex: 7,
+			lastDeferredPendingIds: ["p1", "p2"],
+		};
+		const state = deserializeState(legacy);
+		expect(state.status).toBe("cancelled");
+		expect(state.goalId).toBe("g1");
+		expect(state.objective).toBe("test");
+		expect(state.lastBlockerReason).toBe("ran out of budget");
+		expect(state.currentTurnIndex).toBe(7);
+		expect(state.lastDeferredPendingIds).toEqual(["p1", "p2"]);
+	});
+
+	it("旧 entry 缺 lastBlockerReason/currentTurnIndex/lastDeferredPendingIds → 默认值，不 throw", () => {
+		const state = deserializeState({ goalId: "g1", objective: "test", status: "active" });
+		expect(state.lastBlockerReason).toBeNull();
+		expect(state.currentTurnIndex).toBe(0);
+		expect(state.lastDeferredPendingIds).toEqual([]);
+	});
+
+	it("新序列化输出不含任何预算键", () => {
+		const state = deserializeState({ ...FULL_DATA, ...RETIRED_BUDGET_KEYS });
+		const out = serializeState(state) as unknown as Record<string, unknown>;
+		for (const key of Object.keys(RETIRED_BUDGET_KEYS)) {
+			expect(out).not.toHaveProperty(key);
+		}
+	});
+});
 
 describe("deserializeState — round-trip", () => {
 	// ⭐ serialize→deserialize 深相等：覆盖全字段双向一致性（含 optional 有/无两态）
@@ -92,17 +124,13 @@ describe("deserializeState — 旧 string 迁移 property（U15 第二路）", (
 describe("deserializeState — 严格解析（缺必填 throw）", () => {
 	it("完整数据（含旧 tasks 字段）→ 正确还原，tasks 被忽略", () => {
 		const state = deserializeState(FULL_DATA);
-		expect(state.tokenWarning70Sent).toBe(false);
+		expect(state.status).toBe("active");
 		expect(state.objective).toBe("test");
 		expect((state as unknown as { tasks?: unknown }).tasks).toBeUndefined();
 	});
-	it("顶层缺 budget → throw", () => {
-		expect(() => deserializeState({ goalId: "g1", objective: "test", status: "active" })).toThrow();
-	});
-
-	it("缺 tokenWarning70Sent → throw", () => {
+	it.each(["goalId", "objective", "status"])("缺必填 %s → throw", (key) => {
 		const data = { ...FULL_DATA };
-		delete data.tokenWarning70Sent;
+		delete data[key];
 		expect(() => deserializeState(data)).toThrow();
 	});
 });
@@ -125,24 +153,28 @@ describe("deserializeState — legacy entry 含已删字段（P-m14-1，D2 白�
 	// 0.13.0 形状 entry 仍携带这两个字段——deserializeState 是白名单模式（只对已知 key 逐个
 	// req()/可选解析，从不遍历 entry 全部 key，与 tasks 字段先例同一机制），entry 多出的
 	// 字段天然被忽略：不 throw、state 完整重建（G3：旧数据加载兼容）。
+	// D50 后同机制覆盖预算族键（RETIRED_BUDGET_KEYS）。
 	const LEGACY_0_13: Record<string, unknown> = {
 		...FULL_DATA,
+		...RETIRED_BUDGET_KEYS,
 		lastProgressTurn: 3,
 		objectiveUpdatedAt: 2000,
 	};
 
-	it("0.13.0 形状 entry（含已删两字段）→ 不 throw，返回完整 state", () => {
+	it("0.13.0 形状 entry（含已删两字段 + 预算族键）→ 不 throw，返回完整 state", () => {
 		const state = deserializeState(LEGACY_0_13);
 		expect(state.goalId).toBe("g1");
 		expect(state.objective).toBe("test");
 		expect(state.status).toBe("active");
-		expect(state.budgetLimitSteeringSent).toBe(false);
 	});
 
-	it("已删字段被白名单忽略：返回对象不含 lastProgressTurn/objectiveUpdatedAt", () => {
+	it("已删字段被白名单忽略：返回对象不含 lastProgressTurn/objectiveUpdatedAt 与预算族键", () => {
 		const state = deserializeState(LEGACY_0_13);
 		expect(state).not.toHaveProperty("lastProgressTurn");
 		expect(state).not.toHaveProperty("objectiveUpdatedAt");
+		for (const key of Object.keys(RETIRED_BUDGET_KEYS)) {
+			expect(state).not.toHaveProperty(key);
+		}
 	});
 });
 
@@ -194,30 +226,34 @@ describe("deserializeState — optional 字段向后兼容（GAP-4 旧数据）"
 	});
 });
 
-describe("deserializeState — 旧数据迁移（time_limited → budget_limited，MF-1）", () => {
+describe("deserializeState — legacy status 读侧映射（time_limited/budget_limited → cancelled，MF-1 + D50）", () => {
 	// npm pi-goal 0.7.x 持久化格式：status=time_limited + timeWarning* 遗留字段（时间预算维度已移除）
-	const LEGACY_DATA: Record<string, unknown> = {
+	const LEGACY_TIME: Record<string, unknown> = {
 		...FULL_DATA,
 		status: "time_limited",
 		timeWarning70Sent: true,
 		timeWarning90Sent: true,
 	};
 
-	it("旧 entry status=time_limited → 归一化 budget_limited，遗留字段被忽略", () => {
-		const state = deserializeState(LEGACY_DATA);
-		expect(state.status).toBe("budget_limited");
+	it("旧 entry status=time_limited → 映射 cancelled，遗留字段被忽略", () => {
+		const state = deserializeState(LEGACY_TIME);
+		expect(state.status).toBe("cancelled");
 		expect((state as unknown as { timeWarning70Sent?: unknown }).timeWarning70Sent).toBeUndefined();
 		expect((state as unknown as { timeWarning90Sent?: unknown }).timeWarning90Sent).toBeUndefined();
 	});
 
+	it("旧 entry status=budget_limited → 映射 cancelled（D50）", () => {
+		expect(deserializeState({ ...FULL_DATA, status: "budget_limited" }).status).toBe("cancelled");
+	});
+
 	it("归一化后是合法终态：/goal clear 检查（!isTerminalStatus）跳过 transitionStatus，不 throw", () => {
-		const state = deserializeState(LEGACY_DATA);
+		const state = deserializeState(LEGACY_TIME);
 		// handleClear（command-adapter.ts）的检查：!isTerminalStatus 为 false → 直接 clearSession，
 		// 不再走 finalizeAndPersist("cancelled") 的 transitionStatus 查表（旧值会 throw）。
 		expect(isTerminalStatus(state.status)).toBe(true);
 	});
 
-	it("新格式 status 不受影响（time_limited 之外的六态原样透传）", () => {
+	it("新格式 status 不受影响（五态原样透传）", () => {
 		for (const status of STATUS_VALUES) {
 			expect(deserializeState({ ...FULL_DATA, status }).status).toBe(status);
 		}
@@ -246,15 +282,7 @@ function makeNoProgressLegacyData(successCriteria: unknown): Record<string, unkn
 		objective: "test",
 		status: "active",
 		successCriteria,
-		tokensUsed: 0,
-		timeStartedAt: 1000,
-		timeUsedSeconds: 0,
-		budget: {},
-		budgetLimitSteeringSent: false,
 		lastBlockerReason: null,
-		tokenWarning70Sent: false,
-		tokenWarning90Sent: false,
-		lastTurnTokensUsed: 0,
 		currentTurnIndex: 0,
 	};
 }

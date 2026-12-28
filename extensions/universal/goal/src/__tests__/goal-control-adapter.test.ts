@@ -212,38 +212,19 @@ describe("handleCreate — objective/successCriteria 必填（handler 运行时�
 		expect(session.state!.goalId).not.toBe(oldId);
 	});
 
-	it("tokenBudget <= 0 → throw", () => {
-		const session = createGoalSession();
-		expect(() =>
-			handleCreate(
-				{ action: "create", slug: "x", objective: "x", successCriteria: ["done"], tokenBudget: 0 },
-				session,
-				makeFakePorts(),
-			),
-		).toThrow(/tokenBudget/);
-	});
-
-	it("合法 budget → 合并进新 state", () => {
-		const session = createGoalSession();
-		const ports = makeFakePorts();
-
-		handleCreate(
-			{ action: "create", slug: "x", objective: "x", successCriteria: ["done"], tokenBudget: 8000 },
-			session,
-			ports,
-		);
-
-		expect(session.state!.budget.tokenBudget).toBe(8000);
+	it("schema 已删 tokenBudget（D50）：additionalProperties:false 结构性拒绝携带", () => {
+		// 参数词表收缩——tokenBudget 不在 schema 字段集内，pi 生产校验器（Compile.Check）
+		// 层拒绝；handler 层无须再校验（resolveCreateBudget 已退役）。
+		expect(ADAPTER_SRC).not.toMatch(/tokenBudget/);
 	});
 });
 
 // ── handleReportBlocked ──────────────────────────────
 
-describe("handleReportBlocked — active 检查 + tick + transition + persist", () => {
-	it("active + reason → status blocked + reason 记录 + tick 累加", () => {
+describe("handleReportBlocked — active 检查 + transition + persist", () => {
+	it("active + reason → status blocked + reason 记录", () => {
 		const session = createGoalSession();
-		const past = Date.now() - 4000;
-		session.state = activeState({ timeStartedAt: past, timeUsedSeconds: 6 });
+		session.state = activeState();
 		const ports = makeFakePorts();
 
 		const details = handleReportBlocked(
@@ -256,8 +237,6 @@ describe("handleReportBlocked — active 检查 + tick + transition + persist", 
 		expect(details.status).toBe("blocked");
 		expect(session.state!.status).toBe("blocked");
 		expect(session.state!.lastBlockerReason).toBe("stuck on X");
-		// MF-3 tick：转 blocked 前累加当前运行段（6 + ~4s）
-		expect(session.state!.timeUsedSeconds).toBeGreaterThanOrEqual(9);
 		// persistState 持久化
 		expect(ports.states).toHaveLength(1);
 		expect(ports.notifications[0]?.level).toBe("warning");
@@ -318,8 +297,8 @@ describe("goal_control description — 功能定位 + action 枚举 + 控制权�
 		expect(DESCRIPTION).toContain("create（创建）| complete（完成）| report_blocked（阻塞报告）");
 	});
 
-	it("含 pause-resume-budget 归用户；报告预算纪律不复述（D1 单源在 guidelines）", () => {
-		expect(DESCRIPTION).toContain("pause/resume 和 budget 变更由用户经 /goal 命令控制");
+	it("pause/resume 归用户；报告预算纪律不复述（D50：budget 面整体退役）", () => {
+		expect(DESCRIPTION).toContain("pause/resume 由用户经 /goal 命令控制");
 		expect(DESCRIPTION).not.toContain("报告最终 token 用量");
 	});
 
@@ -339,9 +318,10 @@ describe("goal_control description — D1 单源化（不复述纪律与字段�
 		expect(DESCRIPTION).not.toContain("满足每条 successCriteria 条件");
 	});
 
-	it("不再复述预算策略段（budget 纪律单源在 promptGuidelines）", () => {
+	it("不再复述预算策略段（D50：tokenBudget 参数与 budget 纪律已随预算族退役）", () => {
 		expect(DESCRIPTION).not.toContain("默认不设 tokenBudget");
 		expect(DESCRIPTION).not.toContain("切勿自行决定");
+		expect(DESCRIPTION).not.toContain("budget");
 	});
 });
 
@@ -354,12 +334,11 @@ describe("goal_control promptGuidelines — 使用纪律唯一承载位（锚词
 		expect(ADAPTER_SRC).toContain("/goal resume or /goal clear");
 	});
 
-	it("含 complete 主动触发纪律（objective 实际达成 + evidence 对照每条 successCriteria）+ 报告预算纪律锚", () => {
+	it("含 complete 主动触发纪律（objective 实际达成 + evidence 对照每条 successCriteria）", () => {
 		expect(ADAPTER_SRC).toMatch(/complete:.*proactively call.*objective is actually achieved/s);
 		expect(ADAPTER_SRC).toContain("Evidence must meet every successCriteria condition");
-		// 报告预算纪律的唯一承载位锚（description 侧负断言见上组——删 guidelines 此句而
-		// 不删 description 侧时本锚防静默丢失）
-		expect(ADAPTER_SRC).toContain("report the final token usage in your summary");
+		// D50：报告预算纪律已随预算族退役
+		expect(ADAPTER_SRC).not.toContain("report the final token usage in your summary");
 	});
 
 	it("含 report_blocked 主动触发纪律（穷尽方案 + 不反复报告）", () => {
@@ -397,22 +376,17 @@ describe("goal_control 描述修正（A1/slug optional）", () => {
 	});
 });
 
-describe("goal_control budget 纪律单源化（S-8 替换：三层冗余锁 → 单源分布锁）", () => {
-	// D1 单源化后预算策略纪律只在 promptGuidelines 一处；description 与 tokenBudget
-	// 参数说明不再复述纪律（schema 只留字段语义「默认不设」+ 指引）。
-	// 任一层回填复述 = 违反单源化，本组负断言红灯。
-	it("promptGuidelines budget 条含纪律锚词（never set on own initiative + 先问用户）", () => {
-		expect(ADAPTER_SRC).toContain("never set tokenBudget on your own initiative");
-		expect(ADAPTER_SRC).toContain("ask the user before creating the goal");
+describe("goal_control budget 面 — D50 整体退役（负断言防线）", () => {
+	// D50：tokenBudget 参数、budget guidelines 条、预算策略文案全链路退役。
+	// 任一形式回潮（参数/纪律/字段说明）= 越出 D50 终态，本组负断言红灯。
+	it("源码不含 tokenBudget 参数与 budget 纪律锚词", () => {
+		expect(ADAPTER_SRC).not.toContain("never set tokenBudget on your own initiative");
+		expect(ADAPTER_SRC).not.toContain("ask the user before creating the goal");
+		expect(ADAPTER_SRC).not.toMatch(/tokenBudget:/);
 	});
 
-	it("description 不含预算策略段（不复述）", () => {
+	it("description 不含预算策略段", () => {
 		expect(DESCRIPTION).not.toContain("仅在用户明确要求");
 		expect(DESCRIPTION).not.toContain("获得明确同意");
-	});
-
-	it("tokenBudget 参数 description 只留字段语义（默认不设 + 指引，不含纪律复述）", () => {
-		expect(ADAPTER_SRC).toMatch(/tokenBudget:[\s\S]*?默认不设/);
-		expect(ADAPTER_SRC).not.toMatch(/tokenBudget:[\s\S]*?切勿自行决定设置预算/);
 	});
 });

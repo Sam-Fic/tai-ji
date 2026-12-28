@@ -114,7 +114,7 @@ describe("buildPlanSuccessCriteria — 1 总述 + 前 3 条 preview", () => {
 
 // --- handlePlanComplete → tryGoalInit 端到端 ---
 
-describe("handlePlanComplete — goal bridge initFromPlan 第 5 参数为新形态 string[]", () => {
+describe("handlePlanComplete — goal bridge initFromPlan 第 4 参数为新形态 string[]（D50：budget 参数已退役）", () => {
   let pi: ReturnType<typeof makePi>;
   let ctx: ReturnType<typeof makeCtx>;
   let goalInitMock: ReturnType<typeof vi.fn>;
@@ -132,7 +132,8 @@ describe("handlePlanComplete — goal bridge initFromPlan 第 5 参数为新形�
 
   function getCriteriaArg(): string[] {
     expect(goalInitMock).toHaveBeenCalled();
-    return expectSingleLineArray(goalInitMock.mock.calls[0][4]);
+    // 签名 (objective, ctx, slug, successCriteria)：successCriteria = 第 4 参（index 3）
+    return expectSingleLineArray(goalInitMock.mock.calls[0][3]);
   }
 
   it("直接投递：3 步 plan → 总述 + 3 条 preview", () => {

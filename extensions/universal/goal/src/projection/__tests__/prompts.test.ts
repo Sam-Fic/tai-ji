@@ -1,10 +1,10 @@
 /**
- * projection/prompts.test.ts 测试 — prompt 生成函数 + budget 片段格式化
+ * projection/prompts.test.ts 测试 — prompt 生成函数
  *
  * 覆盖：
- * - formatBudgetPercent / formatBudgetLine
  * - escapeXmlText（XML 注入防护）
- * - continuationPrompt / budgetLimitPrompt / objectiveUpdatedPrompt / contextInjectionPrompt
+ * - continuationPrompt / objectiveUpdatedPrompt / contextInjectionPrompt
+ *  （D50：budgetLimitPrompt / formatBudget* 已随预算族退役）
  *
  * 全解耦后 stalenessReminderPrompt 已删（原依赖 pi.__todoGetList，跨 ext 失效）。
  *
@@ -15,12 +15,9 @@ import { describe, expect, it } from "vitest";
 import { createGoalState } from "../../engine/goal";
 import type { GoalRuntimeState } from "../../engine/types";
 import {
-	budgetLimitPrompt,
 	contextInjectionPrompt,
 	continuationPrompt,
 	escapeXmlText,
-	formatBudgetLine,
-	formatBudgetPercent,
 	objectiveUpdatedPrompt,
 } from "../prompts";
 
@@ -32,40 +29,6 @@ function makeState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState {
 		...overrides,
 	};
 }
-
-// ── budget 片段格式化 ────────────────────────────────
-
-describe("formatBudgetPercent", () => {
-	it("有预算 → Token 百分比", () => {
-		const state = makeState({
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 500,
-		});
-		const out = formatBudgetPercent(state);
-		expect(out).toContain("Token: 50%");
-	});
-
-	it("无预算 → 空字符串", () => {
-		const state = makeState();
-		expect(formatBudgetPercent(state)).toBe("");
-	});
-});
-
-describe("formatBudgetLine", () => {
-	it("有预算 → 剩余/总量格式", () => {
-		const state = makeState({
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 300,
-		});
-		const out = formatBudgetLine(state);
-		expect(out).toContain("Tokens: 700/1000");
-	});
-
-	it("无预算 → 空字符串", () => {
-		const state = makeState();
-		expect(formatBudgetLine(state)).toBe("");
-	});
-});
 
 // ── escapeXmlText（XML 注入防护）──────────────────────
 
@@ -135,21 +98,6 @@ describe("continuationPrompt", () => {
 	});
 });
 
-// ── budgetLimitPrompt ────────────────────────────────
-
-describe("budgetLimitPrompt", () => {
-	it("token 预算 → TOKEN budget 提示", () => {
-		const state = makeState({
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 950,
-		});
-		const out = budgetLimitPrompt(state);
-		expect(out).toContain("TOKEN budget");
-		expect(out).toContain("Tokens used: 950 / 1000");
-		expect(out).toContain("wrap up immediately");
-	});
-});
-
 // ── objectiveUpdatedPrompt ───────────────────────────
 
 describe("objectiveUpdatedPrompt", () => {
@@ -166,18 +114,16 @@ describe("objectiveUpdatedPrompt", () => {
 // ── contextInjectionPrompt ───────────────────────────
 
 describe("contextInjectionPrompt", () => {
-	it("包含 objective/status/turn + 预算百分比 + 3 条铁律（TC2 核心段保留）", () => {
+	it("包含 objective/status/turn + 3 条铁律（TC2 核心段保留；无预算段——D50 退役）", () => {
 		const state = makeState({
 			status: "active",
 			currentTurnIndex: 2,
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 200,
 		});
 		const out = contextInjectionPrompt(state);
 		expect(out).toContain("GOAL mode activated");
 		expect(out).toContain("Status: active");
 		expect(out).toContain("Turn: 2");
-		expect(out).toContain("Token: 20%"); // 200/1000
+		expect(out).not.toContain("Token");
 		expect(out).toContain("test objective");
 		// 3 条铁律（C3：原 4 条合并为 3 条）
 		expect(out).toContain("Work from evidence");
@@ -185,14 +131,12 @@ describe("contextInjectionPrompt", () => {
 		expect(out).toContain("report blocked with what you tried");
 	});
 
-	it("完整 state（含 budget+successCriteria）≤600 chars（TC1 硬指标）", () => {
+	it("完整 state（含 successCriteria）≤600 chars（TC1 硬指标）", () => {
 		const state = makeState({
 			objective: "Refactor the auth module to use JWT and add integration tests",
 			successCriteria: ["src/auth.ts uses JWT", "pnpm test auth green", "tsc --noEmit clean"],
 			status: "active",
 			currentTurnIndex: 2,
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 200,
 		});
 		const out = contextInjectionPrompt(state);
 		expect(out.length).toBeLessThanOrEqual(600);
@@ -243,18 +187,6 @@ describe("successCriteria 注入（<successCriteria> 段 + 条件文案）", () 
 		expect(out).toContain("every condition there must be met");
 	});
 
-	it("budgetLimitPrompt：有 successCriteria → 含 <successCriteria> 段 + 条件文案", () => {
-		const state = makeState({
-			successCriteria: ["all tests green"],
-			budget: { tokenBudget: 1000 },
-		});
-		const out = budgetLimitPrompt(state);
-		expect(out).toContain("<successCriteria>");
-		expect(out).toContain("all tests green");
-		// 条件文案（budgetLimitPrompt 专属）
-		expect(out).toContain("every successCriteria condition is met");
-	});
-
 	it("contextInjectionPrompt：有 successCriteria → 含 <successCriteria> 段 + 条件文案", () => {
 		const state = makeState({ successCriteria: ["file X exists"] });
 		const out = contextInjectionPrompt(state);
@@ -282,7 +214,6 @@ describe("successCriteria 注入（<successCriteria> 段 + 条件文案）", () 
 	it("U17: successCriteria 空数组 → 与 undefined 同为空态，prompt 不增 <successCriteria> 段", () => {
 		const state = makeState({ successCriteria: [] });
 		expect(continuationPrompt(state)).not.toContain("<successCriteria>");
-		expect(budgetLimitPrompt(state)).not.toContain("<successCriteria>");
 		expect(objectiveUpdatedPrompt(state, "old obj")).not.toContain("<successCriteria>");
 		expect(contextInjectionPrompt(state)).not.toContain("<successCriteria>");
 		// 条件文案同样不出现（continuationPrompt 专属分支）

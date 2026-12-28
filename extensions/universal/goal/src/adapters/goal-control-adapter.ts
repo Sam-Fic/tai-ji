@@ -13,8 +13,8 @@
  *
  * 复用 engine/service 既有函数，不重写：
  * - create: service.createGoal（FR-3.1 唯一创建入口；非终态旧 goal 拒绝，对齐 D25 / Codex create_goal）
- * - complete: finalizeAndPersist(state, "complete", ...)（内部已含 tickState → finalizeGoal → persist）
- * - report_blocked: 手动 tickState（status 仍 active 才累加当前运行段）→ transitionStatus(active→blocked) → persistState
+ * - complete: finalizeAndPersist(state, "complete", ...)（内部：finalizeGoal → persist）
+ * - report_blocked: transitionStatus(active→blocked) → persistState
  *
  * create 不发消息注入：toolcall 时 AI 已在 turn 中，返回结果后自行续跑
  * （与 /goal set 的 followUp 触发区分；对齐 Codex create_goal 不自动续跑）。
@@ -39,9 +39,9 @@ import { type Static, Type } from "typebox";
 
 import { SHORT_ID_LENGTH } from "../constants";
 import { isActiveStatus, isTerminalStatus, transitionStatus } from "../engine/goal";
-import type { BudgetConfig, GoalStatus } from "../engine/types";
+import type { GoalStatus } from "../engine/types";
 import { updateWidget } from "../projection/widget";
-import { createGoal, finalizeAndPersist, persistState, type ServicePorts, tickState } from "../service";
+import { createGoal, finalizeAndPersist, persistState, type ServicePorts } from "../service";
 import type { GoalSession } from "../session";
 import { buildPorts } from "./ports";
 import { CRITERIA_HINTS_TOOL, validateSuccessCriteriaItems } from "./success-criteria";
@@ -89,12 +89,6 @@ export const GoalControlParams = Type.Object(
 						"这是 complete 前必须逐条满足的门槛。",
 				}
 			),
-		),
-		tokenBudget: Type.Optional(
-			Type.Number({
-				description:
-					"可选。新目标的 token 预算（正数）。默认不设——设置条件见 guidelines 的 budget 条目。",
-			}),
 		),
 		evidence: Type.Optional(
 			Type.String({
@@ -199,8 +193,8 @@ export function buildGoalControlSummary(
  * /goal clear——防 AI 静默覆盖含未完成工作的 goal。
  * 终态旧 goal 走 createGoal 快速路径覆盖（createGoal 内部 active 检查，终态可覆盖）。
  *
- * 参数校验拆分至 requireCreateObjective / requireCreateSuccessCriteria /
- * resolveCreateBudget（圈复杂度拆分），校验顺序与错误消息不变。
+ * 参数校验拆分至 requireCreateObjective / requireCreateSuccessCriteria（圈复杂度拆分），
+ * 校验顺序与错误消息不变。
  */
 /** create 的 objective 校验（schema optional 兜底）：必填 + 非空串，返回 trim 后值。 */
 function requireCreateObjective(params: GoalControlParamsT): string {
@@ -235,19 +229,6 @@ function requireCreateSuccessCriteria(params: GoalControlParamsT): string[] {
 	return validateSuccessCriteriaItems(successCriteriaRaw, CRITERIA_HINTS_TOOL);
 }
 
-/** create 的 budget 解析：非法预算直接拒绝（不静默截断），未提供时返回空配置。 */
-function resolveCreateBudget(params: GoalControlParamsT): Partial<BudgetConfig> {
-	const budget: Partial<BudgetConfig> = {};
-	if (params.tokenBudget === undefined) {
-		return budget;
-	}
-	if (params.tokenBudget <= 0) {
-		throw new Error("'tokenBudget' must be greater than 0.");
-	}
-	budget.tokenBudget = params.tokenBudget;
-	return budget;
-}
-
 export function handleCreate(
 	params: GoalControlParamsT,
 	session: GoalSession,
@@ -265,11 +246,8 @@ export function handleCreate(
 		);
 	}
 
-	// budget 校验：非法预算直接拒绝，不静默截断
-	const budget = resolveCreateBudget(params);
-
 	// FR-3.1: 唯一创建入口。终态旧 goal 走覆盖快速路径。
-	const created = createGoal(session, objective, budget, ports, slugInput, successCriteria);
+	const created = createGoal(session, objective, ports, slugInput, successCriteria);
 	if (!created) {
 		// createGoal 内部 active 检查兜底（理论上上面检查已挡；防御性）
 		throw new Error("Goal already active. Cannot create a new one.");
@@ -278,11 +256,9 @@ export function handleCreate(
 	const state = session.state!;
 	// slug fallback：未提供时用 goalId 截断作标题（与 buildGoalGui 一致，避免 [undefined]）
 	const slug = state.slug ?? state.goalId.slice(0, SHORT_ID_LENGTH);
-	const budgetNotice: string[] = [];
-	if (budget.tokenBudget) budgetNotice.push(`Token budget: ${budget.tokenBudget}`);
 	runUiChannelSafe("create", state.goalId, () => {
 		updateWidget(session, ports.ui);
-		ports.ui.notify([`Goal created [${slug}]: ${objective}`, ...budgetNotice].join("\n"), "info");
+		ports.ui.notify(`Goal created [${slug}]: ${objective}`, "info");
 	});
 
 	return { action: "create", goalId: state.goalId, status: state.status, slug };
@@ -313,7 +289,7 @@ export function handleComplete(
 		);
 	}
 
-	// FR-3.3: 唯一终态序列入口（内部：tickState → finalizeGoal(transition+history) → persist）
+	// FR-3.3: 唯一终态序列入口（内部：finalizeGoal(transition+history) → persist）
 	finalizeAndPersist(state, "complete", ports);
 	runUiChannelSafe("complete", state.goalId, () => {
 		updateWidget(session, ports.ui);
@@ -324,10 +300,7 @@ export function handleComplete(
 }
 
 /**
- * report_blocked 业务逻辑：active 检查 + reason 空串校验 + tickState + transitionStatus + persistState。
- *
- * 必须在 transitionStatus **之前** tickState，使 tick 看到 active 状态并累加当前运行段；
- * 否则转 blocked 后 persistState 内部的 tick 因 status≠active 不累加，丢失最后一段运行时间。
+ * report_blocked 业务逻辑：active 检查 + reason 空串校验 + transitionStatus + persistState。
  */
 export function handleReportBlocked(
 	params: GoalControlParamsT,
@@ -350,8 +323,6 @@ export function handleReportBlocked(
 	}
 
 	state.lastBlockerReason = reason;
-	// 先 tickState 累加当前运行段（此时 status 仍为 active）
-	tickState(state);
 	state.status = transitionStatus(state.status, "blocked");
 
 	persistState(session, ports);
@@ -380,7 +351,7 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 		label: "Goal Control",
 		description: `管理当前会话的目标（goal）。目标用于追踪需要完成验证的复杂工作。动作：create（创建）| complete（完成）| report_blocked（阻塞报告）——各参数必填性与用法见 schema 字段说明，触发纪律见 guidelines。
 
-控制权归属：pause/resume 和 budget 变更由用户经 /goal 命令控制，你不能修改。`,
+控制权归属：pause/resume 由用户经 /goal 命令控制，你不能修改。`,
 		promptSnippet:
 			"用 goal_control 管理会话目标：为复杂多步骤工作主动 create（含 slug + objective + successCriteria），达成时 complete（含满足每条 successCriteria 的 evidence），穷尽方案后 report_blocked（含 reason）。",
 		// promptGuidelines：进 system prompt guidelines 段（强信号位）。
@@ -391,11 +362,8 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 			// 门槛：3+ 步骤 / 多文件 / 需完成验证，避免对琐碎任务滥建 goal 变噪音。
 			// 非终态旧 goal 挡 create——恢复/清理由用户经 /goal 命令做。
 			"create: proactively start a goal for complex, multi-step work (3+ steps, multi-file, or needs completion verification). Do NOT create for trivial single-step tasks, ordinary lookups, or when an active/paused/blocked goal already exists — creating then fails; ask the user to run /goal resume or /goal clear first. Test: 'is this worth tracking to completion with verification?' — if yes, create a goal.",
-			// budget：默认不设预算——仅当用户显式要求（或明确同意）时才设（纪律单源位，
-			// description 与 tokenBudget 参数说明不再复述）。
-			"budget: never set tokenBudget on your own initiative — the default is no budget. Set a budget only when the user explicitly requested one (e.g. \"keep it under 10k tokens\") or you obtained explicit user consent first. If you think a budget is warranted but the user never mentioned one, ask the user before creating the goal.",
 			// 全解耦下 todo 非硬前置——objective 实际达成才算（与 handleComplete「todo 由 AI 自判」一致）
-			"complete: proactively call when the active goal's objective is actually achieved, not merely in progress. Evidence must meet every successCriteria condition — not assumptions, intent, or partial progress. Finishing all todos (incl. verification todos) is the usual readiness signal, but the real bar is the objective being met — you decide. If a budget was set, report the final token usage in your summary.",
+			"complete: proactively call when the active goal's objective is actually achieved, not merely in progress. Evidence must meet every successCriteria condition — not assumptions, intent, or partial progress. Finishing all todos (incl. verification todos) is the usual readiness signal, but the real bar is the objective being met — you decide.",
 			// ≥3 distinct approaches 或同一 blocker 跨连续 turns（T7）；达到阈值后报告，不反复报告同一 blocker
 			"report_blocked: proactively call when genuinely blocked after ≥3 distinct alternative approaches or when the same blocker persists across consecutive turns — not for hard/slow work or uncertainty. State the blocker and what you tried. Once the threshold is met, report — do not repeatedly report the same blocker. Do NOT silently stop or leave the goal hanging.",
 		],

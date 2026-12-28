@@ -39,4 +39,4 @@ export default function piGoalExtension(pi: ExtensionAPI): void {
 }
 
 // 包根保留 goal 桥类型导出（原跨扩展 slot 时代的编译兼容面；当前无外部 type 消费者）
-export type { GoalInitBudget, GoalInitFn } from "./src/bridge.ts";
+export type { GoalInitFn } from "./src/bridge.ts";
