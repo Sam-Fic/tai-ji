@@ -560,6 +560,11 @@ async function main(): Promise<void> {
     onLog: (msg, detail) => console.warn(`[host-bridge] ${msg}`, detail ?? ''),
   })
   setHostBridgeRuntime(hostBridge)
+  // MF-5：桥接断连收尸——连接断开/撤销时取消该来源的对话框（current 经 onCurrentCancelled
+  // 摘挂起表 + respond(null) + 失效帧；queued 直接 reject）。
+  hostBridge.setConnectionClosedHandler((processInstanceId) => {
+    server.cancelBridgeDialogsByOrigin(processInstanceId)
+  })
 
   // Transport layer
   // remote-access U0.1 装配（D1/D2/D3/D9）：host / remoteTokenProvider / mobileStaticHandler

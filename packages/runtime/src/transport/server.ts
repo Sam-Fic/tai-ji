@@ -289,6 +289,8 @@ export class RuntimeServer implements IMessageBroker {
    * bridge dialog 串行队列（C1 对话框域）：每 rootSessionId 一条；跨队列互斥数据源 =
    * 同一挂起单表（旧链 marker 请求计入），摘除边沿事件驱动解除等待（无轮询）。
    */
+  /** bridge dialog 的 requestId → origin 映射（MF-5 断连收尸按 origin 批量取消）。 */
+  private readonly bridgeDialogOrigins = new Map<string, string>()
   private readonly dialogQueue = new HostDialogQueue({
     pendingCountOf: (rootSessionId) => this.extensionTimeoutMgr.sessionRequestCount(rootSessionId),
     onPendingSettled: (rootSessionId, cb) => this.extensionTimeoutMgr.onSettled(rootSessionId, cb),
@@ -813,6 +815,35 @@ export class RuntimeServer implements IMessageBroker {
   }
 
   /**
+   * 按 requestId 取消 bridge dialog（MF-5：队列 current 取消 / 断连收尸的统一结算口）：
+   * 摘挂起单表 → respond(null)（bridge call 取消语义回填）→ 失效帧（两壳同步收起）→
+   * 摘要计数同步。miss（已应答/已终结）= false 幂等。
+   */
+  cancelBridgeDialogById(requestId: string): boolean {
+    const removed = this.extensionTimeoutMgr.removeRequest(requestId)
+    this.bridgeDialogOrigins.delete(requestId)
+    if (removed === undefined) return false
+    if (typeof removed.respond === 'function') removed.respond(null)
+    this.publishUiRequestsResolved(removed.sessionId, [requestId], PENDING_UI_TERMINATION_REASONS.turnAborted)
+    this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
+    return true
+  }
+
+  /**
+   * 按来源批量取消 bridge dialog（MF-5 断连收尸）：连接断开/撤销时收尸该来源的全部
+   * 挂起 bridge dialog（current/queued 均由队列与挂起表联动结算），并推进队列。
+   */
+  cancelBridgeDialogsByOrigin(origin: string): number {
+    const ids = [...this.bridgeDialogOrigins.entries()].filter(([, o]) => o === origin).map(([id]) => id)
+    let cancelled = 0
+    for (const id of ids) {
+      if (this.cancelBridgeDialogById(id)) cancelled += 1
+    }
+    this.dialogQueue.cancelByOrigin(origin)
+    return cancelled
+  }
+
+  /**
    * Host Bridge dialog 请求登记 + dialog 帧广播（C1 对话框域）：与 marker 通道同一挂起
    * 单表（不形成第二套 pending 表）；respond 钩子由 bridge 侧封装传入（作答/终结均经
    * 钩子回填 bridge call）。登记后广播 extension.dialog 帧（前端渲染对话框/审批条/表单，
@@ -824,8 +855,10 @@ export class RuntimeServer implements IMessageBroker {
     method: string,
     payload: Record<string, unknown>,
     respond: (value: unknown) => void,
+    origin?: string,
   ): void {
     this.extensionTimeoutMgr.registerRequest(sessionId, requestId, method, payload, respond)
+    if (origin !== undefined) this.bridgeDialogOrigins.set(requestId, origin)
     this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
     if (this.messageBus) {
       this.messageBus.publish(sessionId, {
@@ -989,9 +1022,10 @@ export class RuntimeServer implements IMessageBroker {
         : {}),
       ...(this.canvasHandler !== undefined ? { canvasHandler: this.canvasHandler } : {}),
       ...(this.sessionManagerHandler !== undefined ? { sessionManagerHandler: this.sessionManagerHandler } : {}),
-      registerBridgeDialog: (sessionId, requestId, method, payload, respond) =>
-        this.registerBridgeDialog(sessionId, requestId, method, payload, respond),
+      registerBridgeDialog: (sessionId, requestId, method, payload, respond, origin) =>
+        this.registerBridgeDialog(sessionId, requestId, method, payload, respond, origin),
       dialogQueue: this.dialogQueue,
+      cancelBridgeDialog: (requestId) => this.cancelBridgeDialogById(requestId),
     })
   }
 

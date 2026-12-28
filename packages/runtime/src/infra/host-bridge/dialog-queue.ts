@@ -23,6 +23,12 @@ export type DialogTask = {
   /** 成为 current 时执行（登记 pending UI + 广播 + 等 renderer 作答） */
   present: () => Promise<unknown>
   signal: AbortSignal
+  /**
+   * MF-5：current 被取消/断连时的联动结算钩子（摘挂起单表条目 + respond(null) 或统一
+   * 失效链）——由登记方（host-bridge-methods/server）注入；无钩子的旧形态任务只结算
+   * 队列 promise。
+   */
+  onCurrentCancelled?: () => void
 }
 
 type QueueItem = {
@@ -66,6 +72,10 @@ export class HostDialogQueue {
 
   /** 入队；返回该 dialog 的作答结果。 */
   enqueue(task: DialogTask): Promise<unknown> {
+    // MF-5：pre-aborted signal 不入队（直接按取消结算，不产生幽灵排队项）。
+    if (task.signal.aborted) {
+      return Promise.reject(cancelledError(task, 'not_sent'))
+    }
     return new Promise<unknown>((resolve, reject) => {
       const item: QueueItem = { task, resolve, reject, state: 'queued' }
       let queue = this.queues.get(task.rootSessionId)
@@ -137,13 +147,25 @@ export class HostDialogQueue {
     }
     for (const [root, item] of this.currents) {
       if (item.task.requestId === requestId) {
-        this.settle(item, () => item.reject(cancelledError(item.task, 'unknown')))
-        this.currents.delete(root)
-        this.pump(root)
+        // MF-5：current 取消联动——先经钩子结算 present 侧事实（摘挂起单表 + respond(null)
+        // / 失效帧），再结算队列 promise 并推进 pump。单一结算入口，队列与挂起表不再出现
+        // 「队列说 settled、屏幕说还活着」的双事实源。
+        try {
+          item.task.onCurrentCancelled?.()
+        } finally {
+          this.settle(item, () => item.reject(cancelledError(item.task, 'unknown')))
+          this.currents.delete(root)
+          this.pump(root)
+        }
         return true
       }
     }
     return false
+  }
+
+  /** 按来源取消（MF-5：桥接组合根在连接断开时调用，收尸该来源的 current/queued 项）。 */
+  cancelByOriginIfPresent(originProcessInstanceId: string): number {
+    return this.cancelByOrigin(originProcessInstanceId)
   }
 
   /** 全部取消（runtime shutdown / 断连结算）。 */

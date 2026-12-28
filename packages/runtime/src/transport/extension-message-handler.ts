@@ -104,13 +104,34 @@ export class ExtensionMessageHandler {
   private async handleExtensionUiResponse(msg: Extract<ClientMessage, { type: 'extension.ui_response' }>, ws: WsType): Promise<void> {
     const { sessionId: extSid, requestId, method, result: extResult } = msg.payload
 
+    // MF-5：bridge dialog 的 respond 分支先于 !client 判断——bridge 登记的请求（respond
+    // 钩子在）回填不依赖 pi client 在场；!client 早退会用 stdin 语义摘除 bridge entry
+    // （不调 respond 钩子 → present 挂死、队列卡死）并错误拒绝应答。
+    const pendingEntry = this.ctx.takePendingUiRequest(requestId)
+    if (pendingEntry !== undefined && typeof pendingEntry.respond === 'function') {
+      pendingEntry.respond(extResult ?? null)
+      this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.responded)
+      return
+    }
+    // N2 respond 口（miss 回错）：客户端能看到一个请求的前提是它已在挂起表登记——
+    // miss 即真的未知/已终结（其它客户端先应答 / abort·销毁失效 / runtime 重启后旧 id），
+    // 不写 pi：旧实现的静默写入被 pi 忽略未知 id（pi 1.8.0 实装锚点：rpc-mode.js:624-636）、
+    // 客户端表面成功，迟到提交无声丢失（mobile-pending-reconcile 窗口 2 根修——显式回错）。
+    if (pendingEntry === undefined) {
+      return this.ctx.sendError(
+        ws,
+        UI_RESPONSE_REJECTED_CODES.unknownRequest,
+        `Extension response for request ${requestId} has no pending entry (already answered or invalidated)`,
+        msg.id,
+        { sessionId: extSid, hint: '该请求已被应答或已失效：可能另一端已作答，或请求已随回合中止/会话销毁终结；请刷新会话挂起状态后重试。' },
+      )
+    }
+    // 非 bridge 请求（stdin 通道）：摘除已发生（上面取走），继续既有 client 回投链。
     const client = this.ctx.sessionService.getRpcClient(extSid)
     if (!client) {
-      // N2 respond 口（error 分支同样挂帧）：摘除经 server 单点，命中才发 pendingUi 回落 upsert。
-      // 挂起表命中（请求被终结）→ 终结帧同步另一侧壳：答案无 pi 进程可投递，请求已死，
-      // 单数据源 = 挂起表（表摘除即广播，双侧同步收起，不等对账）。
-      const removed = this.ctx.clearExtensionTimeout(requestId)
-      if (removed) this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
+      // 挂起表已摘（pendingEntry 非 undefined 即命中）→ 终结帧同步另一侧壳：答案无 pi
+      // 进程可投递，请求已死，单数据源 = 挂起表（表摘除即广播，双侧同步收起，不等对账）。
+      if (pendingEntry !== undefined) this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
       // 无活跃 client = pi 不可达，回拒绝词表内的 sendFailed（与 sendRaw 失败分支同码）：
       // 客户端靠 isUiResponseRejectedCode 识别该错误并回滚乐观态（审批条抑制 / 待回执登记）。
       return this.ctx.sendError(
@@ -121,38 +142,15 @@ export class ExtensionMessageHandler {
         { sessionId: extSid, hint: '回复未送达 pi（进程不在或写入失败），该请求已终结；请检查会话状态后重试操作。' },
       )
     }
-    // N2 respond 口：摘除先行（原来在 sendExtensionUiResponse 之后）。顺序契约依据：pi 事件
-    // 的翻译出口 dialogRequestEvents（event-adapter）先产 extension-ui 登记事件
-    //（EventInterpreter → registerExtensionTimeout 入挂起表）再产 extension.dialog 广播帧——
-    // 客户端能看到一个请求的前提是它已在挂起表登记，因此此处 miss 即真的未知/已终结
-    //（其它客户端先应答 / abort·销毁失效 / runtime 重启后旧 id），不写 pi：旧实现的静默
-    // 写入被 pi 忽略未知 id（pi 1.8.0 实装锚点：node_modules/@earendil-works/
-    // pi-coding-agent/dist/modes/rpc/rpc-mode.js:624-636——extension_ui_response 的 id 在
-    // pendingExtensionRequests 未命中时直接 return 忽略）、客户端表面成功，迟到提交无声
-    // 丢失（mobile-pending-reconcile 窗口 2 根修——显式回错可操作）。
-    const registered = this.ctx.takePendingUiRequest(requestId)
-    if (!registered) {
-      return this.ctx.sendError(
-        ws,
-        UI_RESPONSE_REJECTED_CODES.unknownRequest,
-        `Extension response for request ${requestId} has no pending entry (already answered or invalidated)`,
-        msg.id,
-        { sessionId: extSid, hint: '该请求已被应答或已失效：可能另一端已作答，或请求已随回合中止/会话销毁终结；请刷新会话挂起状态后重试。' },
-      )
-    }
-    // C1 对话框域回投分流：respond 钩子在 = bridge 登记的 dialog（作答回填 bridge call
-    // result，跳过 stdin）；无钩子 = stdin 通道请求，走既有 sendExtensionUiResponse。
-    if (typeof registered.respond === 'function') {
-      registered.respond(extResult ?? null)
-    } else {
     // M1/RT-1#4：sendRaw 返 false（pi 进程不在/已退出或 stdin 写失败）时该应答已无法
     // 送达——rpc client 绑定当前进程，pi 重启后是全新 pending 表、旧 requestId 永不可
-    // 投递，runtime 侧没有重投通道，故选「立即终结」而非保留 pending：摘跟踪已在上一步
-    // 完成 + 带码 error envelope 上行（无 msg.id 的 fire-and-forget，renderer 经 route-inbound
-    // D6b onSessionError 兜底进消息流 + toast，用户作答不再石沉大海）。
+    // 投递，runtime 侧没有重投通道，故选「立即终结」而非保留 pending：摘跟踪已在函数头
+    // 完成（takePendingUiRequest 单次摘除）+ 带码 error envelope 上行（无 msg.id 的
+    // fire-and-forget，renderer 经 route-inbound D6b onSessionError 兜底进消息流 + toast，
+    // 用户作答不再石沉大海）。
     const delivered = client.sendExtensionUiResponse(requestId, extResult ?? null, method)
     if (!delivered) {
-      // 请求已终结（挂起表上一步已摘）→ 同样发布终结帧（reason='respond-undelivered'）：
+      // 请求已终结（挂起表已摘）→ 同样发布终结帧（reason='respond-undelivered'）：
       // 单数据源 = 挂起表，表摘除即广播，另一侧壳同步收起（否则等对账才消失）。
       this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
       return this.ctx.sendError(
@@ -162,7 +160,6 @@ export class ExtensionMessageHandler {
         msg.id,
         { sessionId: extSid, hint: '回复未送达 pi（进程不在或写入失败），该请求已终结；请检查会话状态后重试操作。' },
       )
-    }
     }
     // 应答终结帧（reason='responded'）：桌面 renderer 与移动端是直连 runtime 的平级 WS
     // 客户端，应答方只摘本地分区，另一侧壳收不到任何帧、表单悬挂——发布终结帧让另一侧

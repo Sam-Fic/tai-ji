@@ -37,6 +37,8 @@ export type BridgeConnection = {
   socket: net.Socket
   queue: OutboundQueue
   pendingToPi: Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void; method: string; abort: AbortController }>
+  /** 入站（pi → runtime）call 的取消句柄表（MF-5：cancel 帧按此 abort handler signal）。 */
+  inboundCalls: Map<string, AbortController>
   handlersReadyGeneration: number | undefined
   readyWaiters: Array<{ resolve: () => void; reject: (e: unknown) => void }>
   closed: boolean
@@ -58,6 +60,8 @@ export type HostBridgeServerOptions = {
   onChildReady?: (parentProcessInstanceId: string, childProcessInstanceId: string) => void
   /** 孙 pi 在 READY 前断连/被撤销（child.ready_failed 事实源） */
   onChildReadyFailed?: (parentProcessInstanceId: string, childProcessInstanceId: string, reason: string) => void
+  /** 连接断开/撤销（MF-5：组合根接 dialogQueue.cancelByOrigin + bridge dialog 收尸） */
+  onConnectionClosed?: (processInstanceId: string, bindingKind: 'main' | 'subagent') => void
   onLog?: (msg: string, detail?: Record<string, unknown>) => void
 }
 
@@ -70,6 +74,7 @@ export class HostBridgeServer {
   private readonly resolveIdentity: HostBridgeServerOptions['resolveIdentity']
   private readonly onChildReady: HostBridgeServerOptions['onChildReady']
   private readonly onChildReadyFailed: HostBridgeServerOptions['onChildReadyFailed']
+  private readonly onConnectionClosed: HostBridgeServerOptions['onConnectionClosed']
   private readonly onLog: (msg: string, detail?: Record<string, unknown>) => void
   private closing = false
 
@@ -80,6 +85,7 @@ export class HostBridgeServer {
     this.resolveIdentity = options.resolveIdentity
     this.onChildReady = options.onChildReady
     this.onChildReadyFailed = options.onChildReadyFailed
+    this.onConnectionClosed = options.onConnectionClosed
     this.onLog = options.onLog ?? (() => {})
   }
 
@@ -211,6 +217,7 @@ export class HostBridgeServer {
       socket,
       queue,
       pendingToPi: new Map(),
+      inboundCalls: new Map(),
       handlersReadyGeneration: undefined,
       readyWaiters: [],
       closed: false,
@@ -266,6 +273,14 @@ export class HostBridgeServer {
         return
       }
       case 'cancel': {
+        // MF-5：cancel 帧的发起方是 pi（取消它发起的 call）→ 查入站表 abort handler
+        // signal；pendingToPi 表是 runtime→pi 方向的 pending（由 callPi 的 signal abort
+        // 主动发 cancel 帧管理），两表方向不同不可混查（原实现误查 pendingToPi 恒 miss）。
+        const inbound = conn.inboundCalls.get(frame.id)
+        if (inbound !== undefined) {
+          conn.inboundCalls.delete(frame.id)
+          inbound.abort(new Error('cancelled by pi cancel frame'))
+        }
         const pending = conn.pendingToPi.get(frame.id)
         if (pending !== undefined) pending.abort.abort()
         return
@@ -297,6 +312,7 @@ export class HostBridgeServer {
   ): Promise<void> {
     const identity = this.resolveIdentity(conn.binding)
     const controller = new AbortController()
+    conn.inboundCalls.set(id, controller)
     const ctx: BridgeCallContext = {
       principal: this.registry.principalOf(conn.binding),
       processInstanceId: conn.processInstanceId,
@@ -306,7 +322,12 @@ export class HostBridgeServer {
       signal: controller.signal,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     }
-    const outcome = await this.router.dispatch(method, params, ctx)
+    let outcome: Awaited<ReturnType<MethodRouter['dispatch']>>
+    try {
+      outcome = await this.router.dispatch(method, params, ctx)
+    } finally {
+      conn.inboundCalls.delete(id)
+    }
     if (conn.closed) return
     conn.queue.enqueue(
       outcome.ok
@@ -320,6 +341,12 @@ export class HostBridgeServer {
     conn.closed = true
     if (!conn.socket.destroyed) conn.socket.destroy()
     conn.queue.close()
+    // MF-5：断连结算全部入站 handler signal（pi→runtime 的 dispatch/对话框不随断连中止
+    // 会残留挂起表与僵尸 present）。
+    for (const [callId, controller] of conn.inboundCalls) {
+      conn.inboundCalls.delete(callId)
+      controller.abort(new Error('transport_closed: bridge connection dropped'))
+    }
     if (this.connections.get(conn.processInstanceId) === conn) this.connections.delete(conn.processInstanceId)
     for (const [id, pending] of conn.pendingToPi) {
       conn.pendingToPi.delete(id)
@@ -330,6 +357,7 @@ export class HostBridgeServer {
     if (conn.binding.kind === 'subagent' && conn.handlersReadyGeneration === undefined) {
       this.onChildReadyFailed?.(conn.binding.parentProcessInstanceId, conn.processInstanceId, message)
     }
+    this.onConnectionClosed?.(conn.processInstanceId, conn.binding.kind)
   }
 
   /** 撤销主体（进程退出 / 根会话销毁）：关连接 + 清票据 + 结算所有挂起。 */
@@ -380,7 +408,20 @@ export class HostBridgeServer {
       if (options.signal.aborted) {
         throw new ChannelRpcError({ code: 'cancelled', message: 'cancelled before send', method, requestId: id, outcome: 'not_sent' })
       }
-      options.signal.addEventListener('abort', () => abort.abort(), { once: true })
+      // MF-5：runtime→pi 取消——signal abort 时向 pi 发 cancel 帧（pi 侧 inbound 表
+      // abort handler signal），并摘 pending、reject 调用（outcome=unknown，帧已写出）。
+      options.signal.addEventListener('abort', () => {
+        abort.abort()
+        const live = this.connections.get(processInstanceId)
+        if (live !== undefined && !live.closed) {
+          this.sendRaw(live.socket, { v: HOST_BRIDGE_PROTOCOL_VERSION, type: 'cancel', id, reason: 'runtime aborted' })
+        }
+        const pending = live?.pendingToPi.get(id)
+        if (pending !== undefined) {
+          live?.pendingToPi.delete(id)
+          pending.reject(new ChannelRpcError({ code: 'cancelled', message: 'runtime aborted call', method, requestId: id, outcome: 'unknown' }))
+        }
+      }, { once: true })
     }
     return new Promise<unknown>((resolve, reject) => {
       conn.pendingToPi.set(id, { resolve, reject, method, abort })

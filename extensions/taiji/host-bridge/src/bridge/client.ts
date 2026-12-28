@@ -61,6 +61,12 @@ type RegisteredMethod = {
   handler: (params: unknown, signal: AbortSignal) => Promise<unknown> | unknown
 }
 
+/** 入站（runtime → pi）call 的取消句柄表项（MF-5：cancel 帧据此 abort handler signal）。 */
+type InboundCall = {
+  controller: AbortController
+  settle: (err: Error) => void
+}
+
 export type PiBridgeClientOptions = {
   payload: BridgeBootstrapPayload
   connectionId?: string
@@ -71,6 +77,7 @@ export class PiBridgeClient implements HostBridgeChannel {
   private _state: HostBridgeState = 'connecting'
   private _features: HostBridgeFeature[] = []
   private pending = new Map<string, PendingCall>()
+  private inbound = new Map<string, InboundCall>()
   private methods = new Map<string, RegisteredMethod>()
   private eventListeners = new Map<string, Set<(payload: unknown) => void>>()
   private outbound: string[] = []
@@ -330,6 +337,14 @@ export class PiBridgeClient implements HostBridgeChannel {
         return
       }
       case 'cancel': {
+        // MF-5：runtime → pi 的取消帧——按入站表 abort handler signal 并 reject 原始
+        // 等待（handleIncomingCall 的 settle 经 inbound.settle 同步解绑）。
+        const inbound = this.inbound.get(frame.id)
+        if (inbound !== undefined) {
+          this.inbound.delete(frame.id)
+          inbound.controller.abort(new Error('cancelled by runtime cancel frame'))
+          inbound.settle(new Error('cancelled by runtime'))
+        }
         return
       }
       case 'event': {
@@ -366,11 +381,29 @@ export class PiBridgeClient implements HostBridgeChannel {
       return
     }
     const controller = new AbortController()
+    const inbound: InboundCall = {
+      controller,
+      settle: (err: Error) => {
+        this.inbound.delete(id)
+        this.enqueue(
+          encodeBridgeFrame({
+            v: HOST_BRIDGE_PROTOCOL_VERSION,
+            type: 'result',
+            id,
+            ok: false,
+            error: { code: 'cancelled', message: err.message },
+          }),
+        )
+      },
+    }
+    this.inbound.set(id, inbound)
     try {
       const value = await registered.handler(params, controller.signal)
+      this.inbound.delete(id)
       this.enqueue(encodeBridgeFrame({ v: HOST_BRIDGE_PROTOCOL_VERSION, type: 'result', id, ok: true, value }))
     } catch (error) {
       const code = errorCodeOfHandlerError(error)
+      this.inbound.delete(id)
       this.enqueue(
         encodeBridgeFrame({
           v: HOST_BRIDGE_PROTOCOL_VERSION,
@@ -384,6 +417,10 @@ export class PiBridgeClient implements HostBridgeChannel {
   }
 
   private failAll(code: string, message: string): void {
+    for (const [, inbound] of this.inbound) {
+      inbound.controller.abort(new Error(message))
+    }
+    this.inbound.clear()
     for (const [id, entry] of this.pending) {
       this.pending.delete(id)
       entry.cleanup()

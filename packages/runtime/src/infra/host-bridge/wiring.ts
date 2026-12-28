@@ -36,6 +36,8 @@ export type HostBridgeRuntimeDeps = {
 
 export type HostBridgeRuntime = {
   server: HostBridgeServer
+  /** 断连收尸回调注入点（MF-5：组合根接 dialogQueue.cancelByOrigin；undefined = 未接线） */
+  setConnectionClosedHandler(handler: (processInstanceId: string, kind: 'main' | 'subagent') => void): void
   router: MethodRouter
   start(): Promise<void>
   stop(): Promise<void>
@@ -63,6 +65,7 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
   const mainOfTarget = new WeakMap<BootstrapTarget, string>()
   const mainTargets = new Map<string, BootstrapTarget>()
   const log = deps.onLog ?? (() => {})
+  let connectionClosedHandler: ((processInstanceId: string, kind: 'main' | 'subagent') => void) | undefined
 
   const resolveIdentity = (binding: Binding): BridgeCallIdentity => {
     if (binding.kind === 'main') {
@@ -97,6 +100,7 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
       })
     },
     onLog: (msg, detail) => log(msg, detail),
+    onConnectionClosed: (processInstanceId, kind) => connectionClosedHandler?.(processInstanceId, kind),
   })
 
   // 父主体为下一代签发独立票据（host.issue_child_bootstrap）：root 归属从认证主体继承，
@@ -153,6 +157,9 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
   return {
     server,
     router,
+    setConnectionClosedHandler(handler: (processInstanceId: string, kind: 'main' | 'subagent') => void): void {
+      connectionClosedHandler = handler
+    },
     async start(): Promise<void> {
       await server.listen()
     },

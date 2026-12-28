@@ -42,9 +42,12 @@ export type TransportHostBridgeMethodDeps = {
     method: string,
     payload: Record<string, unknown>,
     respond: (value: unknown) => void,
+    origin?: string,
   ) => void
   /** bridge dialog 串行队列（C1；生产 = server.dialogQueue）：handler 入队，pump 串行 + 跨队列互斥。 */
   dialogQueue?: HostDialogQueue
+  /** current 被取消/断连时的统一结算口（生产 = server.cancelBridgeDialogById 薄委托）。 */
+  cancelBridgeDialog?: (requestId: string) => void
 }
 
 function requireOwnerSession(ctx: BridgeCallContext, method: string): string {
@@ -162,9 +165,10 @@ export function registerTransportHostBridgeMethods(
                 method,
                 payload,
                 signal: ctx.signal,
+                onCurrentCancelled: () => deps.cancelBridgeDialog?.(requestId),
                 present: () =>
                   new Promise<unknown>((resolve) => {
-                    registerBridgeDialog(sessionId, requestId, method, payload, resolve)
+                    registerBridgeDialog(sessionId, requestId, method, payload, resolve, ctx.processInstanceId)
                   }),
               })
             }
