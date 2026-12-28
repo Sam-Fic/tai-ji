@@ -45,6 +45,8 @@ export const GLOBAL_SLOT_KEYS = {
   nativeSessionReaders: "@zhushanwen/subagent-core.nativeSessionReaders",
   /** hostUiRequestEndpoint：宿主 UI 请求端点（execution/engine/host/host-ui-endpoint.ts）。 */
   hostUiRequestEndpoint: "@zhushanwen/subagent-core.hostUiRequestEndpoint",
+  /** hostBridgeEndpoint：孙 pi bootstrap 应答端（execution/engine/host/host-bridge-endpoint.ts）。 */
+  hostBridgeEndpoint: "@zhushanwen/subagent-core.hostBridgeEndpoint",
   /** coreSpawnedChildrenMirror：core 侧子进程镜像（execution/engine/host/spawned-children.ts）。 */
   coreSpawnedChildrenMirror: "@zhushanwen/subagent-core.coreSpawnedChildrenMirror",
   /** channelHandshake：marker 通道握手态（execution/assembly/channel-registry-access.ts）。 */
