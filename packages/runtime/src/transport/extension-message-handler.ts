@@ -4,6 +4,7 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, PendingUiTerminationReason } from '@taiji/shared'
+import type { PendingUIRequest } from '../services/extension-timeout-manager.js'
 import { PENDING_UI_TERMINATION_REASONS, UI_RESPONSE_REJECTED_CODES } from '@taiji/shared'
 import type { ISessionService, IExtensionService } from '../interfaces.js'
 import type { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
@@ -24,6 +25,12 @@ export interface ExtensionHandlerContext extends MessageHandlerContext {
    * extensionTimeoutMgr.removeRequest，否则挂起计数回落不发帧，后台会话「待回答」标记不熄灭。
    */
   clearExtensionTimeout(requestId: string): boolean
+  /**
+   * 摘除挂起请求并取回完整 entry（C1 对话框域）：respond 路径据 entry.respond 钩子分流
+   * 回投通道（钩子在 = bridge 登记回填 value；无钩子 = stdin sendExtensionUiResponse）。
+   * miss = undefined（handler 据此回 unknownRequest 错）。server.takePendingUiRequest 薄委托。
+   */
+  takePendingUiRequest(requestId: string): PendingUIRequest | undefined
   /** 挂起 UI 请求终结帧发布出口（server.publishUiRequestsResolved 薄委托；只发帧不回投 pi）。 */
   publishUiRequestsResolved(sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason): void
 }
@@ -123,7 +130,7 @@ export class ExtensionMessageHandler {
     // pi-coding-agent/dist/modes/rpc/rpc-mode.js:624-636——extension_ui_response 的 id 在
     // pendingExtensionRequests 未命中时直接 return 忽略）、客户端表面成功，迟到提交无声
     // 丢失（mobile-pending-reconcile 窗口 2 根修——显式回错可操作）。
-    const registered = this.ctx.clearExtensionTimeout(requestId)
+    const registered = this.ctx.takePendingUiRequest(requestId)
     if (!registered) {
       return this.ctx.sendError(
         ws,
@@ -133,6 +140,11 @@ export class ExtensionMessageHandler {
         { sessionId: extSid, hint: '该请求已被应答或已失效：可能另一端已作答，或请求已随回合中止/会话销毁终结；请刷新会话挂起状态后重试。' },
       )
     }
+    // C1 对话框域回投分流：respond 钩子在 = bridge 登记的 dialog（作答回填 bridge call
+    // result，跳过 stdin）；无钩子 = stdin 通道请求，走既有 sendExtensionUiResponse。
+    if (typeof registered.respond === 'function') {
+      registered.respond(extResult ?? null)
+    } else {
     // M1/RT-1#4：sendRaw 返 false（pi 进程不在/已退出或 stdin 写失败）时该应答已无法
     // 送达——rpc client 绑定当前进程，pi 重启后是全新 pending 表、旧 requestId 永不可
     // 投递，runtime 侧没有重投通道，故选「立即终结」而非保留 pending：摘跟踪已在上一步
@@ -150,6 +162,7 @@ export class ExtensionMessageHandler {
         msg.id,
         { sessionId: extSid, hint: '回复未送达 pi（进程不在或写入失败），该请求已终结；请检查会话状态后重试操作。' },
       )
+    }
     }
     // 应答终结帧（reason='responded'）：桌面 renderer 与移动端是直连 runtime 的平级 WS
     // 客户端，应答方只摘本地分区，另一侧壳收不到任何帧、表单悬挂——发布终结帧让另一侧

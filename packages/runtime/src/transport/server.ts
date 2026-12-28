@@ -559,6 +559,7 @@ export class RuntimeServer implements IMessageBroker {
       messageBus: this.messageBus,
       extensionTimeoutMgr: this.extensionTimeoutMgr,
       clearExtensionTimeout: (requestId) => this.clearExtensionTimeout(requestId),
+      takePendingUiRequest: (requestId) => this.takePendingUiRequest(requestId),
       publishUiRequestsResolved: (sessionId, requestIds, reason) => this.publishUiRequestsResolved(sessionId, requestIds, reason),
       nextPushId: () => this.broker.nextPushId(),
       broadcast: (msg) => this.broker.broadcast(msg),
@@ -789,6 +790,43 @@ export class RuntimeServer implements IMessageBroker {
     return removed !== undefined
   }
 
+  /**
+   * 摘除挂起请求并取回完整 entry（C1 对话框域）：respond 路径据 respond 钩子分流回投
+   * 通道（钩子在 = bridge 登记回填，无钩子 = stdin 通道 sendExtensionUiResponse）。
+   * miss = undefined（handler 据此回 unknownRequest 错）。
+   */
+  takePendingUiRequest(requestId: string): PendingUIRequest | undefined {
+    const removed = this.extensionTimeoutMgr.removeRequest(requestId)
+    if (removed !== undefined) {
+      this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
+    }
+    return removed
+  }
+
+  /**
+   * Host Bridge dialog 请求登记 + dialog 帧广播（C1 对话框域）：与 marker 通道同一挂起
+   * 单表（不形成第二套 pending 表）；respond 钩子由 bridge 侧封装传入（作答/终结均经
+   * 钩子回填 bridge call）。登记后广播 extension.dialog 帧（前端渲染对话框/审批条/表单，
+   * payload = 变体键 + 方法参数，形状契约见 shared protocol extension.dialog）。
+   */
+  registerBridgeDialog(
+    sessionId: string,
+    requestId: string,
+    method: string,
+    payload: Record<string, unknown>,
+    respond: (value: unknown) => void,
+  ): void {
+    this.extensionTimeoutMgr.registerRequest(sessionId, requestId, method, payload, respond)
+    this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
+    if (this.messageBus) {
+      this.messageBus.publish(sessionId, {
+        type: 'extension.dialog' as ServerMessageType,
+        id: this.broker.nextPushId(),
+        payload: payload as never,
+      })
+    }
+  }
+
   clearExtensionTimeoutsForSession(sessionId: string): void {
     this.extensionTimeoutMgr.clearForSession(sessionId)
     this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
@@ -882,9 +920,18 @@ export class RuntimeServer implements IMessageBroker {
    */
   private deliverCancellationToHostPi(sessionId: string, invalidated: PendingUIRequestResolved[], reason: PendingUiTerminationReason): void {
     const client = this.sessionService.getRpcClient(sessionId)
-    if (!client) return
     let undelivered = 0
     for (const req of invalidated) {
+      // C1 对话框域回投分流：respond 钩子在 = bridge 登记的 dialog（作答/终结均经钩子
+      // 回填 bridge call result，value=null = 取消缺省语义，pi 侧工具按取消处理）；
+      // 无钩子 = stdin 通道请求，走既有 sendExtensionUiResponse。
+      if (typeof req.respond === 'function') {
+        req.respond(null)
+        continue
+      }
+      // client 缺席 = 进程已死（promise 已随进程终结），非错误形态：静默跳过不 warn
+      //（原契约不变；bridge 钩子回填不依赖 client 在场）。
+      if (!client) continue
       if (!client.sendExtensionUiResponse(req.requestId, null, req.method)) undelivered++
     }
     if (undelivered > 0) {
@@ -933,6 +980,8 @@ export class RuntimeServer implements IMessageBroker {
         : {}),
       ...(this.canvasHandler !== undefined ? { canvasHandler: this.canvasHandler } : {}),
       ...(this.sessionManagerHandler !== undefined ? { sessionManagerHandler: this.sessionManagerHandler } : {}),
+      registerBridgeDialog: (sessionId, requestId, method, payload, respond) =>
+        this.registerBridgeDialog(sessionId, requestId, method, payload, respond),
     })
   }
 

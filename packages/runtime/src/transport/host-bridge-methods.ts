@@ -7,7 +7,13 @@
  * 不信 payload 里的 sessionId。
  */
 import type { BridgeCallContext, MethodPolicy } from '@zhushanwen/extension-protocol/host-bridge'
+import {
+  HOST_DIALOG_FORM_QUESTIONS_KEY,
+  HOST_DIALOG_METHOD_FRAME,
+  HOST_DIALOG_METHODS,
+} from '@zhushanwen/extension-protocol/host-bridge'
 import { SESSION_MANAGER_ACTIONS, type SessionManagerAction } from '@zhushanwen/extension-protocol'
+import { randomUUID } from 'node:crypto'
 import type { ArtifactFeatureMessageHandler } from './artifact-feature-message-handler.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
 import type { SessionManagerHandler } from './session-manager-handler.js'
@@ -24,6 +30,18 @@ export type TransportHostBridgeMethodDeps = {
   artifactFeatureHandler?: ArtifactFeatureMessageHandler
   canvasHandler?: CanvasMessageHandler
   sessionManagerHandler?: SessionManagerHandler
+  /**
+   * bridge dialog 登记口（C1 对话框域；生产 = server.registerBridgeDialog 薄委托）：
+   * 登记 pending 单表 + 广播 extension.dialog 帧。respond 钩子由本模块封装传入
+   * （作答 value / 终结 null 均经钩子回填 bridge call）。
+   */
+  registerBridgeDialog?: (
+    sessionId: string,
+    requestId: string,
+    method: string,
+    payload: Record<string, unknown>,
+    respond: (value: unknown) => void,
+  ) => void
 }
 
 function requireOwnerSession(ctx: BridgeCallContext, method: string): string {
@@ -101,6 +119,37 @@ export function registerTransportHostBridgeMethods(
           handle: (params, ctx) => {
             const sessionId = requireOwnerSession(ctx, method)
             return sessionManager.invokeAction(action, sessionId, toParamsRecord(params), ctx.idempotencyKey ?? '')
+          },
+        }),
+      )
+    }
+  }
+  const registerBridgeDialog = deps.registerBridgeDialog
+  if (registerBridgeDialog !== undefined) {
+    for (const method of HOST_DIALOG_METHODS) {
+      const frame = HOST_DIALOG_METHOD_FRAME[method]
+      offs.push(
+        registrar(method, {
+          handle: (params, ctx) => {
+            const sessionId = requireOwnerSession(ctx, method)
+            const requestId = `hb-${randomUUID()}`
+            const record = toParamsRecord(params)
+            const formQuestions = record[HOST_DIALOG_FORM_QUESTIONS_KEY]
+            // 帧 payload：业务字段原样透传在前，sessionId / requestId / dialogKind /
+            // 变体键在后写覆盖（帧判别字段不被业务字段同名值覆盖）。
+            const payload: Record<string, unknown> = {
+              ...record,
+              sessionId,
+              requestId,
+              dialogKind: frame.dialogKind,
+              ...(frame.variantKeys ?? {}),
+              ...(frame.variantKeys?.form === true && Array.isArray(formQuestions)
+                ? { formQuestions }
+                : {}),
+            }
+            return new Promise((resolve) => {
+              registerBridgeDialog(sessionId, requestId, method, payload, resolve)
+            })
           },
         }),
       )

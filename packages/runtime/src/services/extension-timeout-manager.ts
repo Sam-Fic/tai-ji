@@ -28,6 +28,12 @@ export interface PendingUIRequest {
   method: string
   payload: Record<string, unknown>
   receivedAt: number
+  /**
+   * Host Bridge dialog 回填钩子（C1 对话框域）：登记方为 bridge 方法时的作答回填口
+   * （renderer respond → value；非 respond 终结 → null）。stdin 通道登记（marker/
+   * pi extension_ui_request）不携带本钩子——回投走 sendExtensionUiResponse。
+   */
+  respond?: (value: unknown) => void
 }
 
 /**
@@ -137,7 +143,13 @@ export class ExtensionTimeoutManager {
    * 退役删除（pi1-disposition-chat-flow D7②/E 组）；notify 早退分支同批删除：notify 类
    * 不产 dialog 帧（event-adapter 翻译收窄，生产不可达）。
    */
-  registerRequest(sessionId: string, requestId: string, method: string, payload: Record<string, unknown> = {}): void {
+  registerRequest(
+    sessionId: string,
+    requestId: string,
+    method: string,
+    payload: Record<string, unknown> = {},
+    respond?: (value: unknown) => void,
+  ): void {
     let sessionCache = this.requests.get(sessionId)
     if (!sessionCache) {
       sessionCache = new Map()
@@ -149,6 +161,7 @@ export class ExtensionTimeoutManager {
       method,
       payload,
       receivedAt: Date.now(),
+      ...(respond !== undefined ? { respond } : {}),
     })
   }
 
@@ -160,6 +173,7 @@ export class ExtensionTimeoutManager {
       method: entry.method,
       payload: entry.payload,
       receivedAt: entry.receivedAt,
+      ...(entry.respond !== undefined ? { respond: entry.respond } : {}),
       ...entry.payload,
     }
   }

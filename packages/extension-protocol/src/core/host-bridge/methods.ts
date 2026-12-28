@@ -133,6 +133,33 @@ export function isHostDialogMethod(method: string): boolean {
   return (HOST_DIALOG_METHODS as readonly string[]).includes(method)
 }
 
+/**
+ * bridge dialog 方法 → dialogKind + 变体键（extension.dialog 帧 payload 的判别字段，
+ * 前端按键分流渲染；词表 SSOT = shared protocol 'extension.dialog' payload 注释）。
+ * 约定：pi 侧调用点的 params 形状 = 同域 marker 通道 options[0] JSON 同形状
+ * （runtime 只补 sessionId / requestId / dialogKind / 变体键，不重排业务字段）。
+ */
+export const HOST_DIALOG_METHOD_FRAME: Readonly<Record<string, {
+  dialogKind: 'confirm' | 'select' | 'input' | 'editor'
+  variantKeys?: Readonly<Record<string, unknown>>
+}>> = {
+  'ui.select': { dialogKind: 'select' },
+  'ui.confirm': { dialogKind: 'confirm' },
+  'ui.input': { dialogKind: 'input' },
+  'ui.editor': { dialogKind: 'editor' },
+  // 统一提问表单（FormOverlay 渲染 questions；formQuestions 由 params.questions 摊平）
+  'ui.form': { dialogKind: 'select', variantKeys: { form: true } },
+  // plan 审批条三键（前端 C4 分流 PlanReviewBar）
+  'plan.review': { dialogKind: 'select', variantKeys: { planReview: true } },
+  // permission 审批等待（侧栏 waiting 态计入）
+  'permission.approval': { dialogKind: 'select', variantKeys: { permission: true } },
+  // scheduler 创建确认（FormOverlay draft 源：扁平 FormResult 应答）
+  'scheduler.create': { dialogKind: 'select', variantKeys: { scheduleCreate: true } },
+}
+
+/** ui.form 的 formQuestions 摘取键（params.questions → 帧 formQuestions）。 */
+export const HOST_DIALOG_FORM_QUESTIONS_KEY = 'questions'
+
 export function policyForMethod(method: string): MethodPolicy | undefined {
   return (HOST_BRIDGE_METHOD_POLICIES as Record<string, MethodPolicy | undefined>)[method]
 }

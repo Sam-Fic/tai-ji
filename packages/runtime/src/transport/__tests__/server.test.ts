@@ -265,6 +265,7 @@ function makeExtensionHandler(server: RuntimeServer, sessionService: ISessionSer
     extensionService: undefined,
     extensionTimeoutMgr: new ExtensionTimeoutManager(),
     clearExtensionTimeout: (requestId) => server.clearExtensionTimeout(requestId),
+    takePendingUiRequest: (requestId) => server.takePendingUiRequest(requestId),
     publishUiRequestsResolved: (sessionId, requestIds, reason) => server.publishUiRequestsResolved(sessionId, requestIds, reason),
   })
   return { handler, sendError }

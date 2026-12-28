@@ -39,6 +39,8 @@ export type {
 export {
   HOST_BRIDGE_METHOD_POLICIES,
   HOST_DIALOG_METHODS,
+  HOST_DIALOG_METHOD_FRAME,
+  HOST_DIALOG_FORM_QUESTIONS_KEY,
   isHostDialogMethod,
   policyForMethod,
 } from './methods'

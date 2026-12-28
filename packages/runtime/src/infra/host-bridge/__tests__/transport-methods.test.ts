@@ -112,3 +112,52 @@ describe('registerTransportHostBridgeMethods（session-manager）', () => {
     expect(invokeAction).not.toHaveBeenCalled()
   })
 })
+
+describe('registerTransportHostBridgeMethods（interactive dialog）', () => {
+  it('registers the eight dialog methods and resolves the call via the respond hook', async () => {
+    const router = new MethodRouter()
+    const registered: Array<{ requestId: string; payload: Record<string, unknown>; respond: (v: unknown) => void }> = []
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      {
+        registerBridgeDialog: (sessionId, requestId, method, payload, respond) => {
+          void sessionId
+          void method
+          registered.push({ requestId, payload, respond })
+        },
+      },
+    )
+    for (const method of ['ui.select', 'ui.confirm', 'ui.input', 'ui.editor', 'ui.form', 'plan.review', 'permission.approval', 'scheduler.create']) {
+      const pending = router.dispatch(method, { title: 'T' }, ctx())
+      expect(registered).toHaveLength(1)
+      expect(registered[0]!.payload.requestId).toBe(registered[0]!.payload.requestId)
+      registered[0]!.respond({ choice: 'a' })
+      await expect(pending).resolves.toEqual({ ok: true, value: { choice: 'a' } })
+      registered.length = 0
+    }
+  })
+
+  it('stamps dialogKind and variant keys over business fields (planReview / permission / scheduleCreate / form)', async () => {
+    const router = new MethodRouter()
+    let payload: Record<string, unknown> | undefined
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      {
+        registerBridgeDialog: (_sid, _rid, _method, p, respond) => {
+          payload = p
+          respond(null)
+        },
+      },
+    )
+    await router.dispatch('plan.review', { planReview: false, docs: [] }, ctx({ ownerSessionId: 's1' }))
+    expect(payload).toMatchObject({ sessionId: 's1', dialogKind: 'select', planReview: true })
+    await router.dispatch('permission.approval', {}, ctx({ ownerSessionId: 's1' }))
+    expect(payload).toMatchObject({ dialogKind: 'select', permission: true })
+    await router.dispatch('scheduler.create', { scheduleCreate: false, cron: '* * * * *' }, ctx({ ownerSessionId: 's1' }))
+    expect(payload).toMatchObject({ dialogKind: 'select', scheduleCreate: true, cron: '* * * * *' })
+    await router.dispatch('ui.form', { questions: [{ id: 'q1' }] }, ctx({ ownerSessionId: 's1' }))
+    expect(payload).toMatchObject({ dialogKind: 'select', form: true, formQuestions: [{ id: 'q1' }] })
+    // 终结回填 null（取消缺省语义）
+    await expect(router.dispatch('ui.select', {}, ctx({ ownerSessionId: 's1' }))).resolves.toEqual({ ok: true, value: null })
+  })
+})
