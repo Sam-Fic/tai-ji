@@ -12,294 +12,235 @@
     dirty 状态经 @dirty-change 上抛父组件做展开切换检查；保存/取消经 @saved/@cancel 通知父收起。
   -->
   <div class="flex flex-col">
-    <!-- 凭据 + 额度 + 验证（左侧区，垂直堆叠） -->
-    <div class="flex flex-col gap-4 px-5 py-4">
-      <!-- 名称 -->
-      <div>
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ t('settings.providerEdit.fieldName') }}</Label>
-        <Input
-          v-model="form.name"
-          data-testid="provider-edit-name"
-          :placeholder="t('settings.providerEdit.fieldNamePlaceholder')"
-        />
-      </div>
-
-      <!-- 类型 + 端点（D5 派生展示，逻辑见 provider-catalog-display.ts）：catalog 类型为只读派生文案、端点为「自定义网关」可选框；custom 照旧（provider 级 api/baseUrl 是定义权威）。
-           实例行无端点字段（2026-12-04 设计修订：端点随 provider 定义，实例差异 = 凭据 key / 实例 id / 模型启停），只保留类型派生只读文案 -->
-      <div data-testid="provider-edit-type-field">
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ t('settings.providerEdit.fieldType') }}<span v-if="!isInherited" class="normal-case tracking-normal">{{ t('settings.providerEdit.fieldTypeHint') }}</span></Label>
-        <p v-if="isInherited" data-testid="provider-edit-api-derived" class="text-[length:var(--text-xs)] text-neutral-fg">{{ catalogApiText }}</p>
-        <Select v-else v-model="form.api">
-          <SelectTrigger class="h-9">
-            <SelectValue :placeholder="t('settings.providerEdit.selectTypePlaceholder')" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="anthropic-messages">{{ t('settings.providerEdit.apiAnthropic') }}</SelectItem>
-            <SelectItem value="openai-completions">{{ t('settings.providerEdit.apiOpenai') }}</SelectItem>
-            <SelectItem value="openai-responses">{{ t('settings.providerEdit.apiOpenaiResponses') }}</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      <!-- 端点 / Base URL 输入：catalog = 自定义网关可选框（写 models.json provider 级定义，合法）；
-           custom = baseUrl（定义权威）；实例行整块缺席（端点随 provider 定义，实例面无端点键） -->
-      <div v-if="!isInstance">
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ isCatalog ? t('settings.providerEdit.fieldEndpoint') : t('settings.providerEdit.fieldBaseUrl') }}</Label>
-        <template v-if="isCatalog">
-          <Input :model-value="endpointDraft" data-testid="provider-edit-endpoint" :placeholder="t('settings.providerEdit.fieldEndpointPlaceholder')" @update:model-value="onEndpointInput" />
-          <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim" data-testid="provider-edit-endpoint-hint">{{ endpointHint }}</p>
-        </template>
-        <template v-else>
-          <Input v-model="form.baseUrl" placeholder="https://api.anthropic.com" />
-          <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim">{{ t('settings.providerEdit.baseUrlKeepHint') }}</p>
-        </template>
-      </div>
-
-      <!-- 凭证区（B-1：按 authMethod 条件化——oauth → OAuth 状态区 + 形态切换；
-           api_key / env_var / ambient → 现有 API Key 输入不变。切换经确认弹窗，I9 双凭据互斥） -->
-      <div v-if="isOauthForm" data-testid="provider-credential-oauth">
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
-          {{ t('settings.providerEdit.credentialLabel') }}
-        </Label>
-        <div class="flex flex-wrap items-center gap-2">
-          <span
-            v-if="oauthPresent"
-            data-testid="oauth-status-loggedin"
-            class="flex items-center gap-1.5 text-[length:var(--text-xs)] font-medium text-success"
-          >
-            <span class="size-1.5 rounded-full bg-success" />
-            {{ t('settings.providerEdit.credentialOauthLoggedIn') }}
-          </span>
-          <span
-            v-else
-            data-testid="oauth-status-not-loggedin"
-            class="text-[length:var(--text-xs)] font-medium text-warn"
-          >{{ t('settings.providerEdit.credentialOauthNotLoggedIn') }}</span>
-          <span class="flex-1" />
-          <Button
-            variant="secondary"
-            class="h-7 px-2.5 text-[length:var(--text-2xs)] text-neutral-mid"
-            data-testid="oauth-relogin-btn"
-            @click="emit('oauthLogin')"
-          >
-            {{ oauthPresent ? t('settings.providerEdit.credentialOauthRelogin') : t('settings.providerEdit.credentialOauthLogin') }}
-          </Button>
-          <!-- B-1 场景 C：退出登录（runtime config.oauthLogout 移除 auth.json 凭证）。
-               RPC 编排在父组件（ui 零 renderer import），经 @oauth-logout 上抛。 -->
-          <Button
-            variant="ghost"
-            class="h-7 px-2.5 text-[length:var(--text-2xs)] text-neutral-dim"
-            data-testid="oauth-logout-btn"
-            @click="emit('oauthLogout')"
-          >
-            {{ t('settings.providerEdit.credentialOauthLogout') }}
-          </Button>
-        </div>
-        <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim">{{ t('settings.providerEdit.credentialOauthHint') }}</p>
-        <Button
-          variant="ghost"
-          class="mt-1.5 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
-          data-testid="auth-switch-to-apikey"
-          @click="requestAuthSwitch('api_key')"
-        >
-          {{ t('settings.providerEdit.switchToApiKey') }}
-        </Button>
-      </div>
-      <div v-else data-testid="provider-credential-apikey">
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
-          {{ t('settings.providerEdit.fieldApiKey') }}
-          <span class="normal-case tracking-normal">{{ t('settings.providerEdit.apiKeyHint') }}</span>
-        </Label>
-        <div class="flex items-center gap-2">
+    <!-- 凭据 + 高级设置（方案 A 精简展开体）：名称 / 端点 / API Key 紧凑同行网格（实例无端点列），
+         删教学说明段落（hint 收敛到 tooltip 或端点派生状态短注）；接口类型 / authHeader / headers
+         收进默认折叠的「高级设置」面板（v-show 保留挂载与草稿）。 -->
+    <div class="flex flex-col gap-3 px-4 py-3">
+      <div class="grid items-end gap-2.5" :class="basicGridClass">
+        <div class="flex min-w-0 flex-col gap-1">
+          <Label class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('settings.providerEdit.fieldName') }}</Label>
           <Input
-            v-model="form.apiKey"
-            :type="showKey ? 'text' : 'password'"
-            :placeholder="provider?.apiKeySet ? t('settings.providerEdit.apiKeyPlaceholderSet') : t('settings.providerEdit.apiKeyPlaceholderEmpty')"
-            class="flex-1"
-            data-testid="provider-edit-apikey"
+            v-model="form.name"
+            data-testid="provider-edit-name"
+            :placeholder="t('settings.providerEdit.fieldNamePlaceholder')"
+            class="h-8 text-[length:var(--text-xs)]"
           />
-          <Button
-            v-if="form.apiKey !== '' || apiKeyRevealable"
-            variant="ghost"
-            class="size-8 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-surface-hover hover:text-neutral-fg"
-            :aria-label="form.apiKey === '' ? t('settings.providerEdit.readStoredKey') : (showKey ? t('settings.providerEdit.hideKey') : t('settings.providerEdit.showKey'))"
-            data-testid="provider-reveal-apikey"
-            :disabled="revealingApiKey"
-            :aria-busy="revealingApiKey"
-            @click="onToggleKey"
-          >
-            <EyeOff v-if="showKey" class="size-4" />
-            <Eye v-else class="size-4" />
-          </Button>
-          <Button
-            v-if="provider?.apiKeySet && form.apiKey !== API_KEY_CLEAR_SENTINEL"
-            variant="ghost"
-            class="size-8 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-danger-soft hover:text-danger"
-            :aria-label="t('settings.providerEdit.clearKey')"
-            :title="t('settings.providerEdit.clearKey')"
-            @click="clearApiKey"
-          >
-            <Trash2 class="size-4" />
-          </Button>
         </div>
-        <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim">
-          {{ t('settings.providerEdit.apiKeyNoteKeep') }}{{ provider?.apiKeySet ? t('settings.providerEdit.apiKeyNoteClear') : '' }}
-        </p>
-        <!-- 实例行：凭据只支持 API 密钥（provider-instances 开关表 R10：OAuth 实例一期不支持），
-             不提供「切换到 OAuth」——OAuth 凭据写 auth.json 同 id 条目，会遮蔽实例密钥 -->
-        <p v-if="isInstance" data-testid="provider-instance-oauth-hint" class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim">{{ t('settings.provider.instanceOAuthUnsupported') }}</p>
-        <Button
-          v-if="oauthSupported && !isInstance"
-          variant="ghost"
-          class="mt-1.5 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
-          data-testid="auth-switch-to-oauth"
-          @click="requestAuthSwitch('oauth')"
-        >
-          {{ t('settings.providerEdit.switchToOauth') }}
-        </Button>
-      </div>
 
-      <!-- authHeader 开关（实例行缺席：请求头属 provider 定义层，实例载荷不带 authHeader——2026-12-04 设计修订） -->
-      <div v-if="!isInstance" class="flex items-center justify-between">
-        <Label class="text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
-          {{ t('settings.providerEdit.fieldAuthHeader') }}
-          <span class="normal-case tracking-normal">{{ t('settings.providerEdit.authHeaderHint') }}</span>
-        </Label>
-        <Switch
-          :model-value="form.authHeader"
-          data-testid="auth-header-switch"
-          :aria-label="t('settings.providerEdit.fieldAuthHeader')"
-          @update:model-value="onAuthHeaderChange"
-        />
-      </div>
+        <div v-if="!isInstance" class="flex min-w-0 flex-col gap-1">
+          <div class="flex min-w-0 items-baseline justify-between gap-2">
+            <Label class="shrink-0 text-[length:var(--text-2xs)] text-neutral-mid">{{ isCatalog ? t('settings.providerEdit.fieldEndpoint') : t('settings.providerEdit.fieldBaseUrl') }}</Label>
+            <span
+              v-if="isCatalog"
+              class="min-w-0 truncate text-[length:var(--text-3xs)] font-normal text-neutral-dim"
+              :title="endpointHint"
+              data-testid="provider-edit-endpoint-hint"
+            >{{ endpointHint }}</span>
+            <span v-else class="min-w-0 truncate text-[length:var(--text-3xs)] font-normal text-neutral-dim">{{ t('settings.providerEdit.baseUrlKeepHint') }}</span>
+          </div>
+          <Input
+            v-if="isCatalog"
+            :model-value="endpointDraft"
+            data-testid="provider-edit-endpoint"
+            :placeholder="t('settings.providerEdit.fieldEndpointPlaceholder')"
+            class="h-8 text-[length:var(--text-xs)]"
+            @update:model-value="onEndpointInput"
+          />
+          <Input v-else v-model="form.baseUrl" placeholder="https://api.anthropic.com" class="h-8 text-[length:var(--text-xs)]" />
+        </div>
 
-      <!-- headers 行编辑（实例行缺席：同 authHeader，请求头不进实例面） -->
-      <div v-if="!isInstance" data-testid="headers-editor">
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
-          {{ t('settings.providerEdit.customHeaders') }}
-          <span class="normal-case tracking-normal">{{ t('settings.providerEdit.customHeadersHint') }}</span>
-        </Label>
-        <div class="flex flex-col gap-1.5">
-          <div
-            v-for="(row, i) in headerRows"
-            :key="i"
-            class="flex items-center gap-1.5"
-          >
-            <Input
-              v-model="row.key"
-              :placeholder="t('settings.providerEdit.headerKeyPlaceholder')"
-              class="h-8 flex-1 text-[length:var(--text-xs)]"
-              @update:model-value="syncHeadersFromRows"
-            />
-            <Input
-              v-model="row.value"
-              :placeholder="t('settings.providerEdit.headerValuePlaceholder')"
-              class="h-8 flex-1 text-[length:var(--text-xs)]"
-              @update:model-value="syncHeadersFromRows"
-            />
+        <div v-if="isOauthForm" data-testid="provider-credential-oauth" class="flex min-w-0 flex-col gap-1">
+          <div class="flex items-center justify-between">
+            <Label class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('settings.providerEdit.credentialLabel') }}</Label>
             <Button
               variant="ghost"
-              class="size-8 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-transparent hover:text-danger [&_svg]:size-3.5"
-              :aria-label="t('settings.providerEdit.removeHeader')"
-              @click="removeHeader(i)"
+              class="h-auto px-0 py-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
+              data-testid="auth-switch-to-apikey"
+              @click="requestAuthSwitch('api_key')"
+            >{{ t('settings.providerEdit.switchToApiKey') }}</Button>
+          </div>
+          <div class="flex h-8 flex-wrap items-center gap-2">
+            <span
+              v-if="oauthPresent"
+              data-testid="oauth-status-loggedin"
+              class="flex items-center gap-1.5 text-[length:var(--text-xs)] font-medium text-success"
+              :title="t('settings.providerEdit.credentialOauthHint')"
             >
-              <X />
+              <span class="size-1.5 rounded-full bg-success" />
+              {{ t('settings.providerEdit.credentialOauthLoggedIn') }}
+            </span>
+            <span
+              v-else
+              data-testid="oauth-status-not-loggedin"
+              class="text-[length:var(--text-xs)] font-medium text-warn"
+              :title="t('settings.providerEdit.credentialOauthHint')"
+            >{{ t('settings.providerEdit.credentialOauthNotLoggedIn') }}</span>
+            <span class="min-w-1 flex-1" />
+            <Button
+              variant="secondary"
+              class="h-7 px-2 text-[length:var(--text-2xs)] text-neutral-mid"
+              data-testid="oauth-relogin-btn"
+              @click="emit('oauthLogin')"
+            >
+              {{ oauthPresent ? t('settings.providerEdit.credentialOauthRelogin') : t('settings.providerEdit.credentialOauthLogin') }}
+            </Button>
+            <Button
+              variant="ghost"
+              class="h-7 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
+              data-testid="oauth-logout-btn"
+              @click="emit('oauthLogout')"
+            >{{ t('settings.providerEdit.credentialOauthLogout') }}</Button>
+          </div>
+        </div>
+
+        <div v-else data-testid="provider-credential-apikey" class="flex min-w-0 flex-col gap-1">
+          <div class="flex items-center justify-between">
+            <Label class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('settings.providerEdit.fieldApiKey') }}</Label>
+            <Button
+              v-if="oauthSupported && !isInstance"
+              variant="ghost"
+              class="h-auto px-0 py-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
+              data-testid="auth-switch-to-oauth"
+              @click="requestAuthSwitch('oauth')"
+            >{{ t('settings.providerEdit.switchToOauth') }}</Button>
+          </div>
+          <div class="flex items-center gap-1">
+            <Input
+              v-model="form.apiKey"
+              :type="showKey ? 'text' : 'password'"
+              :placeholder="provider?.apiKeySet ? t('settings.providerEdit.apiKeyPlaceholderSet') : t('settings.providerEdit.apiKeyPlaceholderEmpty')"
+              class="h-8 flex-1 text-[length:var(--text-xs)]"
+              :title="t('settings.providerEdit.apiKeyNoteKeep')"
+              data-testid="provider-edit-apikey"
+            />
+            <Button
+              v-if="form.apiKey !== '' || apiKeyRevealable"
+              variant="ghost"
+              class="size-7 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-surface-hover hover:text-neutral-fg"
+              :aria-label="form.apiKey === '' ? t('settings.providerEdit.readStoredKey') : (showKey ? t('settings.providerEdit.hideKey') : t('settings.providerEdit.showKey'))"
+              data-testid="provider-reveal-apikey"
+              :disabled="revealingApiKey"
+              :aria-busy="revealingApiKey"
+              @click="onToggleKey"
+            >
+              <EyeOff v-if="showKey" class="size-3.5" />
+              <Eye v-else class="size-3.5" />
+            </Button>
+            <Button
+              v-if="provider?.apiKeySet && form.apiKey !== API_KEY_CLEAR_SENTINEL"
+              variant="ghost"
+              class="size-7 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-danger-soft hover:text-danger"
+              :aria-label="t('settings.providerEdit.clearKey')"
+              :title="t('settings.providerEdit.clearKey')"
+              @click="clearApiKey"
+            >
+              <Trash2 class="size-3.5" />
             </Button>
           </div>
         </div>
-        <Button
-          variant="ghost"
-          class="mt-1.5 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
-          @click="addHeader"
-        >
-          {{ t('settings.providerEdit.addHeader') }}
-        </Button>
       </div>
 
-      <!-- Coding Plan 额度查询（契约 v2 接线：D3 凭证来源 / D1 齐备性 / D4 开关 / D2 保存并测试）。
-           [C1] 零 props 接线：本组件把 quota configure module 实例 provide 给子组件，
-           CodingPlanSection 跨 seam 直接持有（原 23 props + 7 emits 逐名管道已删）。 -->
-      <CodingPlanSection v-if="quota" />
+      <Button
+        variant="ghost"
+        data-testid="provider-advanced-toggle"
+        :aria-expanded="showAdvanced"
+        class="h-auto self-start px-0 py-0 text-[length:var(--text-2xs)] text-neutral-mid hover:bg-transparent hover:text-neutral-fg"
+        @click="showAdvanced = !showAdvanced"
+      >
+        <ChevronRight class="mr-1 size-3.5 transition-transform duration-[var(--duration-fast)]" :class="showAdvanced ? 'rotate-90' : ''" />
+        {{ t('settings.providerEdit.advancedSettings') }}
+      </Button>
 
-      <!-- 模型发现（纯展示块抽为 ProviderTestDiscoverSection，编排仍在 useProviderEdit）。
-           props 经 useCatalogDisplay().testDiscoverProps 整体接线，派生来源见 provider-catalog-display.ts。
-           2026-10-21：「测试连接」入口退役（下沉到模型行 ModelTestButton），本区只发起模型发现。 -->
-      <!-- 实例行不提供模型发现：实例模型清单跟随 base（G8），update RPC 不收 models，发现结果无处落盘 -->
-      <ProviderTestDiscoverSection
-        v-if="!isInstance"
-        v-bind="testDiscoverProps"
-        @discover="autoDiscover"
-      />
+      <div v-show="showAdvanced" class="flex flex-col gap-3 rounded-md bg-surface-2 p-3" data-testid="provider-advanced-panel">
+        <div data-testid="provider-edit-type-field">
+          <Label class="mb-1 block text-[length:var(--text-2xs)] text-neutral-mid">{{ t('settings.providerEdit.fieldType') }}</Label>
+          <p v-if="isInherited" data-testid="provider-edit-api-derived" class="text-[length:var(--text-xs)] text-neutral-fg">{{ catalogApiText }}</p>
+          <Select v-else v-model="form.api">
+            <SelectTrigger class="h-8 text-[length:var(--text-xs)]">
+              <SelectValue :placeholder="t('settings.providerEdit.selectTypePlaceholder')" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="anthropic-messages">{{ t('settings.providerEdit.apiAnthropic') }}</SelectItem>
+              <SelectItem value="openai-completions">{{ t('settings.providerEdit.apiOpenai') }}</SelectItem>
+              <SelectItem value="openai-responses">{{ t('settings.providerEdit.apiOpenaiResponses') }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div v-if="!isInstance" class="flex items-center justify-between">
+          <Label
+            class="text-[length:var(--text-2xs)] text-neutral-mid"
+            :title="t('settings.providerEdit.authHeaderHint')"
+          >{{ t('settings.providerEdit.fieldAuthHeader') }}</Label>
+          <Switch
+            :model-value="form.authHeader"
+            data-testid="auth-header-switch"
+            :aria-label="t('settings.providerEdit.fieldAuthHeader')"
+            @update:model-value="onAuthHeaderChange"
+          />
+        </div>
+
+        <div v-if="!isInstance" data-testid="headers-editor">
+          <Label
+            class="mb-1 block text-[length:var(--text-2xs)] text-neutral-mid"
+            :title="t('settings.providerEdit.customHeadersHint')"
+          >{{ t('settings.providerEdit.customHeaders') }}</Label>
+          <div class="flex flex-col gap-1.5">
+            <div v-for="(row, i) in headerRows" :key="i" class="flex items-center gap-1.5">
+              <Input
+                v-model="row.key"
+                :placeholder="t('settings.providerEdit.headerKeyPlaceholder')"
+                class="h-8 flex-1 text-[length:var(--text-xs)]"
+                @update:model-value="syncHeadersFromRows"
+              />
+              <Input
+                v-model="row.value"
+                :placeholder="t('settings.providerEdit.headerValuePlaceholder')"
+                class="h-8 flex-1 text-[length:var(--text-xs)]"
+                @update:model-value="syncHeadersFromRows"
+              />
+              <Button
+                variant="ghost"
+                class="size-8 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-transparent hover:text-danger [&_svg]:size-3.5"
+                :aria-label="t('settings.providerEdit.removeHeader')"
+                @click="removeHeader(i)"
+              >
+                <X />
+              </Button>
+            </div>
+          </div>
+          <Button
+            variant="ghost"
+            class="mt-1 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
+            @click="addHeader"
+          >{{ t('settings.providerEdit.addHeader') }}</Button>
+        </div>
+      </div>
+
+      <CodingPlanSection v-if="quota" />
     </div>
 
-    <!--
-      模型区（B-2 混合列表）。
-      wave4 C4 决策边界修订（design §3.6 UI 决策 1，非推翻）：C4 禁止的是「修改内置模型定义」
-      ——builtin 条目保持只读（pi 升级自动覆盖编辑无意义）；「追加自定义模型」与「对内置条目做
-      参数 override」是 pi 原生支持的合法操作（D1 探针：builtin ∪ override 并集合并），非 C4
-      禁止场景——故 catalog provider 开放自定义模型增删，保存只回传 override 条目。
-    -->
-    <div class="border-t border-border" :data-testid="isCatalog ? 'provider-models-mixed' : isInstance ? 'provider-models-instance' : 'provider-models-editable'">
-      <template v-if="isInherited">
-        <!-- 只读模型列表（catalog = builtin 条目 / 实例 = 跟随 base 的全部模型；编辑/删除按钮
-             刻意缺席——C4 边界；实例级模型清单裁剪 UI 是 provider-instances 设计的显式不做项） -->
-        <div class="px-5 py-4" data-testid="provider-models-builtin">
-          <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
-            {{ t('settings.providerEdit.builtinModelsLabel') }}
-          </Label>
-          <p class="mb-2 text-[length:var(--text-3xs)] text-neutral-dim">{{ t('settings.providerEdit.catalogModelsMixedHint') }}</p>
-          <ul v-if="readonlyModels.length" class="flex flex-col gap-1">
-            <li
-              v-for="m in readonlyModels"
-              :key="m.id"
-              data-testid="builtin-model-row"
-              class="flex flex-wrap items-center gap-1.5 rounded-sm bg-surface px-2.5 py-1 text-[length:var(--text-xs)] text-neutral-mid"
-            >
-              <span class="font-medium text-neutral-fg">{{ m.name || m.id }}</span>
-              <span class="text-[length:var(--text-3xs)] text-neutral-dim">{{ m.id }}</span>
-              <!-- 官网目录直拉发现条目（D8）：「官网新模型」徽章替代「内置」徽章 + 单条添加入口
-                   （点击 → 既有 override 手动表单预填 id，contextWindow 留默认可改；保存前不落盘） -->
-              <span v-if="m.discoveredFromCatalog" data-testid="model-badge-discovered"
-                class="ml-auto shrink-0 rounded-sm bg-accent-soft px-1.5 py-0.5 text-[9px] font-medium text-accent">{{ t('settings.providerEdit.modelSourceDiscovered') }}</span>
-              <span v-else-if="m.catalogFetched" data-testid="model-badge-catalog-fetched"
-                class="ml-auto shrink-0 rounded-sm bg-accent-soft px-1.5 py-0.5 text-[9px] font-medium text-accent">{{ t('settings.providerEdit.modelSourceDiscovered') }}</span>
-              <span v-else data-testid="model-badge-builtin"
-                class="ml-auto shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[9px] font-medium text-neutral-mid">{{ t('settings.providerEdit.modelSourceBuiltin') }}</span>
-              <!-- builtin 行锁定入口（BL-7 缺口 1）：锁定经 toggleLocked 暂存进 localModels，随既有保存写 models.json -->
-              <Button v-if="isCatalog && !m.discoveredFromCatalog" variant="ghost" data-testid="builtin-model-lock-toggle"
-                class="h-auto shrink-0 rounded-sm p-0.5 hover:bg-transparent [&_svg]:size-3"
-                :class="isReadonlyRowLocked(m.id) ? 'text-accent' : 'text-neutral-dim opacity-50 hover:opacity-100'"
-                :aria-label="t(isReadonlyRowLocked(m.id) ? 'settings.providerEdit.modelUnlockTitle' : 'settings.providerEdit.modelLockTitle')"
-                :title="t(isReadonlyRowLocked(m.id) ? 'settings.providerEdit.modelUnlockTitle' : 'settings.providerEdit.modelLockTitle')"
-                @click.stop="models.toggleLocked(m)"><Lock v-if="isReadonlyRowLocked(m.id)" /><LockOpen v-else /></Button>
-              <Button
-                v-if="m.discoveredFromCatalog"
-                variant="ghost"
-                class="h-auto shrink-0 p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
-                data-testid="model-add-discovered-btn"
-                :aria-label="t('settings.providerEdit.addDiscoveredHint')"
-                :title="t('settings.providerEdit.addDiscoveredHint')"
-                @click="onAddDiscovered(m)"
-              >{{ t('settings.providerEdit.addDiscoveredBtn') }}</Button>
-              <!-- 行内测试（2026-10-21 per-model 入口）：只读条目同样可测（测试不改配置） -->
-              <ModelTestButton :model-id="m.id" />
-            </li>
-          </ul>
-        </div>
-        <!-- override 条目（徽章「自定义」，仅 catalog）：复用 ModelListSection 行编辑能力 + 手动添加入口 -->
-        <ModelListSection
-          v-if="isCatalog"
+    <!-- 模型区：统一三列紧凑网格（readonly + override 合并同格），不重复渲染内置区与 override 表格 -->
+    <div
+      class="border-t border-hairline px-4 py-3"
+      :data-testid="isCatalog ? 'provider-models-mixed' : isInstance ? 'provider-models-instance' : 'provider-models-editable'"
+    >
+      <div :data-testid="isInherited ? 'provider-models-builtin' : undefined">
+        <CompactModelSection
           v-model:show-add-model="showAddModel"
-          title-key="settings.providerEdit.customModelsLabel"
-          :badge-text="t('settings.providerEdit.modelSourceOverride')"
+          :readonly-models="isInherited ? readonlyModels : []"
+          :can-add-models="!isInstance"
+          :can-edit-models="!isInstance"
+          :show-builtin-lock="isCatalog"
+          :badge-text="isCatalog ? t('settings.providerEdit.modelSourceOverride') : ''"
           @add-model="onAddModel"
-        />
-      </template>
-      <ModelListSection
-        v-else
-        v-model:show-add-model="showAddModel"
-        @add-model="onAddModel"
-      />
+          @add-discovered="onAddDiscovered"
+        >
+          <template #actions>
+            <ProviderTestDiscoverSection v-if="!isInstance && !isCatalog" v-bind="testDiscoverProps" @discover="autoDiscover" />
+          </template>
+        </CompactModelSection>
+      </div>
     </div>
 
     <!-- 形态切换确认弹窗（B-1：I9 双凭据互斥，双向切换均显式确认；取消不动凭证） -->
@@ -361,11 +302,7 @@
 import { Button, Input, Select, SelectTrigger, SelectValue, SelectContent, SelectItem, Switch, Label, Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@taiji/ui'
 import { provide, watch, ref, computed, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  Eye, EyeOff,
-  X, Trash2,
-  Lock, LockOpen,
-} from '@lucide/vue'
+import { Eye, EyeOff, X, Trash2, ChevronRight } from '@lucide/vue'
 import { matchQuotaPreset, resolveQuotaPresets, type QuotaPreset } from '@taiji/shared'
 
 import type { ProviderInfo } from '@taiji/shared'
@@ -374,8 +311,7 @@ import type { ProviderInfo } from '@taiji/shared'
 import { API_KEY_CLEAR_SENTINEL, useProviderEdit } from '@taiji/core'
 import { MODEL_LIST_DEPS_KEY, QUOTA_CONFIGURE_MODULE_KEY, useQuotaConfigureFactory } from '../injection-keys'
 import CodingPlanSection from '../coding-plan/CodingPlanSection.vue'
-import ModelListSection from '../common/ModelListSection.vue'
-import ModelTestButton from '../common/ModelTestButton.vue'
+import CompactModelSection from '../common/CompactModelSection.vue'
 import ProviderTestDiscoverSection from './ProviderTestDiscoverSection.vue'
 import { useCatalogDisplay } from './provider-catalog-display.js'
 import { useSettingsToast as useToast } from '../injection-keys'
@@ -473,8 +409,12 @@ function onAddDiscovered(m: { id: string }): void {
   showAddModel.value = true
 }
 
-/** builtin 只读行锁定回显：优先取 localModels 暂存态（点击后未保存也即时回显），回落 props 值。 */
-function isReadonlyRowLocked(id: string): boolean { return models.localModels.value.find(x => x.id === id)?.userLocked ?? props.provider?.models.find(x => x.id === id)?.userLocked ?? false }
+/** 基础字段网格列宽：实例行无端点 2 列；OAuth 凭据 2 列；非实例 apiKey 3 列 */
+const showAdvanced = ref(false)
+const basicGridClass = computed(() => {
+  if (isOauthForm.value) return 'grid-cols-[130px_1fr]'
+  return isInstance.value ? 'grid-cols-[200px_1fr]' : 'grid-cols-[130px_1.15fr_1.1fr]'
+})
 
 // [C1] quota configure module 实例：经注入的工厂（renderer 实现）按当前编辑体落盘，
 // provide 给 CodingPlanSection 跨 seam 直接持有。工厂缺失（壳未接线）时不渲染该区块

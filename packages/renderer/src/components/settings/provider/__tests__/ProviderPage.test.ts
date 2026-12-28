@@ -374,6 +374,9 @@ describe('ProviderPage', () => {
     it('catalog provider → 删除按钮 testid=provider-remove-btn + title=移除', async () => {
       wrapper = mountPage([CATALOG_P])
       await flushPromises()
+      // 删除入口在展开体底部：先展开该行
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="openai"] span[role="button"]').trigger('click')
+      await flushPromises()
 
       const removeBtn = wrapper.find('[data-testid="provider-remove-btn"]')
       expect(removeBtn.exists()).toBe(true)
@@ -385,6 +388,9 @@ describe('ProviderPage', () => {
     it('custom provider → 删除按钮 testid=provider-delete-btn + title=删除', async () => {
       wrapper = mountPage([CUSTOM_P])
       await flushPromises()
+      // 删除入口在展开体底部：先展开该行
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="my-custom"] span[role="button"]').trigger('click')
+      await flushPromises()
 
       const deleteBtn = wrapper.find('[data-testid="provider-delete-btn"]')
       expect(deleteBtn.exists()).toBe(true)
@@ -394,6 +400,9 @@ describe('ProviderPage', () => {
 
     it('catalog 点击删除按钮 → 弹窗渲染移除文案', async () => {
       wrapper = mountPage([CATALOG_P])
+      await flushPromises()
+      // 删除入口在展开体底部：先展开该行
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="openai"] span[role="button"]').trigger('click')
       await flushPromises()
 
       await wrapper.find('[data-testid="provider-remove-btn"]').trigger('click')
@@ -407,6 +416,9 @@ describe('ProviderPage', () => {
     it('custom 点击删除按钮 → 弹窗渲染删除文案', async () => {
       wrapper = mountPage([CUSTOM_P])
       await flushPromises()
+      // 删除入口在展开体底部：先展开该行
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="my-custom"] span[role="button"]').trigger('click')
+      await flushPromises()
 
       await wrapper.find('[data-testid="provider-delete-btn"]').trigger('click')
       await flushPromises()
@@ -418,6 +430,9 @@ describe('ProviderPage', () => {
 
     it('catalog 弹窗确认 → 调 removeProviderByKind(id, "catalog")', async () => {
       wrapper = mountPage([CATALOG_P])
+      await flushPromises()
+      // 删除入口在展开体底部：先展开该行
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="openai"] span[role="button"]').trigger('click')
       await flushPromises()
 
       await wrapper.find('[data-testid="provider-remove-btn"]').trigger('click')
@@ -431,6 +446,9 @@ describe('ProviderPage', () => {
 
     it('custom 弹窗确认 → 调 removeProviderByKind(id, "custom")', async () => {
       wrapper = mountPage([CUSTOM_P])
+      await flushPromises()
+      // 删除入口在展开体底部：先展开该行
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="my-custom"] span[role="button"]').trigger('click')
       await flushPromises()
 
       await wrapper.find('[data-testid="provider-delete-btn"]').trigger('click')
@@ -446,13 +464,13 @@ describe('ProviderPage', () => {
   // ══ provider-instances 设计（第三批前端 UI）：实例行 / 创建流分流 / 存储损坏提示 ══════════════════
 
   describe('provider-instances: 实例行展示与实例 RPC 分流', () => {
-    it('实例行渲染 instanceOf 徽标（base 展示名可见，DOM 断言）', async () => {
+    it('实例行：行头去实例胶囊徽章，base 归属关系移到名称 tooltip（方案 A）', async () => {
       wrapper = mountPage([ANTHROPIC_BASE, INSTANCE_P])
       await flushPromises()
 
-      const badge = wrapper.find('[data-testid="provider-instance-badge"]')
-      expect(badge.exists()).toBe(true)
-      expect(badge.text()).toContain('Anthropic')
+      expect(wrapper.find('[data-testid="provider-instance-badge"]').exists()).toBe(false)
+      const row = wrapper.find('[data-testid="provider-card"][data-provider-id="anthropic-2"] span[role="button"]')
+      expect(row.attributes('title')).toContain('Anthropic')
     })
 
     it('同名消歧：instance anthropic 行与同名 custom 行行名各带 id 后缀，唯一名行不加（K4①标签原语）', async () => {
@@ -536,6 +554,8 @@ describe('ProviderPage', () => {
       configMock.deleteProviderInstance.mockResolvedValueOnce({ providerId: 'anthropic-2' })
       wrapper = mountPage([INSTANCE_P])
       await flushPromises()
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="anthropic-2"] span[role="button"]').trigger('click')
+      await flushPromises()
 
       await wrapper.find('[data-testid="provider-delete-btn"]').trigger('click')
       await flushPromises()
@@ -617,11 +637,15 @@ describe('ProviderPage', () => {
       wrapper = mountPage([FIRST_INSTANCE_P, SAME_NAME_CUSTOM_P])
       await flushPromises()
 
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="anthropic"] span[role="button"]').trigger('click')
+      await flushPromises()
       await wrapper.find('[data-testid="provider-card"][data-provider-id="anthropic"] [data-testid="provider-delete-btn"]').trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-testid="dialog-title"]').text()).toContain('Anthropic (anthropic)')
 
-      // 不经确认直接换目标行：标题随 deleteTarget 更新，各带自己的 id（非同一文案复用）
+      // 不经确认直接换目标行（先展开第二行）：标题随 deleteTarget 更新，各带自己的 id（非同一文案复用）
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="pinst-id-custom"] span[role="button"]').trigger('click')
+      await flushPromises()
       await wrapper.find('[data-testid="provider-card"][data-provider-id="pinst-id-custom"] [data-testid="provider-delete-btn"]').trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-testid="dialog-title"]').text()).toContain('Anthropic (pinst-id-custom)')
@@ -764,7 +788,7 @@ describe('ProviderPage', () => {
 
       const pill = wrapper.find('[data-testid="provider-default-pill"]')
       expect(pill.exists()).toBe(true)
-      expect(pill.text()).toContain('默认供应商')
+      expect(pill.text()).toBe('默认')
     })
 
     it('非默认 provider 行不渲染 pill', async () => {

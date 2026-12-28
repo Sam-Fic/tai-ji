@@ -573,12 +573,10 @@ function expectNoFieldHints(w: ReturnType<typeof mount>): void {
   expect(w.find('[data-testid^="quota-missing-param-"]').exists()).toBe(false)
 }
 
-/** 断言未选类型态的首屏说明：类型下拉仍在 + quotaTypeFirstHint 一句文案（D8 与探针③同形态） */
+/** 断言未选类型态：类型下拉在 DOM，教学说明句已按方案 A 精简裁决移除（D8 与探针③同形态） */
 function expectNoTypeHint(w: ReturnType<typeof mount>): void {
   expect(w.find('[data-testid="quota-type-select"]').exists()).toBe(true)
-  const hint = w.find('[data-testid="quota-no-type-hint"]')
-  expect(hint.exists()).toBe(true)
-  expect(hint.text()).toContain('settings.providerEdit.quotaTypeFirstHint')
+  expect(w.find('[data-testid="quota-no-type-hint"]').exists()).toBe(false)
 }
 
 /** 单按钮（唯一主动作） */
@@ -586,14 +584,14 @@ const SAVE_TEST = '[data-testid="quota-save-test-btn"]'
 
 // ══ ① D8：未选类型态 ═══════════════════════════════════════════════════════
 
-describe('① D8 未选类型态：只渲染下拉 + 一句说明', () => {
-  it('type.undetermined → 渲染类型下拉与 quotaTypeFirstHint，且不渲染开关/凭证区/按钮/结果块', async () => {
+describe('① D8 未选类型态：只渲染下拉（零教学提示句）', () => {
+  it('type.undetermined → 渲染类型下拉（无教学提示句），且不渲染开关/凭证区/按钮/结果块', async () => {
     // 契约里未选类型的 readiness 恒为 { ready:false, missing:['type'] }（module 派生）
     arrangeTypeUndetermined(undefined)
     wrapper = mountSection()
     await flushPromises()
 
-    // 用户可见：下拉仍在（区块对所有 provider 显示）+ 说明文案
+    // 用户可见：下拉仍在（区块对所有 provider 显示），无教学说明句
     expectNoTypeHint(wrapper)
 
     // 观察者：参数区 / 动作区 / 结果区整体缺席（D8 的「不渲染」）
@@ -1069,7 +1067,7 @@ describe('⑤c 定向复审探针：三条复现路径的真实 DOM 锁定', () 
     )
   })
 
-  it('探针③：preset 未命中 → 渲染「重选类型」指引，且参数区不渲染（与 D8 同形态）', async () => {
+  it('探针③：preset 未命中 → 渲染类型下拉且零教学提示句，参数区不渲染（与 D8 同形态）', async () => {
     arrangeTypeUndetermined('legacy-unknown')
     wrapper = mountSection()
     await flushPromises()
