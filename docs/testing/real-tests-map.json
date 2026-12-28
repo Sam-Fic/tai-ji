@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-28T07:51:46.754Z",
+  "generatedAt": "2026-12-28T10:21:20.450Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -206,6 +206,12 @@
       "testFile": "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts",
       "impl": [
         "packages/runtime/src/infra/host-bridge/server.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/host-bridge/wiring.ts"
       ]
     },
     {

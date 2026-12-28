@@ -68,7 +68,46 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
     registry,
     router,
     resolveIdentity,
+    // 孙 pi 有效 hello → 向父连接发 child.ready（主 pi 的 host/bridgeReady 长等待据此结算）
+    onChildReady: (parentProcessInstanceId, childProcessInstanceId) => {
+      server.emitEvent(parentProcessInstanceId, 'host.lifecycle', {
+        type: 'child.ready',
+        childProcessInstanceId,
+      })
+    },
+    // READY 前断连/被撤销 → child.ready_failed（明确失败，不重试猜测）
+    onChildReadyFailed: (parentProcessInstanceId, childProcessInstanceId, reason) => {
+      server.emitEvent(parentProcessInstanceId, 'host.lifecycle', {
+        type: 'child.ready_failed',
+        childProcessInstanceId,
+        reason,
+      })
+    },
     onLog: (msg, detail) => log(msg, detail),
+  })
+
+  // 父主体为下一代签发独立票据（host.issue_child_bootstrap）：root 归属从认证主体继承，
+  // 不接受 payload 覆盖；孙进程身份由 runtime 认证 principal 推导。
+  router.register('host.issue_child_bootstrap', {
+    policy: { allow: 'any', feature: 'child-bootstrap' },
+    handle: (params, ctx) => {
+      const p = typeof params === 'object' && params !== null && !Array.isArray(params)
+        ? (params as Record<string, unknown>)
+        : {}
+      const subagentId = p.subagentId
+      const runId = p.runId
+      if (typeof subagentId !== 'string' || subagentId === '' || typeof runId !== 'string' || runId === '') {
+        throw Object.assign(new Error('subagentId and runId are required'), { code: 'invalid_params' })
+      }
+      return registry.issueChild({
+        parentProcessInstanceId: ctx.processInstanceId,
+        subagentId,
+        runId,
+        ...(typeof p.rootSessionId === 'string' ? { rootSessionId: p.rootSessionId } : {}),
+        ...(typeof p.callerSessionId === 'string' ? { callerSessionId: p.callerSessionId } : {}),
+        ...(typeof p.childPid === 'number' ? { childPid: p.childPid } : {}),
+      })
+    },
   })
 
   async function attachMain(target: BootstrapTarget): Promise<string> {

@@ -93,6 +93,8 @@ export const HOST_BRIDGE_METHODS = [
   'scheduler.create',
   // 主体签发（父进程为下一代签发独立票据）
   'host.issue_child_bootstrap',
+  'host.openHostBridge',
+  'host.bridgeReady',
 ] as const
 
 export type HostBridgeMethod = (typeof HOST_BRIDGE_METHODS)[number]

@@ -19,7 +19,8 @@
   },
   "tests": [
     "packages/runtime/src/infra/host-bridge/__tests__/router-registry-dialog.test.ts",
-    "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts"
+    "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],
