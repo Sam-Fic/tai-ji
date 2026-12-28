@@ -28,6 +28,7 @@
 
 import { getLogger } from "../../core/logger.ts";
 
+import { canCallHostBridge } from "@zhushanwen/extension-protocol/host-bridge";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
 import {
   isAdjudicableTierMiss,
@@ -712,6 +713,8 @@ export class WorkflowDispatch {
       // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
       // env 缺失 = 谓词 fail-open 不拦截）。
       ...(isNoAskActive() ? { noAsk: true } : {}),
+      // [Host Bridge 全量迁移] required 模式（与 run-orchestration 同判据）
+      ...(canCallHostBridge("child-bootstrap") ? { hostBridgeRequired: true } : {}),
       signal,
       ctxModel: effectiveResolved.model,
       onEvent: observedEvent,

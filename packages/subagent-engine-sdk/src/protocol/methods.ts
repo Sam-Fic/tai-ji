@@ -161,6 +161,12 @@ export interface RunContextParams {
    * （docs/extensions/subagents/engine-development-guide.md §5 noAsk 行）。
    */
   noAsk?: boolean;
+  /**
+   * [Host Bridge 全量迁移] required 模式：孙 pi 必须在任务 prompt 前完成独立
+   * Host Bridge bootstrap（未 READY 直接失败，不降级 legacy）。additive 可选：
+   * 旧引擎忽略该键；宿主侧按通道能力协商（child-bootstrap feature）置位。
+   */
+  hostBridgeRequired?: boolean;
 }
 
 // ============================================================

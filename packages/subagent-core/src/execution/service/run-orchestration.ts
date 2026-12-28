@@ -52,6 +52,7 @@
 //   改 import 消费）。
 
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
+import { canCallHostBridge } from "@zhushanwen/extension-protocol/host-bridge";
 // [model-tiers B-2 前移] chat 域档位名展开（引擎分支之前，pi / 非 pi 共用一次）：
 // 溯源行格式单源在 extension-protocol（与 workflow 成员级同源），合成单源在
 // assembly/tier-resolution（壳 expandTierOrFail 同一份）。
@@ -768,6 +769,9 @@ export class RunOrchestration {
         // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
         // env 缺失 = 谓词 fail-open 不拦截）。
         ...(isNoAskActive() ? { noAsk: true } : {}),
+        // [Host Bridge 全量迁移] required 模式：主 pi 通道 READY 且协商 child-bootstrap
+        // → 孙 pi 必须 READY 后才发任务 prompt（旧宿主/未协商不置位 = legacy 降级）。
+        ...(canCallHostBridge("child-bootstrap") ? { hostBridgeRequired: true } : {}),
         signal,
         ctxModel: identity.resolved.model,
         ...(onEvent !== undefined ? { onEvent } : {}),

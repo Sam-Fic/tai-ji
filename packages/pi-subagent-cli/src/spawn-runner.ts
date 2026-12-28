@@ -76,6 +76,7 @@ import {
   type SessionIdentityTracker,
 } from "./spawn-run-pump.ts";
 import { performGetStateHandshake } from "./get-state-handshake.ts";
+import { bootstrapChildHostBridge } from "./host-bridge-bootstrap.ts";
 import { modelRefOfSnapshot } from "./get-state-snapshot.ts";
 import { sendPromptCommand } from "./stdin-writer.ts";
 import { cleanupTempPrompt, writePromptToTempFile } from "./temp-prompt.ts";
@@ -109,6 +110,16 @@ export interface SpawnRunCallbacks {
   askUser?: (request: UiRequest) => Promise<UiResponse>;
   /** text_delta 分流出口（→ host/streamDelta）。 */
   onDelta?: (delta: string) => void;
+  /** Host Bridge 孙 bootstrap：向主 pi 申请独立票据（缺失 = legacy 宿主） */
+  openHostBridge?: (params: {
+    subagentId: string;
+    runId: string;
+    rootSessionId?: string;
+    callerSessionId?: string;
+    childPid?: number;
+  }) => Promise<unknown>;
+  /** Host Bridge 孙就绪长等待（事件驱动，无超时） */
+  bridgeReady?: (params: { processInstanceId: string }) => Promise<unknown>;
 }
 
 /** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
@@ -173,6 +184,8 @@ export interface SpawnRunParams {
    * fail-open 不拦截）。快照语义：派发后主会话模式变化不回写本 run。
    */
   noAsk?: boolean;
+  /** [Host Bridge 全量迁移] required 模式：孙 pi 未 READY 不发任务 prompt（直接失败） */
+  hostBridgeRequired?: boolean;
   /** resume 目标 session 文件（冷续写：--session 续写原文件；优先于 fresh sessionFile）。 */
   resumeSessionFile?: string;
 }
@@ -996,8 +1009,37 @@ export async function runSpawnOnce(
       identity.applyGetStateFields(r);
     });
 
+    // 7b. Host Bridge 孙 bootstrap（独立票据；required 模式下未 READY 不发任务 prompt）。
+    // 顺序在 stdout pump 之后（get_commands 应答经 pump 分派到 identity 监听表）且先于 prompt。
+    const childPid = child.pid;
+    if (childPid !== undefined && (callbacks.openHostBridge !== undefined || params.hostBridgeRequired === true)) {
+      const bootstrap = await bootstrapChildHostBridge({
+        child,
+        subagentId: params.subagentId,
+        runId: params.subagentId,
+        childPid,
+        callbacks: {
+          ...(callbacks.openHostBridge !== undefined ? { openHostBridge: callbacks.openHostBridge } : {}),
+          ...(callbacks.bridgeReady !== undefined ? { bridgeReady: callbacks.bridgeReady } : {}),
+        },
+        addResponseListener: (id, resolver) => identity.addStateListener(id, resolver),
+        required: params.hostBridgeRequired === true,
+      });
+      if (!bootstrap.ok) {
+        runEnd.terminalErrorFact = {
+          stopReason: "error",
+          errorMessage: `host_bridge_not_ready: ${bootstrap.reason}`,
+          abortSource: "engine",
+        };
+        killChild();
+      }
+    }
+
     // 8. prompt 命令（rpc mode 唯一任务驱动通道）+ [M2 D3] 送达回执装配（见 sendPromptWithAck）。
-    sendPromptWithAck(child, params.task, ackTracker, runCounters);
+    // bootstrap 失败已置终态事实并杀链，不发送任务 prompt（required 门禁）。
+    if (runEnd.terminalErrorFact === undefined) {
+      sendPromptWithAck(child, params.task, ackTracker, runCounters);
+    }
 
     // 9. 等待退出
     const exitCode = await exitPromise;

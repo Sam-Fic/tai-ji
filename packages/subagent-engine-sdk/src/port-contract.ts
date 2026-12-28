@@ -123,6 +123,8 @@ export interface EngineRunContext {
    * 可选：宿主缺省不传时引擎不写该键，读者按 fail-open 语义工作。
    */
   noAsk?: boolean;
+  /** [Host Bridge 全量迁移] required 模式：孙 pi 未 READY 不发任务 prompt（协议 ctx.hostBridgeRequired 还原）。 */
+  hostBridgeRequired?: boolean;
   /** 一次性子进程 pid 上报（host/childSpawned 载荷形态；ChildProcess 句柄不跨协议范围）。 */
   onChildSpawned?: (child: { pid: number | undefined; killed: boolean }) => void;
   /**

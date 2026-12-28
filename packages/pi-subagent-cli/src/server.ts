@@ -80,6 +80,20 @@ export interface EngineProtocolServerOptions {
   /** 引擎实例（缺省 createDefaultPiEngine——测试注入 fake/DI 实例）。 */
   engine?: EnginePort & {
     bindAskUser?(handler: ((req: UiRequest) => Promise<UiResponse>) | undefined): void;
+    bindHostBridge?(
+      handler:
+        | {
+            openHostBridge: (params: {
+              subagentId: string;
+              runId: string;
+              rootSessionId?: string;
+              callerSessionId?: string;
+              childPid?: number;
+            }) => Promise<unknown>;
+            bridgeReady: (params: { processInstanceId: string }) => Promise<unknown>;
+          }
+        | undefined,
+    ): void;
   };
   /**
    * pi agent 目录（引擎查询范围 listModels/validateModel 的数据目录；缺省 =
@@ -221,6 +235,12 @@ export class EngineProtocolServer {
     this.engine.bindAskUser?.((request: UiRequest) =>
       this.reverseRequestInternal("host/askUser", { runId, request }) as Promise<UiResponse>,
     );
+    // Host Bridge 孙 bootstrap 通道（engine → 主 pi 反向请求）：openHostBridge 申请
+    // 独立票据，bridgeReady 长等待（事件驱动，无超时）。
+    this.engine.bindHostBridge?.({
+      openHostBridge: (params) => this.reverseRequestInternal("host/openHostBridge", params),
+      bridgeReady: (params) => this.reverseRequestInternal("host/bridgeReady", params),
+    });
 
     // task 子集 + ctx 还原 = 本地全量 AgentCallOpts（RemoteEngine.toSdkTaskSubset 镜像）。
     // cwd 有值才还原（wire additive 语义）——worktree 隔离路径的子进程 spawn cwd 载体。
@@ -235,6 +255,7 @@ export class EngineProtocolServer {
     } finally {
       this.activeRuns.delete(runId);
       this.engine.bindAskUser?.(undefined);
+      this.engine.bindHostBridge?.(undefined);
     }
   }
 

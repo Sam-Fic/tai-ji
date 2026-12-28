@@ -45,6 +45,7 @@ import { toErrorMessage } from "./error-message.ts";
 import type { AgentCallOpts, EngineHandle, EnginePort, EngineCtxModel, EngineRunContext } from "./port-types.ts";
 import type { PiInvocation } from "./pi-invocation.ts";
 import { getPiInvocation } from "./pi-invocation.ts";
+import type { ChildBridgeBootstrapCallbacks } from "./host-bridge-bootstrap.ts";
 import {
   killAllActiveChildren,
   type SpawnRunCallbacks,
@@ -177,7 +178,7 @@ export class PiEngine implements EnginePort {
     const spawn = this.deps.spawnRunner ?? runSpawnOnce;
     const result = await spawn(
       buildRunParams(task, ctx, cwd),
-      buildRunCallbacks(ctx, this.askUserHandler),
+      buildRunCallbacks(ctx, this.askUserHandler, this.hostBridgeHandler),
     );
     return buildEngineRunResult(ctx.resume?.subagentId ?? ctx.subagentId, result);
   }
@@ -266,10 +267,16 @@ export class PiEngine implements EnginePort {
   // ── 反向通道注入点（server 构造后接线 host/askUser） ──
 
   private askUserHandler: ((req: UiRequest) => Promise<UiResponse>) | undefined;
+  private hostBridgeHandler: ChildBridgeBootstrapCallbacks | undefined;
 
   /** server 层注入 host/askUser 两阶段等待体（ui-request-queue 消费）。 */
   bindAskUser(handler: ((req: UiRequest) => Promise<UiResponse>) | undefined): void {
     this.askUserHandler = handler;
+  }
+
+  /** server 层注入 Host Bridge 孙 bootstrap 通道（host/openHostBridge / host/bridgeReady）。 */
+  bindHostBridge(handler: ChildBridgeBootstrapCallbacks | undefined): void {
+    this.hostBridgeHandler = handler;
   }
 }
 
@@ -382,6 +389,7 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: EngineRunContext): Part
     // [no-ask 孙进程快照] 全托管派发时刻快照透传（spawn-runner 据此写子进程 env
     // TAIJI_AGENT_NO_ASK=1；仅 true 挂键，false 不产生拦截面）。
     ...(ctx.noAsk === true ? { noAsk: true } : {}),
+    ...(ctx.hostBridgeRequired === true ? { hostBridgeRequired: true } : {}),
   };
 }
 
@@ -398,6 +406,7 @@ function buildRunResumeFlags(resumeFile: string | undefined): Partial<SpawnRunPa
 function buildRunCallbacks(
   ctx: EngineRunContext,
   askUserHandler: ((req: UiRequest) => Promise<UiResponse>) | undefined,
+  hostBridgeHandler: ChildBridgeBootstrapCallbacks | undefined,
 ): SpawnRunCallbacks {
   return {
     onEvent: (event: AgentEvent) => ctx.onEvent?.(event),
@@ -412,6 +421,12 @@ function buildRunCallbacks(
       : {}),
     ...(askUserHandler !== undefined
       ? { askUser: (req: UiRequest) => askUserHandler(req) }
+      : {}),
+    ...(hostBridgeHandler?.openHostBridge !== undefined
+      ? { openHostBridge: hostBridgeHandler.openHostBridge }
+      : {}),
+    ...(hostBridgeHandler?.bridgeReady !== undefined
+      ? { bridgeReady: hostBridgeHandler.bridgeReady }
       : {}),
   };
 }

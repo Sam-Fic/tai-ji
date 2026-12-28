@@ -128,6 +128,8 @@ export interface EngineRunContext {
    * 旧引擎忽略未知字段。
    */
   noAsk?: boolean;
+  /** [Host Bridge 全量迁移] required 模式：孙 pi 未 READY 不发任务 prompt（协议 ctx.hostBridgeRequired）。 */
+  hostBridgeRequired?: boolean;
   /**
    * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 EngineRunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：
