@@ -5,7 +5,9 @@ import {
   type ScheduleDraft,
   type ScheduleFormResult,
   type ScheduleKind,
+  type FormQuestion,
 } from '@zhushanwen/extension-protocol'
+import { ChannelRpcError, callHostBridgeOrFallback } from '@zhushanwen/extension-protocol/host-bridge'
 import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
 import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
@@ -163,34 +165,67 @@ async function interactScheduleFormRpc(
     hasUI: ctx.hasUI,
     ui: { select: ctx.ui.select.bind(ctx.ui) },
   }
-  const interacted = await uiFormInteract(
-    guiCtx,
-    [{ type: 'schedule', question: SCHEDULE_FORM_QUESTION, initial: draft }],
-    {
-      signal,
-      // expectTurn:false——command handler 内 select（rpc `void run()`）提交后无 turn 跟随，respond 即收尾（D1 段 2）
-      expectTurn: false,
-      log: (msg, detail) => logger.warn(msg, detail),
-    },
-  )
-  if (!interacted.ok) {
-    if (interacted.reason === 'channel-error') {
-      // 通道契约破坏：命令路径无工具可禁用 → 设会话状态 + 抛错（调用方提示升级/走 agent）。
-      // echo 命中态的升级指引（协议层英文）不再拼接：词典 `form.channelUnavailable` 已含
-      // 「宿主版本过旧」语义，避免中文界面中英混排。
-      throw new FormChannelUnavailableError()
+  const formQuestions: FormQuestion[] = [{ type: 'schedule', question: SCHEDULE_FORM_QUESTION, initial: draft }]
+  // 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 scheduler.create
+  // bridge 方法（params = {scheduleDraft: draft}，帧契约字段名——shared protocol
+  // extension.dialog 的 scheduleCreate 变体扩展字段 scheduleDraft，renderer 据此取预填
+  // 草稿；runtime 盖 scheduleCreate 变体键）；否则旧 uiFormInteract（UI_FORM_MARKER
+  // select，schedule 单问整表单）。已发帧后失败不回退（禁止双发）；signal 透传两链。
+  // fallback 闭包保持旧链逐字（判别 throw / 折叠），产出 bridge 同形状 raw：扁平
+  // ScheduleFormResult JSON 字符串 | null（取消）。
+  let raw: string | null
+  try {
+    // bridge 腿返回值契约 = string（renderer 应答 JSON；call 返回 unknown，统一尾段
+    // typeof 判定承担形状校验，此处仅断言收窄）。
+    raw = (await callHostBridgeOrFallback(
+      'ui-dialog',
+      'scheduler.create',
+      { scheduleDraft: draft },
+      async (): Promise<string | null> => {
+        const interacted = await uiFormInteract(guiCtx, formQuestions, {
+          signal,
+          // expectTurn:false——command handler 内 select（rpc `void run()`）提交后无 turn 跟随，respond 即收尾（D1 段 2）
+          expectTurn: false,
+          log: (msg, detail) => logger.warn(msg, detail),
+        })
+        if (!interacted.ok) {
+          if (interacted.reason === 'channel-error') {
+            // 通道契约破坏：命令路径无工具可禁用 → 设会话状态 + 抛错（调用方提示升级/走 agent）。
+            // echo 命中态的升级指引（协议层英文）不再拼接：词典 `form.channelUnavailable` 已含
+            // 「宿主版本过旧」语义，避免中文界面中英混排。
+            throw new FormChannelUnavailableError()
+          }
+          if (interacted.reason === 'non-json') {
+            throwProtocolMismatch()
+          }
+          // cancelled | timeout → 折叠 raw null（取消语义，与尾段同一出口）
+          return null
+        }
+        // FormAnswers envelope 解包（D2 回包契约）：schedule 单问表单恰一键，value =
+        // flat ScheduleFormResult JSON（FormOverlay schedule 渲染器提交形态）；
+        // 键缺失 = 协议错配（旧链同折叠 throwProtocolMismatch）。
+        const answerValue = interacted.answers[SCHEDULE_FORM_QUESTION]
+        if (typeof answerValue !== 'string') throwProtocolMismatch()
+        return answerValue
+      },
+      { signal },
+    )) as string | null
+  } catch (error) {
+    // signal abort（turn 级联 / AI 赢 race 关对话框）→ bridge 本地取消帧 reject：
+    // 旧链同场景 uiFormInteract 折叠 raw null（取消语义），此处同折——不折叠会
+    // throw 出 interactScheduleFormRpc 改变调用方契约。非 cancelled 通道错误原样抛。
+    if (error instanceof ChannelRpcError && error.code === 'cancelled') {
+      raw = null
+    } else {
+      throw error
     }
-    if (interacted.reason === 'non-json') {
-      throwProtocolMismatch()
-    }
-    // cancelled | timeout：rpc 模式 GUI 用户取消 resolve undefined，与超时不可区分
-    //（signal 未 abort 折叠 timeout），语义同为「未确认」→ null。
-    return null
   }
-  // FormAnswers envelope 解包（D2 回包契约）：schedule 单问表单恰一键，value =
-  // flat ScheduleFormResult JSON（FormOverlay schedule 渲染器提交形态）。回包判别
-  // 职责在本包（D3：isScheduleFormResult 从 scheduler-create 模块导出复用）。
-  return parseScheduleFormAnswerValue(interacted.answers[SCHEDULE_FORM_QUESTION])
+  // 两链统一尾段：bridge 应答 = renderer 应答原值（scheduleCreate 帧 draft 源 =
+  // 扁平 ScheduleFormResult JSON 字符串）；null = runtime 终结回填取消，与旧链
+  // cancelled/timeout 折叠同一出口（rpc GUI 用户取消语义同「未确认」→ null）。
+  if (typeof raw !== 'string') return null
+  // 回包判别职责在本包（D3：isScheduleFormResult 从 scheduler-create 模块导出复用）。
+  return parseScheduleFormAnswerValue(raw)
 }
 
 /** 交互分发：tui → ScheduleCreateComponent；其余（rpc）→ uiFormInteract。 */

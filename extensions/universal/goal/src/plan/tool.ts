@@ -6,12 +6,13 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import { Text } from "@earendil-works/pi-tui";
 import {
   firstContentText,
+  isFormAnswers,
   parsePlanReviewResponse,
   PLAN_REVIEW_MARKER,
   truncateSelfReview,
   uiFormInteract,
 } from "@zhushanwen/extension-protocol";
-import { callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
+import { ChannelRpcError, callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
 import type {
   ChoiceQuestion,
   PlanReviewRequest,
@@ -855,16 +856,29 @@ async function executeSubmitReview(
       // 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 plan.review bridge
       // 方法（params = request，旧链 options[0] JSON 同形状的对象形态；runtime 盖
       // planReview 变体键）；否则旧 PLAN_REVIEW_MARKER select。已发帧后失败不回退
-      //（禁止双发）；signal 透传两链（E10）。应答同形状：三键审批 JSON 字符串；
-      // bridge 终结回填 null 与旧链 undefined（解散）折叠进同一取消分支（非字符串收窄）。
-      const choice = await callHostBridgeOrFallback(
-        "ui-dialog",
-        "plan.review",
-        request,
-        () => ctx.ui.select(PLAN_REVIEW_MARKER, [payload], { signal: pendingSignal }),
-        { signal: pendingSignal },
-      );
-      return { kind: "select", choice: typeof choice === "string" ? choice : undefined, payload };
+      //（禁止双发）；signal 透传两链（E10）。应答同形状：三键审批 JSON 字符串。
+      let choice: string | undefined;
+      try {
+        const raw = await callHostBridgeOrFallback(
+          "ui-dialog",
+          "plan.review",
+          request,
+          () => ctx.ui.select(PLAN_REVIEW_MARKER, [payload], { signal: pendingSignal }),
+          { signal: pendingSignal },
+        );
+        // bridge 终结回填 null 与旧链 undefined（解散）折叠进同一取消分支（非字符串收窄）。
+        choice = typeof raw === "string" ? raw : undefined;
+      } catch (error) {
+        // signal abort（exitPlanMode 解散 / turn abort 级联）→ pi 本地取消帧 reject：旧链
+        // select 同场景 resolve undefined → 解散分支（askInteractively 无 throw 兖底，此处
+        // 不折叠会绕过 PendingSelect 注册表清理并变工具报错）。非 cancelled 通道错误原样抛。
+        if (error instanceof ChannelRpcError && error.code === "cancelled") {
+          choice = undefined;
+        } else {
+          throw error;
+        }
+      }
+      return { kind: "select", choice, payload };
     },
     tui: async (): Promise<SubmitReviewAskResult> => ({ kind: "text-gate" }),
   });
@@ -1186,18 +1200,62 @@ async function resolveCompleteChoice(
       // select 必须 .bind(ctx.ui)（对齐 ask-user / scheduler 同协议形态）：callMarkerRpc 先
       // 解构再裸调用，this 依赖 pi 实装 select 为箭头闭包——显式 bind 消除该隐式依赖
       // （pi 实装锚点：dist/modes/rpc/rpc-mode.js select 为箭头函数闭包）。
-      const form = await uiFormInteract(
-        { mode: ctx.mode, hasUI: ctx.hasUI, ui: { select: ctx.ui.select.bind(ctx.ui) } },
-        [question],
-        { signal: pendingSignal },
-      );
-      if (!form.ok) {
-        // 构造点③（cancel）与④（timeout）：库层以 signal.aborted 判 cancelled，GUI 用户取消
-        // resolve undefined 与超时不可区分——两构造点分开声明、同折 reason 'cancelled'
-        const reason = form.reason === "cancelled" || form.reason === "timeout" ? "cancelled" : form.reason;
-        return { kind: "channel-failure", reason, message: form.message };
+      // 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 ui.form bridge
+      // 方法（params = {questions, allowCancel}，runtime 摊平 formQuestions 进帧）；
+      // 否则旧 uiFormInteract。已发帧后失败不回退（禁止双发）；signal 透传两链。
+      // fallback 闭包保持旧链逐字（channel-error/non-json 的 reason 经 channel-failure
+      // 保留——构造点⑤折叠依赖它，不可折取消）。两链值按形状分流：string = bridge
+      // FormAnswers JSON（同一 renderer 应答值，解析与 uiFormInteract 同一契约；echo
+      // 检测不适用 bridge——帧 payload 是结构化对象，无降级回显形态）；null = bridge
+      // 终结取消回填；对象 = fallback 已折叠的 ChoiceAskResult。
+      // 终结取消回填；对象 = fallback 已折叠的 ChoiceAskResult。signal abort（turn 级联 /
+      // AI 赢 race）→ bridge 本地取消帧 reject ChannelRpcError(cancelled)：旧链同场景
+      // uiFormInteract 折叠 reason cancelled，此处同折（不折叠会 throw 出 gui 分支，
+      // 绕过 askInteractively 解散分支且泄漏挂起注册表条目）；非 cancelled 原样抛。
+      let asked: string | null | ChoiceAskResult;
+      try {
+        asked = await callHostBridgeOrFallback(
+          "ui-dialog",
+          "ui.form",
+          { questions: [question], allowCancel: true },
+          async (): Promise<ChoiceAskResult> => {
+            const form = await uiFormInteract(
+              { mode: ctx.mode, hasUI: ctx.hasUI, ui: { select: ctx.ui.select.bind(ctx.ui) } },
+              [question],
+              { signal: pendingSignal },
+            );
+            if (!form.ok) {
+              // 构造点③（cancel）与④（timeout）：库层以 signal.aborted 判 cancelled，GUI 用户取消
+              // resolve undefined 与超时不可区分——两构造点分开声明、同折 reason 'cancelled'
+              const reason = form.reason === "cancelled" || form.reason === "timeout" ? "cancelled" : form.reason;
+              return { kind: "channel-failure", reason, message: form.message };
+            }
+            return { kind: "answered", label: form.answers[questionHeader] };
+          },
+          { signal: pendingSignal },
+        ) as string | null | ChoiceAskResult;
+      } catch (error) {
+        if (error instanceof ChannelRpcError && error.code === "cancelled") {
+          return { kind: "channel-failure", reason: "cancelled" };
+        }
+        throw error;
       }
-      return { kind: "answered", label: form.answers[questionHeader] };
+      if (asked === null) {
+        return { kind: "channel-failure", reason: "cancelled" };
+      }
+      if (typeof asked === "string") {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(asked);
+        } catch {
+          return { kind: "channel-failure", reason: "non-json" };
+        }
+        if (!isFormAnswers(parsed)) {
+          return { kind: "channel-failure", reason: "non-json" };
+        }
+        return { kind: "answered", label: parsed[questionHeader] };
+      }
+      return asked as ChoiceAskResult;
     },
     tui: async (pendingSignal): Promise<ChoiceAskResult> => {
       const labels = execOptions.map((opt) => opt.label);

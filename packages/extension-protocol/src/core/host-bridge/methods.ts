@@ -153,8 +153,10 @@ export const HOST_DIALOG_METHOD_FRAME: Readonly<Record<string, {
   'plan.review': { dialogKind: 'select', variantKeys: { planReview: true } },
   // permission 审批等待（侧栏 waiting 态计入）
   'permission.approval': { dialogKind: 'select', variantKeys: { permission: true } },
-  // scheduler 创建确认（FormOverlay draft 源：扁平 FormResult 应答）
-  'scheduler.create': { dialogKind: 'select', variantKeys: { scheduleCreate: true } },
+  // scheduler 创建确认（FormOverlay draft 源：扁平 FormResult 应答）。form:true 必带——
+  // renderer 富交互消费门（isRichInteractionFrame）只放行 form ∨ planReview，缺它则
+  // bridge 帧 renderer 两头不可达（旧链 event-adapter scheduler 分支同样落 form:true）。
+  'scheduler.create': { dialogKind: 'select', variantKeys: { form: true, scheduleCreate: true } },
 }
 
 /** ui.form 的 formQuestions 摘取键（params.questions → 帧 formQuestions）。 */
