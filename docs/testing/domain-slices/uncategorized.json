@@ -202,7 +202,7 @@
       "btw"
     ],
     "packages/ui/src/__tests__/wave3/happy-dom-52-composerinput-dialog-request-queue-form-permission.test.ts": [
-      "ask-user",
+      "permission",
       "goal"
     ],
     "packages/ui/src/__tests__/wave3/happy-dom-53-blockscrollbox-composer-suite-shell-adapters.test.ts": [

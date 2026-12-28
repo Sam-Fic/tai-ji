@@ -443,3 +443,7 @@ pnpm --filter @zhushanwen/pi-permission test:watch
 ## License
 
 MIT
+
+## ask_user tool (merged from pi-ask-user, W7)
+
+The package also ships the inline adaptive `ask_user` tool (sub-switch `askUser`, default on; when off the permission pipeline stays intact). It asks the user single/multi-question structured input with split-pane preview and inline free-text editor; the unified form protocol lives in `@zhushanwen/extension-protocol` (`uiFormInteract` / `UI_FORM_MARKER`). See `docs/ask-user-architecture.md` for the wire protocol and channel handshake design.

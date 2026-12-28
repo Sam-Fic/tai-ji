@@ -90,27 +90,6 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-ask-user",
-      "directory": "extensions/universal/ask-user",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/index.ts top-level import，ext-simplify-18 D1 采用批），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger（src/channel-registry-register.ts、src/channel-handler.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import uiFormInteract/isFormQuestion/getAskUserAnswer/getAskUserOther/AskUserQuestion/FormQuestion 等（src/index.ts、channel-handler.ts、form-adapter.ts top-level import，提问交互走统一表单协议 ui-form），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-subagent-workflow",
-          "type": "optional",
-          "reason": "ask-user 在 session_start 通过 globalThis Symbol 握手协议（CHANNEL_HANDSHAKE_KEY = Symbol.for('@zhushanwen/pi-subagents.channelHandshake')）注册 ask_user channel handler：subagent-workflow 已就绪则直接 register，未就绪则入 pending 队列由 subagent-workflow flush。无代码层 import（纯运行时 globalThis 握手，加载顺序无关）。缺失时 ask_user channel 无 handler，subagent 子进程的 ask_user 请求降级为普通 select 渲染（主进程直接使用 ask_user 工具不受影响）。"
-        }
-      ]
-    },
-    {
       "name": "@zhushanwen/pi-permission",
       "directory": "extensions/universal/permission",
       "dependsOn": [
@@ -123,6 +102,11 @@
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import PERMISSION_APPROVAL_TITLE（src/approval.ts top-level import，审批 select title 首行判定键单源——runtime event-adapter 同符号判定），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-subagent-workflow",
+          "type": "optional",
+          "reason": "ask-user 在 session_start 通过 globalThis Symbol 握手协议（CHANNEL_HANDSHAKE_KEY = Symbol.for('@zhushanwen/pi-subagents.channelHandshake')）注册 ask_user channel handler：subagent-workflow 已就绪则直接 register，未就绪则入 pending 队列由 subagent-workflow flush。无代码层 import（纯运行时 globalThis 握手，加载顺序无关）。缺失时 ask_user channel 无 handler，subagent 子进程的 ask_user 请求降级为普通 select 渲染（主进程直接使用 ask_user 工具不受影响）。（W7 合包：原 ask-user 条目并入 pi-permission）"
         }
       ]
     },

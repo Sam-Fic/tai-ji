@@ -1339,17 +1339,14 @@ describe('ExtensionService', () => {
   // ── Phase 4: migrateBuiltinExtensions（清理旧版 mandatory npm install 遗留）──
 
   describe('migrateBuiltinExtensions', () => {
-    /** 9 个 builtin 包名（与 shared/mandatory-extensions.json SSOT 对齐） */
+    /** builtin 包名（与 shared/mandatory-extensions.json SSOT 对齐；W6/W7 合包后的现行包名） */
     const builtinNames = [
-      '@zhushanwen/pi-ask-user',
       '@zhushanwen/pi-goal',
-      '@zhushanwen/pi-todo',
       '@zhushanwen/pi-notify',
       '@zhushanwen/pi-subagent-workflow',
       '@zhushanwen/pi-structured-output',
       '@zhushanwen/pi-permission',
-      '@zhushanwen/pi-scheduler',
-      '@zhushanwen/pi-rename-session',
+      '@zhushanwen/pi-smart-context',
     ]
     /** 一个不属于 builtin 的 user 包（迁移后必须保留） */
     const userPkg = 'npm:user-installed-pkg'

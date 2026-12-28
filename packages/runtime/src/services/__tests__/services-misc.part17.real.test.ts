@@ -76,8 +76,8 @@ vi.mock('node:fs', async (importOriginal) => {
       return JSON.stringify({ name: '@zhushanwen/pi-structured-output', version: '1.0.0' })
     }
     // feature mandatory
-    if (dir.includes('pi-ask-user')) {
-      return JSON.stringify({ name: '@zhushanwen/pi-ask-user', version: '1.0.0' })
+    if (dir.includes('pi-permission')) {
+      return JSON.stringify({ name: '@zhushanwen/pi-permission', version: '1.0.0' })
     }
     if (dir.includes('pi-goal')) {
       return JSON.stringify({ name: '@zhushanwen/pi-goal', version: '1.0.0' })
@@ -1024,13 +1024,13 @@ describe('resolveExtensions', () => {
     expect(result[0]!.tier).toBe('infrastructure')
   })
 
-  it('feature builtin 包受 disabled 控制（pi-ask-user 可禁）', () => {
+  it('feature builtin 包受 disabled 控制（pi-permission 可禁）', () => {
     const discovered: DiscoveredExtension[] = [
-      { path: '/ext/pi-ask-user', source: 'npm' },
+      { path: '/ext/pi-permission', source: 'npm' },
     ]
-    const disabled = new Set(['npm:@zhushanwen/pi-ask-user'])
+    const disabled = new Set(['npm:@zhushanwen/pi-permission'])
     const result = resolveExtensions(discovered, disabled)
-    // feature 现在可禁：disabled set 含 pi-ask-user → loadable=false
+    // feature 现在可禁：disabled set 含 pi-permission → loadable=false
     expect(result[0]!.loadable).toBe(false)
     // feature 可被 preset 覆盖（与 infrastructure 的绝对强加载区分）
     expect(result[0]!.presetOverridable).toBe(true)

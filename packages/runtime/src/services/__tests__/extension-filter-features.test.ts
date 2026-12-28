@@ -10,6 +10,9 @@ vi.mock('@taiji/shared', async (importOriginal) => {
       { id: 'todo', label: 'Todo', default: false },
     ],
     '@zhushanwen/pi-host-bridge': [{ id: 'trace', label: 'Trace', default: true }],
+    // 注入模拟「目标包已合并在场但尚未声明该 feature」形态（W7 后真实声明已到位，
+    // 该 gating 分支用注入声明继续锁住）
+    '@zhushanwen/pi-permission': [],
   }
   return {
     ...actual,
@@ -85,7 +88,7 @@ describe('resolveExtension（W0 子键 + 别名归一 + features 派生）', () 
   })
 
   it('别名归一（目标包在场但未声明该 feature）：恒等，旧包整包禁用仍生效', () => {
-    // pi-permission 同名旧包在场但未声明 askUser（合包 W7 才声明）→ 旧键 pi-ask-user 不归一
+    // 目标包 pi-permission 在场但（注入声明下）未声明 askUser → 旧键 pi-ask-user 不归一
     const resolved = resolveExtensions(
       [discovered('pi-ask-user')],
       new Set(['npm:@zhushanwen/pi-ask-user']),

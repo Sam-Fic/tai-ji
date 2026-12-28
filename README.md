@@ -193,8 +193,7 @@ taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](e
 |------|------|
 | [`pi-subagent-workflow`](extensions/universal/subagent-workflow/README.md) | 统一 subagent 执行 + 多 agent workflow 编排 |
 | [`pi-goal`](extensions/universal/goal/README.md) | `/goal` 持久目标驱动自治循环 + plan 模式 + todo 列表 + 定时调度（W3 合包） |
-| [`pi-ask-user`](extensions/universal/ask-user/README.md) | 结构化多问题输入 |
-| [`pi-permission`](extensions/universal/permission/README.md) | 四档权限模式 + 三层判定管道 |
+| [`pi-permission`](extensions/universal/permission/README.md) | 四档权限模式 + 三层判定管道 + 结构化多问题输入（ask_user，W7 合包） |
 | [`pi-session`](extensions/universal/session/README.md) | 跨 harness 读取 / 查询 session 历史 + Agent 托管子会话 + 自动生成会话标题（W5 合包） |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent 自决上下文压缩 |
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | 结构化输出（JSON Schema） |

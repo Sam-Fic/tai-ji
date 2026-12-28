@@ -193,8 +193,7 @@ The following 12 extensions are usable standalone outside taiji (all published t
 |------|------|
 | [`pi-subagent-workflow`](extensions/universal/subagent-workflow/README.md) | Unified subagent execution + multi-agent workflow orchestration |
 | [`pi-goal`](extensions/universal/goal/README.md) | `/goal` persistent goal-driven autonomous loop + plan mode + todo list + scheduler (merged) |
-| [`pi-ask-user`](extensions/universal/ask-user/README.md) | Structured multi-question input |
-| [`pi-permission`](extensions/universal/permission/README.md) | Four permission modes + three-layer decision pipeline |
+| [`pi-permission`](extensions/universal/permission/README.md) | Four permission modes + three-layer decision pipeline + structured multi-question input (ask_user, W7 merged) |
 | [`pi-session`](extensions/universal/session/README.md) | Read / query session history across harnesses + agent-managed child sessions + auto session titles (W5 merged) |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent-driven context compaction |
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | Structured output (JSON Schema) |

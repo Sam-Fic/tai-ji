@@ -1,10 +1,5 @@
 [
   {
-    "name": "@zhushanwen/pi-ask-user",
-    "description": "Inline adaptive ask_user tool",
-    "tier": "feature"
-  },
-  {
     "name": "@zhushanwen/pi-goal",
     "description": "Goal-driven autonomous loop with plan mode, todo list and scheduled tasks",
     "tier": "feature",
@@ -65,8 +60,15 @@
   },
   {
     "name": "@zhushanwen/pi-permission",
-    "description": "Permission tool for tool execution approval/denial",
-    "tier": "feature"
+    "description": "Permission tool for tool execution approval/denial plus the inline adaptive ask_user tool",
+    "tier": "feature",
+    "features": [
+      {
+        "id": "askUser",
+        "label": "Ask user tool",
+        "default": true
+      }
+    ]
   },
   {
     "name": "@zhushanwen/pi-host-bridge",
