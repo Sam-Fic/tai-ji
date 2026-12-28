@@ -9,7 +9,7 @@
  * - session_shutdown 注销 session 级方法（handler 不捕获失效旧 ctx）；
  * - 重复 bootstrap 且当前 READY 幂等，不重建连接。
  */
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import {
   HOST_BRIDGE_BOOTSTRAP_COMMAND,
   decodeBootstrapArg,
@@ -29,6 +29,8 @@ type SessionState = {
   unregister: Array<() => void>
 }
 
+/** 最近一次 bootstrap 命令上下文（navigateTree 能力持有面；重 bootstrap 覆盖）。 */
+let latestCommandCtx: ExtensionCommandContext | undefined
 /** 当前会话态（bootstrap 与 session_start 谁后到都据此发 handlers_ready）。 */
 let currentSession: SessionState | undefined
 let generation = 0
@@ -94,14 +96,18 @@ function registerSessionMethods(ctx: ExtensionContext): Array<() => void> {
       if (typeof p.entryId !== 'string' || p.entryId === '') {
         throw Object.assign(new Error('entryId required'), { code: 'invalid_params' })
       }
-      const label = typeof p.label === 'string' ? p.label : undefined
-      const nav: unknown = readMember(ctx, 'navigateTree')
+      // label 闭集校验（与旧命令链 host-commands.ts NAV_LABEL 闭集同构手抄，缺省 revoked）
+      const NAV_LABELS = ['taiji:revoked', 'taiji:edited'] as const
+      const label = typeof p.label === 'string' && (NAV_LABELS as readonly string[]).includes(p.label)
+        ? p.label
+        : 'taiji:revoked'
+      const nav: unknown = readMember(latestCommandCtx, 'navigateTree')
       if (typeof nav !== 'function') {
         throw Object.assign(new Error('navigateTree unavailable in this context'), { code: 'method_unavailable' })
       }
       const result: unknown = await (
         nav as (id: string, opts?: { summarize?: boolean; label?: string }) => Promise<unknown>
-      ).call(ctx, p.entryId, { summarize: false, ...(label !== undefined ? { label } : {}) })
+      ).call(latestCommandCtx, p.entryId, { summarize: false, label })
       const cancelled = isRecord(result) && result.cancelled === true
       return { cancelled }
     }),
@@ -137,7 +143,12 @@ export function registerHostBridge(pi: ExtensionAPI): void {
   piRef = pi
   pi.registerCommand(HOST_BRIDGE_BOOTSTRAP_COMMAND, {
     description: 'Internal: bootstrap the taiji host bridge connection (ticket delivered by runtime)',
-    handler: async (args: string) => {
+    handler: async (args: string, commandCtx: ExtensionCommandContext) => {
+      // 命令上下文捕获（MF-2）：pi 1.8.0 的 navigateTree 只挂 createCommandContext()
+      // （runner.js:760，session_start 事件上下文无此成员）——bootstrap 是本扩展唯一
+      // 命令入口，其 handler 第二参即 ExtensionCommandContext，长期可用（guarded lazy
+      // getters 读时求值）。navigate_tree bridge handler 由此取 navigate 能力。
+      latestCommandCtx = commandCtx
       const payload: BridgeBootstrapPayload = decodeBootstrapArg(args)
       const existing = client
       if (existing !== undefined && existing.state === 'ready' && existing.processInstanceId === payload.processInstanceId) {
