@@ -266,7 +266,7 @@ export const cases = [ // oe-exempt:20261228:framework:tree-plant 规格导出�
     场景: "runtime bundle 深度验证：B1 通道扩展与 undici 新依赖进 tsup noExternal 后，产物完整性与运行可用性全 gate 绿（含 noExternal 对账段、源码 CJS 兼容禁令段、产物依赖自包含段、产物启动 health check 段）",
     命令: "bash scripts/validate-runtime-bundle.sh",
     预期: "exit:0;contains:PASS",
-    前置: "runtime 产物在位（实现期先跑 pnpm --filter @taiji/runtime build 或经 dev 链构建后执行；asm-02 undici noExternal 为本关的被验证对象）",
+    前置: "",
     资源: [],
     形态: "轻量",
     上限wall: 120000,
