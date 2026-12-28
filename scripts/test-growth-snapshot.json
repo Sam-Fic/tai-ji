@@ -115,6 +115,13 @@
         "keys": [
           "extensions/taiji/artifact"
         ]
+      },
+      {
+        "date": "2026-12-28",
+        "reason": "md-arch TDD 验收套件（tree-plant 骨架期产出的 10 个分层测试文件 + 穷举验收 1 文件）：按层交付的验收契约测试，单文件对应单子系统（scan/resolve/pipeline/doc-tree/vnode/integration/cjk/parity/final/exhaustive），并簇会破坏「每节点一文件」的 TDD 结构；全套实测 ui chat 全量 8.0s / md-arch 3.2s、cpu 37.6s 低于基线 median 47.51s，耗时已正面收敛（files 增长是结构化的验收面扩张，非保活负担）",
+        "keys": [
+          "packages/ui"
+        ]
       }
     ]
   },
@@ -472,12 +479,12 @@
       "measuredAt": "2026-12-08T01:38:02.131Z"
     },
     "packages/ui": {
-      "files": 48,
+      "files": 59,
       "cpuSeconds": {
-        "median": 47.51,
+        "median": 38.12,
         "range": 0
       },
-      "measuredAt": "2026-12-15T03:42:38.873Z"
+      "measuredAt": "2026-12-28T07:31:16.185Z"
     },
     "packages/zcode-session-source": {
       "files": 5,
