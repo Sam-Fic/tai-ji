@@ -7,7 +7,8 @@ import type {
 import { SESSION_MANAGER_ACTIONS } from './marker'
 
 /**
- * A8: sd-u5 协议类型形状测试（SendResult {blocked, rejected} → {queued: true} + 错误形状）。
+ * A8: sd-u5 协议类型形状测试（SendResult {blocked, rejected} → {messageId, accepted: true}
+ * （C1 投递契约）+ 错误形状）。
  *
  * 类型级断言（@ts-expect-error 锁旧形状拒绝）+ 运行时形状断言（JSON 往返——
  * select 通道的 wire 形态正是 JSON 字符串，协议形状即 wire 契约）。
@@ -16,12 +17,12 @@ describe('A8-protocol-types-vitest: SendResult 排队语义的协议形状', () 
   it('成功形状：{queued, willNotify} 是唯一合法的 SendResult', () => {
     // willNotify（notify-once D6）注入后必红适配：optional-notifyId 的 arm 结果显式化，
     // 缺省/畸形 notifyId → willNotify:false（零完成通知）而非字段缺席
-    const result: SessionManagerSendResult = { queued: true, willNotify: true }
-    expect(result).toEqual({ queued: true, willNotify: true })
+    const result: SessionManagerSendResult = { messageId: 'd-1', accepted: true, willNotify: true }
+    expect(result).toEqual({ messageId: 'd-1', accepted: true, willNotify: true })
     // wire 往返（handler respond 经 JSON.stringify 走 select 通道）
-    expect(JSON.parse(JSON.stringify(result))).toEqual({ queued: true, willNotify: true })
-    const noNotify: SessionManagerSendResult = { queued: true, willNotify: false }
-    expect(noNotify).toEqual({ queued: true, willNotify: false })
+    expect(JSON.parse(JSON.stringify(result))).toEqual({ messageId: 'd-1', accepted: true, willNotify: true })
+    const noNotify: SessionManagerSendResult = { messageId: 'd-2', accepted: true, willNotify: false }
+    expect(noNotify).toEqual({ messageId: 'd-2', accepted: true, willNotify: false })
   })
 
   it('旧形状 {blocked, rejected} 被类型系统拒绝', () => {

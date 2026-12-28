@@ -188,9 +188,10 @@ describe('U1-A2 各 action 结果类型结构', () => {
     expect(JSON.parse(JSON.stringify(res))).toEqual(res)
   })
 
-  it('U1-A2 SessionManagerSendResult 必含 queued: true + willNotify', () => {
-    const res: SessionManagerSendResult = { queued: true, willNotify: true }
-    expect(res.queued).toBe(true)
+  it('U1-A2 SessionManagerSendResult 必含 messageId + accepted: true + willNotify', () => {
+    const res: SessionManagerSendResult = { messageId: 'd-1', accepted: true, willNotify: true }
+    expect(res.accepted).toBe(true)
+    expect(res.messageId).toBe('d-1')
     expect(res.willNotify).toBe(true)
   })
 

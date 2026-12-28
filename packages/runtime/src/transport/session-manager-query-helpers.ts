@@ -121,7 +121,9 @@ export function formatSendDispatchFailure(params: {
   const message = toErrorMessage(error)
   if (error instanceof DeliveryPersistFailedError) {
     if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
-    return { error: message, hint: SEND_REJECTED_HINT }
+    // code = machine 错误码（C1 投递契约：bridge 面 ChannelRpcError 透传，不压 invalid_params；
+    // marker 面 SessionManagerErrorResult.code 同形状随 error 闭环下发）。
+    return { error: message, hint: SEND_REJECTED_HINT, code: 'delivery_persist_failed' }
   }
   if (isTargetNotFoundForm(message)) {
     console.warn(`[session-manager] send target vanished after gate (kernel form mapped): ${message}`)

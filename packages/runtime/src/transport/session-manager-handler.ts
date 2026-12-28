@@ -646,7 +646,7 @@ export class SessionManagerHandler {
       // agent 在子会话 abort/error 终态后继续 send，新回合终态被旧终态的第一终态优先检查
       // 吞掉，重启后侧栏滞留旧终态。失败路径（catch 分支）不清：被拒的提交不开启新周期。
       this.opts.sessionService.clearSessionOutcome(sessionId)
-      return { queued: true, willNotify: armed }
+      return { messageId: deliveryId, accepted: true, willNotify: armed }
     } catch (e) {
       return formatSendDispatchFailure({
         claims: this.opts.claims,

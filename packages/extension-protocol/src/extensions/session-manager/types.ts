@@ -384,7 +384,13 @@ export interface SessionManagerSetModelResult {
  * 失败形状走 SessionManagerErrorResult（error + hint），不再出现旧的 {blocked, rejected}。
  */
 export interface SessionManagerSendResult {
-  queued: true
+  /**
+   * 领域消息 id（= delivery registry 受理条目 id / details.deliveryId，wire 字段沿用
+   * 领域身份；send-to-session receipt / delivery records / 幂等查重同源此 id）。
+   */
+  messageId: string
+  /** 受理口径（D9⑤）：同步返回受理回执，不等送达；busy 入队在下一 turn 边界注入。 */
+  accepted: true
   /** 完成通知债权是否已 arm（notify-once D6）：notifyId 缺省/畸形 → false（零完成通知） */
   willNotify: boolean
 }

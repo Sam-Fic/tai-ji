@@ -555,13 +555,13 @@ const sendQueueLedgers: ClaimLedger[] = []
 // ─── A1: busy 排队路径 ────────────────────────────────────────────────────
 
 describe('A1-busy-queue-vitest: handleSend busy 时入队而非拒绝', () => {
-  it('目标 busy → respond {queued: true} 且立即经 steer 受理入 pi 队列（受理即可达确认）', async () => {
+  it('目标 busy → respond {messageId, accepted: true} 且立即经 steer 受理入 pi 队列（受理即可达确认）', async () => {
     const h = makeHarness({ view: { occupancy: occ('generating') } })
 
     await h.handler.handle('req-1', 'parent-1', 'send', { sessionId: 's1', prompt: 'hello' })
 
     const respond = readRespond(h)
-    expect(respond).toEqual({ queued: true, willNotify: false }) // notify-once：未带 notifyId 不 arm
+    expect(respond).toEqual({ messageId: expect.any(String), accepted: true, willNotify: false }) // notify-once：未带 notifyId 不 arm
     // 不再出现旧拒绝形状
     expect(respond.blocked).toBeUndefined()
     expect(respond.rejected).toBeUndefined()
@@ -1148,7 +1148,23 @@ describe('SessionManagerHandler', () => {
   })
 
   describe('U4-A2: send/history/status/list/abort 五个 action 分支', () => {
-    it('send → {queued: true}（delivery.sendChecked 受理，busy 入队不拒绝）', async () => {
+    it('send persist 失败（DeliveryPersistFailedError）→ error envelope 携 code=delivery_persist_failed（C1 投递契约透传）', async () => {
+    const delivery = makeMockDelivery()
+    delivery.getOrCreateDelivery = vi.fn(() => ({
+      sendChecked: vi.fn(async () => {
+        throw new DeliveryPersistFailedError('d-1', new Error('disk full'))
+      }),
+    }))
+    const opts = makeMockOptions({ delivery })
+    const handler = new SessionManagerHandler(opts)
+    await handler.handle('req-pf', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
+    const respondCalls = opts.sendExtensionUiResponse.mock.calls as Array<[string, string, string, string]>
+    const reply = JSON.parse(respondCalls[0]![2]) as { error: string; code?: string; hint?: string }
+    expect(reply.code).toBe('delivery_persist_failed')
+    expect(reply.hint).toBeTruthy()
+  })
+
+  it('send → {messageId, accepted: true}（delivery.sendChecked 受理，busy 入队不拒绝）', async () => {
       const delivery = makeMockDelivery()
       const opts = makeMockOptions({ delivery })
       const handler = new SessionManagerHandler(opts)
@@ -1185,13 +1201,12 @@ describe('SessionManagerHandler', () => {
         { id: string },
       ]
       expect(submitOpts.id).toBe(msg.payload.details.deliveryId)
-      // respond {queued: true, willNotify: false}（sd-u5 不再出现 {blocked, rejected}；notify-once：未带 notifyId 不 arm）
-      expect(opts.sendExtensionUiResponse).toHaveBeenCalledWith(
-        'sid-parent',
-        'req-1',
-        JSON.stringify({ queued: true, willNotify: false }),
-        'select',
-      )
+      // respond {messageId, accepted: true, willNotify: false}（sd-u5 不再出现 {blocked, rejected}；notify-once：未带 notifyId 不 arm）
+      const respondCalls = opts.sendExtensionUiResponse.mock.calls as Array<[string, string, string, string]>
+      const sendReply = JSON.parse(respondCalls[0]![2]) as { messageId: string; accepted: boolean; willNotify: boolean }
+      expect(sendReply.accepted).toBe(true)
+      expect(sendReply.willNotify).toBe(false)
+      expect(sendReply.messageId).toBe(msg.payload.details.deliveryId) // messageId = deliveryId 同源
     })
 
     it('send 的 details 来源只取路由上下文：params 伪造 sourceSessionId/sourceLabel 不生效；label 压平换行且 ≤200 字', async () => {
@@ -1288,7 +1303,7 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'user-s1', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('user-s1')
-        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+        expect(respondAt(opts)).toEqual({ messageId: expect.any(String), accepted: true, willNotify: false })
       })
 
       it('send 目标为其他 agent 的 child（归属材料不匹配）→ 放行（归属维度已退役）', async () => {
@@ -1303,7 +1318,7 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'other-child', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('other-child')
-        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+        expect(respondAt(opts)).toEqual({ messageId: expect.any(String), accepted: true, willNotify: false })
       })
 
       it('send 目标不存在（内存与磁盘皆无）→ error 统一文案 + re-list hint，delivery 不被触碰', async () => {
@@ -1340,7 +1355,7 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'cold-1', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('cold-1')
-        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+        expect(respondAt(opts)).toEqual({ messageId: expect.any(String), accepted: true, willNotify: false })
       })
 
       it('history 目标不存在 → error 统一文案，getHistory 不被调用', async () => {
@@ -1438,12 +1453,10 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
-        expect(opts.sendExtensionUiResponse).toHaveBeenCalledWith(
-          'sid-parent',
-          'req-1',
-          JSON.stringify({ queued: true, willNotify: false }),
-          'select',
-        )
+        const respondCalls = opts.sendExtensionUiResponse.mock.calls as Array<[string, string, string, string]>
+        const reply = JSON.parse(respondCalls[0]![2]) as { messageId: string; accepted: boolean }
+        expect(reply.accepted).toBe(true)
+        expect(reply.messageId).toMatch(/^[0-9a-f-]{36}$/)
       })
     })
 
@@ -2156,7 +2169,7 @@ describe('SessionManagerHandler', () => {
 
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       const respond = respondAt(opts)
-      expect(respond).toEqual({ queued: true, willNotify: true })
+      expect(respond).toEqual({ messageId: expect.any(String), accepted: true, willNotify: true })
       const handle = (opts.delivery.getOrCreateDelivery as ReturnType<typeof vi.fn>).mock.results[0].value as {
         sendChecked: ReturnType<typeof vi.fn>
       }
@@ -2323,7 +2336,7 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hi', notifyId: VALID_NID })
       await handler.handle('req-2', 'sid-parent', 'watch', { notifyId: VALID_NID })
       await handler.handle('req-3', 'sid-parent', 'status', { sessionId: 's1' })
-      expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+      expect(respondAt(opts)).toEqual({ messageId: expect.any(String), accepted: true, willNotify: false })
       expect(respondAt(opts, 1)).toEqual({ reason: 'cancelled' })
       expect(respondAt(opts, 2).undeliveredResults).toBe(0)
     })
@@ -2526,7 +2539,7 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.dispatched).toBe(true)
       // 债权零损伤（验收②后半）：失败后 send 照常 arm、内核回执后照常兑现
       await handler.handle('req-send', 'sid-parent', 'send', { sessionId: 's1', prompt: 'retry', notifyId: LIFETIME_NID })
-      expect(respondAt(opts, 1)).toEqual({ queued: true, willNotify: true })
+      expect(respondAt(opts, 1)).toEqual({ messageId: expect.any(String), accepted: true, willNotify: true })
       expect(opts.claims!.getClaim('sid-parent', LIFETIME_NID)?.state).toBe('armed')
       opts.claims!.markInjected('sid-parent', LIFETIME_NID)
       opts.claims!.openWatch('sid-parent', VALID_NID, 'w-after-fail-1')
@@ -2646,7 +2659,7 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-send', 'sid-parent', 'send', { sessionId: 's1', prompt: 'x' })
 
       expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
-      expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+      expect(respondAt(opts)).toEqual({ messageId: expect.any(String), accepted: true, willNotify: false })
     })
   })
 
