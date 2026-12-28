@@ -610,6 +610,58 @@ function isChatModel(model: ProviderModelConfig): boolean {
 const DISCOVERED_FALLBACK_CONTEXT_WINDOW = 128_000;
 const DISCOVERED_FALLBACK_MAX_TOKENS = 16_384;
 
+function nonEmptyStr(v: unknown): string | undefined {
+	return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+function positiveNumberOr(v: unknown, fallback: number): number {
+	return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+function normalizeDiscoveredInput(rawInput: unknown): Array<"text" | "image"> {
+	const filtered = Array.isArray(rawInput)
+		? rawInput.filter((v): v is "text" | "image" => v === "text" || v === "image")
+		: [];
+	return filtered.length > 0 ? filtered : ["text"];
+}
+
+function normalizeDiscoveredCost(rawCost: unknown): ProviderModelConfig["cost"] {
+	const rec = isRecordObject(rawCost) ? rawCost : undefined;
+	const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+	return {
+		input: rec ? num(rec.input) : 0,
+		output: rec ? num(rec.output) : 0,
+		cacheRead: rec ? num(rec.cacheRead) : 0,
+		cacheWrite: rec ? num(rec.cacheWrite) : 0,
+	};
+}
+
+function normalizeDiscoveredTierMap(rawMap: unknown): Extract<ProviderModelConfig, { type?: "chat" }>["thinkingLevelMap"] | undefined {
+	if (!isRecordObject(rawMap)) return undefined;
+	const entries = Object.entries(rawMap).filter((kv): kv is [string, string | null] => kv[1] === null || typeof kv[1] === "string");
+	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function toDiscoveredModelEntry(raw: Record<string, unknown>): ProviderModelConfig | undefined {
+	if (!isModelOverrideEntry(raw)) return undefined;
+	const api = nonEmptyStr(raw.api);
+	const baseUrl = nonEmptyStr(raw.baseUrl);
+	const tierMap = normalizeDiscoveredTierMap(raw.thinkingLevelMap);
+	return {
+		id: raw.id,
+		name: nonEmptyStr(raw.name) ?? raw.id,
+		...(api !== undefined ? { api: api as Extract<ProviderModelConfig, { type?: "chat" }>["api"] } : {}),
+		...(baseUrl !== undefined ? { baseUrl } : {}),
+		input: normalizeDiscoveredInput(raw.input),
+		contextWindow: positiveNumberOr(raw.contextWindow, DISCOVERED_FALLBACK_CONTEXT_WINDOW),
+		maxTokens: positiveNumberOr(raw.maxTokens, DISCOVERED_FALLBACK_MAX_TOKENS),
+		reasoning: typeof raw.reasoning === "boolean" ? raw.reasoning : true,
+		cost: normalizeDiscoveredCost(raw.cost),
+		...(tierMap !== undefined ? { thinkingLevelMap: tierMap } : {}),
+		...(isRecordObject(raw.compat) ? { compat: raw.compat as Extract<ProviderModelConfig, { type?: "chat" }>["compat"] } : {}),
+	};
+}
+
 function appendDiscoveredModels(
 	baseModels: ProviderModelConfig[],
 	discovered: Array<Record<string, unknown>> | undefined,
@@ -618,32 +670,8 @@ function appendDiscoveredModels(
 	const ids = new Set(baseModels.map(m => m.id));
 	const out = [...baseModels];
 	for (const raw of discovered) {
-		if (!isModelOverrideEntry(raw) || ids.has(raw.id)) continue;
-		const api = typeof raw.api === "string" && raw.api !== "" ? raw.api : undefined;
-		const baseUrl = typeof raw.baseUrl === "string" && raw.baseUrl !== "" ? raw.baseUrl : undefined;
-		const input = Array.isArray(raw.input)
-			? raw.input.filter((v): v is "text" | "image" => v === "text" || v === "image")
-			: [];
-		const rawCost = isRecordObject(raw.cost) ? raw.cost : undefined;
-		const costNum = (v: unknown): number => typeof v === "number" && Number.isFinite(v) ? v : 0;
-		const tierEntries = isRecordObject(raw.thinkingLevelMap)
-			? Object.entries(raw.thinkingLevelMap).filter((kv): kv is [string, string | null] => kv[1] === null || typeof kv[1] === "string")
-			: [];
-		const entry: Extract<ProviderModelConfig, { type?: "chat" }> = {
-			id: raw.id,
-			name: typeof raw.name === "string" && raw.name !== "" ? raw.name : raw.id,
-			...(api !== undefined ? { api: api as Extract<ProviderModelConfig, { type?: "chat" }>["api"] } : {}),
-			...(baseUrl !== undefined ? { baseUrl } : {}),
-			input: input.length > 0 ? input : ["text"],
-			contextWindow: typeof raw.contextWindow === "number" && raw.contextWindow > 0 ? raw.contextWindow : DISCOVERED_FALLBACK_CONTEXT_WINDOW,
-			maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : DISCOVERED_FALLBACK_MAX_TOKENS,
-			reasoning: typeof raw.reasoning === "boolean" ? raw.reasoning : true,
-			cost: rawCost !== undefined
-				? { input: costNum(rawCost.input), output: costNum(rawCost.output), cacheRead: costNum(rawCost.cacheRead), cacheWrite: costNum(rawCost.cacheWrite) }
-				: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			...(tierEntries.length > 0 ? { thinkingLevelMap: Object.fromEntries(tierEntries) } : {}),
-			...(isRecordObject(raw.compat) ? { compat: raw.compat as Extract<ProviderModelConfig, { type?: "chat" }>["compat"] } : {}),
-		};
+		const entry = toDiscoveredModelEntry(raw);
+		if (!entry || ids.has(entry.id)) continue;
 		ids.add(entry.id);
 		out.push(entry);
 	}

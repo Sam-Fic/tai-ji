@@ -151,6 +151,18 @@ function definedPatch(d: DiscoveredModel): Partial<DiscoveredModelDefinition> {
  * 实例增量完整模型条目合成：官网响应富字段 > 既有条目/模板同构字段 > 显式解析的 api/baseUrl
  * 与 pi 默认值兜底。保证每条都有 api、baseUrl、contextWindow、input，注册进 pi 不依赖 base 折叠。
  */
+function optionalDiscoveredExtras(
+  d: DiscoveredModel,
+  tierMap: DiscoveredModel['thinkingLevelMap'],
+  inheritCompat: Record<string, unknown> | undefined,
+): Partial<DiscoveredModelDefinition> {
+  const extras: Partial<DiscoveredModelDefinition> = {}
+  if (d.maxTokens !== undefined) extras.maxTokens = d.maxTokens
+  if (tierMap) extras.thinkingLevelMap = { ...tierMap }
+  if (inheritCompat !== undefined) extras.compat = inheritCompat
+  return extras
+}
+
 function buildInstanceDiscoveredEntry(
   baseId: string,
   d: DiscoveredModel,
@@ -158,7 +170,7 @@ function buildInstanceDiscoveredEntry(
   endpointDefaults: { api: string; baseUrl: string },
 ): DiscoveredModelDefinition {
   const inheritFrom = references[0]
-  const tierMap = d.thinkingLevelMap ?? resolveTierMap(baseId)
+  const extras = optionalDiscoveredExtras(d, d.thinkingLevelMap ?? resolveTierMap(baseId), inheritFrom?.compat)
   return {
     id: d.id,
     name: d.name ?? inheritFrom?.name ?? d.id,
@@ -167,9 +179,7 @@ function buildInstanceDiscoveredEntry(
     contextWindow: d.contextWindow ?? minPositiveContextWindow(references) ?? FALLBACK_CONTEXT_WINDOW,
     reasoning: d.reasoning ?? true,
     input: d.input ?? inheritFrom?.input ?? [...DEFAULT_INPUT],
-    ...(d.maxTokens !== undefined ? { maxTokens: d.maxTokens } : {}),
-    ...(tierMap ? { thinkingLevelMap: { ...tierMap } } : {}),
-    ...((inheritFrom?.compat ?? undefined) ? { compat: inheritFrom?.compat } : {}),
+    ...extras,
     discoveredFromCatalog: true,
   }
 }
@@ -217,6 +227,99 @@ function resolveSnapshotApi(baseId: string): string | undefined {
   return undefined
 }
 
+type CredentialResolution = { ok: true; apiKey: string } | { ok: false; error: string }
+
+async function resolveManualFetchCredential(
+  deps: ProviderModelRefreshDeps,
+  providerId: string,
+): Promise<CredentialResolution> {
+  let cred: ResolvedProviderCredential | undefined
+  try {
+    cred = await deps.resolveCredential(providerId)
+  } catch (e) {
+    return { ok: false, error: `凭据读取失败：${e instanceof Error ? e.message : String(e)}` }
+  }
+  if (!cred) return { ok: false, error: '未配置可用的凭据，请先填入 API Key 后再刷新模型列表' }
+  if ('unsupported' in cred) {
+    return { ok: false, error: `当前凭据无法直接用于拉取（${cred.unsupported}），请检查环境变量是否已在应用中生效` }
+  }
+  if (cred.kind !== 'api_key') {
+    return { ok: false, error: `当前凭据类型为 ${cred.kind}，端点直拉仅支持 API Key 凭据` }
+  }
+  const apiKey = cred.key.trim()
+  if (apiKey === '') return { ok: false, error: 'API Key 为空，无法拉取模型列表' }
+  return { ok: true, apiKey }
+}
+
+type FetchTargetResolution =
+  | { ok: true; endpoint: string; apiKey: string; api: string | undefined; baseUrl: string; profile: CatalogDiscoveryProfile; fetchCatalog: FetchCatalogFn }
+  | { ok: false; error: string }
+
+function resolveManualFetchTarget(
+  deps: ProviderModelRefreshDeps,
+  providerId: string,
+  baseId: string,
+  apiKey: string,
+): FetchTargetResolution {
+  const instance = deps.getInstance(providerId)
+  const discoveryCfg = resolveDiscoveryConfig(baseId)
+  const baseUrl = deps.resolveBaseUrl(providerId)
+  if (!baseUrl) return { ok: false, error: '未能解析该 provider 的 baseUrl，无法推导模型端点' }
+
+  const cfg = deps.getModelsJsonConfig(providerId)
+  const api = cfg?.api ?? resolveSnapshotApi(baseId) ?? instance?.discoveredModels?.[0]?.api
+  const endpoint = discoveryCfg?.modelsUrl ?? resolveModelsEndpoint(baseUrl, api)
+  if (!endpoint) return { ok: false, error: '无法从当前 baseUrl 与协议推导 /models 端点，请检查接口类型设置' }
+
+  return {
+    ok: true,
+    endpoint,
+    apiKey,
+    api,
+    baseUrl,
+    profile: discoveryCfg?.profile ?? 'rich-openai',
+    fetchCatalog: deps.fetchCatalog ?? defaultFetchCatalog,
+  }
+}
+
+type PersistResolution =
+  | { ok: true; addedIds: string[]; persistedAt: number | undefined }
+  | { ok: false; error: string }
+
+async function persistManualRefreshModels(
+  deps: ProviderModelRefreshDeps,
+  providerId: string,
+  profile: CatalogDiscoveryProfile,
+  discovered: DiscoveredModel[],
+  target: { api: string | undefined; baseUrl: string; baseId: string; isInstance: boolean },
+): Promise<PersistResolution> {
+  let addedIds: string[]
+  if (target.isInstance) {
+    // 网络拉取完成后重读最新实例增量基线（不拿拉取前快照覆盖拉取窗口内的并发改动）
+    const latestDiscovered = deps.getInstance(providerId)?.discoveredModels ?? []
+    const plan = planInstanceDiscoveredModels(
+      target.baseId,
+      profile,
+      latestDiscovered,
+      discovered,
+      { api: target.api ?? 'openai-completions', baseUrl: target.baseUrl },
+    )
+    const written = await deps.writeInstanceDiscoveredModels(providerId, plan.next)
+    if (!written) return { ok: false, error: '实例配置已不存在或写入失败，未保存刷新结果' }
+    addedIds = plan.addedIds
+  } else {
+    const before = deps.getModelsJsonConfig(providerId)?.models ?? []
+    const plan = planProviderDiscovery(providerId, profile, before, discovered)
+    await deps.writeModelsJsonModels(providerId, plan.next)
+    addedIds = plan.addedIds
+  }
+
+  const fetchedAt = (deps.now ?? Date.now)()
+  await recordDiscoveryCheckedAt(providerId, fetchedAt, { fs: deps.fs, dataDir: deps.dataDir })
+  const persistedAt = readDiscoveryCheckedAtMap({ fs: deps.fs, dataDir: deps.dataDir })[providerId]
+  return { ok: true, addedIds, persistedAt }
+}
+
 /**
  * 执行一次单 provider 强制拉取（调用方负责广播 provider 列表与触发运行中 pi 会话快照刷新）。
  * 并发双击防重由前端按钮 loading 态 + handler 侧调用方守卫承担；本函数每次调用独立拉取（手动语义）。
@@ -229,72 +332,34 @@ export async function refreshSingleProviderModels(
   const baseId = instance?.instanceOf ?? providerId
   const discoveryCfg = resolveDiscoveryConfig(baseId)
 
-  let cred: ResolvedProviderCredential | undefined
-  try {
-    cred = await deps.resolveCredential(providerId)
-  } catch (e) {
-    return failureResult(providerId, `凭据读取失败：${e instanceof Error ? e.message : String(e)}`)
-  }
-  if (!cred) return failureResult(providerId, '未配置可用的凭据，请先填入 API Key 后再刷新模型列表')
-  if ('unsupported' in cred) {
-    return failureResult(providerId, `当前凭据无法直接用于拉取（${cred.unsupported}），请检查环境变量是否已在应用中生效`)
-  }
-  if (cred.kind !== 'api_key') {
-    return failureResult(providerId, `当前凭据类型为 ${cred.kind}，端点直拉仅支持 API Key 凭据`)
-  }
-  const apiKey = cred.key.trim()
-  if (apiKey === '') return failureResult(providerId, 'API Key 为空，无法拉取模型列表')
+  const cred = await resolveManualFetchCredential(deps, providerId)
+  if (!cred.ok) return failureResult(providerId, cred.error)
 
-  const baseUrl = deps.resolveBaseUrl(providerId)
-  if (!baseUrl) return failureResult(providerId, '未能解析该 provider 的 baseUrl，无法推导模型端点')
-
-  const cfg = deps.getModelsJsonConfig(providerId)
-  const api = cfg?.api ?? resolveSnapshotApi(baseId) ?? instance?.discoveredModels?.[0]?.api
-  const endpoint = discoveryCfg?.modelsUrl ?? resolveModelsEndpoint(baseUrl, api)
-  if (!endpoint) return failureResult(providerId, '无法从当前 baseUrl 与协议推导 /models 端点，请检查接口类型设置')
-
-  const profile: CatalogDiscoveryProfile = discoveryCfg?.profile ?? 'rich-openai'
-  const fetchCatalog = deps.fetchCatalog ?? defaultFetchCatalog
+  const target = resolveManualFetchTarget(deps, providerId, baseId, cred.apiKey)
+  if (!target.ok) return failureResult(providerId, target.error)
 
   let discovered: DiscoveredModel[]
   try {
-    const body = await fetchCatalog(endpoint, discoveryAuthHeaderFor(api, apiKey))
-    discovered = applyExclusions(parseCatalog(profile, body), discoveryCfg?.excludePatterns)
+    const body = await target.fetchCatalog(target.endpoint, discoveryAuthHeaderFor(target.api, target.apiKey))
+    discovered = applyExclusions(parseCatalog(target.profile, body), discoveryCfg?.excludePatterns)
   } catch (e) {
     return failureResult(providerId, describeModelFetchError(e))
   }
 
   try {
-    let addedIds: string[]
-    if (instance) {
-      // 网络拉取完成后重读最新实例增量基线（不拿拉取前快照覆盖拉取窗口内的并发改动）
-      const latestDiscovered = deps.getInstance(providerId)?.discoveredModels ?? []
-      const plan = planInstanceDiscoveredModels(
-        baseId,
-        profile,
-        latestDiscovered,
-        discovered,
-        { api: api ?? 'openai-completions', baseUrl },
-      )
-      const written = await deps.writeInstanceDiscoveredModels(providerId, plan.next)
-      if (!written) return failureResult(providerId, '实例配置已不存在或写入失败，未保存刷新结果')
-      addedIds = plan.addedIds
-    } else {
-      const before = deps.getModelsJsonConfig(providerId)?.models ?? []
-      const plan = planProviderDiscovery(providerId, profile, before, discovered)
-      await deps.writeModelsJsonModels(providerId, plan.next)
-      addedIds = plan.addedIds
-    }
-
-    const fetchedAt = (deps.now ?? Date.now)()
-    await recordDiscoveryCheckedAt(providerId, fetchedAt, { fs: deps.fs, dataDir: deps.dataDir })
-    const persistedAt = readDiscoveryCheckedAtMap({ fs: deps.fs, dataDir: deps.dataDir })[providerId]
+    const persisted = await persistManualRefreshModels(deps, providerId, target.profile, discovered, {
+      api: target.api,
+      baseUrl: target.baseUrl,
+      baseId,
+      isInstance: instance !== undefined,
+    })
+    if (!persisted.ok) return failureResult(providerId, persisted.error)
     return {
       providerId,
       success: true,
-      addedCount: addedIds.length,
-      addedIds,
-      ...(persistedAt !== undefined ? { lastRefreshAt: persistedAt } : {}),
+      addedCount: persisted.addedIds.length,
+      addedIds: persisted.addedIds,
+      ...(persisted.persistedAt !== undefined ? { lastRefreshAt: persisted.persistedAt } : {}),
     }
   } catch (e) {
     return failureResult(providerId, `模型列表写盘失败：${e instanceof Error ? e.message : String(e)}`)

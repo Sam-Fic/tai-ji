@@ -1,13 +1,136 @@
 /**
- * ProviderRowCard 方案 B 行头紧凑刷新组渲染单测（轻量挂载，无重组件子树）。
- * 断言：时间文案与 tooltip、按钮 click 上抛且不触发展开、loading disabled/spin、
- * error/notice 反馈条展示且失败不改写最后刷新时间、新建态不渲染。
+ * Provider 手动模型刷新行功能单测并簇（时间格式化纯函数 + useProviderModelRefresh composable + ProviderRowCard 行头刷新组）。
+ * composable 经 provideSettingsTransport seam 注入 transport 桩（不 vi.mock 门面）；行组件轻量挂载（无重组件子树）。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import type { ProviderId, ProviderInfo } from '@taiji/shared'
+import { defineComponent } from 'vue'
+import { provideSettingsTransport } from '@taiji/core'
+import type { ProviderId, ProviderInfo, ProviderModelRefreshReply } from '@taiji/shared'
 import i18n from '@/i18n'
+import { makeSettingsTransportStub } from '@/__tests__/helpers/settings-transport-stub'
+import { useToast } from '@/composables/useToast'
+import { useProviderModelRefresh } from '@/composables/features/settings/useProviderModelRefresh'
 import ProviderRowCard from '../ProviderRowCard.vue'
+import { formatModelCatalogRefreshedAt, formatModelRefreshFullTime } from '../model-refresh-time'
+
+const wrappers: Array<VueWrapper<unknown>> = []
+
+beforeEach(() => {
+  i18n.global.locale.value = 'zh-CN'
+  useToast().toasts.value = []
+})
+
+afterEach(() => {
+  while (wrappers.length > 0) wrappers.pop()?.unmount()
+  vi.useRealTimers()
+})
+
+const labels: Record<string, string> = {
+  'settings.provider.lastRefreshNever': '从未刷新',
+  'settings.provider.lastRefreshJustNow': '刚刚',
+  'settings.provider.lastRefreshMinutesAgo': '{n} 分钟前',
+  'settings.provider.lastRefreshToday': '今天 {time}',
+  'settings.provider.lastRefreshYesterday': '昨天 {time}',
+}
+const formatLabel = (key: string, named?: Record<string, string | number>): string => {
+  const raw = labels[key] ?? key
+  return raw.replace(/\{(\w+)\}/g, (_, k: string) => String(named?.[k] ?? ''))
+}
+
+// 本地时区构造（避免 UTC 字符串跨时区断言漂移）
+const baseNow = new Date(2026, 11, 20, 15, 30, 45).getTime()
+
+describe('formatModelCatalogRefreshedAt', () => {
+  it('从未刷新（undefined）→ 从未刷新文案', () => {
+    expect(formatModelCatalogRefreshedAt(undefined, baseNow, formatLabel)).toBe('从未刷新')
+  })
+
+  it('<45s 刚刚；45s~1h N 分钟前（下限 1 分钟）', () => {
+    expect(formatModelCatalogRefreshedAt(baseNow - 20_000, baseNow, formatLabel)).toBe('刚刚')
+    expect(formatModelCatalogRefreshedAt(baseNow - 50_000, baseNow, formatLabel)).toBe('1 分钟前')
+    expect(formatModelCatalogRefreshedAt(baseNow - 12 * 60_000, baseNow, formatLabel)).toBe('12 分钟前')
+  })
+
+  it('当天超过 1h 显示「今天 HH:mm」，昨天显示「昨天 HH:mm」，更早显示 MM-DD HH:mm', () => {
+    const todayMorning = new Date(2026, 11, 20, 8, 5, 0).getTime()
+    expect(formatModelCatalogRefreshedAt(todayMorning, baseNow, formatLabel)).toBe('今天 08:05')
+
+    const yesterday = new Date(2026, 11, 19, 22, 9, 0).getTime()
+    expect(formatModelCatalogRefreshedAt(yesterday, baseNow, formatLabel)).toBe('昨天 22:09')
+
+    const older = new Date(2026, 11, 3, 9, 8, 0).getTime()
+    expect(formatModelCatalogRefreshedAt(older, baseNow, formatLabel)).toBe('12-03 09:08')
+  })
+
+  it('formatModelRefreshFullTime 输出精确到秒的完整时间', () => {
+    expect(formatModelRefreshFullTime(baseNow)).toBe('2026-12-20 15:30:45')
+  })
+})
+
+type RefreshApi = ReturnType<typeof useProviderModelRefresh>
+
+function setupRefreshComposable(overrides: Parameters<typeof makeSettingsTransportStub>[0]): RefreshApi {
+  provideSettingsTransport(makeSettingsTransportStub(overrides))
+  let api: RefreshApi | undefined
+  const w = mount(defineComponent({
+    setup() {
+      api = useProviderModelRefresh()
+      return () => null
+    },
+  }), { global: { plugins: [i18n] } })
+  wrappers.push(w)
+  if (!api) throw new Error('useProviderModelRefresh did not initialize in setup')
+  return api
+}
+
+describe('useProviderModelRefresh', () => {
+  it('成功且有新增 → 展示「新增 N 个模型」notice，调用 transport 传 providerId', async () => {
+    const refreshProviderModels = vi.fn(async (providerId: string): Promise<ProviderModelRefreshReply> => ({
+      providerId, success: true, modelCount: 9, addedCount: 2, addedIds: ['a', 'b'], lastRefreshAt: 123,
+    }))
+    const api = setupRefreshComposable({ refreshProviderModels })
+    await api.refreshProviderModels('deepseek-2')
+    expect(refreshProviderModels).toHaveBeenCalledWith('deepseek-2')
+    expect(api.modelRefreshStates.value['deepseek-2']).toEqual({ loading: false, notice: '新增 2 个模型' })
+  })
+
+  it('成功无新增 → 展示「已是最新」notice；失败 success:false → error 且 toast 提示', async () => {
+    const latestApi = setupRefreshComposable({
+      refreshProviderModels: vi.fn(async (providerId: string) => ({
+        providerId, success: true, modelCount: 4, addedCount: 0, addedIds: [],
+      })),
+    })
+    await latestApi.refreshProviderModels('deepseek')
+    expect(latestApi.modelRefreshStates.value.deepseek).toEqual({ loading: false, notice: '已是最新' })
+
+    const failApi = setupRefreshComposable({
+      refreshProviderModels: vi.fn(async (providerId: string) => ({
+        providerId, success: false, modelCount: 4, addedCount: 0, addedIds: [], error: 'HTTP 401：API Key 无效',
+      })),
+    })
+    await failApi.refreshProviderModels('deepseek')
+    const st = failApi.modelRefreshStates.value.deepseek
+    expect(st.loading).toBe(false)
+    expect(st.error).toContain('HTTP 401')
+    expect(st.notice).toBeUndefined()
+    expect(useToast().toasts.value.some(t => t.type === 'error' && t.message.includes('401'))).toBe(true)
+  })
+
+  it('in-flight 未返回前重复触发被拦截：transport 只调用一次', async () => {
+    let resolveFn: ((v: ProviderModelRefreshReply) => void) | undefined
+    const pending = new Promise<ProviderModelRefreshReply>(r => { resolveFn = r })
+    const refreshProviderModels = vi.fn(() => pending)
+    const api = setupRefreshComposable({ refreshProviderModels })
+    const first = api.refreshProviderModels('deepseek')
+    expect(api.modelRefreshStates.value.deepseek.loading).toBe(true)
+    await api.refreshProviderModels('deepseek')
+    expect(refreshProviderModels).toHaveBeenCalledTimes(1)
+    resolveFn?.({ providerId: 'deepseek', success: true, modelCount: 3, addedCount: 0, addedIds: [] })
+    await first
+    expect(api.modelRefreshStates.value.deepseek.loading).toBe(false)
+  })
+})
 
 function makeProvider(overrides: Partial<ProviderInfo> = {}): ProviderInfo {
   return {
@@ -23,7 +146,6 @@ function makeProvider(overrides: Partial<ProviderInfo> = {}): ProviderInfo {
   }
 }
 
-const wrappers: Array<VueWrapper<unknown>> = []
 function mountRow(props: Record<string, unknown> = {}): VueWrapper<unknown> {
   const w = mount(ProviderRowCard, {
     props: {
@@ -49,11 +171,6 @@ function mountRow(props: Record<string, unknown> = {}): VueWrapper<unknown> {
   wrappers.push(w)
   return w
 }
-
-afterEach(() => {
-  while (wrappers.length > 0) wrappers.pop()?.unmount()
-  vi.useRealTimers()
-})
 
 describe('ProviderRowCard 模型刷新紧凑组', () => {
   it('从未刷新显示「从未刷新」，点击刷新按钮上抛 refresh-models 且不触发名称展开 toggle', async () => {
