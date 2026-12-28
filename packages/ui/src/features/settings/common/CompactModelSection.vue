@@ -96,7 +96,7 @@
         <div
           v-for="c in visibleChips"
           :key="(c.readonly ? 'ro:' : 'ed:') + c.model.id"
-          class="flex min-w-0 flex-wrap items-center gap-1 rounded-md bg-surface-2 px-2 py-1 text-[length:var(--text-xs)]"
+          class="group flex min-w-0 flex-wrap items-center gap-1 rounded-md bg-surface-2 px-2 py-1 text-[length:var(--text-xs)]"
           :data-testid="c.readonly ? 'builtin-model-row' : 'compact-model-chip'"
           :data-model-id="c.model.id"
           :title="chipTitle(c.model)"
@@ -105,6 +105,10 @@
                （2026-01 EOF 事故：min-w-0 使 span 在换行判定中虚构宽度为 0，永不触发 flex-wrap 换行）；
                地板让超宽时尾部图标钮换行、id 始终可读 -->
           <span class="min-w-16 flex-1 truncate font-medium text-neutral-fg">{{ c.model.id }}</span>
+          <!-- 悬浮/键盘聚焦才展开的控制区：默认 max-w-0 让位给模型全名；用 overflow-hidden 而非 display:none
+               （按钮保持可聚焦，group-focus-within 键盘同样可达；overflow-hidden 同时把 flex item 的
+               min-width:auto 归零，max-w-0 才能真正压到 0 宽） -->
+          <div class="flex min-w-0 max-w-0 items-center gap-1 overflow-hidden group-focus-within:max-w-none group-hover:max-w-none">
           <span
             v-if="c.readonly && c.model.discoveredFromCatalog"
             data-testid="model-badge-discovered"
@@ -192,6 +196,7 @@
               <X />
             </Button>
           </template>
+          </div>
           <ModelTestButton :model-id="c.model.id" />
         </div>
       </div>
