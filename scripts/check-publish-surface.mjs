@@ -83,7 +83,7 @@ const SIZE_WARN_BYTES = 5 * 1024 * 1024
 const PUBLISHED_REGISTRY_PACKAGES = new Set([
   // extensions/taiji 组：W4 合包后 @zhushanwen/pi-host-bridge 待首次 publish 后按上方
   // 维护纪律登记（禁预登——未发布先登 = 假绿）。
-  // extensions/universal 组（12；pi-plan / pi-scheduler / pi-todo 已随 W3 并入 pi-goal；
+  // extensions/universal 组（已登记 5；pi-plan / pi-scheduler / pi-todo 已随 W3 并入 pi-goal；
   // pi-session-reader / pi-session-manager / pi-rename-session 已随 W5 并入 pi-session；
   // pi-provider-aggregation / pi-provider-live-sync / pi-network-proxy / pi-retry-rules 已随 W6
   // 并入 pi-provider；pi-ask-user 已随 W7 并入 pi-permission；pi-base-tool-enhance /

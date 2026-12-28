@@ -1,11 +1,11 @@
 ---
 name: base-tool-enhance-ext-config
-description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/白名单配置时加载。说明配置文件路径与热重载生效时机、5 键 schema（forceBackgroundPatterns / disableBuiltinForcePatterns / foregroundTimeoutSeconds / backgroundTimeoutSeconds / idleBackgroundSec）与默认值、force-background 白名单命中语义（测试命令自动转后台、忽略显式 timeout、返回 task_id、单文件测试留前台、截断管道拒绝、sleep 轮询拒绝）、用户正则自动命令位置锚定约定（无需自带 ^，容忍 env/KEY=VAL 前缀）、项目级配置（configs/base-tool-enhance.json，追加-only 白名单）。触发词：bash background、后台任务配置、force-background 白名单、测试命令自动后台、dev server 自动后台、backgroundTimeoutSeconds、foregroundTimeoutSeconds、idleBackgroundSec、configs/base-tool-enhance、项目级白名单、base-tool-enhance-ext-config。"
+description: "使用或排查 @zhushanwen/pi-base-tools 的 bashEnhance 子开关（bash 后台/白名单配置）时加载。说明配置文件路径与热重载生效时机、5 键 schema（forceBackgroundPatterns / disableBuiltinForcePatterns / foregroundTimeoutSeconds / backgroundTimeoutSeconds / idleBackgroundSec）与默认值、force-background 白名单命中语义（测试命令自动转后台、忽略显式 timeout、返回 task_id、单文件测试留前台、截断管道拒绝、sleep 轮询拒绝）、用户正则自动命令位置锚定约定（无需自带 ^，容忍 env/KEY=VAL 前缀）、项目级配置（configs/base-tool-enhance.json，追加-only 白名单）。触发词：bash background、后台任务配置、force-background 白名单、测试命令自动后台、dev server 自动后台、backgroundTimeoutSeconds、foregroundTimeoutSeconds、idleBackgroundSec、configs/base-tool-enhance、项目级白名单、base-tool-enhance-ext-config。"
 ---
 
 # base-tool-enhance 配置指南
 
-> @zhushanwen/pi-base-tool-enhance：bash 工具增强扩展（前台委托 pi 官方工厂 + 增量 background 模式 + force-background 白名单）。本指南讲清配置位置、字段语义、白名单命中行为与用户正则锚定约定。
+> @zhushanwen/pi-base-tools（bashEnhance 子开关）：bash 工具增强扩展（前台委托 pi 官方工厂 + 增量 background 模式 + force-background 白名单）。本指南讲清配置位置、字段语义、白名单命中行为与用户正则锚定约定。
 
 **生效时机（与 subagent-workflow 不同）**：配置在**每次 bash 工具调用时读时加载**（mtime+size 缓存刷新）——改完配置文件保存后，下一次 bash 调用即生效，**无需重启、无需新建 session**。用户问「改了没生效」时先核对文件路径与 JSON 合法性，不要怀疑 session。
 

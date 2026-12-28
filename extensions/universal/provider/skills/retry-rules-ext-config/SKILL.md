@@ -1,11 +1,11 @@
 ---
 name: retry-rules-ext-config
-description: "配置 @zhushanwen/pi-retry-rules（可重试错误规则）或排查「为什么没重试」时加载。含配置文件路径、RetryRulesExtConfig schema（version/customRules/effectiveRules）、规则字段值域（verdict 三态 retryable/non_retryable/conditional、match 双通道 pattern/jsonPath、kind 值域、source 优先序）、长度与条数上限、判定管线两层序、改写标记 [taiji-retry: 识别、热重载时机、默认值、示例、停用通道（pi 原生 retry 配置）。触发词：重试规则、为什么没重试、没触发重试、429 重试、限流重试、retry-rules 配置、retry rules config。"
+description: "配置 @zhushanwen/pi-provider 的 retryRules 子开关（可重试错误规则）或排查「为什么没重试」时加载。含配置文件路径、RetryRulesExtConfig schema（version/customRules/effectiveRules）、规则字段值域（verdict 三态 retryable/non_retryable/conditional、match 双通道 pattern/jsonPath、kind 值域、source 优先序）、长度与条数上限、判定管线两层序、改写标记 [taiji-retry: 识别、热重载时机、默认值、示例、停用通道（pi 原生 retry 配置）。触发词：重试规则、为什么没重试、没触发重试、429 重试、限流重试、retry-rules 配置、retry rules config。"
 ---
 
 # retry-rules 配置指南
 
-> @zhushanwen/pi-retry-rules：对 `stopReason=error` 的 assistant 消息按重试规则判定，命中 retryable 规则时在 errorMessage 末尾追加 `[taiji-retry:` 标记（追加式，原文完整保留），使错误命中 pi-ai 原生可重试词表，从而触发 pi 原生重试全链路（auto_retry 事件 + 指数退避 + 失败尝试从上下文剔除）。
+> @zhushanwen/pi-provider（retryRules 子开关）：对 `stopReason=error` 的 assistant 消息按重试规则判定，命中 retryable 规则时在 errorMessage 末尾追加 `[taiji-retry:` 标记（追加式，原文完整保留），使错误命中 pi-ai 原生可重试词表，从而触发 pi 原生重试全链路（auto_retry 事件 + 指数退避 + 失败尝试从上下文剔除）。
 
 ## 配置文件位置
 

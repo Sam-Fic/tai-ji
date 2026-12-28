@@ -1,6 +1,6 @@
 ---
 name: provider-live-sync-ext-config
-description: "使用或排查 @zhushanwen/pi-provider-live-sync（运行中 pi 的模型快照同步 + provider 实例注册桥）时加载。说明它为何存在（pi 快照冻结在 spawn 时刻）、两条刷新通道（① 会话加载 session_start 自动同步一次；② 模型切换失败后宿主经内部命令 __taiji_refresh_models__ 按需触发一次，handler await 刷新完成后宿主才重试切换）、零网络保证、models.json 缺失护栏、错误可见性（getError 全文）、日志与排障、没有周期轮询与可配置项的原因。触发词：provider 不刷新、新加模型切不过去、Model not found、模型快照、provider-live-sync、配置变更不生效、refresh 模型、扩展刷新、provider 实例、registerProvider、ENGINE_MODEL_MISSING、__taiji_refresh_models__。"
+description: "使用或排查 @zhushanwen/pi-provider 的 live-sync 子系统（恒开；运行中 pi 的模型快照同步 + provider 实例注册桥）时加载。说明它为何存在（pi 快照冻结在 spawn 时刻）、两条刷新通道（① 会话加载 session_start 自动同步一次；② 模型切换失败后宿主经内部命令 __taiji_refresh_models__ 按需触发一次，handler await 刷新完成后宿主才重试切换）、零网络保证、models.json 缺失护栏、错误可见性（getError 全文）、日志与排障、没有周期轮询与可配置项的原因。触发词：provider 不刷新、新加模型切不过去、Model not found、模型快照、provider-live-sync、配置变更不生效、refresh 模型、扩展刷新、provider 实例、registerProvider、ENGINE_MODEL_MISSING、__taiji_refresh_models__。"
 ---
 
 # provider-live-sync 扩展说明

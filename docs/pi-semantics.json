@@ -245,7 +245,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "既有兜底已生效（troubleshooting 观察项 #2；taiji 侧 SessionScanner.listAll 合并内存 Map 显示，读取代码必须处理文件不存在）。消费方：base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者喂 hasWaitableActiveWork）——首写门前条目只留内存 = 磁盘账整体缺位与内存账同超集方向（「内存账恒为磁盘账超集」断言的第三形态承重分支，见 PS-17 消费方注记）"
+      "note": "既有兜底已生效（troubleshooting 观察项 #2；taiji 侧 SessionScanner.listAll 合并内存 Map 显示，读取代码必须处理文件不存在）。消费方：base-tools（enhance 子域） sleep-poll-guard 判定面 Source ②（bash-tool.ts:846 读者喂 hasWaitableActiveWork）——首写门前条目只留内存 = 磁盘账整体缺位与内存账同超集方向（「内存账恒为磁盘账超集」断言的第三形态承重分支，见 PS-17 消费方注记）"
     },
     "verifiedWith": "1.8.0"
   },
@@ -296,7 +296,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方：sw delivery-port 投递日志的『跨重启不丢』限定语义 = OS 崩溃/断电窗口（无 fsync 的真实残余风险），进程强杀不丢已 append entry；base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者 → hasWaitableActiveWork）的「内存账在同进程恒为磁盘账超集（appendEntry 同步入账先于 persist）」断言本体锚——理由与失效条件登记于 extensions/universal/base-tool-enhance/src/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）与 docs/architecture/session-readers-census.md §3 bash-tool.ts 读者行，其 pi 升级重验依赖本注记。pi 升级时重验：_appendEntry 是否引入异步 flush/debounce"
+      "note": "消费方：sw delivery-port 投递日志的『跨重启不丢』限定语义 = OS 崩溃/断电窗口（无 fsync 的真实残余风险），进程强杀不丢已 append entry；base-tools（enhance 子域） sleep-poll-guard 判定面 Source ②（bash-tool.ts:846 读者 → hasWaitableActiveWork）的「内存账在同进程恒为磁盘账超集（appendEntry 同步入账先于 persist）」断言本体锚——理由与失效条件登记于 extensions/universal/base-tools/src/enhance/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）与 docs/architecture/session-readers-census.md §3 bash-tool.ts 读者行，其 pi 升级重验依赖本注记。pi 升级时重验：_appendEntry 是否引入异步 flush/debounce"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2114,7 +2114,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "taiji 消费方 = 三域对账补投判据的磁盘事实源（base-tool-enhance background/pending-reconcile.ts、session-manager notify-reconcile.ts 的 readSessionFileEntries + packages/subagent-core execution/notify/notify-reconcile.ts 的 readSessionEntriesFromFile，各文件头「判据事实源磁盘化」段）。反向消费方 = base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者 → hasWaitableActiveWork）：有意内存口径非磁盘化——幽灵内存 pending register 在该判定面最坏后果只是有界误拦（命中即零等待拒收 sleep 命令、判定方向宁放行），反方向磁盘化不成立（unregister 落盘失败的幽灵会以磁盘事实跨进程复活，workflow/subagent 债权无 unregister 补写对账通道）；理由与失效条件见 extensions/universal/base-tool-enhance/src/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）。pi 升级时重验：grep dist/core/session-manager.js '_appendEntry'（内存 push 是否仍先于 _persist、persist 抛错是否仍无回滚）+ '_persist'（no-persist / 未 flush 早退分支是否保留；若改为 persist 成功后才入内存账或失败回滚，幽灵态消失——磁盘化读侧可简化，保留向后兼容无害）"
+      "note": "taiji 消费方 = 三域对账补投判据的磁盘事实源（base-tools（enhance 子域） src/enhance/background/pending-reconcile.ts、session-manager notify-reconcile.ts 的 readSessionFileEntries + packages/subagent-core execution/notify/notify-reconcile.ts 的 readSessionEntriesFromFile，各文件头「判据事实源磁盘化」段）。反向消费方 = base-tools（enhance 子域） sleep-poll-guard 判定面 Source ②（bash-tool.ts:846 读者 → hasWaitableActiveWork）：有意内存口径非磁盘化——幽灵内存 pending register 在该判定面最坏后果只是有界误拦（命中即零等待拒收 sleep 命令、判定方向宁放行），反方向磁盘化不成立（unregister 落盘失败的幽灵会以磁盘事实跨进程复活，workflow/subagent 债权无 unregister 补写对账通道）；理由与失效条件见 extensions/universal/base-tools/src/enhance/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）。pi 升级时重验：grep dist/core/session-manager.js '_appendEntry'（内存 push 是否仍先于 _persist、persist 抛错是否仍无回滚）+ '_persist'（no-persist / 未 flush 早退分支是否保留；若改为 persist 成功后才入内存账或失败回滚，幽灵态消失——磁盘化读侧可简化，保留向后兼容无害）"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2137,7 +2137,7 @@
   },
   {
     "id": "PS-99",
-    "claim": "虚拟模型注册语义两断言（taiji provider-aggregation 扩展的路由注册通路）：① registerVirtualModel 幂等替换——同 provider+id 重复注册覆盖旧定义（:696 models.set 覆盖），id 与该 provider 物理模型冲突恒抛 `conflicts with a physical model`（:692-693），纯虚拟 provider 注入 {type:\"api_key\",source:\"virtual\"} auth 占位使 session restore 在 refresh 落地前即判 configured（:698-703）；② 启动时序——扩展经 ctx（agent-session.js :2762-2768 委派 _modelRuntime）发起的注册挂 runtime.pendingVirtualModelRegistrations 队列，createAgentSessionServices 内统一 flush（逐条 registerVirtualModel 后清空队列 + refresh({allowNetwork:false})），该 flush 先于 main.js createRuntime 后段的 resolveModelScope / buildSessionOptions（--model/--models 经 resolveCliModel 消费同一 modelRuntime）——CLI --model 引用虚拟路由 id 时注册必已生效",
+    "claim": "虚拟模型注册语义两断言（taiji provider（aggregation 子域）的路由注册通路）：① registerVirtualModel 幂等替换——同 provider+id 重复注册覆盖旧定义（:696 models.set 覆盖），id 与该 provider 物理模型冲突恒抛 `conflicts with a physical model`（:692-693），纯虚拟 provider 注入 {type:\"api_key\",source:\"virtual\"} auth 占位使 session restore 在 refresh 落地前即判 configured（:698-703）；② 启动时序——扩展经 ctx（agent-session.js :2762-2768 委派 _modelRuntime）发起的注册挂 runtime.pendingVirtualModelRegistrations 队列，createAgentSessionServices 内统一 flush（逐条 registerVirtualModel 后清空队列 + refresh({allowNetwork:false})），该 flush 先于 main.js createRuntime 后段的 resolveModelScope / buildSessionOptions（--model/--models 经 resolveCliModel 消费同一 modelRuntime）——CLI --model 引用虚拟路由 id 时注册必已生效",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2224,7 +2224,7 @@
   },
   {
     "id": "PS-102",
-    "claim": "pi 重试预算缺省值（taiji @zhushanwen/pi-provider-aggregation 的影子副本锚）：getRetrySettings 的 maxRetries 缺省 3（`this.settings.retry?.maxRetries ?? 3`），getRetryEnabled 的 enabled 缺省 true（`this.settings.retry?.enabled ?? true`——重试默认开启）。taiji 侧 DEFAULT_MAX_RETRIES=3 与 readMaxRetries 的 enabled===false→0（重试停用 = 零次重试）是这两个缺省值的影子副本，直接决定 provider-aggregation「链内失败计数 ≥ 预算 → burnt → 下一轮 failover」的阈值——pi 升级若改缺省值、或 taiji 影子副本漂移，用户侧表现为 failover 时机静默偏移（重试次数感知不变、实际换端点时机变），故探针双断言（dist 缺省值 + 影子副本对拍）",
+    "claim": "pi 重试预算缺省值（taiji @zhushanwen/pi-provider（aggregation 子域）的影子副本锚）：getRetrySettings 的 maxRetries 缺省 3（`this.settings.retry?.maxRetries ?? 3`），getRetryEnabled 的 enabled 缺省 true（`this.settings.retry?.enabled ?? true`——重试默认开启）。taiji 侧 DEFAULT_MAX_RETRIES=3 与 readMaxRetries 的 enabled===false→0（重试停用 = 零次重试）是这两个缺省值的影子副本，直接决定 provider-aggregation「链内失败计数 ≥ 预算 → burnt → 下一轮 failover」的阈值——pi 升级若改缺省值、或 taiji 影子副本漂移，用户侧表现为 failover 时机静默偏移（重试次数感知不变、实际换端点时机变），故探针双断言（dist 缺省值 + 影子副本对拍）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2453,7 +2453,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "生产消费方已生效：provider-aggregation quota-watch hint 注入（src/index.ts pi.sendMessage(message, { triggerTurn: false })）依赖同帧 append 语义（hint 条目与同帧 route 求值有序）；单测探针不可达（需起真 pi 进程），e2e 探针族已在该真机链路消费同语义（run-arm / run-reconcile 断言唤醒 custom_message 条目落盘计数，pi bump 门禁 = docs/testing/e2e-map.json E2E-QWATCH-01）"
+      "note": "生产消费方已生效：provider（aggregation 子域）quota-watch hint 注入（src/aggregation/index.ts pi.sendMessage(message, { triggerTurn: false })）依赖同帧 append 语义（hint 条目与同帧 route 求值有序）；单测探针不可达（需起真 pi 进程），e2e 探针族已在该真机链路消费同语义（run-arm / run-reconcile 断言唤醒 custom_message 条目落盘计数，pi bump 门禁 = docs/testing/e2e-map.json E2E-QWATCH-01）"
     },
     "verifiedWith": "1.8.0"
   },

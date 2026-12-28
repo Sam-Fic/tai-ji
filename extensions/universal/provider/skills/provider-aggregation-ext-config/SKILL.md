@@ -1,11 +1,11 @@
 ---
 name: provider-aggregation-ext-config
-description: "使用或排查 @zhushanwen/pi-provider-aggregation（模型路由 / 聚合模型）时加载。说明路由配置的磁盘位置与 schema（<agentDir>/config/providers.json 顶层 routes 键，权威 schema 在 @taiji/shared aggregation 域）、配置生效机制（工厂期注册 / session_start 对账 / 求值前 mtime 重读，无定时器无文件 watcher）、故障契约（配置损坏保持旧注册继续路由、额度未知 fail-open、停用/删除显式失败）、额度数据来源（quota-cache.json）、额度守望（/quota-wait 命令与 quota_wait_arm 工具、ext-sessions 守望状态文件族、状态损坏 fail-closed 恢复契约）与配置示例。触发词：provider-aggregation、模型路由、聚合模型、模型聚合、providers.json、routes 配置、路由不生效、路由不切换、切换模型失败、时间窗、额度阈值、quota、quota-wait、守望、quota_wait_arm、quota-watch、特殊日期、aggregation/<路由id>、aggregation-ext-config。"
+description: "使用或排查 @zhushanwen/pi-provider 的 routes 子开关（模型路由 / 聚合模型）时加载。说明路由配置的磁盘位置与 schema（<agentDir>/config/providers.json 顶层 routes 键，权威 schema 在 @taiji/shared aggregation 域）、配置生效机制（工厂期注册 / session_start 对账 / 求值前 mtime 重读，无定时器无文件 watcher）、故障契约（配置损坏保持旧注册继续路由、额度未知 fail-open、停用/删除显式失败）、额度数据来源（quota-cache.json）、额度守望（/quota-wait 命令与 quota_wait_arm 工具、ext-sessions 守望状态文件族、状态损坏 fail-closed 恢复契约）与配置示例。触发词：provider-aggregation、模型路由、聚合模型、模型聚合、providers.json、routes 配置、路由不生效、路由不切换、切换模型失败、时间窗、额度阈值、quota、quota-wait、守望、quota_wait_arm、quota-watch、特殊日期、aggregation/<路由id>、aggregation-ext-config。"
 ---
 
 # provider-aggregation 配置与排障指南
 
-> @zhushanwen/pi-provider-aggregation：pi 进程内的模型路由扩展。把 providers.json 顶层 routes 域派生为 pi 虚拟模型注册
+> @zhushanwen/pi-provider（routes 子开关，W6 合包后随 @zhushanwen/pi-provider 分发）：pi 进程内的模型路由扩展。把 providers.json 顶层 routes 域派生为 pi 虚拟模型注册
 > （每条路由 = 模型选择器里的一个可选模型，对外模型 id = `aggregation/<路由id>`），每个请求发起前按端点条件（时间窗 /
 > 额度阈值）选出本次实际发往的物理模型；端点持续失败时按「透传重试 → 预算用尽后 failover」切换（见故障契约表）。
 > 本扩展**只读**配置；写侧唯一入口是 taiji runtime 的 provider-extras-store（设置页路由 UI 的保存链）。

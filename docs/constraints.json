@@ -2390,8 +2390,8 @@
         "extensions/shared/ext-kit/src/guards/**",
         "extensions/universal/smart-context/**",
         "extensions/universal/goal/**",
-        "extensions/universal/provider-live-sync/**",
-        "extensions/universal/structured-output/**",
+        "extensions/universal/provider/**",
+        "extensions/universal/base-tools/**",
         "extensions/universal/subagent-workflow/**",
         "docs/pi-semantics.json",
         "docs/architecture/crash-forensics-and-watchdog.md"

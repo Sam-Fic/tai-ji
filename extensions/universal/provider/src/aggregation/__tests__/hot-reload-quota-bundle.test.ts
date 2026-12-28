@@ -1073,3 +1073,80 @@ describe("可守望提醒注入接线（quota-watch hint sendMessage 直发）",
 		}
 	})
 })
+
+// ── quotaWatch 子开关关闭（W6 gating 回归：整个守望用户面缺席） ─────────────
+
+/** 两 provider 均被额度挡下的种子（无候选场景：全部端点因 quota 落选）。 */
+function seedAllQuotaBlocked(): void {
+	const blockedProvider = (percent: number) => ({
+		data: { label: "seed", wins: [{ pct: percent, resetSec: null }, { pct: percent, resetSec: null }, { pct: percent, resetSec: null }] },
+		lastFetchAt: NOW.getTime() - 1_000,
+	})
+	writeFileSync(quotaCachePath, JSON.stringify({
+		providers: { zhipu: blockedProvider(90), "opencode-go": blockedProvider(90) },
+	}), "utf8")
+	utimesSync(quotaCachePath, new Date(T1), new Date(T1))
+}
+
+const ROUTE_ALL_QUOTA_BLOCKED = {
+	id: "quota-route",
+	name: "Quota Route",
+	modelId: "quota-route",
+	enabled: true,
+	mode: "advanced",
+	members: [
+		{ id: "ep-a", providerId: "zhipu", modelId: "glm", type: "quota", quota: { thresholdPercent: 80 } },
+		{ id: "ep-b", providerId: "opencode-go", modelId: "zai-glm", type: "quota", quota: { thresholdPercent: 80 } },
+	],
+	specials: [],
+} as const
+
+describe("quotaWatch 子开关关闭（W6 gating 回归）", () => {
+	it("quotaWatch=false：不注册 /quota-wait 命令与 quota_wait_arm 工具，部分回落不注入 quota-watch:hint", () => {
+		writeConfig([ROUTE], T1)
+		const { pi, registered } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath, quotaWatch: false })
+		seedBlockedQuota()
+		const ctx = createMockCtx()
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+		expect(pi.sendMessage).not.toHaveBeenCalled()
+		const commands = (pi as unknown as { registerCommand: ReturnType<typeof vi.fn> }).registerCommand.mock.calls.map(([name]) => name)
+		expect(commands).not.toContain("quota-wait")
+		const tools = (pi as unknown as { registerTool: ReturnType<typeof vi.fn> }).registerTool.mock.calls.map(([tool]) => (tool as { name: string }).name)
+		expect(tools).not.toContain("quota_wait_arm")
+	})
+
+	it("quotaWatch=false：无候选错误文案不追加 /quota-wait 指引（命令与工具未注册）", () => {
+		writeConfig([ROUTE_ALL_QUOTA_BLOCKED], T1)
+		seedAllQuotaBlocked()
+		const { pi, registered } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath, quotaWatch: false })
+		const ctx = createMockCtx()
+		let message = ""
+		try {
+			quotaRouteVia(registered, ctx)
+		} catch (err) {
+			message = err instanceof Error ? err.message : String(err)
+		}
+		expect(message).toContain("当前无可用端点")
+		expect(message).not.toContain("/quota-wait")
+		expect(message).not.toContain("quota_wait_arm")
+	})
+
+	it("正对照 quotaWatch 默认开：同局面无候选错误带 /quota-wait 指引（证明前例非恒真）", () => {
+		writeConfig([ROUTE_ALL_QUOTA_BLOCKED], T1)
+		seedAllQuotaBlocked()
+		const { pi, registered } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath })
+		const ctx = createMockCtx()
+		let message = ""
+		try {
+			quotaRouteVia(registered, ctx)
+		} catch (err) {
+			message = err instanceof Error ? err.message : String(err)
+		}
+		expect(message).toContain("当前无可用端点")
+		expect(message).toContain("/quota-wait")
+	})
+})

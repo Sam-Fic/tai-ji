@@ -1,5 +1,5 @@
 ---
-"@zhushanwen/pi-base-tool-enhance": patch
+"@zhushanwen/pi-base-tools": patch
 ---
 
 bash: detached background tasks + pending-hold aware guidance

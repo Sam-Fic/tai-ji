@@ -62,7 +62,7 @@ runtime 查得到时附 `Full transcript: <sessionFilePath>` 指针行。
   message_end 按 details-id 凭据命中 → 写 ack entry（delivery-port-ack）终局。
 - **session_start 差集重放**：每次 session_start 扫投递日志 −（对话记录已送达 ∪ ack）
   差集——未处理的债权重新投递，已处理完毕的静默；按 notifyId 幂等去重，重放不重复发声。
-- 投递端口装配在 `@zhushanwen/pi-base-tool-enhance` 的 session_start（infrastructure
+- 投递端口装配在 `@zhushanwen/pi-base-tools`（bashEnhance 子系统）的 session_start（infrastructure
   档必载），本扩展零装配义务——port 恒可用；缺席仅覆盖装配异常窗口（warn + 弃投该条，
   下次 session_start 重试装配）。
 

@@ -141,6 +141,14 @@
       },
       "measuredAt": "2026-12-08T01:24:49.695Z"
     },
+    "extensions/universal/permission": {
+      "files": 25,
+      "cpuSeconds": {
+        "median": 8.8,
+        "range": 0.28
+      },
+      "measuredAt": "2026-12-08T01:25:30.360Z"
+    },
     "extensions/universal/smart-context": {
       "files": 14,
       "cpuSeconds": {

@@ -10,8 +10,8 @@
  *   （交付校验 + turn_end steer 双门禁），不随用户偏好关闭
  *
  * 包 = 部署与开关容器 ≠ 限界上下文：bash 增强（bg 任务域 + 工具报错审计）与结构化输出
- * （daily 自报形态 + workflow 门禁变体）同包内分属两个能力面；两个子工厂互不 import
- * 对方（structured-output 交付门禁直接读包内 task-store 单例表，不经跨包槽）。
+ * （daily 自报形态 + workflow 门禁变体）同包内分属两个能力面；structured-output 交付门禁
+ * 直接 import 包内 enhance/background/task-store 单例表（不经跨包槽；槽键注册保留过渡期）。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isFeatureEnabled } from "@zhushanwen/pi-ext-kit/config";

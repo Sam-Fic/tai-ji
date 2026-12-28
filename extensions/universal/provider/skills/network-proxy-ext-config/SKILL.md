@@ -1,11 +1,11 @@
 ---
 name: network-proxy-ext-config
-description: "配置 @zhushanwen/pi-network-proxy（LLM 网络代理分流）时加载。含配置文件路径、NetworkProxyConfig schema（enabled/proxy/noProxy/rules/ipv4Only）、协议三选一（http/https/socks5，socks5 仅 Node 宿主——打包版 Bun 内置 undici 副本无此 API）、suffix 主机名匹配语义、noProxy 优先级、凭据成对约束、默认值、示例、生效时机（turn 粒度热重载）、统计文件、故障恢复。触发词：配置网络代理、network-proxy 配置、代理规则、走代理、socks5、noProxy、network-proxy config、代理不生效、代理报错、直连排除、强制 IPv4、ipv4Only。"
+description: "配置 @zhushanwen/pi-provider 的 networkProxy 子开关（LLM 网络代理分流）时加载。含配置文件路径、NetworkProxyConfig schema（enabled/proxy/noProxy/rules/ipv4Only）、协议三选一（http/https/socks5，socks5 仅 Node 宿主——打包版 Bun 内置 undici 副本无此 API）、suffix 主机名匹配语义、noProxy 优先级、凭据成对约束、默认值、示例、生效时机（turn 粒度热重载）、统计文件、故障恢复。触发词：配置网络代理、network-proxy 配置、代理规则、走代理、socks5、noProxy、network-proxy config、代理不生效、代理报错、直连排除、强制 IPv4、ipv4Only。"
 ---
 
 # network-proxy 配置指南
 
-> @zhushanwen/pi-network-proxy：包装 pi 进程的 `globalThis.fetch`，按主机名规则分流——命中规则的请求经代理出站，未命中的保持 pi 原生行为（直连或 env 代理），并按主机名计数（经代理 / 直连）。打包版与独立 pi 都生效（不依赖 pi 与扩展共享 undici 模块实例）。
+> @zhushanwen/pi-provider（networkProxy 子开关）：包装 pi 进程的 `globalThis.fetch`，按主机名规则分流——命中规则的请求经代理出站，未命中的保持 pi 原生行为（直连或 env 代理），并按主机名计数（经代理 / 直连）。打包版与独立 pi 都生效（不依赖 pi 与扩展共享 undici 模块实例）。
 
 ## 配置文件位置
 

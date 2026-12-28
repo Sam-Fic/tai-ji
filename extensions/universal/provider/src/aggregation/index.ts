@@ -200,6 +200,9 @@ function buildUnresolvableError(route: AggregationRoute, refs: readonly string[]
  * 判定与单名额同源）的端点本轮剔除——不注入也不消耗提醒机会。
  *
  * 降级（api.md 挂点表）：发送失败只记 warn，不影响路由结果。
+ *
+ * watch === null（quotaWatch 子开关关闭）：整个守望用户面缺席——不注入提醒也不消耗
+ * 边沿机会（提醒文案会引导模型调用未注册的 quota_wait_arm 工具）。
  */
 function runQuotaWatchHintDetection(
 	pi: ExtensionAPI,
@@ -209,6 +212,7 @@ function runQuotaWatchHintDetection(
 	members: readonly MemberEvaluation[],
 	sessionId: string,
 ): void {
+	if (watch === null) return
 	const stateKey = quotaWatchHintStateKey(sessionId, route.id)
 	const blockedAll = quotaBlockedEndpoints(route, members)
 	if (blockedAll.length === 0) {
@@ -216,9 +220,7 @@ function runQuotaWatchHintDetection(
 		return
 	}
 	const blockedAllProviderIds = new Set(blockedAll.map((endpoint) => endpoint.providerId))
-	const blocked = watch !== null
-		? blockedAll.filter((endpoint) => !watch.isWatchRunningFor(sessionId, endpoint.providerId))
-		: blockedAll
+	const blocked = blockedAll.filter((endpoint) => !watch.isWatchRunningFor(sessionId, endpoint.providerId))
 	const previous = state.hintBlocked.get(stateKey) ?? new Set<string>()
 	const { hint, next } = planHintEdge(previous, blocked, blockedAllProviderIds)
 	state.hintBlocked.set(stateKey, next)
@@ -503,8 +505,9 @@ function evaluateAndRoute(
 		// 观察可能已 burnt 端点但无处落盘（throw 路径无 state 出口）——终局观察幂等重导
 		// （跳过虚拟模型消息向前找物理结局），下一轮求值重新 derive，不依赖镜像。
 		// 无候选求值不注入提醒也不消耗提醒机会（design.md「对比五·去重边界」）；落选原因
-		// 含额度时错误文案尾部加 /quota-wait 指引（B-detect / D2）。
-		const quotaInvolved = decision.members.some(member => !member.available && member.reasons.includes("quota-below-threshold"))
+		// 含额度时错误文案尾部加 /quota-wait 指引（B-detect / D2）——仅守望用户面在场
+		// （watch !== null）时追加，quotaWatch 关闭时命令/工具均未注册，指引会指向不存在的出口。
+		const quotaInvolved = watch !== null && decision.members.some(member => !member.available && member.reasons.includes("quota-below-threshold"))
 		throw buildNoCandidateError(route, decision, [], quotaInvolved)
 	}
 
