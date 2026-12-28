@@ -67,9 +67,9 @@ function stageVerifyGuardInto(root) {
 }
 
 describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
-	it("TC3: bundle 自动 inline 静态 value 依赖（pi-ask-user 含 @zhushanwen/extension-protocol 的 runtime export）", () => {
-		const idx = join(STAGED, "pi-ask-user/index.js");
-		expect(existsSync(idx), "staged pi-ask-user/index.js 存在").toBe(true);
+	it("TC3: bundle 自动 inline 静态 value 依赖（pi-permission 含 @zhushanwen/extension-protocol 的 runtime export）", () => {
+		const idx = join(STAGED, "pi-permission/index.js");
+		expect(existsSync(idx), "staged pi-permission/index.js 存在").toBe(true);
 		// splitting 后 protocol runtime value 可能落共享 chunk（_shared/chunk-<hash>.js）
 		// 而非入口——沿 import 图拼接入口 + chunk 全文本断言（bundleGraphText）
 		const src = bundleGraphText(idx);
@@ -165,21 +165,21 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 		}
 	});
 
-	it("TC9: base-tool-enhance staged 含 bin/taiji-fg-wrap、可执行位保留、与源逐字节一致（B-1 打包断裂回归防护）", () => {
+	it("TC9: base-tools staged 含 bin/taiji-fg-wrap、可执行位保留、与源逐字节一致（B-1 打包断裂回归防护）", () => {
 		// bin/ 不入 staged 时：bash-tool.ts inline 进 index.js 后 resolveFgWrapScriptPath
 		// 双形态探测回退 ../bin（打包态错位一级）→ 每条包装命令串指向不存在的脚本
 		// → 打包版全部常规前台命令 exit 127，核心路径断裂。
-		const script = join(STAGED, "pi-base-tool-enhance/bin/taiji-fg-wrap");
+		const script = join(STAGED, "pi-base-tools/bin/taiji-fg-wrap");
 		expect(existsSync(script), "staged bin/taiji-fg-wrap 存在").toBe(true);
 		// 可执行位保留：node fs.cp 底层 copyFile 携带源 mode（0755）——丢位时包装命令
 		// 经 shell 执行报 permission denied，前台命令整体断裂
 		expect(statSync(script).mode & 0o111, "可执行位（any of ugo x）保留").not.toBe(0);
 		// 拷贝无漂移：与源码逐字节一致
-		const srcScript = join(REPO, "extensions/universal/base-tool-enhance/bin/taiji-fg-wrap");
+		const srcScript = join(REPO, "extensions/universal/base-tools/bin/taiji-fg-wrap");
 		expect(readFileSync(script).equals(readFileSync(srcScript)), "bin/taiji-fg-wrap 与源逐字节一致").toBe(true);
 		// bundle 内联了包装脚本路径探测（resolveFgWrapScriptPath 被打包进产物图——
 		// splitting 后沿入口 import 图拼接，防路径探测代码落共享 chunk 时只读入口假红）
-		const bundleSrc = bundleGraphText(join(STAGED, "pi-base-tool-enhance/index.js"));
+		const bundleSrc = bundleGraphText(join(STAGED, "pi-base-tools/index.js"));
 		expect(bundleSrc, "index.js 内联 taiji-fg-wrap 路径探测").toContain("taiji-fg-wrap");
 	});
 
@@ -436,13 +436,13 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 			join(root, "packages/shared/src/mandatory-extensions.json"),
 			JSON.stringify([
 				{ name: "@zhushanwen/pi-goal", description: "fixture", tier: "feature" },
-				{ name: "@zhushanwen/pi-ask-user", description: "fixture", tier: "feature" },
-				{ name: "@zhushanwen/pi-base-tool-enhance", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-smart-context", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-base-tools", description: "fixture", tier: "feature" },
 			]),
 			"utf8",
 		);
 		const scoped = join(root, "staged/@zhushanwen");
-		for (const pkgDirName of ["pi-goal", "pi-ask-user", "pi-base-tool-enhance"]) {
+		for (const pkgDirName of ["pi-goal", "pi-smart-context", "pi-base-tools"]) {
 			const pkgDir = join(scoped, pkgDirName);
 			mkdirSync(pkgDir, { recursive: true });
 			writeFileSync(join(pkgDir, "index.js"), "export default {};\n", "utf8");
@@ -459,10 +459,10 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 			writeFileSync(join(scoped, "pi-goal/templates/feature-plan.md"), "# plan\n", "utf8");
 		}
 		if (baseToolBin === "empty") {
-			mkdirSync(join(scoped, "pi-base-tool-enhance/bin"));
+			mkdirSync(join(scoped, "pi-base-tools/bin"));
 		} else if (baseToolBin === "nonempty") {
-			mkdirSync(join(scoped, "pi-base-tool-enhance/bin"));
-			writeFileSync(join(scoped, "pi-base-tool-enhance/bin/taiji-fg-wrap"), "#!/usr/bin/env bash\n", "utf8");
+			mkdirSync(join(scoped, "pi-base-tools/bin"));
+			writeFileSync(join(scoped, "pi-base-tools/bin/taiji-fg-wrap"), "#!/usr/bin/env bash\n", "utf8");
 		}
 		const run = () =>
 			spawnSync(
@@ -505,7 +505,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-base-tool-enhance 缺 bin/ → exit 1 + stderr 定位 bin（B-1：打包版前台命令 exit 127 的断裂形态）", () => {
+	it("pi-base-tools 缺 bin/ → exit 1 + stderr 定位 bin（B-1：打包版前台命令 exit 127 的断裂形态）", () => {
 		const fx = makeMirror({ planTemplates: "nonempty", baseToolBin: "missing" });
 		try {
 			const r = fx.run();
@@ -516,7 +516,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-base-tool-enhance bin/ 空目录 → exit 1 + stderr 定位 bin（空与缺失同罪）", () => {
+	it("pi-base-tools bin/ 空目录 → exit 1 + stderr 定位 bin（空与缺失同罪）", () => {
 		const fx = makeMirror({ planTemplates: "nonempty", baseToolBin: "empty" });
 		try {
 			const r = fx.run();

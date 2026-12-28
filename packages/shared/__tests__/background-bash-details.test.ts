@@ -14,8 +14,8 @@
  * 运行：cd packages/shared && npx vitest run __tests__/background-bash-details.test.ts
  */
 import { describe, it, expect } from 'vitest'
-import { buildNotifyDetails } from '../../../extensions/universal/base-tool-enhance/src/background/notify'
-import type { BackgroundTask } from '../../../extensions/universal/base-tool-enhance/src/background/types'
+import { buildNotifyDetails } from '../../../extensions/universal/base-tools/src/enhance/background/notify'
+import type { BackgroundTask } from '../../../extensions/universal/base-tools/src/enhance/background/types'
 import { parseBackgroundBashDetails } from '../src/message'
 
 /** natural 成功形态（exit 0）。 */
@@ -139,7 +139,7 @@ describe('parseBackgroundBashDetails 防御矩阵：exitCode 类型异常 → �
 // ── SSOT + 机器检查：BackgroundBashDetails 字段镜像（扩展侧 notify.ts ↔ 宿主侧 message.ts）──
 //
 // 镜像两端（注释级手工镜像，两侧注释均声明「改动须同步另一侧」，本组用例把该纪律机器化）：
-// - 扩展侧权威（生产方）：extensions/universal/base-tool-enhance/src/background/notify.ts
+// - 扩展侧权威（生产方）：extensions/universal/base-tools/src/enhance/background/notify.ts
 //   · BackgroundBashDetails 接口 + buildNotifyDetails（details 载荷唯一产出点）
 // - 宿主侧镜像（消费方）：packages/shared/src/message.ts
 //   · BackgroundBashEndReason 别名 + BackgroundBashDetails 接口 + parseBackgroundBashDetails

@@ -33,7 +33,7 @@
  *  - plan 额外含 templates/（内置计划模板 .md，<available-plans> 清单注入与
  *    select-template 数据源，登记与缺失后果见 scripts/lib/staged-asset-dirs.mjs
  *    登记表注释）
- *  - base-tool-enhance 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
+ *  - base-tools 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
  *    随拷贝保留，登记与缺失后果见同一登记表注释）
  *
  * external 边界权威源：pi binary virtualModules 实测（真机加载探针：pi -ne --mode rpc
@@ -288,7 +288,7 @@ async function copyTemplatesDir(srcDir, outDir, extraAssets) {
 	extraAssets.push("templates/");
 }
 
-// base-tool-enhance 可执行脚本目录：bin/taiji-fg-wrap 整目录拷到 staged 包根（bundle
+// base-tools（原 base-tool-enhance）可执行脚本目录：bin/taiji-fg-wrap 整目录拷到 staged 包根（bundle
 // 形态路径探测由 bash-tool.ts resolveFgWrapScriptPath 同级 existsSync 完成）。与
 // templates 性质差异 = 可执行脚本：node fs.cp 底层 copyFile 保留源文件 mode，包装脚本
 // 的 0755 可执行位随拷贝携带（builtin-ext-bundle.test.mjs 有可执行位断言钉住——丢位
@@ -298,7 +298,7 @@ async function copyBinDir(srcDir, outDir, extraAssets) {
 	const src = join(srcDir, "bin");
 	if (!existsSync(src)) {
 		throw new Error(
-			`bin dir missing: ${src}（base-tool-enhance 包包装脚本资产缺失 = 打包配置回归）`,
+			`bin dir missing: ${src}（base-tools 包包装脚本资产缺失 = 打包配置回归）`,
 		);
 	}
 	await cp(src, join(outDir, "bin"), { recursive: true });

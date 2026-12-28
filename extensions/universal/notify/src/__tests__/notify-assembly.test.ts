@@ -128,7 +128,7 @@ describe("pi-notify session_start 装配统一投递端口（W2 归位：原 bas
 	});
 
 	it("base-tool-enhance 不再装配（无 bindDeliveryPort / createPiDeliveryPortHost 调用）", () => {
-		const source = readFileSync(join(REPO_ROOT, "extensions/universal/base-tool-enhance/src/index.ts"), "utf-8");
+		const source = readFileSync(join(REPO_ROOT, "extensions/universal/base-tools/src/enhance/index.ts"), "utf-8");
 		expect(source).not.toContain("bindDeliveryPort(");
 		expect(source).not.toContain("createPiDeliveryPortHost");
 		// 保留 dispatchResumeReconcile 消费点（切回边沿槽派发）

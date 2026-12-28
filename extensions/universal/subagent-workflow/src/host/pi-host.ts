@@ -411,8 +411,8 @@ const GRANDCHILD_EXCLUDED_PKG_SEGMENTS: readonly (readonly string[])[] = [
   ["universal", "session"],
 ];
 
-/** structured-output 包名（包组 peerDep 解析锚点与诊断文案用；匹配判据见排除名单）。 */
-const GRANDCHILD_EXTENSION_NPM_PKG = "@zhushanwen/pi-structured-output";
+/** base-tools 合并包包名（W7：structured-output 并入 @zhushanwen/pi-base-tools；独立 pi 形态 peerDep 解析锚点与诊断文案用）。 */
+const GRANDCHILD_EXTENSION_NPM_PKG = "@zhushanwen/pi-base-tools";
 
 /**
  * 孙进程扩展路径集解析（白名单；argv / peerDep 解析器 / 受管判定基经参数注入，纯函数可测）：
@@ -420,7 +420,8 @@ const GRANDCHILD_EXTENSION_NPM_PKG = "@zhushanwen/pi-structured-output";
  *      （= runtime extension-service 下发的 staged/安装受管集），减去剔除名单。该形态
  *      判据 = argv 有 `--extension`（taiji spawn 恒带）。
  *   2. 独立 pi 形态（npm 安装、无 taiji runtime）：从包自身 optional peerDep 解析
- *      structured-output sibling 路径（安装了即解析、未安装则空）。
+ *      base-tools 包根（W7 合包后 structured-output 在 @zhushanwen/pi-base-tools 内；
+ *      安装了即解析、未安装则空）。
  * e2e 门：resolveE2eFaux 命中（faux-llm-ext.ts 在盘）时追加进结果末尾——见
  * resolveE2eFauxExtensionPath 注释。双源皆空且无 e2e faux = 空数组（不炸；带
  * schema run 的 fail-fast 属 H3 断言，非本通道职责）。
@@ -541,7 +542,7 @@ function resolveStructuredOutputPeer(): string | undefined {
     return dirname(require.resolve(`${GRANDCHILD_EXTENSION_NPM_PKG}/package.json`));
   } catch (err) {
     getLogger("pi-host").debug(
-      "[pi-host] structured-output optional peerDep 未解析（独立形态未安装，孙进程扩展集回退空）",
+      "[pi-host] base-tools optional peerDep 未解析（独立形态未安装，孙进程扩展集回退空）",
       { reason: toErrorMessage(err) },
     );
     return undefined;

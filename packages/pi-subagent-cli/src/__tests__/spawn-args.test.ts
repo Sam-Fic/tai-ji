@@ -172,11 +172,11 @@ describe("buildSpawnArgs", () => {
         sessionDir: "/s",
         forkSource: "/parent.jsonl",
         skillPaths: ["/skills/x"],
-        extensionPaths: ["/staged/@zhushanwen/pi-structured-output"],
+        extensionPaths: ["/staged/@zhushanwen/pi-base-tools"],
       },
     );
     // 末尾应是最后一个 --extension 的路径（task 不再作为 positional arg 出现）
-    expect(args[args.length - 1]).toBe("/staged/@zhushanwen/pi-structured-output");
+    expect(args[args.length - 1]).toBe("/staged/@zhushanwen/pi-base-tools");
     expect(args).toContain("--fork");
     expect(args).toContain("--tools");
     expect(args).toContain("--skill");
@@ -220,7 +220,7 @@ describe("buildSpawnArgs", () => {
   it("extensionPaths 逐项拼 --extension（数组顺序保留）+ 基座 --no-extensions 共存", () => {
     const args = buildSpawnArgs({
       ...baseParams,
-      extensionPaths: ["/staged/@zhushanwen/pi-structured-output", "/other/ext"],
+      extensionPaths: ["/staged/@zhushanwen/pi-base-tools", "/other/ext"],
     });
     // -ne 与显式 --extension 共存（pi 官方语义：-ne 禁 discovery，显式 -e 仍生效）
     expect(args).toContain("--no-extensions");
@@ -229,7 +229,7 @@ describe("buildSpawnArgs", () => {
     const extIdxs = args.map((a, i) => (a === "--extension" ? i : -1)).filter((i) => i >= 0);
     expect(extIdxs).toHaveLength(3);
     expect(args[extIdxs[0] + 1]).toBe("builtin:codemode");
-    expect(args[extIdxs[1] + 1]).toBe("/staged/@zhushanwen/pi-structured-output");
+    expect(args[extIdxs[1] + 1]).toBe("/staged/@zhushanwen/pi-base-tools");
     expect(args[extIdxs[2] + 1]).toBe("/other/ext");
   });
 

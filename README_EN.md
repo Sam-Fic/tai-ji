@@ -8,7 +8,7 @@
   <a href="README.md">简体中文</a> | <a href="README_EN.md">English</a> | <a href="https://github.com/zhushanwen321/tai-ji/releases">Download</a>
 </p>
 
-TaiJi is an AI Agent desktop workbench (macOS / Windows / Linux) that puts multiple AI sessions in a single window: run several tasks side by side, watch the AI think, edit files, and run commands as it happens, and fork a session to retry whenever a reply goes the wrong way. Built on the [pi](https://github.com/badlogic/pi-mono) agent kernel, with 15 extensions bundled and ready out of the box.
+TaiJi is an AI Agent desktop workbench (macOS / Windows / Linux) that puts multiple AI sessions in a single window: run several tasks side by side, watch the AI think, edit files, and run commands as it happens, and fork a session to retry whenever a reply goes the wrong way. Built on the [pi](https://github.com/badlogic/pi-mono) agent kernel, with 10 extensions bundled and ready out of the box.
 
 <p align="center">
   <img src="docs/assets/screenshot/screenshot.png" alt="TaiJi main window: multi-session sidebar and live agent conversation stream with thinking, tool calls, and file edits" width="900" />
@@ -143,8 +143,8 @@ Dispatch independent tasks to subagents running in parallel, or compose multi-st
 ### Workbench integration
 Sidebar file tree (smooth on large directories + git badges), drawer terminal (per-session state), Git/worktree management, and a built-in browser pane.
 
-### 15 built-in extensions
-Agent capabilities are implemented through the pi extension mechanism, covering permissions, scheduled tasks, context compaction, structured output, and more. 15 extensions ship bundled with the app (13 universal + 2 TaiJi-integration-specific); 12 of the universal extensions are usable standalone outside taiji (3 of the packages mark low-frequency tools `exposure: "deferred"`, activated on demand via pi's built-in `tool_search` — standalone pi users must add `"defaultTools": ["+tool_search"]` to `settings.json`, see each package README). See the [extension development guide](docs/extensions/development-guide.md).
+### 10 built-in extensions
+Agent capabilities are implemented through the pi extension mechanism, covering permissions, scheduled tasks, context compaction, structured output, and more. 10 extensions ship bundled with the app (8 universal + 2 TaiJi-integration-specific); 8 of the universal extensions are usable standalone outside taiji (several packages mark low-frequency tools `exposure: "deferred"`, activated on demand via pi's built-in `tool_search` — standalone pi users must add `"defaultTools": ["+tool_search"]` to `settings.json`, see each package README). See the [extension development guide](docs/extensions/development-guide.md).
 
 ---
 
@@ -185,9 +185,9 @@ Agent capabilities are implemented through the pi extension mechanism, covering 
 
 ## Extension Ecosystem
 
-TaiJi's Agent capabilities are implemented through the pi extension mechanism; source lives in [`extensions/`](extensions/) (15 `@zhushanwen/pi-*` packages + 1 `shared/` library), 15 of which ship bundled with the app (13 general-purpose + 2 TaiJi-integration-specific).
+TaiJi's Agent capabilities are implemented through the pi extension mechanism; source lives in [`extensions/`](extensions/) (10 `@zhushanwen/pi-*` packages + 1 `shared/` library), 10 of which ship bundled with the app (8 general-purpose + 2 TaiJi-integration-specific).
 
-The following 12 extensions are usable standalone outside taiji (all published to npm, or loadable via `--extension`). Note: 3 of the packages mark low-frequency tools `exposure: "deferred"` — they activate on demand via pi's built-in `tool_search`. Standalone pi users must add `"defaultTools": ["+tool_search"]` to `<agentDir>/settings.json` (default `~/.pi/agent/settings.json`; the `+` prefix keeps the default tool set), otherwise these tools stay invisible to the model — activation instructions live in each package README's "Tool activation (deferred)" section:
+The following 8 extensions are usable standalone outside taiji (all published to npm, or loadable via `--extension`). Note: several packages mark low-frequency tools `exposure: "deferred"` — they activate on demand via pi's built-in `tool_search`. Standalone pi users must add `"defaultTools": ["+tool_search"]` to `<agentDir>/settings.json` (default `~/.pi/agent/settings.json`; the `+` prefix keeps the default tool set), otherwise these tools stay invisible to the model — activation instructions live in each package README's "Tool activation (deferred)" section:
 
 | Extension | Purpose |
 |------|------|
@@ -196,12 +196,11 @@ The following 12 extensions are usable standalone outside taiji (all published t
 | [`pi-permission`](extensions/universal/permission/README.md) | Four permission modes + three-layer decision pipeline + structured multi-question input (ask_user, W7 merged) |
 | [`pi-session`](extensions/universal/session/README.md) | Read / query session history across harnesses + agent-managed child sessions + auto session titles (W5 merged) |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent-driven context compaction |
-| [`pi-structured-output`](extensions/universal/structured-output/README.md) | Structured output (JSON Schema) |
+| [`pi-base-tools`](extensions/universal/base-tools/README.md) | Bash tool enhancement (foreground-idle-to-background + background task management + tool error audit) + structured output (JSON Schema; daily + workflow gate variants) (W7 merged) |
 | [`pi-notify`](extensions/universal/notify/README.md) | Async claim ledger + unified delivery port (pending_notifications / collect_results + delivery-port) |
-| [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | Bash tool enhancement |
 | [`pi-provider`](extensions/universal/provider/README.md) | Provider runtime: aggregation routes + quota watch + config live sync + LLM network proxy + retryable-error rules (W6 merged) |
 
-The remaining 3 (`provider-aggregation` / `canvas` / `host-bridge`; `canvas` and `host-bridge` are taiji-integration-specific, source code under `extensions/taiji/`). For extension development, see [docs/extensions/development-guide.md](docs/extensions/development-guide.md).
+The remaining 2 (`canvas` / `host-bridge`; both taiji-integration-specific, source code under `extensions/taiji/`). For extension development, see [docs/extensions/development-guide.md](docs/extensions/development-guide.md).
 
 ---
 

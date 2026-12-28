@@ -54,11 +54,6 @@
     ]
   },
   {
-    "name": "@zhushanwen/pi-structured-output",
-    "description": "Structured output tool with JSON Schema / Ajv validation",
-    "tier": "infrastructure"
-  },
-  {
     "name": "@zhushanwen/pi-permission",
     "description": "Permission tool for tool execution approval/denial plus the inline adaptive ask_user tool",
     "tier": "feature",
@@ -93,11 +88,6 @@
     "tier": "feature"
   },
   {
-    "name": "@zhushanwen/pi-base-tool-enhance",
-    "description": "Bash tool override: foreground delegates to pi official factory, incremental background mode + tool error audit (migrated from unified-hooks)",
-    "tier": "infrastructure"
-  },
-  {
     "name": "@zhushanwen/pi-canvas",
     "description": "Problem-solving canvas toolface: six deferred canvas_* tools bridging the agent to the runtime CanvasService via the CANVAS_MARKER channel",
     "tier": "feature"
@@ -125,6 +115,23 @@
       {
         "id": "retryRules",
         "label": "Retry rules",
+        "default": true
+      }
+    ]
+  },
+  {
+    "name": "@zhushanwen/pi-base-tools",
+    "description": "Base tooling: bash tool override with incremental background mode + tool error audit, and structured output tool (workflow schema gate + daily Ajv validation)",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "bashEnhance",
+        "label": "Bash enhancement",
+        "default": true
+      },
+      {
+        "id": "structuredOutputDaily",
+        "label": "Structured output (daily)",
         "default": true
       }
     ]

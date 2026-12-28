@@ -569,9 +569,9 @@ describe("pi-engine", () => {
 describe("schema-arming", () => {
   const SCHEMA = { type: "object", properties: { answer: { type: "number" } } } as const;
 
-  const STRUCTURED_OUTPUT_DIR = "/x/node_modules/@zhushanwen/pi-structured-output";
+  const STRUCTURED_OUTPUT_DIR = "/x/node_modules/@zhushanwen/pi-base-tools";
 
-  const STRUCTURED_OUTPUT_ENTRY = "/x/node_modules/@zhushanwen/pi-structured-output/index.js";
+  const STRUCTURED_OUTPUT_ENTRY = "/x/node_modules/@zhushanwen/pi-base-tools/index.js";
 
   /** 全武装基线：native + schema + env 已派生 + --extension 含 structured-output。 */
   function armedInput(overrides: Partial<SchemaArmingInput> = {}): SchemaArmingInput {
@@ -615,7 +615,7 @@ describe("schema-arming", () => {
       // taiji 宿主形态 → extension-service 诊断
       expect(msg).toContain("extension-service");
       // 独立形态 → 安装 peerDependency 或改用无 schema workflow（D2 行为变更声明文案）
-      expect(msg).toContain("install @zhushanwen/pi-structured-output (peerDependency)");
+      expect(msg).toContain("install @zhushanwen/pi-base-tools (peerDependency)");
       expect(msg).toContain("schema-less workflow");
       expect(msg).toContain("[schema-arming]");
     });
@@ -629,17 +629,17 @@ describe("schema-arming", () => {
     it("断言②：路径段前缀相似（pi-structured-output-lookalike）不误判为在场", () => {
       expect(() =>
         assertSchemaEnforcementArmed(
-          armedInput({ spawnArgs: ["--extension", "/x/@zhushanwen/pi-structured-output-lookalike"] }),
+          armedInput({ spawnArgs: ["--extension", "/x/@zhushanwen/pi-base-tools-lookalike"] }),
         ),
       ).toThrow(/\[schema-arming\]/);
     });
 
-    it("断言②：dev 源码布局（extensions/universal/structured-output，目录与入口文件形态）命中", () => {
+    it("断言②：dev 源码布局（extensions/universal/base-tools，目录与入口文件形态）命中", () => {
       // L4 A1 根因回归锁：dev 下 taiji 宿主注入的 ctx.extensionPaths 是源码目录
       // （无 @zhushanwen scope 段）——断言②须同判据识别 dev 布局别名段。
       expect(() =>
         assertSchemaEnforcementArmed(
-          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/structured-output"] }),
+          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/base-tools"] }),
         ),
       ).not.toThrow();
       expect(() =>
@@ -647,7 +647,7 @@ describe("schema-arming", () => {
           armedInput({
             spawnArgs: [
               "--extension", "/repo/extensions/universal/subagent-workflow",
-              "--extension", "/repo/extensions/universal/structured-output/index.js",
+              "--extension", "/repo/extensions/universal/base-tools/index.js",
             ],
           }),
         ),
@@ -657,7 +657,7 @@ describe("schema-arming", () => {
     it("断言②：dev 布局尾段同名前缀目录不误判为在场（两段连续匹配防误伤）", () => {
       expect(() =>
         assertSchemaEnforcementArmed(
-          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/structured-output-lookalike"] }),
+          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/base-tools-lookalike"] }),
         ),
       ).toThrow(/\[schema-arming\]/);
     });

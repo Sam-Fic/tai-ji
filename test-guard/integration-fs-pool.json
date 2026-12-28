@@ -1,7 +1,7 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-28T00:18:38.511Z",
+    "generatedAt": "2026-12-28T00:33:58.255Z",
     "totalFiles": 334
   },
   "packages": {
@@ -302,21 +302,21 @@
     "extensions/taiji/host-bridge": [
       "src/trace/__tests__/baseline-wiring-bundle.test.ts"
     ],
-    "extensions/universal/base-tool-enhance": [
-      "src/__tests__/background-lifecycle.test.ts",
-      "src/__tests__/bash-tool.test.ts",
-      "src/__tests__/force-patterns-project.test.ts",
-      "src/__tests__/injector-foreground-branch.test.ts",
-      "src/__tests__/log-retention.test.ts",
-      "src/__tests__/mock-unit-bundle.test.ts",
-      "src/__tests__/notify.test.ts",
-      "src/__tests__/parity-bundle.test.ts",
-      "src/__tests__/pending-reconcile.test.ts",
-      "src/__tests__/reap-stale-task-logs.test.ts",
-      "src/__tests__/registry-write-fail-visible.test.ts",
-      "src/__tests__/registry.test.ts",
-      "src/__tests__/subagent-guard.test.ts",
-      "src/__tests__/wrapper-foreground-idle.test.ts"
+    "extensions/universal/base-tools": [
+      "src/enhance/__tests__/background-lifecycle.test.ts",
+      "src/enhance/__tests__/bash-tool.test.ts",
+      "src/enhance/__tests__/force-patterns-project.test.ts",
+      "src/enhance/__tests__/injector-foreground-branch.test.ts",
+      "src/enhance/__tests__/log-retention.test.ts",
+      "src/enhance/__tests__/mock-unit-bundle.test.ts",
+      "src/enhance/__tests__/notify.test.ts",
+      "src/enhance/__tests__/parity-bundle.test.ts",
+      "src/enhance/__tests__/pending-reconcile.test.ts",
+      "src/enhance/__tests__/reap-stale-task-logs.test.ts",
+      "src/enhance/__tests__/registry-write-fail-visible.test.ts",
+      "src/enhance/__tests__/registry.test.ts",
+      "src/enhance/__tests__/subagent-guard.test.ts",
+      "src/enhance/__tests__/wrapper-foreground-idle.test.ts"
     ],
     "extensions/universal/goal": [
       "src/__tests__/index.test.ts",

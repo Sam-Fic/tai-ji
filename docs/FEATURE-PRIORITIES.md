@@ -123,21 +123,17 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 
 | 包 | 组 | 分级 | 依据 |
 |----|----|------|------|
-| ask-user | universal | **P0** | 边界判例 #3（2026-09-12 用户裁决升 P0） |
+| permission（@zhushanwen/pi-permission，W7 合并包：permission + ask_user；子开关 askUser） | universal | **P0**（askUser）/ P1（审批闭环） | ask_user 边界判例 #3（2026-09-12 用户裁决升 P0）；审批闭环边界判例 #7 |
 | subagent-workflow | universal | **P0** | 边界判例 #2（2026-09-12 用户裁决升 P0） |
 | host-internals | taiji | P1 | taiji 集成基座，挂了集成能力降级但 pi 主链路存活 |
-| base-tool-enhance | universal | P1 | bash 前台链挂了 agent 失去执行能力（原生回退仅保底）；2026-10-31 增前台空闲转后台机制（静默超阈值自动转后台 + 完成通知 + 可查可杀，挂了回到停滞假象事故形态，fix-chat-flow-stuck） |
-| permission | universal | P1 | 审批闭环（边界判例 #7） |
-| provider-live-sync | universal | **P0** | 挂了 = 运行中会话看不到新增/变更的 provider·模型·凭据，切新模型报 `Model not found` 且只能重开会话；[HISTORICAL] 目录投喂（catalog overlay）原挂于此包，已删除（pi 自身合并 pi.dev 目录）；overlay-only 模型的旧形态是「对新会话不可见」（模型控制主链路的实时性前提；与 ask-user/subagent-workflow 同族的「能力静默失效」形态，故 tier=infrastructure 不可禁） |
-| provider-aggregation（@zhushanwen/pi-provider-aggregation） | universal | P1 | 模型路由扩展（tier=feature 可禁用，opt-in 不强拉全体装载）。挂掉/禁用后果：未配置路由的用户零影响；运行中已绑定会话不受影响；重开会话按 resume 回落物理模型正常出话——路由自动切换能力失效、已绑定用户需手动换模型（降手动可恢复，故障契约按 P0 fail-fast 执行，ADR-0192）。§2「模型路由」功能行按最高级用例判 P0（被绑定后路由故障直接影响模型控制主链）；本包行按挂掉后果判 P1（主链完整、路由能力失效） |
+| base-tools（@zhushanwen/pi-base-tools，W7 合并包：base-tool-enhance + structured-output） | universal | P1（bash 增强）/ P2（structured_output） | bash 前台链挂了 agent 失去执行能力（原生回退仅保底）；2026-10-31 增前台空闲转后台机制（静默超阈值自动转后台 + 完成通知 + 可查可杀，挂了回到停滞假象事故形态，fix-chat-flow-stuck）；structured_output = workflow 模式依赖（P2） |
+| provider（@zhushanwen/pi-provider，W6 合并包：provider-aggregation + provider-live-sync + network-proxy + retry-rules） | universal | **P0**（live-sync 快照同步） | 挂了 = 运行中会话看不到新增/变更的 provider·模型·凭据，切新模型报 `Model not found` 且只能重开会话；[HISTORICAL] 目录投喂（catalog overlay）原挂于此包，已删除（pi 自身合并 pi.dev 目录）；overlay-only 模型的旧形态是「对新会话不可见」（模型控制主链路的实时性前提；与 ask-user/subagent-workflow 同族的「能力静默失效」形态，故 tier=infrastructure 不可禁）。子功能分级：provider-aggregation 路由 P1（§2「模型路由」功能行按最高级用例判 P0；本子功能按挂掉后果判 P1——主链完整、路由能力失效）/ quota-watch P2 / network-proxy P2（挂掉 = 请求全部直连）/ retry-rules P2（挂掉 = 尊重 pi 原生重试词表） |
 | system-prompt | taiji | P1 | 挂了 agent 裸人格、所有会话质量崩 |
 | notify（@zhushanwen/pi-notify） | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付）。**活跃差集是 goal 防线的输入**（挂掉 = goal 在后台任务运行中仍催 continuation，见 ADR-0202） |
 | goal（@zhushanwen/pi-goal，W3 合并包：goal + plan + todo + scheduler） | universal | P2（子功能 plan P2 / todo P2 / goal P3 / scheduler P3） | 合并包（子开关 plan / todo / scheduler，goal 本体恒开）：plan 面板能力 + 审批闸口（修订/执行/搁置 + 降级重新提交）+ 执行方式选择；todo 面板能力；goal 目标管理；scheduler 定时调度 |
 | session（reader 子上下文） | universal | P2 | 通知链依赖（2026-09-21 起覆盖 zcode 引擎 subagent 回读；挂掉后果不变，zcode 引擎自身 P2 封顶） |
 | smart-context | universal | P2 | 压缩生成接管 + 后台化（ADR-0182）。挂掉后果：压缩退回 pi 原生同步行为——阻塞对话但功能不丢（接管失效时 pi 内置自动压缩兜底） |
-| structured-output | universal | P2 | workflow 模式依赖 |
 | canvas（@zhushanwen/pi-canvas） | taiji | P2 | 问题解决画布（tech-design-wf 之前的方向规划层）；挂掉 = 对话与 subagent/workflow 派发主链完整可用，用户回到无画布状态（同 btw 口径） |
-| network-proxy（@zhushanwen/pi-network-proxy） | universal | P2 | LLM 网络代理分流域（feature 组可禁）；挂掉 = 请求全部直连（无墙环境本就可用），settings 页与统计失效不动主链（§4 LLM 网络代理行） |
 | pi-wool-qoder（@zhushanwen/pi-wool-qoder） | universal | P2 | 羊毛 provider Qoder 家族（非 builtin，npm 按需安装）；挂掉 = IDE 额度接入面失效，对话主链路完整可用（§4 羊毛 provider 行） |
 | pi-wool-trae（@zhushanwen/pi-wool-trae） | universal | P2 | 羊毛 provider Trae 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
 | pi-wool-workbuddy（@zhushanwen/pi-wool-workbuddy） | universal | P2 | 羊毛 provider WorkBuddy 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
@@ -147,7 +143,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | system-prompt-trace | taiji | P3 | 观测留痕 |
 | unified-hooks（deprecated） | universal | — | 已废弃，残留安装需先卸载 |
 
-**包内标注规则**：包内有 `ARCHITECTURE.md` / `docs/*.md` 的（当前：ask-user、todo、session-reader），文件头加一行 `> 功能分级：P<x>（依据见 docs/FEATURE-PRIORITIES.md §6）`；只有 CHANGELOG/README 的包**只登记本表**（CHANGELOG 是发布记录、README 面向用户，均不作登记载体）。
+**包内标注规则**：包内有 `ARCHITECTURE.md` / `docs/*.md` 的（当前：permission/docs/ask-user-architecture.md、goal/docs、session/docs 等），文件头加一行 `> 功能分级：P<x>（依据见 docs/FEATURE-PRIORITIES.md §6）`；只有 CHANGELOG/README 的包**只登记本表**（CHANGELOG 是发布记录、README 面向用户，均不作登记载体）。
 
 ## 7. 维护规则 [MANDATORY]
 

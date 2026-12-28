@@ -432,7 +432,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "node", "/pi",
       "--mode", "rpc", "--no-extensions", "--approve",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow",
-      "--extension=/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-structured-output",
+      "--extension=/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-base-tools",
       // pi-goal 为 W3 合并包（goal + plan + todo + scheduler）：整包剔除（原 pi-plan /
       // pi-scheduler 独立包已消失）
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-goal",
@@ -444,7 +444,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
       "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow",
-      "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-structured-output",
+      "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-base-tools",
       "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-network-proxy",
     ]);
   });
@@ -455,7 +455,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "node", "/pi",
       "--mode", "rpc", "--no-extensions", "--approve",
       "--extension", "/repo/extensions/universal/subagent-workflow",
-      "--extension", "/repo/extensions/universal/structured-output",
+      "--extension", "/repo/extensions/universal/base-tools",
       "--extension", "/repo/extensions/universal/network-proxy",
       "--extension", "/repo/extensions/taiji/canvas",
       "--extension", "/repo/extensions/universal/goal",
@@ -464,7 +464,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
       "/repo/extensions/universal/subagent-workflow",
-      "/repo/extensions/universal/structured-output",
+      "/repo/extensions/universal/base-tools",
       "/repo/extensions/universal/network-proxy",
       "/repo/extensions/taiji/system-prompt",
     ]);
@@ -475,7 +475,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     const argv = [
       "node", "/pi",
       "--mode", "rpc",
-      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-structured-output",
+      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-base-tools",
       "--extension", "/repo/apps/electron/resources/extensions/@zhushanwen/pi-network-proxy",
       "--extension", `${dataDir}/extensions/@zhushanwen/pi-ext-from-settings`,
       "--extension", `${dataDir}/npm/node_modules/@zhushanwen/pi-npm-installed`,
@@ -483,7 +483,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     expect(
       resolveGrandchildExtensionPaths(argv, () => undefined, () => undefined, dataDir),
     ).toEqual([
-      "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-structured-output",
+      "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-base-tools",
       "/repo/apps/electron/resources/extensions/@zhushanwen/pi-network-proxy",
       `${dataDir}/extensions/@zhushanwen/pi-ext-from-settings`,
       `${dataDir}/npm/node_modules/@zhushanwen/pi-npm-installed`,
@@ -497,10 +497,10 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--extension", "/Users/u/.pi/agent/extensions/opendesign-ipv4",
       "--extension", "relative/path/extension",
       "--extension", "/Users/u/ somewhere/some-extension",
-      "--extension", "/repo/extensions/universal/structured-output",
+      "--extension", "/repo/extensions/universal/base-tools",
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
-      "/repo/extensions/universal/structured-output",
+      "/repo/extensions/universal/base-tools",
     ]);
   });
 
@@ -526,17 +526,17 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--mode", "rpc",
       "--skill", "@zhushanwen/pi-plan-skill-lookalike",
       "--extension", "--approve", // 后跟真 flag 不吃值
-      "--extension", "/-weird-dir/extensions/universal/structured-output", // 单 - 开头路径是值（原 MF-7a），命中 ②-b 受管
+      "--extension", "/-weird-dir/extensions/universal/base-tools", // 单 - 开头路径是值（原 MF-7a），命中 ②-b 受管
       "some positional prompt",
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
-      "/-weird-dir/extensions/universal/structured-output",
+      "/-weird-dir/extensions/universal/base-tools",
     ]);
   });
 
   it("独立形态：argv 无 --extension → optional peerDep sibling 解析回退（resolvePeer 命中）", () => {
-    expect(resolveGrandchildExtensionPaths(["node", "/pi", "--mode", "rpc"], () => "/npm/node_modules/@zhushanwen/pi-structured-output")).toEqual([
-      "/npm/node_modules/@zhushanwen/pi-structured-output",
+    expect(resolveGrandchildExtensionPaths(["node", "/pi", "--mode", "rpc"], () => "/npm/node_modules/@zhushanwen/pi-base-tools")).toEqual([
+      "/npm/node_modules/@zhushanwen/pi-base-tools",
     ]);
   });
 
@@ -546,7 +546,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       expect(paths).toHaveLength(1);
       // workspace 布局下 pnpm symlink 解析到源目录（目录名 structured-output，
       // 无 @zhushanwen 段——npm 安装形态则命中 node_modules/@zhushanwen/… 布局）
-      expect(paths![0]).toMatch(/structured-output$/);
+      expect(paths![0]).toMatch(/base-tools$/);
     });
   });
 
@@ -582,10 +582,10 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       vi.stubEnv("TAIJI_E2E", "1");
       const argv = [
         "node", "/pi", "--mode", "rpc",
-        "--extension", "/staged/resources/extensions/@zhushanwen/pi-structured-output",
+        "--extension", "/staged/resources/extensions/@zhushanwen/pi-base-tools",
       ];
       expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
-        "/staged/resources/extensions/@zhushanwen/pi-structured-output",
+        "/staged/resources/extensions/@zhushanwen/pi-base-tools",
         fauxPath,
       ]);
     });
@@ -597,13 +597,13 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       const fauxArgvPath = join(fauxAgentDir, "extensions", "faux-llm-ext.ts");
       const argv = [
         "node", "/pi", "--mode", "rpc",
-        "--extension", "/repo/extensions/universal/structured-output",
+        "--extension", "/repo/extensions/universal/base-tools",
         "--extension", fauxArgvPath,
       ];
       // 白名单语义：非 e2e 下不做「主动追加」；argv 里的 faux 路径在 <agentDir>/extensions
       // （discovery 形态，非受管三根）→ 不继承；受管池内的 structured-output 照常继承。
       expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
-        "/repo/extensions/universal/structured-output",
+        "/repo/extensions/universal/base-tools",
       ]);
     });
 
@@ -612,10 +612,10 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       vi.stubEnv("TAIJI_E2E", "1");
       const argv = [
         "node", "/pi", "--mode", "rpc",
-        "--extension", "/staged/resources/extensions/@zhushanwen/pi-structured-output",
+        "--extension", "/staged/resources/extensions/@zhushanwen/pi-base-tools",
       ];
       expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([
-        "/staged/resources/extensions/@zhushanwen/pi-structured-output",
+        "/staged/resources/extensions/@zhushanwen/pi-base-tools",
       ]);
     });
   });
@@ -625,8 +625,8 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     withArgv(["node", "/pi", "--mode", "rpc"], () => {
       expect(host.extensionPaths?.()).not.toContain("/staged/x");
     });
-    withArgv(["node", "/pi", "--extension", "/repo/extensions/universal/structured-output"], () => {
-      expect(host.extensionPaths?.()).toEqual(["/repo/extensions/universal/structured-output"]);
+    withArgv(["node", "/pi", "--extension", "/repo/extensions/universal/base-tools"], () => {
+      expect(host.extensionPaths?.()).toEqual(["/repo/extensions/universal/base-tools"]);
     });
   });
 });

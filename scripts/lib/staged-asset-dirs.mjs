@@ -19,7 +19,7 @@
  *    templates/ 恒空（scanTemplateDir 对缺失/空目录防御性返回空清单、listTemplates 仅
  *    warn 不 throw 的静默失效），<available-plans> 清单为空、agent 被引导自行组织章节，
  *    内置模板能力整体丢失。
- *  - base-tool-enhance 的 bin/ —— 前台空闲转后台包装脚本 taiji-fg-wrap（可执行 bash
+ *  - base-tools 的 bin/ —— 前台空闲转后台包装脚本 taiji-fg-wrap（可执行 bash
  *    脚本，经 chmod 可执行位随 cp 保留；bash-tool.ts 被 esbuild inline 进包根 index.js
  *    后由 resolveFgWrapScriptPath 双形态探测定位同级 bin/）。缺失后果：打包版改写层构造
  *    的每条包装命令串都指向不存在的脚本——全部常规前台命令 exit 127（command not
@@ -34,5 +34,5 @@
  */
 export const PACKAGE_ASSET_DIRS = {
 	goal: ["templates"],
-	"base-tool-enhance": ["bin"],
+	"base-tools": ["bin"],
 };

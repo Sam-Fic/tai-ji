@@ -57,7 +57,7 @@ WHITELIST_DELIVERAS = {
     "universal/notify/src/delivery-port/pi-host.ts",
     # port 缺席降级直发（设计 §3.7 缺席语义：装配异常窗口的 at-most-once 兜底 +
     # warn 留痕；主路径本体经 port.deliver 入账——统一投递波 3）。
-    "universal/base-tool-enhance/src/background/notify.ts",
+    "universal/base-tools/src/enhance/background/notify.ts",
     # scheduler steer 直投（scheduler-steer-direct-dispatch 设计，2026-09-14 用户
     # 裁决）：提醒类豁免——不需要必达，steer 立即打断是期望行为；u6-exempt-eval
     # 终态裁决「不迁」。
@@ -71,7 +71,7 @@ WHITELIST_DELIVERAS = {
     "universal/goal/src/plan/index.ts",
     # structured-output 门禁重试提醒（回喂：结构化校验失败后把错误清单发回子代理
     # 重试——hook 同步路径的活体交互通道，非异步结果通知）。
-    "universal/structured-output/src/workflow-hook.ts",
+    "universal/base-tools/src/structured-output/workflow-hook.ts",
     # goal continuation 提示通道（sendContextMessage 声明与注释——实装经参数传递；
     # agent-end 后唤醒继续的提示注入，丢失后果 = goal 停摆用户可见，非异步结果
     # 通知）。统一投递设计未列入迁移波次，处置待后续设计裁决（迁移候选）。

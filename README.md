@@ -8,7 +8,7 @@
   <a href="README.md">简体中文</a> ｜ <a href="README_EN.md">English</a> ｜ <a href="https://github.com/zhushanwen321/tai-ji/releases">下载安装</a>
 </p>
 
-太极是一个 AI Agent 桌面工作台（macOS / Windows / Linux）。它把多个 AI 会话放进同一个窗口，你可以同时推进多个任务，实时看到 AI 的思考、文件编辑和命令执行过程，随时分叉重试。基于 [pi](https://github.com/badlogic/pi-mono) agent 内核，内置 15 个扩展（13 个通用扩展随应用打包，2 个为 TaiJi 集成专用），支持接入各类模型服务。
+太极是一个 AI Agent 桌面工作台（macOS / Windows / Linux）。它把多个 AI 会话放进同一个窗口，你可以同时推进多个任务，实时看到 AI 的思考、文件编辑和命令执行过程，随时分叉重试。基于 [pi](https://github.com/badlogic/pi-mono) agent 内核，内置 10 个扩展（8 个通用扩展随应用打包，2 个为 TaiJi 集成专用），支持接入各类模型服务。
 
 <p align="center">
   <img src="docs/assets/screenshot/screenshot.png" alt="太极 TaiJi 主界面：侧栏多会话管理与 Agent 对话流，思考、工具调用、文件编辑实时可见" width="900" />
@@ -143,8 +143,8 @@ Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/downloa
 ### 工作台集成
 侧栏文件树（大目录流畅 + git 标记）、抽屉终端（每会话独立现场）、Git/worktree 管理、内置浏览器面板。
 
-### 15 个内置扩展
-Agent 能力通过 pi 扩展机制实现，涵盖权限控制、定时任务、上下文压缩、结构化输出等。15 个扩展随应用打包（13 个通用扩展 + 2 个 TaiJi 集成专用），12 个通用扩展可脱离 taiji 独立使用（其中 3 个包的低频工具标记 `exposure: "deferred"`，依赖 pi 内置 `tool_search` 按需激活——独立 pi 使用需在 `settings.json` 加 `"defaultTools": ["+tool_search"]`，详见各包 README），详见[扩展开发指南](docs/extensions/development-guide.md)。
+### 10 个内置扩展
+Agent 能力通过 pi 扩展机制实现，涵盖权限控制、定时任务、上下文压缩、结构化输出等。10 个扩展随应用打包（8 个通用扩展 + 2 个 TaiJi 集成专用），8 个通用扩展可脱离 taiji 独立使用（部分包的低频工具标记 `exposure: "deferred"`，依赖 pi 内置 `tool_search` 按需激活——独立 pi 使用需在 `settings.json` 加 `"defaultTools": ["+tool_search"]`，详见各包 README），详见[扩展开发指南](docs/extensions/development-guide.md)。
 
 ---
 
@@ -185,9 +185,9 @@ Agent 能力通过 pi 扩展机制实现，涵盖权限控制、定时任务、�
 
 ## 扩展生态
 
-taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](extensions/)（15 个扩展包 + `shared/` 共享库 1 个，合计 16 个 `@zhushanwen/pi-*` 包），其中 15 个随应用打包（13 个通用扩展 + 2 个 TaiJi 集成专用，以 `packages/shared/src/mandatory-extensions.json` 清单为准）。
+taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](extensions/)（10 个扩展包 + `shared/` 共享库 1 个，合计 11 个 `@zhushanwen/pi-*` 包），其中 10 个随应用打包（8 个通用扩展 + 2 个 TaiJi 集成专用，以 `packages/shared/src/mandatory-extensions.json` 清单为准）。
 
-以下 12 个扩展可脱离 taiji 独立使用（全部经 npm 发布，也可 `--extension` 直接加载）。注意：3 个包的低频工具标记 `exposure: "deferred"`（subagent-workflow / pi-session 除 create_managed_session 等四件 direct 外的七件 / base-tool-enhance），需 pi 内置 `tool_search` 按需激活——独立 pi 使用在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀保留默认工具集），否则这些工具对模型不可见，激活说明见各包 README 的「工具激活」节：
+以下 8 个扩展可脱离 taiji 独立使用（全部经 npm 发布，也可 `--extension` 直接加载）。注意：部分包的低频工具标记 `exposure: "deferred"`（subagent-workflow / pi-session / pi-base-tools / pi-canvas / pi-host-bridge），需 pi 内置 `tool_search` 按需激活——独立 pi 使用在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀保留默认工具集），否则这些工具对模型不可见，激活说明见各包 README 的「工具激活」节：
 
 | 扩展 | 用途 |
 |------|------|
@@ -196,12 +196,11 @@ taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](e
 | [`pi-permission`](extensions/universal/permission/README.md) | 四档权限模式 + 三层判定管道 + 结构化多问题输入（ask_user，W7 合包） |
 | [`pi-session`](extensions/universal/session/README.md) | 跨 harness 读取 / 查询 session 历史 + Agent 托管子会话 + 自动生成会话标题（W5 合包） |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent 自决上下文压缩 |
-| [`pi-structured-output`](extensions/universal/structured-output/README.md) | 结构化输出（JSON Schema） |
+| [`pi-base-tools`](extensions/universal/base-tools/README.md) | bash 工具增强（前台空闲转后台 + 后台任务管理 + 工具报错审计）+ 结构化输出（JSON Schema；daily 变体 + workflow 门禁变体）（W7 合包） |
 | [`pi-notify`](extensions/universal/notify/README.md) | 异步债权账本 + 统一投递端口（pending_notifications / collect_results + delivery-port） |
-| [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | bash 工具增强 |
 | [`pi-provider`](extensions/universal/provider/README.md) | Provider 运行时：模型聚合路由 + 额度守望 + 配置实时同步 + LLM 网络代理 + 可重试错误规则（W6 合包） |
 
-其余 3 个（`provider-aggregation` / `canvas` / `host-bridge`；其中 `canvas` / `host-bridge` 为 taiji 集成专用，源码在 `extensions/taiji/` 下）。扩展开发见 [docs/extensions/development-guide.md](docs/extensions/development-guide.md)。
+其余 2 个（`canvas` / `host-bridge`；均为 taiji 集成专用，源码在 `extensions/taiji/` 下）。扩展开发见 [docs/extensions/development-guide.md](docs/extensions/development-guide.md)。
 
 ---
 

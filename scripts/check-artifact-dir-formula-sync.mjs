@@ -35,7 +35,7 @@
  * `SESSION_STORE_DIR_SEGMENT` 常量 ↔ 镜像侧同名常量，三方对拍（存储树根段一致性）。
  *
  * 【第五组断言（域 5，已启用）】base-tool-enhance 登记目录公式（换根随 u-ext-tasks-views
- * 同批接线）：`extensions/universal/base-tool-enhance/src/background/registry.ts` 的
+ * 同批接线）：`extensions/universal/base-tools/src/enhance/background/registry.ts` 的
  * `getRegistryPath` 现为新布局 `join(dataDir, SESSION_STORE_DIR_SEGMENT, sessionId,
  * BACKGROUND_TASKS_DIR_SEGMENT, 'registry.json')`（`<dataDir>/ext-sessions/<sid>/
  * background-tasks/`，dataDir = taiji 数据根）。对拍三字面量：树根段常量
@@ -137,7 +137,7 @@ const SHARED_STORE_SRC = join(ROOT, 'packages', 'shared', 'src', 'session-store-
 const SYSTEM_PROMPT_SRC = join(ROOT, 'extensions', 'taiji', 'host-bridge', 'src', 'system-prompt', 'index.ts')
 const RUNTIME_PI_PATHS_SRC = join(ROOT, 'packages', 'runtime', 'src', 'infra', 'pi', 'pi-paths.ts')
 const BASE_TOOL_ENHANCE_REGISTRY_SRC = join(
-  ROOT, 'extensions', 'universal', 'base-tool-enhance', 'src', 'background', 'registry.ts',
+  ROOT, 'extensions', 'universal', 'base-tools', 'src', 'enhance', 'background', 'registry.ts',
 )
 const SESSION_READER_TOOL_HANDLER_SRC = join(
   ROOT, 'extensions', 'universal', 'session', 'src', 'reader', 'tool-handler.ts',

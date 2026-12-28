@@ -16,9 +16,9 @@
           "reason": "代码层静态 import guiComponent/guiResult/isGuiCapable 等 GUI 原语与 isPiSessionId（src/interface/tool/tool-shared.ts、src/interface/gui/subagent-actions.ts、src/interface/gui/gui-mappers.ts、src/delivery-records-count.ts 等 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/pi-structured-output",
+          "package": "@zhushanwen/pi-base-tools",
           "type": "runtime",
-          "reason": "subagent 执行 + workflow 编排两端均需 structured-output 扩展加载以提供 schema 结构化输出 tool（代码层不 import，仅运行时 tool 名引用）"
+          "reason": "subagent 执行 + workflow 编排两端均需 base-tools（W7 合包：structured-output 并入 pi-base-tools，schema 门禁随包装载） 扩展加载以提供 schema 结构化输出 tool（代码层不 import，仅运行时 tool 名引用）"
         },
         {
           "package": "@zhushanwen/pi-notify",
@@ -44,22 +44,6 @@
           "package": "@zhushanwen/session-delivery",
           "type": "package",
           "reason": "代码层静态 import（src/delivery-records-count.ts：createDiskDeliveryStore/countUnsettledRecords/DELIVERY_RECORDS_DIRNAME/deliveryRecordsFileName——close 回执 pending:N 宿主计数端口，v13.1 D1a 波2）；缺失时模块加载失败、close 回执 pending 永缺"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-structured-output",
-      "directory": "extensions/universal/structured-output",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import guardStaleCtx/isRecord/toErrorMessage（src/loop-gate.ts、tool-definition.ts、execute.ts、workflow-hook.ts、schema-guards.ts top-level import——末者另 re-export isPlainObject 兼容别名，ext-simplify-18 D2），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },
@@ -174,32 +158,6 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-base-tool-enhance",
-      "directory": "extensions/universal/base-tool-enhance",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/bash-kill-tool.ts、src/index.ts 及 background/ 下 spawn-background/registry/pending-reconcile/notify/process-exit-guard，替换 inline 错误信息样板，ext-simplify-17 D1）、isRecord（src/config.ts）及 src/background/subagent-guard.ts re-export isSubagentProcess（ext-simplify-17 u16）——共 9 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger（src/bash-kill-tool.ts、src/index.ts、src/config.ts 及 background/ 下 5 文件——notify/pending-reconcile/process-exit-guard/registry/spawn-background——共 8 处 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import withFileLockSync（src/background/registry.ts，registry.json 锁内 RMW 写盘互斥），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import loadConfig/getConfigPath（src/config.ts top-level import，扩展配置文件定位与读取走 llm-shared 统一通道），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-notify",
-          "type": "optional",
-          "reason": "运行时经 EventBus emit pending:register/pending:unregister + pi.sendMessage 完成通知（代码层零 import，经 src/background/notify.ts 模块级 pi 引用投递）；未加载时通知链路缺失但 bash 后台功能完整（D16 peer 门槛：package.json peerDependencies 声明 optional 版本门槛 workspace:*，发布时解析为实际版本；pi 0.84.1 核实时点无已加载 extensions 枚举 API、后续版本未重验，运行时检测降级为静态声明）"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import readOutputTail/getProcessStartTimeSec/killProcessTree/pidStartMatchesRegistered/trimTerminalEntries/isPidAlive 等（src/background/output-tail.ts、src/background/spawn-background.ts、src/background/task-store.ts、src/background/pending-reconcile.ts top-level import，后台任务原语复用 extension-protocol background-task 出口），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/subagent-core",
-          "type": "package",
-          "reason": "A5 切回补投接线：__taiji_bg_reconcile__ handler 经 getSubagentService() 单例静态 import 消费 SubagentService.runNotifyReconcileMaintenance（subagent 域对账转发），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
       "name": "@zhushanwen/pi-canvas",
       "directory": "extensions/taiji/canvas",
       "dependsOn": [
@@ -295,6 +253,32 @@
           "package": "@taiji/quota-fetchers",
           "type": "runtime",
           "reason": "运行时值 import（非类型）：src/quota-watch/arm.ts top-level import buildQuotaFetcherRegistry（守望引擎装配——overlay 段取 provider fetcher 注册表，配额终值与 fetcherIds 面数据源），src/quota-watch/cli/cli-main.ts top-level import buildQuotaFetcherRegistry/setQuotaEngineWarnSink（CLI 子进程侧同一装配 + 引擎 warn sink 单槽注入），src/quota-watch/watch-registry.ts top-level import isQuotaFetchersRemoteConfig（remote 配置形状 guard，与 runtime 读侧共用能力层同一个域 guard）。声明位 devDependencies（@taiji/quota-fetchers 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
+        }
+      ]
+    },
+    {
+      "name": "@zhushanwen/pi-base-tools",
+      "directory": "extensions/universal/base-tools",
+      "dependsOn": [
+        {
+          "package": "@zhushanwen/pi-ext-kit",
+          "type": "package",
+          "reason": "代码层静态 import toErrorMessage（src/enhance/bash-kill-tool.ts、src/enhance/index.ts 及 background/ 下 spawn-background/registry/pending-reconcile/notify/process-exit-guard，替换 inline 错误信息样板，ext-simplify-17 D1）、isRecord（src/enhance/config.ts）及 src/enhance/background/subagent-guard.ts re-export isSubagentProcess（ext-simplify-17 u16）——共 9 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger（src/enhance/bash-kill-tool.ts、src/enhance/index.ts、src/enhance/config.ts 及 background/ 下 5 文件——notify/pending-reconcile/process-exit-guard/registry/spawn-background——共 8 处 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import withFileLockSync（src/enhance/background/registry.ts，registry.json 锁内 RMW 写盘互斥），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import loadConfig/getConfigPath（src/enhance/config.ts top-level import，扩展配置文件定位与读取走 llm-shared 统一通道），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-notify",
+          "type": "optional",
+          "reason": "运行时经 EventBus emit pending:register/pending:unregister + pi.sendMessage 完成通知（代码层零 import，经 src/enhance/background/notify.ts 模块级 pi 引用投递）；未加载时通知链路缺失但 bash 后台功能完整（D16 peer 门槛：package.json peerDependencies 声明 optional 版本门槛 workspace:*，发布时解析为实际版本；pi 0.84.1 核实时点无已加载 extensions 枚举 API、后续版本未重验，运行时检测降级为静态声明）"
+        },
+        {
+          "package": "@zhushanwen/extension-protocol",
+          "type": "package",
+          "reason": "代码层静态 import readOutputTail/getProcessStartTimeSec/killProcessTree/pidStartMatchesRegistered/trimTerminalEntries/isPidAlive 等（src/enhance/background/output-tail.ts、src/enhance/background/spawn-background.ts、src/enhance/background/task-store.ts、src/enhance/background/pending-reconcile.ts top-level import，后台任务原语复用 extension-protocol background-task 出口），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/subagent-core",
+          "type": "package",
+          "reason": "A5 切回补投接线：__taiji_bg_reconcile__ handler 经 getSubagentService() 单例静态 import 消费 SubagentService.runNotifyReconcileMaintenance（subagent 域对账转发），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     }

@@ -32,8 +32,8 @@
 - 同一进程可能有多个 session。模块级 `let` 变量会被所有 session 共享，必须用闭包或 `session_start` 重建
 - 扩展不能依赖 fs 之外的 Node.js 原生模块（网络、child_process 等由 Pi 核心控制）。已知例外：
   - `@zhushanwen/pi-subagent-workflow` 走单执行链——SubprocessAgentRunner 委托 SubagentService.executeAndAwait（`executeAndAwait` → `runSpawn` → `spawn("pi", ["--mode","json"])` 子进程，进程隔离），`session-runner.runSpawn` 是**唯一**的 Pi 子进程 spawn 点（ADR-030 决策 2）
-  - `@zhushanwen/pi-base-tool-enhance` 的 bash 后台任务 spawn：`detached: true` 子进程 + per-session registry 目录 + 模块级轮询器单例判活（任务生命周期绑定 pi 进程而非 session——D7/D17 裁决见包内源码注释，原设计文档 base-tool-enhance.md 已删除，git 可追溯）
-  - `@zhushanwen/pi-provider-aggregation` 的守望 CLI spawn：`detached: true` 子进程执行扩展自带的 quota-watch CLI 产物，`stdio: ['pipe', logFd, logFd]`（stdout/stderr 落 watch.log、stdin 开管道作宿主死亡判据），child 与 stdin 句柄均 `unref`（宿主退得干净、管道保持打开）。等待循环全在子进程内，扩展进程零定时器（ADR-0190）；宿主死亡后由 stdin 流结束触发子进程无宿主收尾，结果经会话启动对账补送。watch.log 为追加型日志，扩展在每次起守望追加打开前按尺寸上限轮转：超过 2 MiB（`WATCH_LOG_MAX_BYTES`，extensions/universal/provider-aggregation `src/quota-watch/quota-watch-constants.ts`）即 rename 为 `watch.log.old`（覆盖上一份，单文件保留最近历史）——跨多次守望的累计日志有界（watch.log + .old ≤ 2×上限 + 单次守望追加量）
+  - `@zhushanwen/pi-base-tools`（enhance 子域）的 bash 后台任务 spawn：`detached: true` 子进程 + per-session registry 目录 + 模块级轮询器单例判活（任务生命周期绑定 pi 进程而非 session——D7/D17 裁决见包内源码注释，原设计文档 base-tool-enhance.md 已删除，git 可追溯）
+  - `@zhushanwen/pi-provider`（quota-watch 子域）的守望 CLI spawn：`detached: true` 子进程执行扩展自带的 quota-watch CLI 产物，`stdio: ['pipe', logFd, logFd]`（stdout/stderr 落 watch.log、stdin 开管道作宿主死亡判据），child 与 stdin 句柄均 `unref`（宿主退得干净、管道保持打开）。等待循环全在子进程内，扩展进程零定时器（ADR-0190）；宿主死亡后由 stdin 流结束触发子进程无宿主收尾，结果经会话启动对账补送。watch.log 为追加型日志，扩展在每次起守望追加打开前按尺寸上限轮转：超过 2 MiB（`WATCH_LOG_MAX_BYTES`，extensions/universal/provider-aggregation `src/quota-watch/quota-watch-constants.ts`）即 rename 为 `watch.log.old`（覆盖上一份，单文件保留最近历史）——跨多次守望的累计日志有界（watch.log + .old ≤ 2×上限 + 单次守望追加量）
   - `execFileSync("git", ...)` 等只读子进程调用可使用 child_process
   - 引擎抽象（subagent-engine-abstraction.md，2026-08-25；已删除，git 可追溯）曾新增使用点：zcode launcher 的引擎 CLI `spawn`、引擎/执行器探针的 `execFile`、zcode reader 的 `node:sqlite` 动态 import。注意 ADR-030「唯一 spawn 点」字面只约束 **Pi 子进程**（subagent 执行链）的 spawn，非 pi 引擎的进程调用与原生模块使用不在该决策约束范围内。（终态更新：zcode 引擎已迁独立包 `packages/zcode-subagent-cli`，只走 app-server RPC 常驻子进程、不走 CLI spawn；zcode reader 的 `node:sqlite` 直读已随读链外移迁入引擎进程）
 - 旧包 `pi-workflow`/`pi-subagents` 的双 spawn 路径已废弃（见 [pi-ext-030](./adr/pi-ext-030-subagents-workflow-merge.md)）；旧包 `pi-subagents` 曾用的进程内 `createAgentSession()` 路径已回退为 spawn（进程隔离优先，见 pi-ext-030 决策记录）
@@ -333,11 +333,11 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 **校验**：`npx ajv-cli validate -s extension-dependencies.schema.json -d extension-dependencies.json`
 
-### Peer 版本联动：SW 精确依赖 pi-structured-output [强制]
+### Peer 版本联动：SW 精确依赖 pi-base-tools [强制]
 
-`@zhushanwen/pi-subagent-workflow`（SW）对 `@zhushanwen/pi-structured-output`（SO）的 peer 依赖是**精确版本**（开发态 `workspace:*`，`pnpm publish` 时解析为无范围的精确版本号，如 `5.0.2`）——不是 `^` 范围。
+`@zhushanwen/pi-subagent-workflow`（SW）对 `@zhushanwen/pi-base-tools`（structured-output 随 W7 并入的合并包）的 peer 依赖是**精确版本**（开发态 `workspace:*`，`pnpm publish` 时解析为无范围的精确版本号，如 `5.0.2`）——不是 `^` 范围。
 
-**因此 SO 单独 bump 必须同步重发 SW**：npm 7+ 默认自动安装 peerDependencies 并严格解析——SO 发了新版本而 SW 未重发时，用户环境装新 SO + 旧 SW 会因旧 SW 的 peer 声明仍锁旧精确版本而报 ERESOLVE（装不上/需 --legacy-peer-deps 强装）。两包语义上本就同进退：`PI_WORKFLOW_SCHEMA` env 隐式契约 + 256KiB 上限由跨包契约测试锁字节相等（原裁决记录 structured-output-redesign.md §7 补记 C——已删除，git 可追溯），一端演进而另一端不跟即静默断桥。
+**因此 pi-base-tools 单独 bump 必须同步重发 SW**：npm 7+ 默认自动安装 peerDependencies 并严格解析——pi-base-tools 发了新版本而 SW 未重发时，用户环境装新 SO + 旧 SW 会因旧 SW 的 peer 声明仍锁旧精确版本而报 ERESOLVE（装不上/需 --legacy-peer-deps 强装）。两包语义上本就同进退：`PI_WORKFLOW_SCHEMA` env 隐式契约 + 256KiB 上限由跨包契约测试锁字节相等（原裁决记录 structured-output-redesign.md §7 补记 C——已删除，git 可追溯），一端演进而另一端不跟即静默断桥。
 
 **一般化规则**：凡 peerDependencies 引用兄弟 extension 包（而非 `@earendil-works/pi-*` 上游）且发布态为精确版本的，被依赖包任何 bump 都必须同 PR/同批重发依赖包；只 bump 一端时 changeset 必须显式说明另一端为何可以不跟（如确无契约范围变更）。
 

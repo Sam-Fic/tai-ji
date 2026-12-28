@@ -554,7 +554,7 @@ pi.registerTool({
 registerMyCommand(pi, () => runtime);  // command 也传 getter
 ```
 
-参考实现：`extensions/universal/ask-user/src/index.ts`（execute 内联 + 闭包变量延迟读）、`extensions/universal/goal/src/scheduler/index.ts`（getter 模式）。
+参考实现：`extensions/universal/permission/src/ask-user/index.ts`（execute 内联 + 闭包变量延迟读）、`extensions/universal/goal/src/scheduler/index.ts`（getter 模式）。
 
 ### 4.6 execute 返回值规范 🔵
 

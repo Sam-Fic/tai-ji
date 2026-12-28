@@ -72,8 +72,8 @@ vi.mock('node:fs', async (importOriginal) => {
     if (dir.includes('pi-pending-notifications')) {
       return JSON.stringify({ name: '@zhushanwen/pi-notify', version: '1.0.0' })
     }
-    if (dir.includes('pi-structured-output')) {
-      return JSON.stringify({ name: '@zhushanwen/pi-structured-output', version: '1.0.0' })
+    if (dir.includes('pi-base-tools')) {
+      return JSON.stringify({ name: '@zhushanwen/pi-base-tools', version: '1.0.0' })
     }
     // feature mandatory
     if (dir.includes('pi-permission')) {
@@ -1013,11 +1013,11 @@ describe('resolveExtensions', () => {
     expect(result[0]!.name).toBe('@zhushanwen/pi-notify')
   })
 
-  it('infrastructure 包 pi-structured-output 同样强加载', () => {
+  it('infrastructure 包 pi-base-tools 同样强加载', () => {
     const discovered: DiscoveredExtension[] = [
-      { path: '/ext/pi-structured-output', source: 'npm' },
+      { path: '/ext/pi-base-tools', source: 'npm' },
     ]
-    const disabled = new Set(['npm:@zhushanwen/pi-structured-output'])
+    const disabled = new Set(['npm:@zhushanwen/pi-base-tools'])
     const result = resolveExtensions(discovered, disabled)
     expect(result[0]!.loadable).toBe(true)
     expect(result[0]!.presetOverridable).toBe(false)

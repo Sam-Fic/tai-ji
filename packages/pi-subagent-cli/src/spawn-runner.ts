@@ -205,21 +205,22 @@ export interface SpawnRunResult extends Omit<CollectedOutcome, "sessionId"> {
  * 本常量 = npm 布局包名（错误文案/恢复指引用）；匹配判据 =
  * {@link SCHEMA_ENFORCEMENT_EXTENSION_SEGS}（与 pi-host 段集同批维护）。
  */
-const SCHEMA_ENFORCEMENT_EXTENSION_PKG = "@zhushanwen/pi-structured-output";
+const SCHEMA_ENFORCEMENT_EXTENSION_PKG = "@zhushanwen/pi-base-tools";
 
 /**
  * 断言②匹配段集（契约两端与 pi-host `GRANDCHILD_EXCLUDED_PKG_SEGMENTS` 同判据，
  * 扩白名单时两处同批扩）。两形态别名：
- *   - `@zhushanwen/pi-structured-output`：npm staged 布局
- *     `.../node_modules/@zhushanwen/pi-structured-output[/index.js]`。
- *   - `universal/structured-output`：dev 源码布局 `.../extensions/universal/structured-output`
+ *   - `@zhushanwen/pi-base-tools`：npm staged 布局
+ *     `.../node_modules/@zhushanwen/pi-base-tools[/index.js]`（W7 起 structured-output
+ *     并入 base-tools 合并包，schema 门禁随包装载）。
+ *   - `universal/base-tools`：dev 源码布局 `.../extensions/universal/base-tools`
  *     （dev 下 taiji 宿主注入 ctx.extensionPaths 即源码目录——只认 npm 布局时
  *     dev 真机恒判「未武装」秒级 fail-fast，schema 拦截链不可用）。
  *     选型两段连续匹配（分组名 + 包目录名）防尾段同名误伤，登记见 pi-host 同名常量。
  */
 const SCHEMA_ENFORCEMENT_EXTENSION_SEGS: readonly (readonly string[])[] = [
-  ["@zhushanwen", "pi-structured-output"],
-  ["universal", "structured-output"],
+  ["@zhushanwen", "pi-base-tools"],
+  ["universal", "base-tools"],
 ];
 
 /** 武装断言的判定输入（纯函数部分，测试直构）。 */

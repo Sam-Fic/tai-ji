@@ -77,7 +77,7 @@ describe("run-spawn-once.integration", () => {
  * 路径（命中武装断言②的 `<scope>/<pkg>` 段判据），否则 runSpawnOnce 在 spawn 前
  * fail-fast。fake pi 不真加载扩展，路径无需存在。
  */
-  const ARMED_EXTENSION_PATH = "/staged/resources/extensions/@zhushanwen/pi-structured-output";
+  const ARMED_EXTENSION_PATH = "/staged/resources/extensions/@zhushanwen/pi-base-tools";
 
   /**
  * spawn 边界（SDK spawnEngineChild）的双模替换状态：
@@ -1004,7 +1004,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
   it("[D2] extensionPaths → 孙进程 argv 含 --extension <structured-output 路径> + 基座 --no-extensions", async () => {
     // spawn 边界 argv 入参验收（协议化后 argv 镜像机制废弃的显式替代通道）：ctx 还原 →
     // SpawnRunParams.extensionPaths → buildSpawnArgs → spawn 边界 argv。
-    const extPath = "/staged/resources/extensions/@zhushanwen/pi-structured-output";
+    const extPath = "/staged/resources/extensions/@zhushanwen/pi-base-tools";
     const h = makeStubHarness();
     const runP = runSpawnOnce(baseParams(h, { extensionPaths: [extPath] }), callbacksOf(h));
     const child = await nextFakeChild();
@@ -1039,7 +1039,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     // dev 下 taiji 宿主注入的 extensionPaths 是源码目录（无 @zhushanwen scope 段）。
     // 断言②（schema 任务 + dev 布局路径）走完 spawn 链 = 放行证明；到达 F-1 检查
     // 翻 false（fake 无 structured-output 调用，同上方武装态用例的预期形态）。
-    const devExtPath = "/repo/extensions/universal/structured-output";
+    const devExtPath = "/repo/extensions/universal/base-tools";
     const h = makeStubHarness();
     const runP = runSpawnOnce(
       baseParams(h, {
@@ -1105,7 +1105,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(msg).toContain("[schema-arming]");
     // 双形态恢复指引（D2 行为变更声明）：taiji 宿主形态 + 独立形态文案都在
     expect(msg).toContain("extension-service");
-    expect(msg).toContain("install @zhushanwen/pi-structured-output (peerDependency)");
+    expect(msg).toContain("install @zhushanwen/pi-base-tools (peerDependency)");
     expect(msg).toContain("schema-less workflow");
     // 秒级 fail-fast 的接线证明：断言在孙进程 spawn 前抛出——spawn 边界从未被调用
     //（fake 子进程零创建）+ 零事件
@@ -1127,7 +1127,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     // armed 恰一帧、载荷 = 已核验的武装事实（env 变量名 + 必备扩展包名）
     const armed = h.events.filter((e) => e.type === "armed");
     expect(armed).toEqual([
-      { type: "armed", schemaEnvVar: "PI_WORKFLOW_SCHEMA", extensionPkg: "@zhushanwen/pi-structured-output" },
+      { type: "armed", schemaEnvVar: "PI_WORKFLOW_SCHEMA", extensionPkg: "@zhushanwen/pi-base-tools" },
     ]);
     // 时序：armed 先于孙进程 stdout 翻译事件（spawn 后即报，pump 事件必晚于它）
     expect(h.events[0].type).toBe("armed");

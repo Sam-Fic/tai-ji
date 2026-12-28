@@ -180,14 +180,6 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/base-tool-enhance",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "extensions/universal/goal",
         "metric": "cpu-seconds",
         "tier": "coverage",
@@ -205,14 +197,6 @@
       },
       {
         "key": "extensions/universal/smart-context",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/structured-output",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,

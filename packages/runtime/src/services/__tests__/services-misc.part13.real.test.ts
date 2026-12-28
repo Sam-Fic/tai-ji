@@ -1344,14 +1344,14 @@ describe('ExtensionService', () => {
       '@zhushanwen/pi-goal',
       '@zhushanwen/pi-notify',
       '@zhushanwen/pi-subagent-workflow',
-      '@zhushanwen/pi-structured-output',
+      '@zhushanwen/pi-provider',
       '@zhushanwen/pi-permission',
       '@zhushanwen/pi-smart-context',
     ]
     /** 一个不属于 builtin 的 user 包（迁移后必须保留） */
     const userPkg = 'npm:user-installed-pkg'
     /** infrastructure 级 builtin（不可禁，disabled 记录属残留，迁移清除） */
-    const infraNames = ['@zhushanwen/pi-notify', '@zhushanwen/pi-structured-output']
+    const infraNames = ['@zhushanwen/pi-notify', '@zhushanwen/pi-provider']
     /** feature 级 builtin（可禁，disabled 记录是用户合法状态，迁移必须保留，M6a-02） */
     const featureNames = builtinNames.filter(n => !infraNames.includes(n))
 
@@ -1428,7 +1428,7 @@ describe('ExtensionService', () => {
     it('迁移清除 infrastructure builtin 的 disabled 残留（M6a-02）', async () => {
       // 旧 mandatory 机制/手动编辑残留的 infrastructure disabled 记录应被清除
       writeFileSync(join(testSettingsDir, 'disabled-packages.json'), JSON.stringify({
-        disabled: ['npm:@zhushanwen/pi-notify', 'npm:@zhushanwen/pi-structured-output'],
+        disabled: ['npm:@zhushanwen/pi-notify', 'npm:@zhushanwen/pi-base-tools'],
       }), 'utf-8')
 
       await service.migrateBuiltinExtensions()
