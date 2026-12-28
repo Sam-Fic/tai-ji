@@ -44,6 +44,8 @@ export type BridgeConnection = {
   pendingToPi: Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void; method: string; abort: AbortController }>
   /** 入站（pi → runtime）call 的取消句柄表（MF-5：cancel 帧按此 abort handler signal）。 */
   inboundCalls: Map<string, AbortController>
+  /** MF-7 round2：单调水位 high-water mark（unready 清当前态但不清水位，防旧代际重放复活 ready）。 */
+  lastGenerationWatermark: number
   handlersReadyGeneration: number | undefined
   readyWaiters: Array<{ resolve: () => void; reject: (e: unknown) => void }>
   closed: boolean
@@ -224,6 +226,7 @@ export class HostBridgeServer {
       features: [...HOST_BRIDGE_FEATURES],
       pendingToPi: new Map(),
       inboundCalls: new Map(),
+      lastGenerationWatermark: 0,
       handlersReadyGeneration: undefined,
       readyWaiters: [],
       closed: false,
@@ -308,20 +311,22 @@ export class HostBridgeServer {
     // waiter 保留等待新代际 handlers_ready（switch 空窗语义：挂起而非失败）。
     if (rec.type === 'handlers_unready') {
       conn.handlersReadyGeneration = undefined
-      return
+      return // lastGenerationWatermark 保留——空窗后旧代际重放不得复活 ready
     }
     if (rec.type !== 'handlers_ready') return
     // MF-7：handlers_ready 必须携带合法单调 generation（畸形/回退代际不置 ready），
     // 且 sessionId 与连接当前会话身份一致（main 绑定动态求值）。
     const generation = rec.generation
-    if (typeof generation !== 'number' || !Number.isFinite(generation) || generation <= 0) {
+    // MF-7 round2：必须为正整数（Number.isInteger）——小数代际（如 1.5）被接受会污染
+    // 单调门，随后到达的正常整数被误判 stale。
+    if (typeof generation !== 'number' || !Number.isInteger(generation) || generation <= 0) {
       this.onLog('host-bridge handlers_ready rejected: malformed generation', {
         processInstanceId: conn.processInstanceId,
         generation: String(generation),
       })
       return
     }
-    if (conn.handlersReadyGeneration !== undefined && generation <= conn.handlersReadyGeneration) {
+    if (generation <= conn.lastGenerationWatermark) {
       this.onLog('host-bridge handlers_ready rejected: stale generation', {
         processInstanceId: conn.processInstanceId,
         generation: String(generation),
@@ -338,6 +343,7 @@ export class HostBridgeServer {
       return
     }
     conn.handlersReadyGeneration = generation
+    conn.lastGenerationWatermark = generation
     for (const waiter of conn.readyWaiters.splice(0)) waiter.resolve()
   }
 

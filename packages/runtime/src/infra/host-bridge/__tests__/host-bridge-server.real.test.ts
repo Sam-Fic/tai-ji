@@ -143,14 +143,45 @@ describe('HostBridgeServer (real UDS)', () => {
     sc.send({ v: 1, type: 'call', id: 's1', method: 'session.list', params: {} })
     expect(await sc.next()).toMatchObject({ ok: false, error: { code: 'not_authorized' } })
 
-    // idempotency: same key returns same result
+    // idempotency: same key merges in-flight calls（并发同键只执行一次，结果一致）；
+    // settle 后缓存删除（不永久占用）——顺序同键重放会重新执行，跨请求去重归业务层
+    //（确定性 deliveryId / notifyId claim）。
     c.send({ v: 1, type: 'call', id: 'k1', method: 'session.send', params: {}, idempotencyKey: 'key-1' })
-    const k1 = await c.next()
+    const k1Promise = c.next()
     c.send({ v: 1, type: 'call', id: 'k2', method: 'session.send', params: {}, idempotencyKey: 'key-1' })
     const k2 = await c.next()
+    const k1 = await k1Promise
     expect(k1).toMatchObject({ ok: true })
     expect(k2).toMatchObject({ ok: true })
     if (k1.type === 'result' && k1.ok && k2.type === 'result' && k2.ok) expect(k2.value).toEqual(k1.value)
+  })
+
+  it('MF-7 round2: fractional generation rejected and does not poison the monotonic gate', async () => {
+    const main = registry.registerMain('p-frac', () => 's1')
+    const c = await hello('p-frac', main.ticket)
+    await c.next()
+    const callPromise = server.callPi('p-frac', 'models.refresh', {})
+    await Promise.resolve()
+    // 1.5 被拒绝（非整数）→ ready 不置、call 帧不下发
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 's1', generation: 1.5 } })
+    await Promise.resolve()
+    expect(c.frames).toHaveLength(0)
+    // 随后的正常整数 1 正常生效（小数未污染单调水位）
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 's1', generation: 1 } })
+    const call = await c.next()
+    expect(call).toMatchObject({ type: 'call', method: 'models.refresh' })
+    if (call.type === 'call') c.send({ v: 1, type: 'result', id: call.id, ok: true, value: {} })
+    await expect(callPromise).resolves.toEqual({})
+    // unready 清当前态后，旧代际重放（≤ 水位）不复活 ready
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_unready' } })
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 's1', generation: 1 } })
+    const replay = server.callPi('p-frac', 'models.refresh', {})
+    const replayState = await Promise.race([replay.then(() => 'settled'), Promise.resolve('pending')])
+    expect(replayState).toBe('pending')
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 's1', generation: 2 } })
+    const call3 = await c.next()
+    if (call3.type === 'call') c.send({ v: 1, type: 'result', id: call3.id, ok: true, value: {} })
+    await expect(replay).resolves.toEqual({})
   })
 
   it('waits for handlers_ready event-driven before calling pi and settles disconnect as unknown', async () => {

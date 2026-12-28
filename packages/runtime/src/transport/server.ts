@@ -924,11 +924,15 @@ export class RuntimeServer implements IMessageBroker {
    */
   cancelBridgeDialogsByOrigin(origin: string): number {
     const ids = [...this.bridgeDialogOrigins.entries()].filter(([, o]) => o === origin).map(([id]) => id)
+    // 顺序契约：先经队列 cancelItem（current 项走 onCurrentCancelled → settle reject——
+    // 队列 promise 以 cancelled 结算），再对剩余挂起表项补 respond(null)。若先 respond
+    // 会把 present() 的 promise resolve(null)（成功形态）抢在 reject 之前——调用方收到
+    // 「取消被当成功」的错误终态。
+    this.dialogQueue.cancelByOrigin(origin)
     let cancelled = 0
     for (const id of ids) {
       if (this.cancelBridgeDialogById(id)) cancelled += 1
     }
-    this.dialogQueue.cancelByOrigin(origin)
     return cancelled
   }
 

@@ -26,7 +26,8 @@
     "packages/runtime/src/infra/host-bridge/__tests__/method-contract.test.ts",
     "packages/runtime/src/infra/host-bridge/__tests__/router-registry-dialog.test.ts",
     "packages/runtime/src/infra/host-bridge/__tests__/transport-methods.test.ts",
-    "packages/runtime/src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts"
+    "packages/runtime/src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts",
+    "packages/runtime/src/transport/__tests__/bridge-dialog-fullchain.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

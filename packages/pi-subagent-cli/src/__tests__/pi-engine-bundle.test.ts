@@ -2214,3 +2214,39 @@ describe("cleanupTempPrompt", () => {
     await expect(cleanupTempPrompt(fake)).resolves.not.toThrow();
   });
 });
+
+describe("MF-3 buildRunContext hostBridgeRequired 还原（wire → ctx 链防回归）", () => {
+  function makeMinServer(): { server: EngineProtocolServer } {
+    const engine = {
+      id: "pi",
+      capabilities: () => ({}) as never,
+      dispose: async () => undefined,
+      bindAskUser: () => undefined,
+      bindHostBridge: () => undefined,
+    } as never;
+    const server = new EngineProtocolServer({ write: (_frame: unknown) => undefined, engine } as never);
+    return { server };
+  }
+
+  it("ctx.hostBridgeRequired=true → EngineRunContext 携该键；缺席 → 不挂键", () => {
+    const { server } = makeMinServer();
+    const build = (
+      server as unknown as {
+        buildRunContext: (p: unknown, c: AbortController, r: string | undefined) => { hostBridgeRequired?: boolean };
+      }
+    ).buildRunContext.bind(server);
+    const controller = new AbortController();
+    const withFlag = build(
+      { runId: "r-1", task: { prompt: "t" }, ctx: { hostBridgeRequired: true, mainSessionId: "m-1", sessionFile: "/tmp/s.jsonl" } },
+      controller,
+      undefined,
+    );
+    expect(withFlag.hostBridgeRequired).toBe(true);
+    const without = build(
+      { runId: "r-2", task: { prompt: "t" }, ctx: { mainSessionId: "m-1", sessionFile: "/tmp/s.jsonl" } },
+      controller,
+      undefined,
+    );
+    expect(without.hostBridgeRequired).toBeUndefined();
+  });
+});

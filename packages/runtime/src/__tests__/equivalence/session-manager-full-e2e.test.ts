@@ -1439,7 +1439,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
     }
   })
 
-  it('SFI-T02 真链路 send_to_session 到用户创建的会话：{messageId, accepted:true, willNotify:true}（C1 投递契约）且目标真 pi 落盘 JSONL 出现该 prompt 的 custom_message（details 带来源 sessionId）', { timeout: 55_000 }, async () => {
+  it('SFI-T02 真链路 send_to_session 到用户创建的会话：{queued:true, willNotify:true}（marker 通道契约）且目标真 pi 落盘 JSONL 出现该 prompt 的 custom_message（details 带来源 sessionId）', { timeout: 55_000 }, async () => {
     const probe = `SFI-T2-PROBE-${randomUUID().slice(0, 8)}: please acknowledge with one short sentence`
     const chain = await openSfiChain({
       initiatorTools: ['+send_to_session'],
@@ -1454,9 +1454,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       const tr = toolResults.find((r) => r.toolName === 'send_to_session')
       expect(tr, `turn_end.toolResults 应含 send_to_session：${JSON.stringify(toolResults)}`).toBeDefined()
       expect(tr?.isError, `工具结果不应为 error（旧归属门下这里会 error 'not managed'）：${JSON.stringify(tr?.content)}`).toBeFalsy()
-      const payload = JSON.parse(tr?.content?.[0]?.text ?? 'null') as { messageId?: string; accepted?: boolean; willNotify?: boolean }
-      expect(payload, '应回 {messageId, accepted:true, willNotify:true}').toEqual({ messageId: expect.any(String), accepted: true, willNotify: true })
-      expect(payload.messageId, 'messageId = delivery 受理条目 id（C1 投递契约）').toBe(typeof payload.messageId === 'string' && payload.messageId)
+      const payload = JSON.parse(tr?.content?.[0]?.text ?? 'null') as { queued?: boolean; willNotify?: boolean }
+      expect(payload, '应回 {queued:true, willNotify:true}').toEqual({ queued: true, willNotify: true })
 
       // 目标真 pi 侧：注入消息作为 custom_message 到达（message_end 同步落盘 → agent_settled 后读文件零 sleep）
       await chain.target.waitForEvent(
@@ -1603,10 +1602,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       const turn1 = await runSfiTurn(chain, `Call send_to_session for sessionId='${chain.targetSessionId}' with a short prompt, then get_session_status for the same id. Report both raw results. Do not explore the filesystem.`)
       const sendTr = turn1.find((r) => r.toolName === 'send_to_session')
       expect(sendTr, `turn_end.toolResults 应含 send_to_session：${JSON.stringify(turn1)}`).toBeDefined()
-      const sendReply = JSON.parse(sendTr?.content?.[0]?.text ?? 'null') as { messageId?: string; accepted?: boolean; willNotify?: boolean }
-      expect(sendReply.accepted).toBe(true)
+      const sendReply = JSON.parse(sendTr?.content?.[0]?.text ?? 'null') as { queued?: boolean; willNotify?: boolean }
+      expect(sendReply.queued).toBe(true)
       expect(sendReply.willNotify).toBe(true)
-      expect(typeof sendReply.messageId).toBe('string')
       const statusBeforeTr = turn1.find((r) => r.toolName === 'get_session_status')
       expect(statusBeforeTr, 'turn_end.toolResults 应含 get_session_status（前值）').toBeDefined()
       expect(JSON.parse(statusBeforeTr?.content?.[0]?.text ?? 'null')).toEqual({ status: 'idle', undeliveredResults: 0 })
