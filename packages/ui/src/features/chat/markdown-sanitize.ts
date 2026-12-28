@@ -90,29 +90,35 @@ const SANITIZE_CONFIG = {
 // 参数通道（DOMPurify 3.4.11 _parseConfig 只解构已知键，自定义键不进 CONFIG），
 // resourceBaseDir 与 imageSrcLookup 经下方模块级变量传递——sanitize 同步执行，set/clear
 // 夹住单次调用即无交错。
-DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-  if (node.tagName === 'A' && node.getAttribute('target') !== '_blank') {
-    node.setAttribute('target', '_blank')
-    node.setAttribute('rel', 'noopener')
-  }
-  if (node.tagName === 'IMG') {
-    const src = node.getAttribute('src')
-    if (!src) return
-    const rewritten = rewriteRelativeImageSrc(src, {
-      resourceBaseDir: currentResourceBaseDir,
-      imageSrcLookup: currentImageSrcLookup,
-    })
-    if (!rewritten) return
-    if (rewritten.src !== undefined) node.setAttribute('src', rewritten.src)
-    if (rewritten.remoteSrc !== undefined) {
+// DOMPurify 可用性门（renderer happy-dom 测试环境无 window DOM，dompurify 返回 no-op
+// 占位对象无 addHook——isSupported false）：模块级 addHook 只在有真实 DOM 时注册；
+// sanitizeUserHtml 侧已有 isSupported 检查（不支持时返回 null 走 escapeHtml 降级），
+// 两侧门语义一致。
+if (DOMPurify.isSupported) {
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'A' && node.getAttribute('target') !== '_blank') {
+      node.setAttribute('target', '_blank')
+      node.setAttribute('rel', 'noopener')
+    }
+    if (node.tagName === 'IMG') {
+      const src = node.getAttribute('src')
+      if (!src) return
+      const rewritten = rewriteRelativeImageSrc(src, {
+        resourceBaseDir: currentResourceBaseDir,
+        imageSrcLookup: currentImageSrcLookup,
+      })
+      if (!rewritten) return
+      if (rewritten.src !== undefined) node.setAttribute('src', rewritten.src)
+      if (rewritten.remoteSrc !== undefined) {
       // F-08-1：远程未命中不产 local-file src（客户端白名单字符串命中即静默错位），
       // 占位标记交 hydrate 通道（data-* 在 hook 内 setAttribute 不受 ALLOW_DATA_ATTR
       // 白名单约束——属性循环先于 afterSanitizeAttributes hook，先例 target/rel）
-      node.removeAttribute('src')
-      node.setAttribute('data-remote-src', rewritten.remoteSrc)
+        node.removeAttribute('src')
+        node.setAttribute('data-remote-src', rewritten.remoteSrc)
+      }
     }
-  }
-})
+  })
+}
 
 /** 相对资源 img src 重写结果：src = 替换后的 src；remoteSrc = F-08-1 占位标记值 */
 export interface RelativeImageResolution {
