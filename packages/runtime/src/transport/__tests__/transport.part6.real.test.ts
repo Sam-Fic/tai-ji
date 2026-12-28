@@ -1130,6 +1130,7 @@ function makeCtx(client: IPiEngine | undefined): { ctx: ExtensionHandlerContext;
     // 是否命中（respond 路径据 miss 回 unknown_request 错）。publishUiRequestsResolved
     // no-op（responded 终结帧断言归 server-pending-ui-summary-notify.test.ts）
     clearExtensionTimeout: (requestId: string) => mgr.removeRequest(requestId) !== undefined,
+    takePendingUiRequest: (requestId: string) => mgr.removeRequest(requestId),
     publishUiRequestsResolved: vi.fn(),
   } as unknown as ExtensionHandlerContext
   return { ctx, sendError, mgr }
