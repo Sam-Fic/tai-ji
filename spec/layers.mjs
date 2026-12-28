@@ -309,6 +309,8 @@ export const taskRoots = [ // oe-exempt:20261228:framework:tree-plant 规格导�
   "apps/electron/main/main.ts",
   "docs/",
   "AGENTS.md",
+  "scripts/shared-module-registry.json",
+  "scripts/check-session-hidden-surface.mjs",
   "pnpm-lock.yaml",
 ];
 
