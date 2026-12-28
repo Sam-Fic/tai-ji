@@ -1062,12 +1062,66 @@ describe('W23: 增量渲染失败降级（等价旧版兜底 + 缓存作废）',
   })
 })
 
+// ── 结构化路由真实管线骨架（④⑤/②③路迁移用）──
+// [迁移] 旧断言对象是 v-html 段上的 DOM 委托（closest 路由已随文档树 VNode 改造退役）；
+// 点击路由的新承载 = markdown 源 → 真实 renderIncremental（shiki stub）→ 段携带 doc
+// 文档树 → renderLink 结构化 onClick（onFileClick/onLinkClick）。渲染仍走 MarkdownRenderer，
+// 断言用户可见行为（锚 defaultPrevented）与 deps 调用；无 doc 的旧段产物只剩复制按钮委托。
+const realPipelineCodeToHtml = vi.fn((code: string) => `<pre class="shiki"><code>${code}</code></pre>`)
+
+/** 干净 markdown 模块（renderMarkdown 内部缓存 markdown-it 实例；shiki stub 避开真实语法加载） */
+async function freshRealPipelineModule(): Promise<typeof import('../markdown-incremental')> {
+  vi.resetModules()
+  vi.doMock('shiki/core', () => ({
+    createHighlighterCore: () =>
+      Promise.resolve({
+        codeToHtml: realPipelineCodeToHtml,
+        getLoadedLanguages: () => ['typescript', 'javascript', 'vue'],
+      }),
+  }))
+  return import('../markdown-incremental')
+}
+
+interface RealPipelineMountOpts {
+  content: string
+  props?: Record<string, unknown>
+  deps?: Partial<ChatViewDeps>
+  /** 渲染链 env（白名单/基准目录）：文档树链接识别的数据源 */
+  env?: { filePaths?: Set<string>; localFiles?: Set<string> }
+}
+
+/** 真实管线挂载：renderMarkdownIncremental 桥接真实 renderIncremental（与生产同构），
+ *  flush 渲染与文件存在性解析异步链后收集冒泡 click 事件供 defaultPrevented 断言 */
+async function mountRealMd({ content, props = {}, deps = {}, env = {} }: RealPipelineMountOpts) {
+  const m = await freshRealPipelineModule()
+  const renderMarkdownIncremental: ChatViewDeps['renderMarkdownIncremental'] = async (source, cache, _sid, opts) => {
+    const c = cache ?? m.createIncrementalRenderCache()
+    const result = await m.renderIncremental(source, c, env, opts)
+    return { ...result, cache: c }
+  }
+  const wrapper = mountMd({ content, ...props }, { renderMarkdownIncremental, ...deps })
+  // 渲染链经手动 rAF 队列驱动；异步链（渲染 Promise → segments → driveFileResolution →
+  // 存在性解析 → fileRefVersion 重渲染）跨多个宏任务：重复 drain + 宏任务边界落地，
+  // 不依赖固定 tick 数（fixture 契约是「flush 后 DOM 终态就绪」）
+  for (let i = 0; i < 4; i++) {
+    const cbs = rafQueue.splice(0)
+    for (const cb of cbs) cb(0)
+    await new Promise((r) => setTimeout(r, 0))
+    await nextTick()
+  }
+  const clicks: Event[] = []
+  wrapper.element.addEventListener('click', (e: Event) => clicks.push(e))
+  return { wrapper, clicks }
+}
+
 // ── ④路相对链接分流（设计 markdown-html-sanitize-render D4，U3）──
-// 渲染含 <a href> 的 text 段，点击冒泡到 .md-render 根的 onClick 委托，断言分流与 openDrawer 参数。
+// 相对链接分流的结构化承载：显式链接 [doc](rel) → 文档树 LinkNode（file target）→
+// renderLink preventDefault + onFileClick → 宿主 resolve 后 openDrawer('detail')。
+// [迁移] 统一路由语义：文件引用点击同时通知 deps.onFileClick（旧④路「只走 openDrawer」
+// 的分叉已并入 handleStructuredFileClick 单入口）。
 describe('D4 ④路: 相对链接分流（preventDefault + resolve + openDrawer detail）', () => {
-  /** 挂载含单个 <a href> 文档的 MarkdownRenderer，收集冒泡 click 事件供 defaultPrevented 断言。
-   *  renderMarkdownIncremental 必填（D6 收敛后无全量回退路径）：桥接 renderMarkdown 输出为
-   *  单帧增量返回，使 depsOverrides 里 renderMarkdown 喂的内容真实进渲染树。 */
+  /** 旧 v-html 骨架保留给非文件 scheme 矩阵（那些形态在结构化路由下同为不拦截，
+   *  且顺带钉住回退分支无锚路由的语义）；相对链接分流用上方 mountRealMd 真实管线。 */
   async function mountWithAnchor(href: string, props: Record<string, unknown> = {}, depsOverrides: Partial<ChatViewDeps> = {}) {
     const renderMarkdown = vi.fn().mockResolvedValue([
       { type: 'text', content: `<p><a href="${href}">doc link</a></p>` },
@@ -1086,21 +1140,34 @@ describe('D4 ④路: 相对链接分流（preventDefault + resolve + openDrawer 
     return { wrapper, clicks }
   }
 
-  it('相对 href + resourceBaseDir → preventDefault + openDrawer("detail", path.resolve 后的绝对路径)', async () => {
+  it('相对 href + resourceBaseDir → preventDefault + openDrawer("detail", resolve 后的绝对路径)', async () => {
     const openDrawer = vi.fn()
-    const { clicks } = await mountWithAnchor('docs/x.md', { resourceBaseDir: '/home/proj' }, { openDrawer })
+    const onFileClick = vi.fn()
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[doc](docs/x.md)',
+      props: { resourceBaseDir: '/home/proj' },
+      deps: { openDrawer, onFileClick },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(openDrawer).toHaveBeenCalledTimes(1)
     expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/home/proj/docs/x.md' })
+    // 统一路由：文件引用点击同时通知 deps.onFileClick（原样相对形态，resolve 归宿主）
+    expect(onFileClick).toHaveBeenCalledWith('docs/x.md')
   })
 
-  it('相对 href 嵌套段（../ 穿越按 POSIX resolve）+ onFileClick 不被调用（设计只走 openDrawer）', async () => {
+  it('相对 href 嵌套段（../ 穿越按 POSIX resolve）→ openDrawer 解析到出 base 后路径', async () => {
     const openDrawer = vi.fn()
     const onFileClick = vi.fn()
-    const { clicks } = await mountWithAnchor('../sibling.md', { resourceBaseDir: '/home/proj/sub' }, { openDrawer, onFileClick })
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[doc](../sibling.md)',
+      props: { resourceBaseDir: '/home/proj/sub' },
+      deps: { openDrawer, onFileClick },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/home/proj/sibling.md' })
-    expect(onFileClick).not.toHaveBeenCalled()
+    expect(onFileClick).toHaveBeenCalledWith('../sibling.md')
   })
 
   it('# 锚点不拦截（默认冒泡走外链闸）', async () => {
@@ -1131,17 +1198,30 @@ describe('D4 ④路: 相对链接分流（preventDefault + resolve + openDrawer 
     expect(openDrawer).not.toHaveBeenCalled()
   })
 
-  it('resourceBaseDir 缺失 → preventDefault + 无动作（死链无害，优于窗口导航走）', async () => {
+  it('基准目录缺失（props 与 sessionCwdOf 皆缺）→ preventDefault + 无动作（死链无害，优于窗口导航走）', async () => {
     const openDrawer = vi.fn()
-    const { clicks } = await mountWithAnchor('docs/x.md', {}, { openDrawer })
+    const onFileClick = vi.fn()
+    const openBrowser = vi.fn()
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[doc](docs/x.md)',
+      deps: { openDrawer, onFileClick, openBrowser },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(openDrawer).not.toHaveBeenCalled()
+    expect(onFileClick).not.toHaveBeenCalled()
+    expect(openBrowser).not.toHaveBeenCalled()
   })
 
   it('props 缺省 → deps.sessionCwdOf fallback 按 session cwd resolve（D4 双通道：对话流/命令文档零模板传 props 的消费方）', async () => {
     const openDrawer = vi.fn()
     const sessionCwdOf = vi.fn((sid: string) => (sid === 's1' ? '/home/proj' : undefined))
-    const { clicks } = await mountWithAnchor('docs/x.md', { sessionId: 's1' }, { openDrawer, sessionCwdOf })
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[doc](docs/x.md)',
+      props: { sessionId: 's1' },
+      deps: { openDrawer, sessionCwdOf },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(sessionCwdOf).toHaveBeenCalledWith('s1')
     expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/home/proj/docs/x.md' })
@@ -1150,7 +1230,12 @@ describe('D4 ④路: 相对链接分流（preventDefault + resolve + openDrawer 
   it('props 覆盖优先：props 有值时不咨询 deps.sessionCwdOf（drawer 文件目录语义不被 session cwd 抢占）', async () => {
     const openDrawer = vi.fn()
     const sessionCwdOf = vi.fn(() => '/home/session-cwd')
-    const { clicks } = await mountWithAnchor('docs/x.md', { sessionId: 's1', resourceBaseDir: '/home/proj' }, { openDrawer, sessionCwdOf })
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[doc](docs/x.md)',
+      props: { sessionId: 's1', resourceBaseDir: '/home/proj' },
+      deps: { openDrawer, sessionCwdOf },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(sessionCwdOf).not.toHaveBeenCalled()
     expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/home/proj/docs/x.md' })
@@ -1159,40 +1244,30 @@ describe('D4 ④路: 相对链接分流（preventDefault + resolve + openDrawer 
   it('sessionCwdOf 返回 undefined（未知 sid）→ preventDefault + 无动作（fallback 缺省同样死链无害）', async () => {
     const openDrawer = vi.fn()
     const sessionCwdOf = vi.fn(() => undefined)
-    const { clicks } = await mountWithAnchor('docs/x.md', { sessionId: 'ghost' }, { openDrawer, sessionCwdOf })
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[doc](docs/x.md)',
+      props: { sessionId: 'ghost' },
+      deps: { openDrawer, sessionCwdOf },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(openDrawer).not.toHaveBeenCalled()
   })
 })
 
 // ── ⑤路浮层浏览器分流（display-containers §7.4 URL 注入链，u-w2-browser-mount）──
-// http(s) localhost/127.0.0.1 链接点击 → deps.openBrowser（浮层 BrowserPane）；
+// 结构化承载：显式链接 classifyLinkTarget → external target（overlayBrowser 按 host 白名单
+// 判定）→ renderLink onClick → 宿主 handleLinkClick preventDefault + openBrowser(url, sid)；
 // 其余链接维持系统浏览器（默认冒泡 → setWindowOpenHandler，§11-3 判定规则）。
 describe('⑤路: 浮层浏览器分流（localhost 链接 → openBrowser，其余维持系统浏览器）', () => {
-  /** 挂载含单个 <a href> 文档的 MarkdownRenderer，收集冒泡 click 事件供 defaultPrevented 断言
-   *  （桥接形态同 ④路 mountWithAnchor：renderMarkdownIncremental 必填，单帧增量返回）。
-   *  注意 href 含 :// 时不能用属性插值裸插（避免模板解析歧义），用转义 attr 形态。 */
-  async function mountWithLink(href: string, props: Record<string, unknown> = {}, depsOverrides: Partial<ChatViewDeps> = {}) {
-    const renderMarkdown = vi.fn().mockResolvedValue([
-      { type: 'text', content: `<p><a href="${href}">dev server</a></p>` },
-    ])
-    const renderMarkdownIncremental = vi.fn(
-      async (source: string, cache: IncrementalMarkdownCache | null): Promise<IncrementalMarkdownResult & { cache: IncrementalMarkdownCache }> => {
-        const tailSegments = (await renderMarkdown(source)) as MarkdownSegment[]
-        return { prefixSegments: [], tailSegments, stableBoundary: 0, mode: 'incremental', cache: cache ?? emptyCache(0) }
-      },
-    )
-    const wrapper = mountMd({ content: 'x', ...props }, { renderMarkdown, renderMarkdownIncremental, ...depsOverrides })
-    await flushRaf()
-    const clicks: Event[] = []
-    wrapper.element.addEventListener('click', (e: Event) => clicks.push(e))
-    await wrapper.find('a').trigger('click')
-    return { wrapper, clicks }
-  }
-
   it('localhost 链接 + 发起会话 → preventDefault + openBrowser(url, sessionId)（URL 注入链，用户可见：浮层开浏览器页）', async () => {
     const openBrowser = vi.fn()
-    const { clicks } = await mountWithLink('http://localhost:1420/', { sessionId: 's1' }, { openBrowser })
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[dev](http://localhost:1420/)',
+      props: { sessionId: 's1' },
+      deps: { openBrowser },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(openBrowser).toHaveBeenCalledTimes(1)
     expect(openBrowser).toHaveBeenCalledWith('http://localhost:1420/', 's1')
@@ -1200,38 +1275,64 @@ describe('⑤路: 浮层浏览器分流（localhost 链接 → openBrowser，其
 
   it('127.0.0.1 链接同进浮层（白名单双主机，§11-3）', async () => {
     const openBrowser = vi.fn()
-    const { clicks } = await mountWithLink('http://127.0.0.1:5173/dev', { sessionId: 's1' }, { openBrowser })
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[dev](http://127.0.0.1:5173/dev)',
+      props: { sessionId: 's1' },
+      deps: { openBrowser },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(openBrowser).toHaveBeenCalledWith('http://127.0.0.1:5173/dev', 's1')
-  })
-
-  it('非 localhost http(s) 链接不进浮层（维持系统浏览器：不 preventDefault、不调 openBrowser）', async () => {
-    const openBrowser = vi.fn()
-    const { clicks } = await mountWithLink('https://example.com/docs', { sessionId: 's1' }, { openBrowser })
-    expect(clicks[0]?.defaultPrevented).toBe(false)
-    expect(openBrowser).not.toHaveBeenCalled()
-  })
-
-  it('localhost 链接但无发起会话（sessionId 缺省宿主）→ 回落系统浏览器（不进浮层）', async () => {
-    const openBrowser = vi.fn()
-    const { clicks } = await mountWithLink('http://localhost:1420/', {}, { openBrowser })
-    expect(clicks[0]?.defaultPrevented).toBe(false)
-    expect(openBrowser).not.toHaveBeenCalled()
   })
 
   it('相对链接仍走 ④路 openDrawer，不误入浮层（④⑤路分流共存回归锚）', async () => {
     const openBrowser = vi.fn()
     const openDrawer = vi.fn()
-    const { clicks } = await mountWithLink('docs/x.md', { sessionId: 's1', resourceBaseDir: '/home/proj' }, { openBrowser, openDrawer })
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[doc](docs/x.md)',
+      props: { sessionId: 's1', resourceBaseDir: '/home/proj' },
+      deps: { openBrowser, openDrawer },
+    })
+    await wrapper.find('a').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     expect(openBrowser).not.toHaveBeenCalled()
     expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/home/proj/docs/x.md' })
   })
+
+  it('非 localhost http(s) 链接不进浮层（维持系统浏览器：不 preventDefault、不调 openBrowser）', async () => {
+    const openBrowser = vi.fn()
+    const onFileClick = vi.fn()
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[docs](https://example.com/docs)',
+      props: { sessionId: 's1' },
+      deps: { openBrowser, onFileClick },
+    })
+    const a = wrapper.find('a')
+    expect(a.attributes('href')).toBe('https://example.com/docs')
+    await a.trigger('click')
+    expect(clicks[0]?.defaultPrevented).toBe(false)
+    expect(openBrowser).not.toHaveBeenCalled()
+    expect(onFileClick).not.toHaveBeenCalled()
+  })
+
+  it('localhost 链接但无发起会话（sessionId 缺省宿主）→ 回落系统浏览器（不进浮层）', async () => {
+    const openBrowser = vi.fn()
+    const { wrapper, clicks } = await mountRealMd({
+      content: '[dev](http://localhost:1420/)',
+      deps: { openBrowser },
+    })
+    await wrapper.find('a').trigger('click')
+    expect(clicks[0]?.defaultPrevented).toBe(false)
+    expect(openBrowser).not.toHaveBeenCalled()
+  })
 })
 
-// ── ①②③路事件委托路由（复制按钮 / 文件路径 / 歧义 basename——D4 ④路之外的三路
-//    存量行为；因 onClick 重构拆具名函数而成为本 diff 新增行，此处钉住用户可见行为）──
-describe('①②③路: v-html 点击委托路由（copy / filepath / ambiguous）', () => {
+// ── ①②③路点击路由（①复制按钮 v-html 委托 / ②文件路径结构化 / ③歧义浮层）──
+// [迁移] ②③路的旧 DOM 委托（.md-filepath data-path / .md-ambiguous closest）已随文档树
+// VNode 改造退役：文件路径点击走结构化 LinkNode 路由（无 data-path base64 解码），歧义
+// 走 FileReferenceService 存在性状态（peek ambiguous）而非专用锚类名；①复制按钮在
+// v-html 回退分支仍由根 onClick 委托（VNode 路径 renderCodeBlock 自带 onClick）。
+describe('①②③路: 点击路由（copy 委托 / filepath 结构化 / ambiguous 浮层）', () => {
   /** 挂载渲染任意 html text 段并收集冒泡 click 事件（供 defaultPrevented 断言）。
    *  renderMarkdownIncremental 必填（D6 收敛后无全量回退路径）：桥接 renderMarkdown 输出为
    *  单帧增量返回，使 depsOverrides 里 renderMarkdown 喂的内容真实进渲染树。 */
@@ -1275,34 +1376,52 @@ describe('①②③路: v-html 点击委托路由（copy / filepath / ambiguous�
     expect(wrapper.find('button.md-codeblock__copy').classes()).toContain('is-copied')
   })
 
-  it('② .md-filepath 带 data-path → onFileClick + openDrawer("detail")（base64 解码路径）', async () => {
+  it('② 白名单裸路径 → md-filepath 点击 → onFileClick + openDrawer("detail")（结构化路由，无 data-path 解码）', async () => {
     const onFileClick = vi.fn()
     const openDrawer = vi.fn()
-    const b64 = btoa('/docs/readme.md')
-    const { wrapper, clicks } = await mountWithHtml(`<a class="md-filepath" data-path="${b64}">/docs/readme.md</a>`, {}, { onFileClick, openDrawer })
-    await wrapper.find('a.md-filepath').trigger('click')
+    const loadFileCandidates = vi.fn().mockResolvedValue([{ path: 'docs/readme.md', name: 'readme.md', type: 'file' }])
+    const { wrapper, clicks } = await mountRealMd({
+      content: '见 docs/readme.md 文档',
+      props: { sessionId: 's1', resourceBaseDir: '/repo' },
+      deps: { onFileClick, openDrawer, loadFileCandidates },
+      env: { filePaths: new Set(['docs/readme.md']) },
+    })
+    const a = wrapper.find('a.md-filepath')
+    expect(a.attributes('data-path')).toBeUndefined()
+    await a.trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
-    expect(onFileClick).toHaveBeenCalledWith('/docs/readme.md')
-    expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/docs/readme.md' })
+    expect(onFileClick).toHaveBeenCalledWith('docs/readme.md')
+    expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/repo/docs/readme.md' })
   })
 
-  it('② data-path 缺失 → fallback textContent 仍打开（sanitize 降级路径的兜底）', async () => {
+  it('② 行内代码内白名单路径同样点击打开（渲染与点击均不依赖 data-path base64）', async () => {
     const onFileClick = vi.fn()
     const openDrawer = vi.fn()
-    const { wrapper } = await mountWithHtml('<a class="md-filepath">src/a.ts</a>', {}, { onFileClick, openDrawer })
-    await wrapper.find('a.md-filepath').trigger('click')
+    const loadFileCandidates = vi.fn().mockResolvedValue([{ path: 'src/a.ts', name: 'a.ts', type: 'file' }])
+    const { wrapper } = await mountRealMd({
+      content: '入口在 `src/a.ts`',
+      props: { sessionId: 's1', resourceBaseDir: '/repo' },
+      deps: { onFileClick, openDrawer, loadFileCandidates },
+      env: { filePaths: new Set(['src/a.ts']) },
+    })
+    await wrapper.find('code a.md-filepath').trigger('click')
     expect(onFileClick).toHaveBeenCalledWith('src/a.ts')
-    expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: 'src/a.ts' })
+    expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: '/repo/src/a.ts' })
   })
 
-  it('③ .md-ambiguous → preventDefault + 浮层 open + 经 deps 加载候选并按 basename 过滤', async () => {
+  it('③ 歧义 basename → preventDefault + 浮层 open + 经 deps 加载候选并按 basename 过滤', async () => {
     const loadFileCandidates = vi.fn().mockResolvedValue([
       { path: 'a/foo.ts', name: 'foo.ts', type: 'file' },
       { path: 'b/foo.ts', name: 'foo.ts', type: 'file' },
       { path: 'c/bar.ts', name: 'bar.ts', type: 'file' },
     ])
-    const { wrapper, clicks } = await mountWithHtml('<a class="md-ambiguous">foo.ts</a>', { sessionId: 's1' }, { loadFileCandidates })
-    await wrapper.find('a.md-ambiguous').trigger('click')
+    const { wrapper, clicks } = await mountRealMd({
+      content: '打开 foo.ts 看实现',
+      props: { sessionId: 's1', resourceBaseDir: '/repo' },
+      deps: { loadFileCandidates },
+      env: { localFiles: new Set(['foo.ts']) },
+    })
+    await wrapper.find('a.md-filepath').trigger('click')
     expect(clicks[0]?.defaultPrevented).toBe(true)
     await nextTick()
     await nextTick()
