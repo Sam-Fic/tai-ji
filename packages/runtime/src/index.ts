@@ -2118,6 +2118,9 @@ async function main(): Promise<void> {
     workflowNext: workflowNextRpc,
   })
 
+  // Host Bridge 方法登记（C1 分域迁移）：transport handler 接入 runtime MethodRouter。
+  server.registerHostBridgeMethods((method, registration) => hostBridge.router.register(method, registration))
+
   // Graceful shutdown on signals
   let shuttingDown = false
   const shutdown = async (signal: string, exitCode = 0) => {

@@ -22,6 +22,7 @@ import {
 } from '@zhushanwen/extension-protocol'
 import { isTaijiGuiHost } from '@zhushanwen/pi-ext-kit/guards'
 import { getLogger, setPiHandle } from '@zhushanwen/pi-ext-kit/logger'
+import { ChannelRpcError, callHostBridgeOrFallback } from '@zhushanwen/extension-protocol/host-bridge'
 
 const logger = getLogger('pi-artifact')
 
@@ -33,10 +34,7 @@ function toGuiCtx(ctx: ExtensionContext): GuiContext {
   }
 }
 
-async function callArtifact(ctx: ExtensionContext, action: string, params: unknown): Promise<unknown> {
-  if (!isArtifactMarkerPayload({ action, params })) {
-    throw new Error(`artifact ${action}: params 不在契约形状内（核对 @zhushanwen/extension-protocol artifact marker 契约）`)
-  }
+async function callArtifactViaMarker(ctx: ExtensionContext, action: string, params: unknown): Promise<unknown> {
   const result: MarkerRpcResult = await callMarkerRpc(toGuiCtx(ctx), ARTIFACT_MARKER, JSON.stringify({ action, params }), {
     log: (msg, detail) => logger.error(`[artifact] ${msg}`, { ...detail, action }),
   })
@@ -62,6 +60,23 @@ async function callArtifact(ctx: ExtensionContext, action: string, params: unkno
     throw new Error(`artifact ${action} 被拒绝 [${code}] ${msg}${recover !== '' ? ` 恢复动作：${recover}` : ''}`)
   }
   return parsed
+}
+
+async function callArtifact(ctx: ExtensionContext, action: string, params: unknown): Promise<unknown> {
+  if (!isArtifactMarkerPayload({ action, params })) {
+    throw new Error(`artifact ${action}: params 不在契约形状内（核对 @zhushanwen/extension-protocol artifact marker 契约）`)
+  }
+  try {
+    // 通道 READY 且声明 artifact 特性 → 直发 bridge 方法；否则旧 marker 通道（仅未发帧前的调用前选路）
+    return await callHostBridgeOrFallback('artifact', `artifact.${action}`, params, () => callArtifactViaMarker(ctx, action, params))
+  } catch (e) {
+    if (e instanceof ChannelRpcError) {
+      throw new Error(
+        `artifact ${action} 被拒绝 [${e.code}] ${e.message}${e.hint !== undefined && e.hint !== '' ? ` 恢复动作：${e.hint}` : ''}`,
+      )
+    }
+    throw e
+  }
 }
 
 function toolReply(reply: unknown): { content: Array<{ type: 'text'; text: string }>; details: { reply: unknown } } {

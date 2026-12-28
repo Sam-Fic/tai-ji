@@ -8,7 +8,8 @@
   ],
   "scope": {
     "runtime": [
-      "packages/runtime/src/infra/host-bridge/**"
+      "packages/runtime/src/infra/host-bridge/**",
+      "packages/runtime/src/transport/host-bridge-methods.ts"
     ],
     "protocol": [
       "packages/extension-protocol/src/core/host-bridge/**"
@@ -19,6 +20,7 @@
   },
   "tests": [
     "packages/runtime/src/infra/host-bridge/__tests__/router-registry-dialog.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/transport-methods.test.ts",
     "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts",
     "packages/runtime/src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts"
   ],

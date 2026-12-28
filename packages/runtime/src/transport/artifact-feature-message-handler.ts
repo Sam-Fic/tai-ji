@@ -47,6 +47,23 @@ function markerErr(code: string, message: string, recover: string): MarkerError 
   return { ok: false, error: { code, message, recover } }
 }
 
+function isMarkerError(value: unknown): value is MarkerError {
+  if (typeof value !== 'object' || value === null) return false
+  const rec = value as { ok?: unknown; error?: unknown }
+  return rec.ok === false && typeof rec.error === 'object' && rec.error !== null
+}
+
+/** 领域动作失败：code 是业务原始错误码（透传，不压成 invalid_params），hint 携带恢复动作。 */
+export class ArtifactActionError extends Error {
+  readonly code: string
+  readonly hint: string
+  constructor(code: string, message: string, hint: string) {
+    super(message)
+    this.code = code
+    this.hint = hint
+  }
+}
+
 export class ArtifactFeatureMessageHandler {
   readonly handles: ClientMessageType[]
   private readonly ctx: ArtifactFeatureHandlerContext
@@ -113,6 +130,42 @@ export class ArtifactFeatureMessageHandler {
     }
   }
 
+  /**
+   * 领域动作单一入口：marker 通道与 Host Bridge 方法共用（不形成两份业务逻辑）。
+   * 失败抛 ArtifactActionError（业务原始错误码 + 恢复动作），成功返回领域结果。
+   */
+  async invokeAction(sessionId: string, action: string, params: unknown): Promise<unknown> {
+    if (!(ARTIFACT_MARKER_ACTIONS as readonly string[]).includes(action)) {
+      throw new ArtifactActionError('invalid_params', `artifact marker 请求畸形：action=${action}`, '对照 ARTIFACT_MARKER_ACTIONS 词表修正 action / params 后重试')
+    }
+    const payload = { action, params }
+    if (!isArtifactMarkerPayload(payload)) {
+      throw new ArtifactActionError('invalid_params', `artifact marker ${action} params 形状非法`, '对照契约 params 形状修正后重试')
+    }
+    let result: unknown
+    switch (action as ArtifactMarkerAction) {
+      case 'register':
+        result = await this.markerRegister(sessionId, payload.params as never)
+        break
+      case 'present':
+        result = await this.markerPresent(sessionId, payload.params as never)
+        break
+      case 'comments_list':
+        result = await this.markerCommentsList(sessionId, payload.params as never)
+        break
+      case 'comment_respond':
+        result = await this.markerCommentRespond(sessionId, payload.params as never)
+        break
+      case 'publish':
+        result = await this.markerPublish(sessionId, payload.params as never)
+        break
+    }
+    if (isMarkerError(result)) {
+      throw new ArtifactActionError(result.error.code, result.error.message, result.error.recover)
+    }
+    return result
+  }
+
   /** select + ARTIFACT_MARKER 通道请求处理（EventInterpreter/EventAdapter fire-and-forget 调）。 */
   async handleMarker(
     requestId: string,
@@ -126,37 +179,16 @@ export class ArtifactFeatureMessageHandler {
         console.warn(`[artifact] marker 应答未送达 sid=${sessionId} requestId=${requestId}`)
       }
     }
-    if (action === '__malformed__' || !(ARTIFACT_MARKER_ACTIONS as readonly string[]).includes(action)) {
-      respond(markerErr('invalid_params', `artifact marker 请求畸形：action=${String(action)}`, '对照 ARTIFACT_MARKER_ACTIONS 词表修正 action / params 后重试'))
-      return
-    }
-    if (!isArtifactMarkerPayload({ action, params })) {
-      respond(markerErr('invalid_params', `artifact marker ${action} params 形状非法`, '对照契约 params 形状修正后重试'))
-      return
-    }
     try {
-      let result: unknown
-      switch (action) {
-        case 'register':
-          result = await this.markerRegister(sessionId, params as never)
-          break
-        case 'present':
-          result = await this.markerPresent(sessionId, params as never)
-          break
-        case 'comments_list':
-          result = await this.markerCommentsList(sessionId, params as never)
-          break
-        case 'comment_respond':
-          result = await this.markerCommentRespond(sessionId, params as never)
-          break
-        case 'publish':
-          result = await this.markerPublish(sessionId, params as never)
-          break
-      }
+      const result = await this.invokeAction(sessionId, action, params)
       respond(result)
     } catch (e) {
       console.warn(`[artifact] marker ${action} failed sid=${sessionId}: ${toErrorMessage(e)}`)
-      respond(markerErr('invalid_params', toErrorMessage(e), '核对参数后重试；详见 runtime 日志'))
+      if (e instanceof ArtifactActionError) {
+        respond(markerErr(e.code, e.message, e.hint))
+      } else {
+        respond(markerErr('invalid_params', toErrorMessage(e), '核对参数后重试；详见 runtime 日志'))
+      }
     }
   }
 

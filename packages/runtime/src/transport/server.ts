@@ -61,6 +61,10 @@ import {
   type RoutableHandlers,
   type RouteHandler,
 } from './server-routes.js'
+import {
+  registerTransportHostBridgeMethods,
+  type HostBridgeMethodRegistrar,
+} from './host-bridge-methods.js'
 // BtwRoutingDeps（btw-question M2-b / B1 授权）：组合根构造 BtwService 后经 optional.btw 注入。
 import type { BtwRoutingDeps } from './btw-message-handler.js'
 import type { MessageHandlerContext, ErrorDetails } from './message-context.js'
@@ -916,6 +920,18 @@ export class RuntimeServer implements IMessageBroker {
 
   handleCanvasRequest(requestId: string, sessionId: string, action: CanvasMarkerAction | '__malformed__', params: Record<string, unknown>): void {
     this.canvasHandler.handle(requestId, sessionId, action, params)
+  }
+
+  /**
+   * Host Bridge 方法登记（C1 分域迁移）：把 transport 层 handler 接到 runtime 的
+   * MethodRouter（组合根在 setServices 之后调用；返回整批反登记函数）。
+   */
+  registerHostBridgeMethods(registrar: HostBridgeMethodRegistrar): () => void {
+    return registerTransportHostBridgeMethods(registrar, {
+      ...(this.routableHandlers?.artifactFeatureHandler !== undefined
+        ? { artifactFeatureHandler: this.routableHandlers.artifactFeatureHandler }
+        : {}),
+    })
   }
 
   /** artifact marker 请求处理入口（由 EventAdapter 旁路 fire-and-forget 调）。 */

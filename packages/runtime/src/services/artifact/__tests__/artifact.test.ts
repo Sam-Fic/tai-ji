@@ -22,7 +22,7 @@ import { getSessionArtifactsDir } from '@taiji/shared/paths'
 import { logger } from '../../../infra/logger.js'
 import { RuntimeServer } from '../../../transport/server.js'
 import type { CommentThread } from '@zhushanwen/extension-protocol'
-import { ArtifactFeatureMessageHandler, type ArtifactFeatureHandlerContext } from '../../../transport/artifact-feature-message-handler'
+import { ArtifactActionError, ArtifactFeatureMessageHandler, type ArtifactFeatureHandlerContext } from '../../../transport/artifact-feature-message-handler'
 import { FileArtifactProvider, type ArtifactProviderFs } from '../providers/file-artifact-provider'
 import { ArtifactProviderRegistry } from '../artifact-provider-registry'
 import { ArtifactService, ArtifactTicketError, type ArtifactFsOps } from '../../artifact-service.js'
@@ -1997,5 +1997,30 @@ describe('ARTIFACT_MARKER publish：ArtifactRepository 唯一发布写口', () =
     const data = base.markerResponses[0]?.data as { ok?: boolean; error?: { code: string } }
     expect(data.ok).toBe(false)
     expect(data.error?.code).toBe('artifact_scan_failed')
+  })
+})
+
+describe('ArtifactFeatureMessageHandler.invokeAction（bridge 方法共用入口）', () => {
+  it('领域拒绝抛 ArtifactActionError（业务原始错误码透传，不压成 invalid_params）', async () => {
+    const base = makeMarkerCtx()
+    const handler = new ArtifactFeatureMessageHandler(base.ctx)
+    await expect(
+      handler.invokeAction(SID_FM, 'present', { key: { sessionId: 'other-session', providerId: 'file', artifactId: 'a.html' } }),
+    ).rejects.toMatchObject({ code: 'ownership_mismatch', hint: expect.stringContaining('省略 key.sessionId') })
+    await expect(
+      handler.invokeAction(SID_FM, 'present', { key: { providerId: 'file', artifactId: 'missing.html' } }),
+    ).rejects.toMatchObject({ code: 'artifact_not_found' })
+    await expect(
+      handler.invokeAction(SID_FM, 'bogus', {}),
+    ).rejects.toBeInstanceOf(ArtifactActionError)
+  })
+
+  it('成功动作返回领域结果（与 marker 应答同一份数据）', async () => {
+    const listSpy = vi.fn(async () => ({ threads: [], views: {} }))
+    const base = makeMarkerCtx()
+    base.ctx.commentService = { list: listSpy, execute: vi.fn() } as never
+    const handler = new ArtifactFeatureMessageHandler(base.ctx)
+    await expect(handler.invokeAction(SID_FM, 'comments_list', {})).resolves.toEqual({ threads: [] })
+    expect(listSpy).toHaveBeenCalledWith(SID_FM, undefined)
   })
 })
