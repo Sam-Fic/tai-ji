@@ -104,6 +104,10 @@
       "./fs-guard": {
         "types": "./dist/fs-guard-entry.d.ts",
         "import": "./dist/fs-guard-entry.js"
+      },
+      "./pending-entries": {
+        "types": "./dist/pending-entries.d.ts",
+        "import": "./dist/pending-entries.js"
       }
     }
   },

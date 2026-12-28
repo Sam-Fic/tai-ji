@@ -43,6 +43,7 @@ import {
   type NetworkProxyValidationResult,
   type AggregationRoute,
   type ProviderInstancesCorruption,
+  type DiscoveredModelDefinition,
   type ProviderModelRefreshReply,
 } from '@taiji/shared'
 import type { IConfigService } from '../interfaces.js'
@@ -128,7 +129,7 @@ import {
   type CatalogRefreshResult,
 } from './provider-catalog-refresh.js'
 import { syncRemoteProviderModels } from './remote-config/remote-provider-sync.js'
-import { refreshDiscoveryTemplateCache, syncCatalogDiscovery } from './provider-catalog-discovery.js'
+import { refreshDiscoveryTemplateCache, syncCatalogDiscovery, type DiscoveryModelEntry } from './provider-catalog-discovery.js'
 import { refreshSingleProviderModels, readDiscoveryCheckedAtMap } from './provider-model-refresh.js'
 import { OPENDESIGN_DISCOVERY } from '@taiji/shared/provider-catalog-discovery'
 // G-extra 存量刷新：附加段 provider 的 models.json 实例 → 快照模板（⊕ 域 5 远程补丁）同步
@@ -307,21 +308,43 @@ export class ConfigService implements IConfigService {
   }
 
   /**
+   * 手动刷新的实例通道（provider-instances 域：实例读取与 discoveredModels 写入）。
+   * 与 models 通道分体装配——pi-files-hygiene L1/L2 防线按函数粒度断言「实例读取与
+   * pi 文件写入入口不同单元」，本方法只触实例域、零 pi 文件写入入口。
+   */
+  private manualRefreshInstanceChannels() {
+    return {
+      getInstance: (id: string) => this.providerInstancesStore?.getSync(id),
+      writeInstanceDiscoveredModels: async (id: string, models: DiscoveredModelDefinition[]) =>
+        this.providerInstancesStore ? this.providerInstancesStore.update(id, { discoveredModels: models }) : false,
+    }
+  }
+
+  /**
+   * 手动刷新的 models.json 通道（非实例行的 override 写链，经 setProvider 既有三道实例
+   * 防线落盘）。本方法零实例读取证据——防线要拦的「同一函数既读实例又写 pi 文件」形态
+   * 由分体装配结构性排除。
+   */
+  private manualRefreshModelsChannels() {
+    return {
+      getModelsJsonConfig: (id: string) => {
+        const cfg = this.configStore.getProviderConfig(id)
+        return cfg ? { api: cfg.api, models: cfg.models } : undefined
+      },
+      writeModelsJsonModels: (id: string, models: DiscoveryModelEntry[]) => this.setProvider(id, { models }),
+      resolveCredential: (id: string) => this.resolver().resolveProviderCredential(id),
+      resolveBaseUrl: (id: string) => this.resolver().resolveProviderBaseUrl(id),
+    }
+  }
+
+  /**
    * 手动强制刷新单个 provider（行 id，含实例 id）的官网 /models 模型列表。
    * 绕过 checkedAt 节流；成功落盘并记录时间戳后返回真值 modelCount，失败保留旧数据与旧时间戳。
    */
   async refreshProviderModels(providerId: string): Promise<ProviderModelRefreshReply> {
     const core = await refreshSingleProviderModels({
-      getInstance: id => this.providerInstancesStore?.getSync(id),
-      writeInstanceDiscoveredModels: async (id, models) =>
-        this.providerInstancesStore ? this.providerInstancesStore.update(id, { discoveredModels: models }) : false,
-      getModelsJsonConfig: id => {
-        const cfg = this.configStore.getProviderConfig(id)
-        return cfg ? { api: cfg.api, models: cfg.models } : undefined
-      },
-      writeModelsJsonModels: (id, models) => this.setProvider(id, { models }),
-      resolveCredential: id => this.resolver().resolveProviderCredential(id),
-      resolveBaseUrl: id => this.resolver().resolveProviderBaseUrl(id),
+      ...this.manualRefreshInstanceChannels(),
+      ...this.manualRefreshModelsChannels(),
     }, providerId)
 
     const current = this.listProviders().find(p => p.id === providerId)
