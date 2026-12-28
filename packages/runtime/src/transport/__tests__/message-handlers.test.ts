@@ -15,6 +15,7 @@ import { SessionManagerHandler } from '../session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../session-manager-handler.js'
 import { deliverRespondTargets, settleClaimsOnDeath } from '../session-manager-handler.js'
 import { createSessionDeliveryRegistry, type SessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
+import type { DeliveryHandleV2 } from '@zhushanwen/session-delivery'
 import { createClaimLedger, type ClaimLedger, type SettleOutcome } from '../../services/session/notify-claims.js'
 import { applySessionOccupancyTransition } from '../../services/session/event-interpreter.js'
 import { fireDeathDisposition, subscribeSessionDeathDisposition } from '../../services/session/session-lifecycle.js'
@@ -1154,11 +1155,12 @@ describe('SessionManagerHandler', () => {
       sendChecked: vi.fn(async () => {
         throw new DeliveryPersistFailedError('d-1', new Error('disk full'))
       }),
-    }))
-    const opts = makeMockOptions({ delivery })
+    }) as unknown as DeliveryHandleV2)
+    const sendExtensionUiResponse = vi.fn(() => true)
+    const opts = makeMockOptions({ delivery, sendExtensionUiResponse })
     const handler = new SessionManagerHandler(opts)
     await handler.handle('req-pf', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
-    const respondCalls = opts.sendExtensionUiResponse.mock.calls as Array<[string, string, string, string]>
+    const respondCalls = sendExtensionUiResponse.mock.calls as unknown as Array<[string, string, string, string]>
     const reply = JSON.parse(respondCalls[0]![2]) as { error: string; code?: string; hint?: string }
     expect(reply.code).toBe('delivery_persist_failed')
     expect(reply.hint).toBeTruthy()
@@ -1202,7 +1204,7 @@ describe('SessionManagerHandler', () => {
       ]
       expect(submitOpts.id).toBe(msg.payload.details.deliveryId)
       // respond {messageId, accepted: true, willNotify: false}（sd-u5 不再出现 {blocked, rejected}；notify-once：未带 notifyId 不 arm）
-      const respondCalls = opts.sendExtensionUiResponse.mock.calls as Array<[string, string, string, string]>
+      const respondCalls = (opts.sendExtensionUiResponse as ReturnType<typeof vi.fn>).mock.calls as unknown as Array<[string, string, string, string]>
       const sendReply = JSON.parse(respondCalls[0]![2]) as { messageId: string; accepted: boolean; willNotify: boolean }
       expect(sendReply.accepted).toBe(true)
       expect(sendReply.willNotify).toBe(false)
@@ -1453,7 +1455,7 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
-        const respondCalls = opts.sendExtensionUiResponse.mock.calls as Array<[string, string, string, string]>
+        const respondCalls = (opts.sendExtensionUiResponse as ReturnType<typeof vi.fn>).mock.calls as unknown as Array<[string, string, string, string]>
         const reply = JSON.parse(respondCalls[0]![2]) as { messageId: string; accepted: boolean }
         expect(reply.accepted).toBe(true)
         expect(reply.messageId).toMatch(/^[0-9a-f-]{36}$/)

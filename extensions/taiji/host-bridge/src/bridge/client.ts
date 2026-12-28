@@ -11,6 +11,7 @@
  */
 import * as net from 'node:net'
 import { randomUUID } from 'node:crypto'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 import {
   ChannelRpcError,
   createNdjsonDecoder,
@@ -28,6 +29,23 @@ import {
   type HostBridgeSlot,
   type HostBridgeState,
 } from '@zhushanwen/extension-protocol/host-bridge'
+
+const logger = getLogger('pi-host-bridge')
+
+/** hello 后自帧回读：call 帧的 id 抽取（结构守卫，无 as 断言）。 */
+function readCallIdFromFrame(parsed: unknown): string | undefined {
+  if (typeof parsed !== 'object' || parsed === null) return undefined
+  const type: unknown = Reflect.get(parsed, 'type')
+  const id: unknown = Reflect.get(parsed, 'id')
+  return type === 'call' && typeof id === 'string' ? id : undefined
+}
+
+/** pi 侧 handler 错误的业务码抽取（结构守卫；无 code 归 invalid_params）。 */
+function errorCodeOfHandlerError(error: unknown): string {
+  if (typeof error !== 'object' || error === null) return 'invalid_params'
+  const code: unknown = Reflect.get(error, 'code')
+  return typeof code === 'string' && code !== '' ? code : 'invalid_params'
+}
 
 type PendingCall = {
   id: string
@@ -272,13 +290,14 @@ export class PiBridgeClient implements HostBridgeChannel {
   /** 帧已进入 socket 写缓冲 → pending.written=true（断连后 outcome 归 unknown 的依据）。 */
   private markNextCallWritten(chunk: string): void {
     try {
-      const parsed = JSON.parse(chunk) as { type?: string; id?: string }
-      if (parsed.type === 'call' && typeof parsed.id === 'string') {
-        const entry = this.pending.get(parsed.id)
+      const callId = readCallIdFromFrame(JSON.parse(chunk))
+      if (callId !== undefined) {
+        const entry = this.pending.get(callId)
         if (entry !== undefined) entry.written = true
       }
-    } catch {
-      // 帧由本类 encodeBridgeFrame 产出，解析失败不可达；保守忽略
+    } catch (error) {
+      // 帧由本类 encodeBridgeFrame 产出，解析失败不可达；留痕防静默
+      logger.warn('markNextCallWritten parse failed', { reason: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -319,8 +338,9 @@ export class PiBridgeClient implements HostBridgeChannel {
           for (const l of listeners) {
             try {
               l(frame.payload)
-            } catch {
-              // listener 异常隔离：不影响其它订阅者
+            } catch (error) {
+              // listener 异常隔离：不影响其它订阅者；留痕防静默
+              logger.warn('event listener threw', { reason: error instanceof Error ? error.message : String(error) })
             }
           }
         }
@@ -350,7 +370,7 @@ export class PiBridgeClient implements HostBridgeChannel {
       const value = await registered.handler(params, controller.signal)
       this.enqueue(encodeBridgeFrame({ v: HOST_BRIDGE_PROTOCOL_VERSION, type: 'result', id, ok: true, value }))
     } catch (error) {
-      const code = typeof (error as { code?: unknown })?.code === 'string' ? ((error as { code: string }).code) : 'invalid_params'
+      const code = errorCodeOfHandlerError(error)
       this.enqueue(
         encodeBridgeFrame({
           v: HOST_BRIDGE_PROTOCOL_VERSION,
