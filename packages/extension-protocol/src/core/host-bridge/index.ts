@@ -52,6 +52,9 @@ export {
 } from './bootstrap'
 export type { BridgeBootstrapPayload } from './bootstrap'
 
+export { awaitChildBridgeReady } from './child-ready'
+export type { ChildReadySettlement } from './child-ready'
+
 export {
   getHostBridgeChannel,
   setHostBridgeChannel,

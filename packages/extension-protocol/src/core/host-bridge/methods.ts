@@ -112,9 +112,6 @@ export const HOST_BRIDGE_METHOD_POLICIES: Readonly<Record<HostBridgeMethod, Meth
   'scheduler.create': { allow: 'any', interactive: true, feature: 'ui-dialog' },
   // ── 主体签发（父进程为下一代签发独立票据）──
   'host.issue_child_bootstrap': { allow: 'any', feature: 'child-bootstrap' },
-  // 主 pi 侧进程级方法（runtime → pi）：孙 pi bootstrap 签发 + READY 长等待
-  'host.openHostBridge': { allow: 'main', feature: 'child-bootstrap' },
-  'host.bridgeReady': { allow: 'main', feature: 'child-bootstrap' },
 }
 
 /**

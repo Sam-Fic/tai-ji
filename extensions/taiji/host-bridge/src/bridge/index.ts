@@ -34,73 +34,6 @@ let generation = 0
 let client: PiBridgeClient | undefined
 let piRef: ExtensionAPI | undefined
 
-/** 孙进程就绪结算表（child.ready / child.ready_failed 事件到达即落定；无墙钟超时）。 */
-type ChildSettlement =
-  | { state: 'ready' }
-  | { state: 'failed'; reason: string }
-const childSettlements = new Map<string, ChildSettlement>()
-const childWaiters = new Map<string, Array<(s: ChildSettlement) => void>>()
-let processMethodsOff: Array<() => void> = []
-let lifecycleSubscribed = false
-
-function settleChild(childProcessInstanceId: string, settlement: ChildSettlement): void {
-  childSettlements.set(childProcessInstanceId, settlement)
-  const waiters = childWaiters.get(childProcessInstanceId)
-  if (waiters === undefined) return
-  childWaiters.delete(childProcessInstanceId)
-  for (const w of waiters) w(settlement)
-}
-
-function waitChildReady(childProcessInstanceId: string): Promise<ChildSettlement> {
-  const known = childSettlements.get(childProcessInstanceId)
-  if (known !== undefined) return Promise.resolve(known)
-  return new Promise<ChildSettlement>((resolve) => {
-    const list = childWaiters.get(childProcessInstanceId) ?? []
-    list.push(resolve)
-    childWaiters.set(childProcessInstanceId, list)
-  })
-}
-
-/** 进程级方法（不随 session 注销）：孙 pi bootstrap 签发与就绪长等待。 */
-function registerProcessMethods(): void {
-  const ch = getHostBridgeChannel()
-  if (ch === undefined) return
-  if (!lifecycleSubscribed) {
-    lifecycleSubscribed = true
-    ch.on('host.lifecycle', (payload) => {
-      if (!isRecord(payload)) return
-      const childId = payload.childProcessInstanceId
-      if (typeof childId !== 'string' || childId === '') return
-      if (payload.type === 'child.ready') settleChild(childId, { state: 'ready' })
-      else if (payload.type === 'child.ready_failed') {
-        settleChild(childId, {
-          state: 'failed',
-          reason: typeof payload.reason === 'string' ? payload.reason : 'child bridge failed before ready',
-        })
-      }
-    })
-  }
-  if (processMethodsOff.length > 0) return
-  processMethodsOff = [
-    ch.registerMethod(OWNER, 'host.openHostBridge', async (params) => {
-      const p = paramsRecord(params)
-      return ch.call('host.issue_child_bootstrap', p)
-    }),
-    ch.registerMethod(OWNER, 'host.bridgeReady', async (params) => {
-      const p = paramsRecord(params)
-      const childId = p.processInstanceId
-      if (typeof childId !== 'string' || childId === '') {
-        throw Object.assign(new Error('processInstanceId required'), { code: 'invalid_params' })
-      }
-      const settlement = await waitChildReady(childId)
-      if (settlement.state === 'failed') {
-        throw Object.assign(new Error(settlement.reason), { code: 'transport_closed' })
-      }
-      return { ready: true }
-    }),
-  ]
-}
-
 function sessionIdOf(ctx: ExtensionContext): string {
   const manager: unknown = ctx.sessionManager
   if (!isRecord(manager)) return ''
@@ -208,7 +141,6 @@ export function registerHostBridge(pi: ExtensionAPI): void {
       }
       client = installPiBridgeClient(payload)
       await client.connect()
-      registerProcessMethods()
       if (currentSession !== undefined) {
         registerSessionMethods(currentSession.ctx)
         emitHandlersReady()

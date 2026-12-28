@@ -42,18 +42,6 @@ export type HostBridgeRuntime = {
   detachMain(target: BootstrapTarget): void
   registerMethod(method: string, registration: MethodRegistration): () => void
   processInstanceIdOf(target: BootstrapTarget): string | undefined
-  /** 主 pi 侧孙 bootstrap 签发（经主 pi 桥方法 host.openHostBridge → runtime 签发） */
-  openChildBridge(sessionId: string, request: ChildBridgeRequest): Promise<unknown>
-  /** 等待孙 pi READY（host/bridgeReady 长等待；事件驱动，不超时） */
-  waitChildBridgeReady(sessionId: string, childProcessInstanceId: string): Promise<unknown>
-}
-
-export type ChildBridgeRequest = {
-  subagentId: string
-  runId: string
-  rootSessionId?: string
-  callerSessionId?: string
-  childPid?: number
 }
 
 export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridgeRuntime {
@@ -61,7 +49,6 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
   const registry = new PrincipalRegistry(address)
   const router = new MethodRouter()
   const mainOfTarget = new WeakMap<BootstrapTarget, string>()
-  const mainTargets = new Map<string, BootstrapTarget>()
   const log = deps.onLog ?? (() => {})
 
   const resolveIdentity = (binding: Binding): BridgeCallIdentity => {
@@ -128,7 +115,6 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
     if (existing !== undefined) return existing
     const processInstanceId = `main-${randomUUID()}`
     mainOfTarget.set(target, processInstanceId)
-    mainTargets.set(processInstanceId, target)
     const binding = registry.registerMain(processInstanceId, () => deps.resolveSessionIdOf(target))
     const payload: BridgeBootstrapPayload = {
       address,
@@ -150,13 +136,6 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
     return processInstanceId
   }
 
-  function mainProcessInstanceIdForSession(sessionId: string): string | undefined {
-    for (const [pid, target] of mainTargets) {
-      if (deps.resolveSessionIdOf(target) === sessionId) return pid
-    }
-    return undefined
-  }
-
   return {
     server,
     router,
@@ -174,7 +153,6 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
       const pid = mainOfTarget.get(target)
       if (pid === undefined) return
       mainOfTarget.delete(target)
-      mainTargets.delete(pid)
       server.revoke(pid)
     },
     registerMethod(method: string, registration: MethodRegistration): () => void {
@@ -182,24 +160,6 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
     },
     processInstanceIdOf(target: BootstrapTarget): string | undefined {
       return mainOfTarget.get(target)
-    },
-    openChildBridge(sessionId: string, request: ChildBridgeRequest): Promise<unknown> {
-      const pid = mainProcessInstanceIdForSession(sessionId)
-      if (pid === undefined) {
-        return Promise.reject(
-          Object.assign(new Error(`no main pi bridge for session ${sessionId}`), { code: 'not_connected' }),
-        )
-      }
-      return server.callPi(pid, 'host.openHostBridge', request)
-    },
-    waitChildBridgeReady(sessionId: string, childProcessInstanceId: string): Promise<unknown> {
-      const pid = mainProcessInstanceIdForSession(sessionId)
-      if (pid === undefined) {
-        return Promise.reject(
-          Object.assign(new Error(`no main pi bridge for session ${sessionId}`), { code: 'not_connected' }),
-        )
-      }
-      return server.callPi(pid, 'host.bridgeReady', { processInstanceId: childProcessInstanceId })
     },
   }
 }
