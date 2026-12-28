@@ -914,3 +914,77 @@ describe('bg reconcile bridge 直发路径（getCommands 必经的切回补投�
     }
   })
 })
+
+// ======================================================================
+// Host Bridge `context.compact` 直发路径（C2 命令式控制：compactBackground 手动压缩入口）。
+// 四形态对齐 workflow.control bridge 直发路径 describe：直发受理 / 未 READY 回退旧链
+// （percent 编码 args 形态逐字保留）/ 已发帧失败不回退。pi 侧 handler 与
+// `__taiji_compact__` 命令共用同一执行体（smart-context 扩展侧对拍测试）。
+// ======================================================================
+
+describe('compact bridge 直发路径（手动压缩入口）', () => {
+  const SESSION = 's-compact-bridge'
+
+  function makeCompactHarness(callPiBridgeMock?: ReturnType<typeof vi.fn>) {
+    const prompt = vi.fn(async () => 'handled')
+    const client = {
+      getCommands: vi.fn(async () => [{ name: '__taiji_compact__' }]),
+      prompt,
+      exited: false,
+    }
+    const pm = {
+      onSessionExit: vi.fn(),
+      getClient: vi.fn(() => client as unknown as IPiEngine),
+      ...(callPiBridgeMock ? { callPiBridge: callPiBridgeMock } : {}),
+    } as unknown as ConstructorParameters<typeof SessionService>[0] as IProcessManager
+    const broker = { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() } as unknown as IMessageBroker
+    const svc = new SessionService(
+      pm,
+      broker,
+      () => ({ attach: vi.fn(), detach: vi.fn() }),
+      '/project-root',
+      {} as unknown as IExtensionService,
+      { getDefaultModel: () => ({ provider: 'test-provider', modelId: 'test-model' }) } as unknown as IConfigStore,
+      {} as unknown as ISessionStore,
+      {} as unknown as ConstructorParameters<typeof SessionService>[7],
+      {} as unknown as WorkspaceService,
+    )
+    return { svc, prompt, registerSession: () => svc.initializeManagedSession(SESSION, client as unknown as IPiEngine, '/tmp', 'test') }
+  }
+
+  it('bridge READY → 直发 context.compact 且不走旧命令链；params 直传解码后原文', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: true as const, value: { started: true } }))
+    const { svc, prompt } = makeCompactHarness(callPiBridgeMock)
+    const instructions = '保留 关键决策 与 "引号" 内容'
+    await expect(svc.compactBackground(SESSION, instructions)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledWith(SESSION, 'context.compact', { customInstructions: instructions })
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('bridge READY 且无指引 → params = {}（无 percent 编码环节）', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: true as const, value: { started: false } }))
+    const { svc, prompt } = makeCompactHarness(callPiBridgeMock)
+    await expect(svc.compactBackground(SESSION)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledWith(SESSION, 'context.compact', {})
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧 sendSystemCommand 链（percent 编码 args 形态保留）', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: false as const }))
+    const { svc, prompt, registerSession } = makeCompactHarness(callPiBridgeMock)
+    await registerSession()
+    const instructions = '重点压缩末段'
+    await expect(svc.compactBackground(SESSION, instructions)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledTimes(1)
+    expect(prompt).toHaveBeenCalledWith(`/__taiji_compact__ ${encodeURIComponent(instructions)}`)
+  })
+
+  it('bridge 已发帧后的失败明确上抛不回退（禁止双发；调用方 toast compactStartFailed）', async () => {
+    const callPiBridgeMock = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: context.compact'), { code: 'method_unavailable' })
+    })
+    const { svc, prompt } = makeCompactHarness(callPiBridgeMock)
+    await expect(svc.compactBackground(SESSION, 'abc')).rejects.toThrow('后台压缩未启动')
+    expect(prompt).not.toHaveBeenCalled()
+  })
+})

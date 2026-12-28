@@ -52,6 +52,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
 import { guardStaleCtx, isSubagentProcess, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
@@ -337,6 +338,11 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	// session，恒 false 为安全默认。
 	let isCtxStale: () => boolean = () => false;
 
+	// Host Bridge context.compact 延迟方法的 ctx 源：延迟 handler 无 ctx 入参，读最近一次
+	// session_start 的 ctx（同 host-bridge currentSession 范式，session 替换即覆盖）；首个
+	// session_start 前为 undefined，handler 以 method_unavailable 明确失败（不静默吞）。
+	let latestCompactCtx: ExtensionContext | undefined;
+
 	/**
 	 * fired 档位 seed（D15）：从 session entries 重建已提醒档位。
 	 *
@@ -487,7 +493,32 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		isCurrentCtxStale,
 	);
 
+	// 手动压缩唯一执行体（`__taiji_compact__` 内部命令与 Host Bridge `context.compact` 延迟
+	// 方法共用——禁止第二套逻辑）：startForTool(manual) 启动 + 失败/busy 即时通知回执链。
+	// 三分回执与命令 handler 逐字一致：启动成功不投通知（GUI 提示由 runtime reply → renderer
+	// toast 承载，不双投）；false = 任务进行中（幂等 busy 回执）；抛错 = 非互斥失败（门控
+	// 拒绝/探测失败/无可压内容），失败文案经即时通知通道投递后不再重抛。
+	const runManualCompact = (ctx: ExtensionContext, customInstructions: string | undefined): { started: boolean } => {
+		let started = false;
+		try {
+			started = background.startForTool(ctx, customInstructions, "manual");
+		} catch (error) {
+			debugLog(`__taiji_compact__ start failed: ${toErrorMessage(error)}`);
+			sendSmartContextUserText(pi, buildCompactStartFailureNotice(), "compact-start-failed", {
+				reason: toErrorMessage(error),
+			});
+			return { started: false };
+		}
+		if (!started) {
+			debugLog("__taiji_compact__ busy: background compaction already running (idempotent receipt)");
+			sendSmartContextUserText(pi, buildCompactBusyNotice(), "compact-busy", buildCompactBusyDetails());
+		}
+		return { started };
+	};
+
 	pi.on("session_start", (event, ctx) => {
+		// Host Bridge context.compact 延迟方法的 ctx 源（见 latestCompactCtx 注释）
+		latestCompactCtx = ctx;
 		// D3 第一层（SI4）：new/resume/fork = 会话替换，进行中后台任务立即取消放弃结果
 		// （必须在重建 state 前 abort——否则旧任务失控跑完白花生成费用）；startup/reload
 		// 不取消（startup 时任务不存在；reload 使扩展工厂重跑、内存态自清）
@@ -577,21 +608,34 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 					return;
 				}
 			}
-			let started = false;
-			try {
-				started = background.startForTool(_ctx, customInstructions, "manual");
-			} catch (error) {
-				debugLog(`__taiji_compact__ start failed: ${toErrorMessage(error)}`);
-				sendSmartContextUserText(pi, buildCompactStartFailureNotice(), "compact-start-failed", {
-					reason: toErrorMessage(error),
-				});
-				return;
-			}
-			if (!started) {
-				debugLog("__taiji_compact__ busy: background compaction already running (idempotent receipt)");
-				sendSmartContextUserText(pi, buildCompactBusyNotice(), "compact-busy", buildCompactBusyDetails());
-			}
+			runManualCompact(_ctx, customInstructions);
 		},
+	});
+
+	// Host Bridge `context.compact` 方法提供者（延迟登记）：与上方内部命令同一执行体
+	// （runManualCompact——回执链逐字一致，禁止第二套逻辑），host-bridge 扩展在通道 READY
+	// 后经 installDeferredMethods 消费本登记。桥接 params 直传解码后原文（percent 编码是
+	// 命令 args 通道的传输形态，桥接 params 无此环节——handler 不再 decode）。handler 无
+	// ctx 入参，读最近一次 session_start 的 ctx（latestCompactCtx）；首个 session_start
+	// 前到达 = method_unavailable 明确失败（不静默吞，runtime 侧作为明确失败上抛）。
+	registerDeferredMethod("smart-context", "context.compact", (params) => {
+		const record =
+			typeof params === "object" && params !== null && !Array.isArray(params)
+				? (params as Record<string, unknown>)
+				: {};
+		if (record.customInstructions !== undefined && typeof record.customInstructions !== "string") {
+			throw Object.assign(new Error("context.compact: customInstructions must be a string"), {
+				code: "invalid_params",
+			});
+		}
+		const ctx = latestCompactCtx;
+		if (ctx === undefined) {
+			throw Object.assign(
+				new Error("context.compact: no session context yet (session_start has not fired)"),
+				{ code: "method_unavailable" },
+			);
+		}
+		return runManualCompact(ctx, record.customInstructions as string | undefined);
 	});
 
 	// ── 后台压缩自动触发（D4）：每个模型回合边界检查阈值 ──

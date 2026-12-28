@@ -1231,8 +1231,30 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * pi-reclaimed / error）抛错 → RPC reject → renderer useChat.compactBackground catch 后
    * toast compactStartFailed 兜底（受理≠成功，扩展侧启动失败的独立通知在 smart-context
    * 侧即时投递，两回执链互补）。
+   *
+   * Host Bridge 直发（C2 命令式控制）：通道 READY → `context.compact` 反向方法（pi 侧
+   * handler 与 `__taiji_compact__` 命令同一执行体；params 直传解码后原文——旧链的
+   * percent 编码是命令 args 通道的传输形态，桥接 params 无此环节）。ok:true = 受理
+   *（与旧链 'sent' 等价；busy / 启动失败的独立可见仍走扩展侧即时通知回执链，受理语义
+   * 不变）；未 READY（{ok:false}）或端口未实装 → 旧 sendSystemCommand 链（仅未发帧前
+   * 回退，保留 requireCommand 探测）；已发帧后失败 throw = 明确失败不回退（禁止双发）。
    */
   async compactBackground(sessionId: string, customInstructions?: string): Promise<void> {
+    const callPiBridge = this.pm.callPiBridge?.bind(this.pm)
+    if (callPiBridge !== undefined) {
+      try {
+        const bridged = await callPiBridge(
+          sessionId,
+          'context.compact',
+          customInstructions !== undefined ? { customInstructions } : {},
+        )
+        if (bridged.ok) return
+      } catch (err) {
+        throw new Error(
+          `后台压缩未启动：Host Bridge 调用失败（压缩指令可能已在引擎侧受理，请检查压缩状态后重试）：${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
     const args = customInstructions !== undefined ? ` ${encodeURIComponent(customInstructions)}` : ''
     const outcome = await this.sendSystemCommand(sessionId, `${BG_COMPACT_COMMAND}${args}`, BG_COMPACT_COMMAND_NAME)
     if (outcome.kind === 'sent') return

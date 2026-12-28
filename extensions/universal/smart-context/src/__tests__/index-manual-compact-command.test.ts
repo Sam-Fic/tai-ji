@@ -67,6 +67,7 @@ vi.mock("../pure.js", async (importOriginal) => {
 });
 
 import { SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import { installDeferredMethods } from "@zhushanwen/extension-protocol/host-bridge";
 
 import smartContextExtension from "../index.js";
 
@@ -259,6 +260,111 @@ describe("__taiji_compact__ 命令（C2 手动触发入口）", () => {
 			.details as { reason?: string };
 		expect(details.reason).toContain("解码失败");
 		expect(noticeOptions(sendMessage)[0]).toEqual({ triggerTurn: false });
+		expect(callSameModelCompactionMock).not.toHaveBeenCalled();
+	});
+});
+
+// ── Host Bridge `context.compact` 延迟方法（runtime 桥接直调的 pi 侧提供者）──
+// 契约 = 与 `__taiji_compact__` 命令共用同一执行体（runManualCompact——startForTool(manual)
+// + busy/失败通知回执链，禁止第二套逻辑）；桥接 params 直传解码后原文（percent 编码是命令
+// args 通道的传输形态，handler 不再 decode）。ctx 来源 = 最近一次 session_start（延迟
+// handler 无 ctx 入参）；首个 session_start 前到达 = method_unavailable 明确失败。
+describe("context.compact deferred method（Host Bridge provider，与命令同执行体）", () => {
+	beforeEach(() => {
+		callSameModelCompactionMock.mockReset();
+		callSameModelCompactionMock.mockResolvedValue({
+			summary: "compressed summary",
+			firstKeptEntryId: "e3",
+			tokensBefore: 30_000,
+			estimatedTokensAfter: 1_000,
+		});
+	});
+
+	/** 装配扩展并取出 session_start handler（延迟 handler 的唯一 ctx 注入点）。 */
+	function setupWithSessionStart(): {
+		pi: ReturnType<typeof createMockPi>["pi"];
+		sessionStart: (event: unknown, ctx: ExtensionContext) => void;
+		sendMessage: ReturnType<typeof createMockPi>["sendMessage"];
+	} {
+		const mock = createMockPi();
+		smartContextExtension(mock.pi);
+		const sessionStart = mock.pi.on.mock.calls.find((c: unknown[]) => c[0] === "session_start")?.[1] as
+			| ((event: unknown, ctx: ExtensionContext) => void)
+			| undefined;
+		expect(sessionStart).toBeTypeOf("function");
+		return { pi: mock.pi, sessionStart: sessionStart!, sendMessage: mock.sendMessage };
+	}
+
+	/** 从 fake channel 取出延迟 handler（host-bridge installDeferredMethods 同款消费面）。 */
+	function flushDeferred(): (params: unknown, signal: AbortSignal) => unknown {
+		const registerMethod = vi.fn(() => () => {});
+		installDeferredMethods({ registerMethod } as never);
+		const call = registerMethod.mock.calls.find((entry) => entry[1] === "context.compact");
+		expect(call, "context.compact deferred method must be registered").toBeDefined();
+		return call?.[2] as (params: unknown, signal: AbortSignal) => unknown;
+	}
+
+	it("注册 + 与命令同执行体：customInstructions 直传原文（无 percent 环节），启动成功无通知", async () => {
+		const { sessionStart, sendMessage } = await setupWithSessionStart();
+		const ctx = makeCtx(makeCompressibleEntries());
+		sessionStart({ type: "session_start", reason: "startup" }, ctx);
+		const handler = flushDeferred();
+
+		const instructions = '保留 关键决策 与 "引号" 内容';
+		const result = handler({ customInstructions: instructions }, new AbortController().signal);
+
+		expect(result).toEqual({ started: true });
+		expect(callSameModelCompactionMock).toHaveBeenCalledTimes(1);
+		const input = callSameModelCompactionMock.mock.calls[0]?.[1] as {
+			messages: Array<{ content: Array<{ text?: string }> }>;
+		};
+		const instructionText = input.messages.at(-1)?.content.map((p) => p.text ?? "").join("");
+		expect(instructionText).toContain(instructions);
+		// 启动成功不投任何 smart-context 通知（GUI 提示由 runtime reply → renderer 承载）
+		const notices = sendMessage.mock.calls.filter(
+			(c) => (c[0] as { customType?: string }).customType === SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
+		);
+		expect(notices).toHaveLength(0);
+	});
+
+	it("busy 幂等：任务进行中再触发 → { started: false } + 与命令同款 busy 即时回执，不重复启动", async () => {
+		const { sessionStart, sendMessage } = await setupWithSessionStart();
+		const ctx = makeCtx(makeCompressibleEntries());
+		sessionStart({ type: "session_start", reason: "startup" }, ctx);
+		const handler = flushDeferred();
+
+		let release!: (v: unknown) => void;
+		callSameModelCompactionMock.mockImplementationOnce(
+			() => new Promise((resolve) => { release = resolve }),
+		);
+		expect(handler({}, new AbortController().signal)).toEqual({ started: true });
+		expect(handler({}, new AbortController().signal)).toEqual({ started: false });
+
+		const notices = sendMessage.mock.calls.filter(
+			(c) => (c[0] as { customType?: string }).customType === SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
+		);
+		expect(notices).toHaveLength(1);
+		expect((notices[0]?.[0] as { content: string }).content).toBe("压缩进行中");
+		expect(callSameModelCompactionMock).toHaveBeenCalledTimes(1); // 未重复启动
+		release({ summary: "s", firstKeptEntryId: "e3", tokensBefore: 30_000 });
+	});
+
+	it("customInstructions 非字符串 → invalid_params（fail-closed，协议契约拒绝）", async () => {
+		const { sessionStart } = await setupWithSessionStart();
+		sessionStart({ type: "session_start", reason: "startup" }, makeCtx(makeCompressibleEntries()));
+		const handler = flushDeferred();
+		expect(() => handler({ customInstructions: 123 }, new AbortController().signal)).toThrowError(
+			expect.objectContaining({ code: "invalid_params" }),
+		);
+		expect(callSameModelCompactionMock).not.toHaveBeenCalled();
+	});
+
+	it("首个 session_start 前到达 → method_unavailable 明确失败（不静默吞）", async () => {
+		smartContextExtension(createMockPi().pi); // 全新工厂调用 = 全新 session 代：latestCompactCtx 为 undefined
+		const handler = flushDeferred();
+		expect(() => handler({}, new AbortController().signal)).toThrowError(
+			expect.objectContaining({ code: "method_unavailable" }),
+		);
 		expect(callSameModelCompactionMock).not.toHaveBeenCalled();
 	});
 });
