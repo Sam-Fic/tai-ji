@@ -7,6 +7,7 @@ import {
 } from '../../../transport/host-bridge-methods'
 import type { ArtifactFeatureMessageHandler } from '../../../transport/artifact-feature-message-handler'
 import type { CanvasMessageHandler } from '../../../transport/canvas-message-handler'
+import type { SessionManagerHandler } from '../../../transport/session-manager-handler'
 
 function ctx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
   return {
@@ -79,5 +80,35 @@ describe('registerTransportHostBridgeMethods（canvas.call）', () => {
     const outcome = await router.dispatch('canvas.call', { action: 'read', params: { canvasId: 'c1' } }, ctx({ ownerSessionId: 's9' }))
     expect(outcome).toEqual({ ok: true, value: { ok: true, canvasId: 'c1' } })
     expect(invokeCanvasCall).toHaveBeenCalledWith('s9', { action: 'read', params: { canvasId: 'c1' } })
+  })
+})
+
+describe('registerTransportHostBridgeMethods（session-manager）', () => {
+  it('registers one bridge method per action and routes with the owner session id', async () => {
+    const router = new MethodRouter()
+    const invokeAction = vi.fn(async (_action: string, _sid: string, params: Record<string, unknown>) => ({ params }))
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      { sessionManagerHandler: { invokeAction } as unknown as SessionManagerHandler },
+    )
+    const dispatched = await router.dispatch('session.abort', { sessionId: 'target' }, ctx({ ownerSessionId: 's1' }))
+    expect(dispatched.ok).toBe(true)
+    expect(invokeAction).toHaveBeenCalledWith('abort', 's1', { sessionId: 'target' }, expect.any(String))
+    const manage = await router.dispatch('message.manage', { op: 'revoke' }, ctx({ ownerSessionId: 's1' }))
+    expect(manage.ok).toBe(true)
+    expect(invokeAction).toHaveBeenLastCalledWith('manage', 's1', { op: 'revoke' }, expect.any(String))
+  })
+
+  it('rejects session-manager calls without an owner session id', async () => {
+    const router = new MethodRouter()
+    const invokeAction = vi.fn(async () => ({}))
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      { sessionManagerHandler: { invokeAction } as unknown as SessionManagerHandler },
+    )
+    const outcome = await router.dispatch('session.list', {}, ctx({ ownerSessionId: '' }))
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.error.code).toBe('not_connected')
+    expect(invokeAction).not.toHaveBeenCalled()
   })
 })
