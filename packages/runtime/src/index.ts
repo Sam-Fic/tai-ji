@@ -97,6 +97,7 @@ import { appendProcessEscapeLog, isContainedStreamError } from './infra/system/u
 import { trash, trashDirectory } from './infra/system/trash.js'
 
 import { ProcessManager } from './infra/pi/process-manager.js'
+import type { RpcClient } from './infra/pi/rpc-client.js'
 import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, initProviderInstancesReader, cleanLeakedPackages, sanitizeInvalidProviders, isModelsStoreCorrupted, readModels } from './infra/pi/pi-provider-store.js'
 // engine-provider-unification u2：pi→zcode provider 启动同步接线（路径拼装 + D7 降级
 // 包装收敛在该模块——组合根 import 即执行 main()，降级分支抽独立模块才可单测，
@@ -221,6 +222,7 @@ import { getEngineRootsSpawnEnv } from './services/session/engine-roots.js'
 // 与 server 激活状态联动）。
 import { initControlServer, deinitControlServer, getActiveControlServer } from './infra/subagent-control/control-server.js'
 import { createHostBridgeRuntime } from './infra/host-bridge/wiring.js'
+import { setHostBridgeRuntime } from './infra/host-bridge/dispatch.js'
 import { toErrorMessage } from './utils/errors.js'
 import { spawnDataDirContractViolation } from './utils/runtime-env.js'
 // W8 宿主接线：runtime 协议客户端的自持引擎实例 dispose 钩子（idle 5min 复用的
@@ -554,9 +556,10 @@ async function main(): Promise<void> {
   })
   const hostBridge = createHostBridgeRuntime({
     dataDir: getDataDir(),
-    resolveSessionIdOf: (target) => pm.getSessionIdByClient(target as never),
+    resolveSessionIdOf: (target) => pm.getSessionIdByClient(target as RpcClient),
     onLog: (msg, detail) => console.warn(`[host-bridge] ${msg}`, detail ?? ''),
   })
+  setHostBridgeRuntime(hostBridge)
 
   // Transport layer
   // remote-access U0.1 装配（D1/D2/D3/D9）：host / remoteTokenProvider / mobileStaticHandler

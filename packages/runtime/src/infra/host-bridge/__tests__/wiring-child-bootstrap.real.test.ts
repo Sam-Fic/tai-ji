@@ -3,7 +3,7 @@ import * as net from 'node:net'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   HOST_BRIDGE_BOOTSTRAP_COMMAND,
   HOST_BRIDGE_PROTOCOL_VERSION,
@@ -14,6 +14,7 @@ import {
   type BridgeFrame,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { createHostBridgeRuntime, type BootstrapTarget, type HostBridgeRuntime } from '../wiring'
+import { callPiOrLegacy, setHostBridgeRuntime } from '../dispatch'
 
 type Raw = {
   socket: net.Socket
@@ -171,5 +172,67 @@ describe('Host Bridge wiring (bootstrap + child bootstrap)', () => {
       expect(event.stream).toBe('host.lifecycle')
       expect(event.payload).toEqual({ type: 'child.ready', childProcessInstanceId: grant.processInstanceId })
     }
+  })
+
+  it('falls back to legacy until handlers_ready, then calls pi methods over the bridge without double-send', async () => {
+    await runtime.start()
+    setHostBridgeRuntime(runtime)
+    let bootstrapArg = ''
+    let markPrompted: () => void = () => {}
+    const prompted = new Promise<void>((res) => {
+      markPrompted = res
+    })
+    const main = fakeMain((text) => {
+      bootstrapArg = text.slice(text.indexOf(' ') + 1)
+      markPrompted()
+    })
+    runtime.attachMain(main)
+    await prompted
+    const payload = decodeBootstrapArg(bootstrapArg)
+    const mainSocket = await connectRaw(payload.address)
+    sockets.push(mainSocket.socket)
+    mainSocket.send({
+      v: HOST_BRIDGE_PROTOCOL_VERSION,
+      type: 'hello',
+      connectionId: 'c-main-2',
+      runtimeEpoch: payload.runtimeEpoch,
+      processInstanceId: payload.processInstanceId,
+      ticket: payload.ticket,
+    })
+    await mainSocket.next()
+
+    let legacyCalls = 0
+    const before = await callPiOrLegacy('main-session-1', 'models.refresh', {}, async () => {
+      legacyCalls += 1
+      return { legacy: true }
+    })
+    expect(before).toEqual({ legacy: true })
+    expect(legacyCalls).toBe(1)
+
+    mainSocket.send({
+      v: HOST_BRIDGE_PROTOCOL_VERSION,
+      type: 'event',
+      stream: 'host.lifecycle',
+      payload: { type: 'handlers_ready', sessionId: 'main-session-1', generation: 1 },
+    })
+    await vi.waitFor(() => expect(runtime.isMainReady('main-session-1')).toBe(true), { interval: 1 })
+    const pendingCall = callPiOrLegacy('main-session-1', 'models.refresh', {}, async () => {
+      legacyCalls += 1
+      return { legacy: true }
+    })
+    const frame = await mainSocket.next()
+    expect(frame.type).toBe('call')
+    if (frame.type !== 'call') throw new Error('expected call frame')
+    expect(frame.method).toBe('models.refresh')
+    mainSocket.send({
+      v: HOST_BRIDGE_PROTOCOL_VERSION,
+      type: 'result',
+      id: frame.id,
+      ok: true,
+      value: { refreshed: true },
+    })
+    await expect(pendingCall).resolves.toEqual({ refreshed: true })
+    expect(legacyCalls).toBe(1)
+    setHostBridgeRuntime(undefined)
   })
 })
