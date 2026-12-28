@@ -455,7 +455,9 @@ describe("submit-review — bridge 通道 (plan.review bridge method)", () => {
 			const p = params as { docs: unknown[]; selfReview: string };
 			expect(p.docs).toEqual([expect.objectContaining({ fileName: "design.md", version: 1 })]);
 			expect(p.selfReview).toBe(SELF_REVIEW);
-			expect(res.details).toMatchObject({ action: "review-approved" });
+			// approve 后链与旧 select 同链走完（对齐 fallback 全链用例断言：complete + execMode）
+			expect(res.details.action).toBe("complete");
+			expect(handlePlanComplete).toHaveBeenCalled();
 		} finally {
 			unmountBridgeChannel();
 		}
