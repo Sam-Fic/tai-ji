@@ -287,8 +287,15 @@ check_cjs_source_bans
 echo ""
 echo -e "${BLUE}[4/6] 检查产物是否包含所有依赖...${NC}"
 
+# 未接线依赖豁免：l1-update-download 节点先装依赖（package.json + noExternal），
+# 使用点由 l1-update-orchestrator 节点接线进 index.ts 入口图——接线前产物不含其
+# 字样属预期（真风险「未内联残留」由 2b 裸 require 白名单结构性兜住）。
+# 退役条件：l1-update-orchestrator 接线完成后清空本清单。
+UNWIRED_DEPS="undici compare-versions"
+
 for dep in $DEPS; do
     if [ -z "$dep" ]; then continue; fi
+    case " $UNWIRED_DEPS " in *" $dep "*) continue ;; esac
     # native module 保持 external，bundle 里是 require("dep") 而非打包源码；
     # 且 runtime 源码当前可能还没 import 它（无 require 字样），grep 不到属正常。
     DEP_DIR="$PROJECT_ROOT/node_modules/$dep"

@@ -131,6 +131,11 @@ ALLOWLIST_FILES = {
     "services/skill-dirs.ts",
     "services/skill-registry.ts",
     "services/startup-background-init.ts",
+    # services/update/pi/：pi 二进制分发管理域（l1-update-download 自 main update/ 整迁）——
+    # 本域的 PiXxx（PiProgress/PiCacheOptions/PiPrefetchError 等）是 pi 安装器的领域词汇，
+    # 非 pi RPC 协议词汇泄漏；本域即 pi 设施域，不存在「翻译后进 services」的形态
+    "services/update/pi/pi-prefetch.ts",
+    "services/update/pi/pi-runtime-cache.ts",
 }
 
 PI_TYPE_RE = re.compile(r"\bPi[A-Z]\w*")

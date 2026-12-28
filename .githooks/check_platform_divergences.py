@@ -39,6 +39,26 @@ PLATFORM_SITE_ALLOWLIST = {
         "pi 分发常量单源（PI_PLATFORM_MATRIX / piBinaryName）：平台包名矩阵是分发特性的领域事实，非 UI 分支构造（dev 线 3bcced418 随 PR #86 并入）",
     ("packages/shared/src/pi-distribution.ts", "platform-literal"):
         "同上：PiPlatform 词表与六平台矩阵的平台字面量是分发常量本体（PI_BINARY 包名/目标三元组），非行为分支",
+    ("packages/runtime/src/services/update/pi/pi-runtime-cache.ts", "process-platform"):
+        "pi 分发宿主目标解析（resolvePiHostTarget）：运行时消费端按宿主 OS 选 pi 二进制包名，词表单源在 shared/pi-distribution.ts（cross-platform-divergences §8.7）",
+    ("packages/runtime/src/services/update/pi/pi-runtime-cache.ts", "platform-literal"):
+        "同上：宿主平台字面量归一到 PiPlatform 词表是分发领域事实，非行为分支（cross-platform-divergences §8.7）",
+    ("packages/runtime/src/services/update/download/upgrade-fetch.ts", "process-platform"):
+        "curl 可执行文件解析（curlExecutable）：macOS 固定 /usr/bin/curl（Apple 签名，ad-hoc 授权失效场景的绕行依据），win/linux 走 PATH（cross-platform-divergences §8.8）",
+    ("packages/runtime/src/services/update/download/upgrade-fetch.ts", "platform-literal"):
+        "同上：darwin 字面量是 Apple 签名 curl 的路径分发事实（cross-platform-divergences §8.8）",
+    ("packages/runtime/src/services/update/download/curl-download.ts", "process-platform"):
+        "curl 可执行文件解析（getCurlPath）：与 upgrade-fetch curlExecutable 同款 D6 规格（macOS 绝对路径防用户环境注入），（cross-platform-divergences §8.8）",
+    ("packages/runtime/src/services/update/download/curl-download.ts", "platform-literal"):
+        "同上（cross-platform-divergences §8.8）",
+    ("packages/runtime/src/services/update/download/net-errors.ts", "process-platform"):
+        "classifyProxyUnreachable：macOS 本地网络权限场景判定（EHOSTUNREACH + 私网代理 → UPDATE_PROXY_UNREACHABLE 精确指引）是 mac 独有 OS 能力分支（cross-platform-divergences §8.9）",
+    ("packages/runtime/src/services/update/download/net-errors.ts", "platform-literal"):
+        "同上：darwin 判定字面量属本地网络权限分类的一部分（cross-platform-divergences §8.9）",
+    ("packages/runtime/src/services/update/download/pick-platform-asset.ts", "process-platform"):
+        "平台资产槽位选择（resolvePlatformAssetKey）：宿主 platform × arch → release asset 槽位键（macArm64Dmg/macX64Dmg/winX64Exe/linuxX64AppImage）是升级分发领域事实，与 shared/pi-distribution 同族（cross-platform-divergences §8.10）",
+    ("packages/runtime/src/services/update/download/pick-platform-asset.ts", "platform-literal"):
+        "同上：平台字面量与槽位键映射是分发常量本体（cross-platform-divergences §8.10）",
     ("scripts/pi-dist/*", "platform-literal"):
         "pi-dist 发布/打包管线：按 PI_PLATFORM_MATRIX 逐平台重打包上游产物，平台字面量经 shared pi-distribution 单源派生，矩阵遍历是领域事实（dev 线 3bcced418）",
     ("packages/renderer/src/lib/shortcut-glyphs.ts", "shortcut-glyphs"):

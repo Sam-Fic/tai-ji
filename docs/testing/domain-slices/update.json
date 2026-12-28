@@ -1,0 +1,18 @@
+{
+  "name": "update",
+  "summary": "升级域（runtime update/**：download 断点续传/undici+curl 双引擎、preloaded 登记与版本封顶保留、pi 预取联动；l1-update-download 立域，后续 check/state/orchestrator 节点随迁随登记）",
+  "layers": [
+    "runtime"
+  ],
+  "scope": {
+    "runtime": [
+      "packages/runtime/src/services/update/**"
+    ]
+  },
+  "tests": [
+    "packages/runtime/src/services/update/__tests__/**"
+  ],
+  "sharedBy": {},
+  "contracts": [],
+  "e2eRules": []
+}
