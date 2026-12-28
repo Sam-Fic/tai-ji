@@ -2,8 +2,9 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
 
-import { registerPlanCommand } from "./command.js";
+import { registerPlanCommand, runPlanAbort } from "./command.js";
 import {
   PLAN_CONTEXT_CUSTOM_TYPE,
   PLAN_MODE_TOOLS,
@@ -31,11 +32,38 @@ export default function planExtension(pi: ExtensionAPI, deps?: PlanExtensionDeps
   // 即弃）两表收敛 + dissolveAll 解散方法（exitPlanMode 入口经它打 'self' 标）
   const planCtx = createPlanCtx(deps);
 
+  // Host Bridge `plan.abort` 延迟方法的 ctx 源：延迟 handler 无 ctx 入参，读最近一次
+  // session_start 的 ctx（同 base-tools / smart-context / provider 先例——session 替换
+  // 即覆盖，无 stale 累积）；首个 session_start 前为 undefined，handler 以
+  // method_unavailable 明确失败（不静默吞）。
+  let latestAbortCtx: ExtensionContext | undefined;
+
   registerPlanTool(pi, planCtx);
   registerPlanCommand(pi, planCtx);
 
+  // Host Bridge `plan.abort` 方法提供者（延迟登记）：与 /plan abort 命令同一执行体
+  //（runPlanAbort——exit 链单入口 + ExitResult notify 映射，禁止第二套逻辑），
+  // host-bridge 扩展在通道 READY 后经 installDeferredMethods 消费本登记（mount 早于
+  // bootstrap 也不丢）。params = {}（无参数；桥接通道无命令 args 环节）。handler 无
+  // ctx 入参，读最近一次 session_start 的 ctx（latestAbortCtx）；首个 session_start
+  // 前到达 = method_unavailable 明确失败（不静默吞，runtime 侧作为明确失败上抛）。
+  // 退出结果（ExitResult）经 ctx.ui.notify 照命令路投递，用户可见性与命令通道一致。
+  registerDeferredMethod("goal", "plan.abort", () => {
+    const ctx = latestAbortCtx;
+    if (ctx === undefined) {
+      throw Object.assign(
+        new Error("plan.abort: no session context yet (session_start has not fired)"),
+        { code: "method_unavailable" },
+      );
+    }
+    runPlanAbort(pi, planCtx, ctx);
+    return { aborted: true };
+  });
+
   // Reconstruct state on session start
   pi.on("session_start", async (_event: unknown, ctx: ExtensionContext) => {
+    // Host Bridge plan.abort 延迟方法的 ctx 源（见 latestAbortCtx 注释）
+    latestAbortCtx = ctx;
     const sessionId = ctx.sessionManager.getSessionId();
     const state = reconstructPlanState(ctx);
     planCtx.states.set(sessionId, state);

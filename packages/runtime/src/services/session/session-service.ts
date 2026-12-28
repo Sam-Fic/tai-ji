@@ -1594,8 +1594,29 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 退出后重进 plan，僵尸 ready 审批条不再出现）；回调缺失跳过（仅测试最小构造形态）。
    * 退出结果经派生视图链 session.planState 广播推回（isActive=false），不在此处回包——
    * reply 由 transport handler 负责。
+   *
+   * Host Bridge 直发（C2 命令式控制）：通道 READY → `plan.abort` 反向方法（pi 侧
+   * handler 与 /plan abort 命令同一执行体 runPlanAbort，退出结果 notify 与命令路一致；
+   * params = {} 无参数）。ok:true → 失效链回调上抛后返回；未 READY（{ok:false}）或
+   * 端口未实装 → 旧 prompt 链（ensureActive + prompt 语义原样保留，仅未发帧前回退）；
+   * 已发帧后失败 throw = 明确失败不回退（禁止双发）——上抛给 transport handler 的
+   * catch 转 abort_plan_failed error envelope（与旧链 ensureActive/prompt 失败同一传导形态）。
    */
   async abortPlan(sessionId: string): Promise<void> {
+    const callPiBridge = this.pm.callPiBridge?.bind(this.pm)
+    if (callPiBridge !== undefined) {
+      try {
+        const bridged = await callPiBridge(sessionId, 'plan.abort', {})
+        if (bridged.ok) {
+          this.onPlanAborted?.(sessionId)
+          return
+        }
+      } catch (err) {
+        throw new Error(
+          `plan 退出未确认：Host Bridge 调用失败（退出命令可能已在引擎侧受理，请核对 plan 状态后重试）：${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
     const client = await this.ensureActive(sessionId)
     await client.prompt('/plan abort')
     this.onPlanAborted?.(sessionId)

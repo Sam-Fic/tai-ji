@@ -988,3 +988,81 @@ describe('compact bridge 直发路径（手动压缩入口）', () => {
     expect(prompt).not.toHaveBeenCalled()
   })
 })
+
+// ======================================================================
+// Host Bridge `plan.abort` 直发路径（C2 命令式控制：abortPlan PlanModeBar 退出入口）。
+// 四形态对齐 compact bridge 直发路径 describe：直发成功 / 未 READY 回退旧链 /
+// 端口未实装回退旧链 / 已发帧失败不回退。pi 侧 handler 与 /plan abort 命令共用
+// 同一执行体（goal 扩展 plan-abort-bridge.test.ts 对拍测试）。
+// ======================================================================
+
+describe('plan abort bridge 直发路径（PlanModeBar 退出入口）', () => {
+  const SESSION = 's-plan-abort-bridge'
+
+  function makeAbortHarness(callPiBridgeMock?: ReturnType<typeof vi.fn>) {
+    const prompt = vi.fn(async () => 'handled')
+    const client = {
+      prompt,
+      exited: false,
+    }
+    const pm = {
+      onSessionExit: vi.fn(),
+      getClient: vi.fn(() => client as unknown as IPiEngine),
+      ...(callPiBridgeMock ? { callPiBridge: callPiBridgeMock } : {}),
+    } as unknown as ConstructorParameters<typeof SessionService>[0] as IProcessManager
+    const broker = { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() } as unknown as IMessageBroker
+    const svc = new SessionService(
+      pm,
+      broker,
+      () => ({ attach: vi.fn(), detach: vi.fn() }),
+      '/project-root',
+      {} as unknown as IExtensionService,
+      { getDefaultModel: () => ({ provider: 'test-provider', modelId: 'test-model' }) } as unknown as IConfigStore,
+      {} as unknown as ISessionStore,
+      {} as unknown as ConstructorParameters<typeof SessionService>[7],
+      {} as unknown as WorkspaceService,
+    )
+    const planAborted = vi.fn()
+    svc.setOnPlanAborted(planAborted)
+    return { svc, prompt, planAborted, registerSession: () => svc.initializeManagedSession(SESSION, client as unknown as IPiEngine, '/tmp', 'test') }
+  }
+
+  it('bridge READY → 直发 plan.abort 且不走旧 prompt 链；失效链回调照常上抛', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: true as const, value: { aborted: true } }))
+    const { svc, prompt, planAborted, registerSession } = makeAbortHarness(callPiBridgeMock)
+    await registerSession()
+    await expect(svc.abortPlan(SESSION)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledWith(SESSION, 'plan.abort', {})
+    expect(planAborted).toHaveBeenCalledWith(SESSION)
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧链：ensureActive + prompt(\'/plan abort\') + 失效链回调', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: false as const }))
+    const { svc, prompt, planAborted, registerSession } = makeAbortHarness(callPiBridgeMock)
+    await registerSession()
+    await expect(svc.abortPlan(SESSION)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledTimes(1)
+    expect(prompt).toHaveBeenCalledWith('/plan abort')
+    expect(planAborted).toHaveBeenCalledWith(SESSION)
+  })
+
+  it('端口未实装（callPiBridge 缺席）→ 旧 prompt 链（端口缺席 = 旧链，非错误）', async () => {
+    const { svc, prompt, planAborted, registerSession } = makeAbortHarness()
+    await registerSession()
+    await expect(svc.abortPlan(SESSION)).resolves.toBeUndefined()
+    expect(prompt).toHaveBeenCalledWith('/plan abort')
+    expect(planAborted).toHaveBeenCalledWith(SESSION)
+  })
+
+  it('bridge 已发帧后的失败明确上抛不回退（禁止双发；transport catch 转 abort_plan_failed）', async () => {
+    const callPiBridgeMock = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: plan.abort'), { code: 'method_unavailable' })
+    })
+    const { svc, prompt, planAborted } = makeAbortHarness(callPiBridgeMock)
+    await expect(svc.abortPlan(SESSION)).rejects.toThrow('plan 退出未确认')
+    await expect(svc.abortPlan(SESSION)).rejects.toThrow('pi method not registered: plan.abort')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(planAborted).not.toHaveBeenCalled()
+  })
+})

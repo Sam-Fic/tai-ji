@@ -120,7 +120,7 @@ export function registerPlanCommand(
       const state = getPlanState(planCtx.states, sessionId, ctx);
 
       if (trimmed === "abort") {
-        await handleAbort(pi, planCtx, sessionId, ctx, state);
+        runPlanAbort(pi, planCtx, ctx);
         return;
       }
 
@@ -167,18 +167,19 @@ export function registerPlanCommand(
 }
 
 /**
- * Handle /plan abort subcommand——exit 链单入口（D-B1-1）的 command 路映射：
- * 动作清单（解散挂起/转移落盘/widget/工具集恢复/反馈文案）全在 exitPlanMode 内，
- * 本函数只把 ExitResult 映射为 notify。非活跃格全谱（idle/终态）统一 warn 纠偏
- * 文案（原 isActive 前置检查的 info no-op 已由单入口检查极性取代，D-B1-1 行为变更）。
+ * /plan abort 唯一执行体（命令 abort 分支与 Host Bridge `plan.abort` 延迟方法共用
+ * ——禁止第二套逻辑）：sessionId/state 解析 + exit 链单入口（D-B1-1）调用 + ExitResult
+ * → notify 映射。动作清单（解散挂起/转移落盘/widget/工具集恢复/反馈文案）全在
+ * exitPlanMode 内。非活跃格全谱（idle/终态）统一 warn 纠偏文案（原 isActive 前置
+ * 检查的 info no-op 已由单入口检查极性取代，D-B1-1 行为变更）。
  */
-async function handleAbort(
+export function runPlanAbort(
   pi: ExtensionAPI,
   planCtx: PlanCtx,
-  sessionId: string,
   ctx: ExtensionContext,
-  state: PlanState,
-): Promise<void> {
+): void {
+  const sessionId = ctx.sessionManager.getSessionId();
+  const state = getPlanState(planCtx.states, sessionId, ctx);
   const result = exitPlanMode(pi, planCtx, sessionId, ctx, state, "command");
   ctx.ui.notify(result.message, result.level);
 }
