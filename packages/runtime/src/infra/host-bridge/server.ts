@@ -297,8 +297,40 @@ export class HostBridgeServer {
   private handleEvent(conn: BridgeConnection, stream: string, payload: unknown): void {
     if (stream !== 'host.lifecycle') return
     const rec = payload as { type?: unknown; generation?: unknown; sessionId?: unknown } | null
-    if (rec === null || typeof rec !== 'object' || rec.type !== 'handlers_ready') return
-    const generation = typeof rec.generation === 'number' ? rec.generation : 0
+    if (rec === null || typeof rec !== 'object') return
+    // MF-7：session_shutdown → handlers_unready——清代际（isMainReady 转 false），已挂起
+    // waiter 保留等待新代际 handlers_ready（switch 空窗语义：挂起而非失败）。
+    if (rec.type === 'handlers_unready') {
+      conn.handlersReadyGeneration = undefined
+      return
+    }
+    if (rec.type !== 'handlers_ready') return
+    // MF-7：handlers_ready 必须携带合法单调 generation（畸形/回退代际不置 ready），
+    // 且 sessionId 与连接当前会话身份一致（main 绑定动态求值）。
+    const generation = rec.generation
+    if (typeof generation !== 'number' || !Number.isFinite(generation) || generation <= 0) {
+      this.onLog('host-bridge handlers_ready rejected: malformed generation', {
+        processInstanceId: conn.processInstanceId,
+        generation: String(generation),
+      })
+      return
+    }
+    if (conn.handlersReadyGeneration !== undefined && generation <= conn.handlersReadyGeneration) {
+      this.onLog('host-bridge handlers_ready rejected: stale generation', {
+        processInstanceId: conn.processInstanceId,
+        generation: String(generation),
+      })
+      return
+    }
+    const currentSessionId = conn.binding.kind === 'main' ? conn.binding.resolveSessionId() : undefined
+    if (currentSessionId !== undefined && rec.sessionId !== currentSessionId) {
+      this.onLog('host-bridge handlers_ready rejected: session mismatch', {
+        processInstanceId: conn.processInstanceId,
+        eventSessionId: String(rec.sessionId),
+        currentSessionId,
+      })
+      return
+    }
     conn.handlersReadyGeneration = generation
     for (const waiter of conn.readyWaiters.splice(0)) waiter.resolve()
   }

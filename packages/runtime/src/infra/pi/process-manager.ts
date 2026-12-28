@@ -13,6 +13,7 @@ import { SETTINGS_CORRUPTED, errorWithCode, toErrorMessage } from '../../utils/e
 import { isPackaged } from '../../utils/runtime-env.js'
 import { buildOutboundChildEnv } from '../spawn-env.js'
 import { getHostBridgeRuntime } from '../host-bridge/dispatch.js'
+import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 // E-2（subagent-realtime-channel §4.2/§4.4）：findPiExecutable 抽出为共享函数
 // （引擎受托 spawn 真实 pi 复用同一决策链），原调用点行为零变化。
 import { findPiExecutable } from './find-pi-executable.js'
@@ -404,9 +405,21 @@ export class ProcessManager implements IProcessManager {
     params?: unknown,
   ): Promise<{ ok: true; value: unknown } | { ok: false }> {
     const runtime = getHostBridgeRuntime()
-    if (runtime === undefined || !runtime.isMainReady(sessionId)) return { ok: false }
-    const value = await runtime.callPiForSession(sessionId, method, params, { waitReady: false })
-    return { ok: true, value }
+    if (runtime === undefined) return { ok: false }
+    // MF-7：连接不存在 → {ok:false}（pre-send fallback 合法窗口）；连接存在但 handlers
+    // 未 ready（switch_session 空窗）→ waitForHandlersReady 挂起等新代际事件（不超时，
+    // ADR-0190），不再 waitReady:false 旁路——空窗期调用挂起而非静默回退旧命令链。
+    const pid = runtime.mainProcessInstanceIdForSession(sessionId)
+    if (pid === undefined) return { ok: false }
+    try {
+      const value = await runtime.callPiForSession(sessionId, method, params)
+      return { ok: true, value }
+    } catch (e) {
+      // pre-send 失败（连接断/未 ready 被撤销）= 未发帧，安全回退 legacy（{ok:false}）；
+      // 其余（已发帧后失败）原样上抛——明确失败不回退双发。
+      if (e instanceof ChannelRpcError && e.outcome === 'not_sent') return { ok: false }
+      throw e
+    }
   }
 
   getSessionIdByClient(client: RpcClient): string | undefined {

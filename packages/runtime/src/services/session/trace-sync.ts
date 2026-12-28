@@ -400,7 +400,14 @@ export class TraceSync {
     // [Host Bridge C1 · 命令式控制域] system_prompt.get_current 优先直调主 pi 桥方法
     // （handler 直接返回 fullText，不经 custom entry 落盘 + getEntries 回读）；
     // 通道未 READY（未登记 handlers）回退旧内部命令路径（仅未发帧前；已发后失败原样抛）。
-    const bridged = await this.deps.pm.callPiBridge?.(sessionId, 'system_prompt.get_current', {})
+    let bridged: { ok: true; value: unknown } | { ok: false } | undefined
+    try {
+      bridged = await this.deps.pm.callPiBridge?.(sessionId, 'system_prompt.get_current', {})
+    } catch {
+      // MF-7：空窗挂起后失败（已发帧）= 明确失败——trace 场景降级 legacy 通道重取
+      //（legacy 自身失败由其调用方上报）。
+      bridged = undefined
+    }
     if (bridged !== undefined && bridged.ok) {
       const value: unknown = bridged.value
       const rec = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined

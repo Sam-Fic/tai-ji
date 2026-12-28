@@ -178,6 +178,9 @@ export function registerHostBridge(pi: ExtensionAPI): void {
   pi.on('session_shutdown', async () => {
     for (const off of currentSession?.unregister ?? []) off()
     if (currentSession !== undefined) currentSession = { ...currentSession, unregister: [] }
+    // MF-7：注销 session 级 handler 时同步失效 server 端代际（switch_session 空窗可见，
+    // isMainReady 转 false；已挂起 waiter 保留等新代际，不失败）。
+    client?.emitEvent('host.lifecycle', { type: 'handlers_unready' })
   })
 
 }
