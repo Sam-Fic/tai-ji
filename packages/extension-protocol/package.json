@@ -50,6 +50,10 @@
     "./fs-guard": {
       "types": "./src/fs-guard-entry.ts",
       "import": "./src/fs-guard-entry.ts"
+    },
+    "./pending-entries": {
+      "types": "./src/pending-entries.ts",
+      "import": "./src/pending-entries.ts"
     }
   },
   "publishConfig": {

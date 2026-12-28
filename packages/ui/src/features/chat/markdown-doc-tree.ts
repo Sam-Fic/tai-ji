@@ -129,6 +129,95 @@ function buildTextNodes(
   return nodes
 }
 
+/** inline 单 token 处理器上下文（index = 当前 token 下标；tokens 供复合 span 递归消费）。 */
+interface InlineTokenScope {
+  tokens: readonly Token[]
+  token: Token
+  index: number
+  options: BuildDocTreeOptions
+  insideLink: boolean
+}
+
+type InlineTokenHandler = (scope: InlineTokenScope) => InlineParseResult
+
+/** 复合 span（strong/em/link）的子序列解析（闭 token 停止，next 越过闭 token）。 */
+function parseSpanUntil(scope: InlineTokenScope, closeType: string, insideLink: boolean): InlineParseResult {
+  return parseInlineTokens(scope.tokens, scope.index + 1, closeType, scope.options, insideLink)
+}
+
+function strongTokenHandler(scope: InlineTokenScope): InlineParseResult {
+  const inner = parseSpanUntil(scope, 'strong_close', scope.insideLink)
+  return { nodes: [{ type: 'strong', children: inner.nodes }], next: inner.next }
+}
+
+function emphasisTokenHandler(scope: InlineTokenScope): InlineParseResult {
+  const inner = parseSpanUntil(scope, 'em_close', scope.insideLink)
+  return { nodes: [{ type: 'emphasis', children: inner.nodes }], next: inner.next }
+}
+
+function linkTokenHandler(scope: InlineTokenScope): InlineParseResult {
+  const href = scope.token.attrGet('href') ?? ''
+  const title = scope.token.attrGet('title')
+  const inner = parseSpanUntil(scope, 'link_close', true)
+  const node: LinkNode = {
+    type: 'link',
+    target: classifyLinkTarget(href, { origin: 'explicit' }),
+    rawDestination: href,
+    children: inner.nodes,
+  }
+  if (title !== null) node.title = title
+  return { nodes: [node], next: inner.next }
+}
+
+/** markdown.ts 装配实例的 linksCoreRule 产物（裸路径命中白名单后替换成的单 token）。
+ *  裸 md 实例（doc-tree.test）不产此 token——text token 由 buildTextNodes 扫描，两路
+ *  产物同构（LinkNode）。content = 归一化路径（去后缀），meta.label = 原文（含行号
+ *  后缀）——target 用 label 原文重新分类（classify 内部剥后缀 → path + range 全保留）。 */
+function trustedInlineTokenHandler(scope: InlineTokenScope): InlineParseResult {
+  const label = readFileLinkLabel(scope.token)
+  return {
+    nodes: [{
+      type: 'link',
+      target: classifyLinkTarget(label, { origin: 'bare' }),
+      rawDestination: label,
+      children: [{ type: 'text', text: label }],
+    }],
+    next: scope.index + 1,
+  }
+}
+
+function imageTokenHandler(scope: InlineTokenScope): InlineParseResult {
+  const title = scope.token.attrGet('title')
+  const node: ImageNode = { type: 'image', src: scope.token.attrGet('src') ?? '', alt: scope.token.content }
+  if (title !== null) node.title = title
+  return { nodes: [node], next: scope.index + 1 }
+}
+
+/** 单节点叶子 token：恰好消费一个 token、产一个节点。 */
+function leafToken(scope: InlineTokenScope, node: InlineNode): InlineParseResult {
+  return { nodes: [node], next: scope.index + 1 }
+}
+
+/** 未知 token 兜底：有 content 按纯文本保留，无 content 静默跳过（只推进游标）。 */
+function fallbackTokenHandler(scope: InlineTokenScope): InlineParseResult {
+  const nodes: InlineNode[] = scope.token.content ? [{ type: 'text', text: scope.token.content }] : []
+  return { nodes, next: scope.index + 1 }
+}
+
+const INLINE_TOKEN_HANDLERS: Record<string, InlineTokenHandler> = {
+  text: (scope) => ({ nodes: buildTextNodes(scope.token.content, scope.options, scope.insideLink), next: scope.index + 1 }),
+  strong_open: strongTokenHandler,
+  em_open: emphasisTokenHandler,
+  link_open: linkTokenHandler,
+  code_inline: (scope) => leafToken(scope, { type: 'code_inline', code: scope.token.content }),
+  md_trusted_inline: trustedInlineTokenHandler,
+  image: imageTokenHandler,
+  math_inline: (scope) => leafToken(scope, { type: 'math_inline', tex: scope.token.content }),
+  html_inline: (scope) => leafToken(scope, { type: 'html_inline', html: scope.token.content }),
+  softbreak: (scope) => leafToken(scope, { type: 'soft_break' }),
+  hardbreak: (scope) => leafToken(scope, { type: 'hard_break' }),
+}
+
 function parseInlineTokens(
   tokens: readonly Token[],
   start: number,
@@ -142,89 +231,10 @@ function parseInlineTokens(
     const token = tokens[i]
     if (!token) break
     if (stopType !== null && token.type === stopType) return { nodes, next: i + 1 }
-    switch (token.type) {
-      case 'text':
-        nodes.push(...buildTextNodes(token.content, options, insideLink))
-        i += 1
-        break
-      case 'strong_open': {
-        const inner = parseInlineTokens(tokens, i + 1, 'strong_close', options, insideLink)
-        nodes.push({ type: 'strong', children: inner.nodes })
-        i = inner.next
-        break
-      }
-      case 'em_open': {
-        const inner = parseInlineTokens(tokens, i + 1, 'em_close', options, insideLink)
-        nodes.push({ type: 'emphasis', children: inner.nodes })
-        i = inner.next
-        break
-      }
-      case 'link_open': {
-        const href = token.attrGet('href') ?? ''
-        const title = token.attrGet('title')
-        const inner = parseInlineTokens(tokens, i + 1, 'link_close', options, true)
-        const node: LinkNode = {
-          type: 'link',
-          target: classifyLinkTarget(href, { origin: 'explicit' }),
-          rawDestination: href,
-          children: inner.nodes,
-        }
-        if (title !== null) node.title = title
-        nodes.push(node)
-        i = inner.next
-        break
-      }
-      case 'code_inline':
-        nodes.push({ type: 'code_inline', code: token.content })
-        i += 1
-        break
-      case 'md_trusted_inline': {
-        // markdown.ts 装配实例的 linksCoreRule 产物（裸路径命中白名单后替换成的单 token）。
-        // 裸 md 实例（doc-tree.test）不产此 token——text token 由 buildTextNodes 扫描，两路
-        // 产物同构（LinkNode）。content = 归一化路径（去后缀），meta.label = 原文（含行号
-        // 后缀）——target 用 label 原文重新分类（classify 内部剥后缀 → path + range 全保留）。
-        const label = readFileLinkLabel(token)
-        nodes.push({
-          type: 'link',
-          target: classifyLinkTarget(label, { origin: 'bare' }),
-          rawDestination: label,
-          children: [{ type: 'text', text: label }],
-        })
-        i += 1
-        break
-      }
-      case 'image': {
-        const src = token.attrGet('src') ?? ''
-        const title = token.attrGet('title')
-        const node: ImageNode = { type: 'image', src, alt: token.content }
-        if (title !== null) node.title = title
-        nodes.push(node)
-        i += 1
-        break
-      }
-      case 'math_inline':
-        nodes.push({ type: 'math_inline', tex: token.content })
-        i += 1
-        break
-      case 'html_inline':
-        nodes.push({ type: 'html_inline', html: token.content })
-        i += 1
-        break
-      case 'softbreak':
-        nodes.push({ type: 'soft_break' })
-        i += 1
-        break
-      case 'hardbreak':
-        nodes.push({ type: 'hard_break' })
-        i += 1
-        break
-      default:
-        if (token.content) {
-          nodes.push({ type: 'text', text: token.content })
-        }
-        i += 1
-        break
-    }
+    const handler = INLINE_TOKEN_HANDLERS[token.type] ?? fallbackTokenHandler
+    const parsed = handler({ tokens, token, index: i, options, insideLink })
+    nodes.push(...parsed.nodes)
+    i = parsed.next
   }
   return { nodes, next: i }
 }
@@ -304,55 +314,62 @@ interface RawRow { // oe-exempt:20261221:framework:类型契约先行——渲�
   cells: RawCell[]
 }
 
-function parseTable(
-  tokens: readonly Token[],
-  start: number,
-  options: BuildDocTreeOptions,
-): { node: TableNode; next: number } {
-  const rows: RawRow[] = []
-  let currentRow: RawRow | null = null
-  let currentCell: RawCell | null = null
-  let i = start + 1
-  while (i < tokens.length) {
-    const token = tokens[i]
-    if (!token) break
-    if (token.type === 'table_close') {
-      i += 1
-      break
-    }
-    switch (token.type) {
-      case 'tr_open':
-        currentRow = { cells: [] }
-        break
-      case 'tr_close':
-        if (currentRow) rows.push(currentRow)
-        currentRow = null
-        break
-      case 'th_open':
-      case 'td_open':
-        currentCell = {
-          header: token.type === 'th_open',
-          align: alignmentOf(token),
-          children: [],
-        }
-        break
-      case 'th_close':
-      case 'td_close':
-        if (currentCell && currentRow) currentRow.cells.push(currentCell)
-        currentCell = null
-        break
-      case 'inline':
-        if (currentCell) {
-          const parsed = parseInlineTokens(token.children ?? [], 0, null, options, false)
-          currentCell.children.push(...parsed.nodes)
-        }
-        break
-      default:
-        break
-    }
-    i += 1
-  }
+/** 表格 token 流扫描的可变状态（行/单元格游标；inline 内容就地归集）。 */
+interface TableScanState {
+  rows: RawRow[]
+  currentRow: RawRow | null
+  currentCell: RawCell | null
+}
 
+/** 行生命周期 token（tr 开/闭）落地到扫描状态。 */
+function applyTableRowToken(token: Token, state: TableScanState): void {
+  if (token.type === 'tr_open') {
+    state.currentRow = { cells: [] }
+    return
+  }
+  if (token.type === 'tr_close') {
+    if (state.currentRow) state.rows.push(state.currentRow)
+    state.currentRow = null
+  }
+}
+
+/** 单元格生命周期 + 内容 token（th/td 开/闭、inline）落地到扫描状态。 */
+function applyTableCellToken(token: Token, state: TableScanState, options: BuildDocTreeOptions): void {
+  switch (token.type) {
+    case 'th_open':
+    case 'td_open':
+      state.currentCell = {
+        header: token.type === 'th_open',
+        align: alignmentOf(token),
+        children: [],
+      }
+      break
+    case 'th_close':
+    case 'td_close':
+      if (state.currentCell && state.currentRow) state.currentRow.cells.push(state.currentCell)
+      state.currentCell = null
+      break
+    case 'inline':
+      if (state.currentCell) {
+        const parsed = parseInlineTokens(token.children ?? [], 0, null, options, false)
+        state.currentCell.children.push(...parsed.nodes)
+      }
+      break
+    default:
+      break
+  }
+}
+
+function applyTableToken(token: Token, state: TableScanState, options: BuildDocTreeOptions): void {
+  if (token.type === 'tr_open' || token.type === 'tr_close') {
+    applyTableRowToken(token, state)
+    return
+  }
+  applyTableCellToken(token, state, options)
+}
+
+/** 扫描态 → 表格节点（首行为 head，列对齐取首行单元格，body 单元格逐列回填缺省对齐）。 */
+function buildTableNode(rows: RawRow[], next: number): { node: TableNode; next: number } {
   const headRow = rows[0]
   const alignments: TableAlignment[] = (headRow?.cells ?? []).map((cell) => cell.align)
   const toRow = (row: RawRow): TableRowNode => ({
@@ -368,8 +385,28 @@ function parseTable(
   const bodyRows = rows.slice(1).map(toRow)
   return {
     node: { type: 'table', alignments, head, rows: bodyRows },
-    next: i,
+    next,
   }
+}
+
+function parseTable(
+  tokens: readonly Token[],
+  start: number,
+  options: BuildDocTreeOptions,
+): { node: TableNode; next: number } {
+  const state: TableScanState = { rows: [], currentRow: null, currentCell: null }
+  let i = start + 1
+  while (i < tokens.length) {
+    const token = tokens[i]
+    if (!token) break
+    if (token.type === 'table_close') {
+      i += 1
+      break
+    }
+    applyTableToken(token, state, options)
+    i += 1
+  }
+  return buildTableNode(state.rows, i)
 }
 
 function appendBlock(
