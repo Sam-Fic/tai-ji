@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-28T15:40:42.568Z",
+  "generatedAt": "2026-12-28T16:00:11.251Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -1708,6 +1708,13 @@
       "testFile": "packages/runtime/src/services/update/__tests__/update-settings.test.ts",
       "impl": [
         "packages/runtime/src/services/update/net/update-settings.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/update-state.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/state/disk-facts.ts",
+        "packages/runtime/src/services/update/state/update-state.ts"
       ]
     },
     {

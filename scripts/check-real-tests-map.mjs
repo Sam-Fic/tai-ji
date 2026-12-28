@@ -159,6 +159,11 @@ export const ISOLATED_IMPL_WHITELIST = {
   // 经 download-asset.test.ts / preloaded.test.ts 的 @real-impl 注解覆盖，不在本表 ──
   'packages/runtime/src/services/update/pi/pi-runtime-cache.ts': 'pi 包 SRI 安装（tar 解压+回执落盘），下载链由探针覆盖',
   'packages/runtime/src/services/update/pi/read-regular-file.ts': 'FIFO 防挂死 lstat 前置读，防护形态同 main 侧原实现',
+  // ── update/state 域（l1-update-state）：autocheck.ts 的 setTimeout 是 ADR-0190 白名单④产品功能定时
+  // （30s 首查 + 15min 周期）的默认 AutoCheckTimer 实现，调度推进经注入 timer 承载，
+  // mock 型默认档 autocheck.test.ts 直接覆盖，无真进程/真 IO 形态；update-state.ts /
+  // disk-facts.ts 已由 update-state.test.ts 的 @real-impl 注解覆盖，不在本表 ──
+  'packages/runtime/src/services/update/state/autocheck.ts': '产品定时白名单④默认 timer 实现（30s 首查+15min 周期），注入 timer 承载调度，mock 默认档测试覆盖',
 }
 
 function isDirPrefix(impl) {
