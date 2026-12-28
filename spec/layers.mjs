@@ -168,7 +168,7 @@ export const layers = [
       // （app 启动序绑定）是 main 独有能力。旧 main/test/ 的 release-checker*.test.ts
       // 随源删除，检查逻辑测试由 L1 runtime 侧新测承接。
       id: "l2-b1-main-side",
-      goal: "承接 l0-b1-ipc-contract 与 l1-update-state：B1 main 侧受理与桌面 IPC 面缩薄（process-control.ts child.on('message') 扩展消息族受理、runtime-ready 单类型语义保持；update-handlers.ts 缩薄：check/download IPC → B1 委托 runtime、install IPC → 本地执行器（orchestrator.installUpdate + pi-only 分支 + scheduleQuit=setImmediate(app.quit()) 现行编排 :649 保持）、self-healer 与 compat-restart 留 main、换装复用 platform-updater.ts（设计锁定不改）；旧 release-checker.ts 与 update/ 检查下载源删除（迁 runtime）+ 对应 main/test 旧测试删除）",
+      goal: "承接 l0-b1-ipc-contract 与 l1-update-state：B1 main 侧受理与桌面 IPC 面缩薄（process-control.ts child.on('message') 扩展消息族受理、runtime-ready 单类型语义保持；update-handlers.ts 缩薄：check/download IPC → B1 委托 runtime、install IPC → 本地执行器（orchestrator.installUpdate + pi-only 分支 + scheduleQuit=setImmediate(app.quit()) 现行编排 :649 保持）、self-healer 与 compat-restart 留 main、换装复用 platform-updater.ts（设计锁定不改）；旧 release-checker.ts 与 update/ 检查下载源删除（迁 runtime）+ 对应 main/test 旧测试删除；委托请求契约演化：check/download 委托请求携带 main 解析的 proxyUrl（safeStorage 加密凭证在 runtime 读不可解的跨进程解决通道——runtime 检查/下载链 options.proxyUrl 注入覆盖内部读取，不发明第二通道））",
       writes: [
         "apps/electron/main/supervisor/process-control.ts",
         "apps/electron/main/gateway/update-handlers.ts",
@@ -177,6 +177,11 @@ export const layers = [
         "apps/electron/main/test/**",
         "apps/electron/main/main.ts",
         "spec/probes/b1-install-message-family.mjs",
+        "packages/shared/src/update-b1-ipc.ts",
+        "packages/runtime/src/services/update/b1-bridge.ts",
+        "packages/runtime/src/services/update/orchestrator.ts",
+        "packages/runtime/src/services/update/check/release-checker.ts",
+        "scripts/validate-runtime-bundle.sh",
       ],
       tests: ["apps/electron/main/test/update-b1-handlers.test.ts"],
       sourceRefs: ["intent-20"],
@@ -285,6 +290,7 @@ export const layers = [
     {
       id: "l7-integration-closeout",
       goal: "承接 l6-tests-probes：全量收口与真实集成（全仓单测 node scripts/run-unit-tests.mjs + pnpm -r run --if-present typecheck + bash scripts/validate-runtime-bundle.sh——runtime 新增依赖 undici 已进 tsup noExternal 后的 bundle 深度验证；跨进程契约单源核对：shared/update-domain.ts 与 update-b1-ipc.ts 常量被 runtime/main/core 三端同源 import 无字面量复制；verify-taiji 真机场景由 tests.mjs case 承载不在本节点内）",
+      writes: ["scripts/validate-runtime-bundle.sh"],
       sourceRefs: ["intent-02", "intent-20"],
     },
   ],
@@ -320,6 +326,7 @@ export const taskRoots = [ // oe-exempt:20261228:framework:tree-plant 规格导�
   "docs/",
   "AGENTS.md",
   "scripts/shared-module-registry.json",
+  "scripts/validate-runtime-bundle.sh",
   "scripts/check-session-hidden-surface.mjs",
   "pnpm-lock.yaml",
 ];

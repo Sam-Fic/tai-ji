@@ -10,6 +10,7 @@ import * as tar from 'tar'
 import { PI_VERSION, piBinaryName, piPackageName, extractPiDist, type PiArch, type PiPlatform } from '@taiji/shared'
 import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
 import { resolveProxyUrl, readProxyConfig } from '../download/proxy-config.js'
+import { resolveRegistryOrder } from '../net/registry-sources.js'
 import { logger } from '../../../infra/logger.js'
 
 export type RegistrySource = 'npmjs' | 'npmmirror'
@@ -17,7 +18,6 @@ const DEFAULT_REGISTRY_BASES: Record<RegistrySource, string> = {
   npmjs: 'https://registry.npmjs.org',
   npmmirror: 'https://registry.npmmirror.com',
 }
-const DEFAULT_PI_REGISTRY_ORDER: RegistrySource[] = ['npmjs', 'npmmirror']
 
 export type RegistryVersion = {
   integrity: string
@@ -271,7 +271,7 @@ export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<Ins
   if (hasInstalledPi(options.dataDir, version)) {
     return { path: target, executable: join(target, executableName(resolved)), version, downloaded: false }
   }
-  const order = options.order ?? DEFAULT_PI_REGISTRY_ORDER
+  const order = options.order ?? (await resolveRegistryOrder(platform, arch))
   const [source] = order
   if (!source) throw new Error('pi-registry-order-empty')
   const proxyUrl = options.proxyUrl ?? resolveProxyUrl(readProxyConfig())
