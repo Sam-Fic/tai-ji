@@ -12,6 +12,7 @@
       "packages/runtime/src/transport/file-message-handler.ts",
       "packages/runtime/src/infra/system/output-file-watcher.ts",
       "packages/runtime/src/services/background-task/background-task-service.ts",
+      "packages/runtime/src/services/background-task/registry-source.ts",
       "packages/runtime/src/transport/session-message-handler.ts"
     ],
     "renderer": [

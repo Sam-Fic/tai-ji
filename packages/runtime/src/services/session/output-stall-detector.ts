@@ -26,12 +26,11 @@ import { PI_EVENT } from '../../infra/pi/pi-protocol.js'
  *   （tool_execution_start/end）、pi 自动重试退避期（auto_retry_start）均复位窗口——
  *   工具耗时与退避等待不进入分母，不产生伪慢桶。
  *
- * 有界性（防 guard 自驱循环；ADR-0122 ⑦⑧对齐）：判卡计数跨 agent run 累积（agent_start
- * 不清零——否则 guard 自己注入的引导 prompt 开启的新 run 会清掉预算，退化成每 ~3 分钟一轮
- * 的无界「中断→注入→再爬行」循环，恰是本 guard 要治理的病灶形态）。动作分界由消费方按
- * stallCount 决定：首次判卡允许「中断 + 注入引导」给模型一次自纠机会；此后判卡只中断不再
- * 注入——不注入则 guard 不产生新 run，循环天然终止，后续推进必须由用户输入驱动（换模型 /
- * 分段指令 / 放弃）。全部动作有用户可见 notice，收终归人。
+ * 动作策略（2026-12-28 用户裁决，取代原「仅首次判卡注入引导」上限）：判卡恢复次数不设
+ * 上限、无需人工介入——每次判卡均由消费方执行「中断 + 注入分片引导」自动继续任务；唯一
+ * 例外是 userStoppedGate 用户手动停止标记在场时不注入（不覆盖用户停止决策）。判卡计数
+ * stallCount 跨 agent run 累积（agent_start 不清零），仅作会话内累计观测计数与 notice 透传，
+ * 不参与注入次数门控；全部动作有用户可见 notice。
  */
 
 /** 桶宽 60s：与「连续 3 桶」共同决定最快触发时长（3 分钟）。 */
@@ -47,8 +46,8 @@ const MS_PER_SECOND = 1_000
 export interface OutputStallHandlers { // oe-exempt:20261227:framework:检测器回调注入边界（动作段由 session-lifecycle 单点装配，单实现常态；形状由消费方决定非投机抽象）
   /**
    * 判卡回调（每次判卡恰好一次）。stallCount = 本会话累计判卡次数（跨 agent run 累积，
-   * 会话生命周期内单调递增）；消费方按次数分界动作（首次允许注入引导，此后只中断）。
-   * 回调方负责吞错，检测器不关心动作结果。
+   * 会话生命周期内单调递增）；消费方每次判卡均执行中断 + 引导注入（次数不限，仅 userStopped
+   * 门控例外）。回调方负责吞错，检测器不关心动作结果。
    */
   onStall: (info: { stallCount: number; windowCharsPerSec: number }) => void
 }
@@ -123,7 +122,7 @@ export class OutputStallDetector {
     if (signal === null) return
     if (signal.kind === 'streamBreak') {
       // delta 流断点：窗口与连击计数全部失效（agent_start 亦然——判卡计数跨 run 累积，
-      // 不随 run 边界清零，见类头注「有界性」）。
+      // 不随 run 边界清零，见类头注「动作策略」）。
       this.resetWindow()
       return
     }

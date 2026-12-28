@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-27T13:22:19.170Z",
+  "generatedAt": "2026-12-28T03:59:13.685Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -958,6 +958,7 @@
         "packages/runtime/src/services/background-task/background-task-service.ts",
         "packages/runtime/src/services/background-task/output-tail.ts",
         "packages/runtime/src/services/background-task/process-probe.ts",
+        "packages/runtime/src/services/background-task/registry-source.ts",
         "packages/runtime/src/services/reap-orphan-pi.ts",
         "packages/runtime/src/services/session/background-task-reaper.ts",
         "packages/runtime/src/services/session/session-service.ts",

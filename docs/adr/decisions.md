@@ -1404,8 +1404,9 @@ SIGTERM→SIGKILL 升级窗（pi-fixture.ts KILL_TIMEOUT_MS = 2s，dispose 与 a
 AGENTS.md「时间阈值判死/等待机制禁令」保留白名单 ①-⑦ 序列）：runtime 对 LLM 流式 delta 做 60s 桶字符
 速率计量（`packages/runtime/src/services/session/output-stall-detector.ts`，纯只读旁观 rpc-client 事件流），
 <30 字符/s 连续 3 桶判卡后主动 abort 当前轮（新 AbortSource 'stall'）并注入分片输出引导。合规性：判据是
-确定性速率测量事实而非墙钟猜测（时间只做分桶防抖，无任何「等 N 分钟就杀」分支）；动作有界——引导注入仅
-首次判卡（stallCount===1），guard 不自产后续 run，循环天然终止，后续判卡只中断并 notice 归人；检测面
+确定性速率测量事实而非墙钟猜测（时间只做分桶防抖，无任何「等 N 分钟就杀」分支）；动作策略（2026-12-28
+用户裁决更新，取代原「仅首次判卡注入」上限）——恢复次数不设上限、无需人工介入：每次判卡均中断并注入
+分片输出引导自动继续任务，唯一例外 = userStopped 用户手动停止标记在场时不注入；检测面
 scope = delta 在推进的爬行形态（事故形态），零 delta 静默停滞不在检测范围仍归人。事故背景：慢渠道下单轮
 超大输出（16K thinking + 27KB write 参数）以 0.6~17 字符/s 爬行 54~84 分钟后 ECONNRESET/用户 abort，自动
 重试原样重来回圈 3 次。根因修复同分支落地（opendesign deepseek 系 maxTokens 128k→32k：快照 + 远程补丁

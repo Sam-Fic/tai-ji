@@ -1,4 +1,4 @@
-/** @real-impl src/infra/pi/event-adapter.ts, src/infra/pi/pi-paths.ts, src/services/background-task/background-task-service.ts, src/services/background-task/output-tail.ts, src/services/background-task/process-probe.ts, src/services/reap-orphan-pi.ts, src/services/session/background-task-reaper.ts, src/services/session/session-service.ts, src/services/startup-background-init.ts, src/utils/file-lock.ts */
+/** @real-impl src/infra/pi/event-adapter.ts, src/infra/pi/pi-paths.ts, src/services/background-task/background-task-service.ts, src/services/background-task/registry-source.ts, src/services/background-task/output-tail.ts, src/services/background-task/process-probe.ts, src/services/reap-orphan-pi.ts, src/services/session/background-task-reaper.ts, src/services/session/session-service.ts, src/services/startup-background-init.ts, src/utils/file-lock.ts */
 /**
  * BackgroundTaskService / reaper / event-adapter / output-tail / process-probe 合并测试文件
  * （机械合并产物；外层 describe = 源文件基名，节内 hooks 收进各自 describe 保持源作用域等价）。
@@ -582,6 +582,116 @@ describe('D2/D8: 变更检测共享 last-seen 单广播源 + watched 生命周�
     utimesSync(registryPath(), 3000, 3000)
     service.checkForChanges()
     expect(onTasksChanged).not.toHaveBeenCalled()
+  })
+})
+
+// ── 子代理后台任务聚合（主会话合并展示 + 跨进程推送 + kill 落子代理 registry） ──
+
+describe('子代理后台任务聚合视图', () => {
+  const SUB_PI_A = '01a2b93e-8cef-765e-a36b-fb81636b89f5'
+  const SUB_PI_B = '01a2bab0-ef76-7565-8a3b-1c971a531b76'
+
+  function subRegistryPath(subPiSid: string): string {
+    return join(dataDir, 'ext-sessions', subPiSid, 'background-tasks', 'registry.json')
+  }
+
+  function writeSubRegistry(subPiSid: string, entries: BackgroundTaskRegistryEntry[]): void {
+    mkdirSync(dirname(subRegistryPath(subPiSid)), { recursive: true })
+    writeFileSync(subRegistryPath(subPiSid), `${JSON.stringify({ version: 1, entries }, null, 2)}\n`, 'utf8')
+  }
+
+  /** 写子代理会话 jsonl（sa-* 文件名 ≠ pi 内部 sessionId，首行 header.id 才是子代理 pi sessionId）。 */
+  function writeSubagentSessionFile(saFile: string, subPiSid: string, mainSid = SID): void {
+    const dir = join(dataDir, 'ext-sessions', mainSid, 'subagents', 'sessions')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, saFile),
+      `${JSON.stringify({ type: 'session', version: 3, id: subPiSid, timestamp: '2026-12-28T00:00:00.000Z', cwd: dataDir })}\n`,
+      'utf8',
+    )
+  }
+
+  it('listTasks 合并主会话与本会话子代理任务（去重、文件名映射正确、不串别的主会话子代理）', () => {
+    const service = makeService(makeDeps())
+    try {
+      writeRegistry([makeEntry({ taskId: 'bt-main-1', sessionId: SID })])
+      writeSubagentSessionFile('sa-task-a.jsonl', SUB_PI_A)
+      writeSubagentSessionFile('sa-task-b.jsonl', SUB_PI_B)
+      writeSubRegistry(SUB_PI_A, [
+        makeEntry({ taskId: 'bt-sub-1', sessionId: SUB_PI_A, command: 'sub-a-1' }),
+        makeEntry({ taskId: 'bt-sub-2', sessionId: SUB_PI_A, command: 'sub-a-2', state: 'exited', exitCode: 0 }),
+      ])
+      writeSubRegistry(SUB_PI_B, [
+        makeEntry({ taskId: 'bt-sub-3', sessionId: SUB_PI_B, command: 'sub-b-3' }),
+        makeEntry({ taskId: 'bt-sub-1', sessionId: SUB_PI_B, command: 'dup-should-ignore' }),
+      ])
+      // 另一个主会话的子代理任务不得混入
+      const OTHER_MAIN = '01a2ba97-258d-7427-aadb-251b379368c1'
+      const OTHER_SUB = '01a2b970-72db-75e1-913f-0b4714ece6d3'
+      writeSubagentSessionFile('sa-other.jsonl', OTHER_SUB, OTHER_MAIN)
+      writeSubRegistry(OTHER_SUB, [makeEntry({ taskId: 'bt-other-main', sessionId: OTHER_SUB })])
+
+      const result = service.listTasks(SID)
+      expect(result.corrupted).toBe(false)
+      expect(result.entries.map((e) => e.taskId).sort()).toEqual(['bt-main-1', 'bt-sub-1', 'bt-sub-2', 'bt-sub-3'])
+    } finally {
+      service.dispose()
+    }
+  })
+
+  it('子代理进程新写 registry 触发 fs.watch 事件驱动推送（无 pi 事件、不手动 checkForChanges）', async () => {
+    vi.useRealTimers()
+    let pushResolve: ((sid: string) => void) | undefined
+    const firstPush = new Promise<string>((resolve) => { pushResolve = resolve })
+    const onTasksChanged = vi.fn((sid: string) => pushResolve?.(sid))
+    const service = makeService(makeDeps(), onTasksChanged)
+    try {
+      service.markWatched(SID)
+      onTasksChanged.mockClear()
+
+      // 完全模拟子代理进程内扩展写侧：watch 建立后才新建 pi sessionId 目录与 registry.json
+      writeSubagentSessionFile('sa-live.jsonl', SUB_PI_A)
+      writeSubRegistry(SUB_PI_A, [makeEntry({ taskId: 'bt-sub-live', sessionId: SUB_PI_A, state: 'running' })])
+
+      // 直接 await 推送回调确定性信号（超时仅作断言失败兜底，非轮询）
+      const PUSH_ASSERT_TIMEOUT_MS = 5000
+      const sidPushed = await Promise.race([
+        firstPush,
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('backgroundTask push not delivered')), PUSH_ASSERT_TIMEOUT_MS)
+        }),
+      ])
+      expect(sidPushed).toBe(SID)
+      const lastCallArgs = onTasksChanged.mock.calls.at(-1)
+      expect(lastCallArgs?.[0]).toBe(SID)
+
+      // 签名未再变：手动再跑一次检测不重播
+      const callsAfterPush = onTasksChanged.mock.calls.length
+      service.checkForChanges()
+      expect(onTasksChanged).toHaveBeenCalledTimes(callsAfterPush)
+    } finally {
+      service.dispose()
+    }
+  })
+
+  it('killTask 从主会话入口终止子代理任务：killing 预写落在子代理 registry，主 registry 不受影响', async () => {
+    writeRegistry([makeEntry({ taskId: 'bt-main-keep', sessionId: SID })])
+    writeSubagentSessionFile('sa-kill.jsonl', SUB_PI_A)
+    writeSubRegistry(SUB_PI_A, [makeEntry({ taskId: 'bt-sub-kill', sessionId: SUB_PI_A })])
+    const deps = makeDeps()
+    const service = makeService(deps)
+    try {
+      const result = await service.killTask(SID, 'bt-sub-kill')
+      expect(result).toEqual({ killed: true, reason: 'killed' })
+      expect(deps.killProcessTree).toHaveBeenCalledTimes(1)
+      const subEntries = readRegistryEntriesWithStatus(subRegistryPath(SUB_PI_A)).entries
+      expect(subEntries).toHaveLength(1)
+      expect(subEntries[0].state).toBe('killing')
+      expect(readRawEntries()).toHaveLength(1)
+      expect(readRawEntries()[0].state).toBe('running')
+    } finally {
+      service.dispose()
+    }
   })
 })
 

@@ -5,7 +5,9 @@
  * 职责（u-runtime-svc）：
  *  - registry 读：`<dataDir>/ext-sessions/<sessionId>/background-tasks/registry.json`
  *    （getSessionRegistryPath 推导，与 extension 写侧同一新公式；损坏 → corrupt 语义：
- *    空表 + 错误标记，不 throw；垃圾 sid ENOENT 静默空表）
+ *    空表 + 错误标记，不 throw；垃圾 sid ENOENT 静默空表）+ 聚合本主会话全部 pi 子代理的
+ *    registry（子代理进程内 getSessionId() 是子代理内部 pi sessionId，其条目合并入主会话
+ *    视图展示，扩展侧存储与进程内工具对账保持原目录不变）。
  *  - 变更检测（D2，两触发面共享同一 last-seen mtime 判定，单广播源）：
  *      ① pi 事件钩子（event-adapter 旁路转发，u-runtime-rpc 组合根接线到
  *         checkForChanges）触发对 watched 集合的一次完整变更检测；
@@ -23,7 +25,6 @@
  * 零真实进程可测）；piAgentDir 可注入（测试红线：禁触真实数据目录）。
  */
 
-import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import {
   isTerminalBackgroundTaskState,
   type BackgroundTaskRegistryEntry,
@@ -43,7 +44,11 @@ import {
   writeOrphanedTerminalLocked,
 } from '../session/background-task-reaper.js'
 import { withFileLockSync } from '../../utils/file-lock.js'
+import { watch as fsWatch, type FSWatcher } from 'node:fs'
+import { dirname } from 'node:path'
 import { sanitizeLogValue } from '@taiji/shared'
+import { getSessionStoreDir, getSessionSubagentSessionsDir } from '@taiji/shared/paths'
+import { SessionRegistrySource } from './registry-source.js'
 import { writeExitedTransitionalLocked, writeKillingStateLocked } from './registry-write.js'
 import { probeProcessStartTimeMs } from './process-probe.js'
 import {
@@ -146,8 +151,12 @@ export class BackgroundTaskService {
   private readonly deps: ResolvedDeps
   /** watched sessionId 集合（D8③：list 加入 / removeSessionEntry 退订——接线在 u-runtime-rpc）。 */
   private readonly watched = new Set<string>()
-  /** 共享 last-seen mtime（事件钩子/自写自检两方共用的唯一变更判定状态，D2）。 */
-  private readonly lastSeenMtime = new Map<string, number | undefined>()
+  /** 聚合源（主会话 + 其子代理 registry 合并读取、签名与观测目录计算）。 */
+  private readonly registrySource: SessionRegistrySource
+  /** 共享 last-seen registry 签名（事件钩子 / 自写自检 / 目录 fs.watch 三方共用的唯一变更判定状态）。 */
+  private readonly lastSeenSig = new Map<string, string>()
+  /** 各候选目录的 fs.watch 句柄（dirPath → watcher；含存储树根，用于子代理新 registry 目录出现的捕获）。 */
+  private readonly registryDirWatchers = new Map<string, FSWatcher>()
   /**
    * 输出文件观测订阅表（realtime-file-refresh E12）：key = `${sessionId}\0${taskId}`，
    * refCount 合并多订阅方（多 panel）。需求驱动：无订阅者零观测零帧（B5）。
@@ -159,6 +168,12 @@ export class BackgroundTaskService {
   constructor(options: BackgroundTaskServiceOptions) {
     this.onTasksChanged = options.onTasksChanged
     this.agentDir = options.piAgentDir ?? getPiAgentDir()
+    const dataDir = dirname(this.agentDir)
+    this.registrySource = new SessionRegistrySource({
+      storeRootDir: getSessionStoreDir(dataDir),
+      subagentSessionsDirFor: (sid) => getSessionSubagentSessionsDir(sid, dataDir),
+      registryPathFor: (sid) => this.registryPathFor(sid),
+    })
     this.deps = {
       isPidAlive: options.deps?.isPidAlive ?? isPidAlive,
       // 默认实现包一层 onFallback 注入：进程组 kill 失败的回退诊断落 console（与原本地实现日志语义等价）
@@ -169,18 +184,20 @@ export class BackgroundTaskService {
 
   // ── watched 集合与生命周期（D8③） ────────────────────────────────
 
-  /** session 加入 watched（语义 = 首次 backgroundTask.list RPC；基线 stat 不触发广播）。 */
+  /** session 加入 watched（语义 = 首次 backgroundTask.list RPC；基线签名不触发广播）。 */
   markWatched(sessionId: string): void {
     if (this.watched.has(sessionId)) return
     this.watched.add(sessionId)
-    // 基线：调用方刚拉取过全量（list RPC 语义），当前 mtime 即已见状态，不广播
-    this.lastSeenMtime.set(sessionId, this.statMtime(sessionId))
+    // 基线：调用方刚拉取过全量（list RPC 语义），当前签名即已见状态，不广播
+    this.lastSeenSig.set(sessionId, this.registrySource.signatureFor(sessionId))
+    this.syncRegistryDirWatchers()
   }
 
   /** session 移出 watched（挂 session-service removeSessionEntry 汇聚点——接线在 u-runtime-rpc）。 */
   unwatch(sessionId: string): void {
     this.watched.delete(sessionId)
-    this.lastSeenMtime.delete(sessionId)
+    this.lastSeenSig.delete(sessionId)
+    this.syncRegistryDirWatchers()
     // 输出观测订阅随之释放（session 删除 → 关闭该 session 全部 watcher；E14 生命周期）
     for (const [key, sub] of [...this.outputSubscriptions]) {
       if (sub.sessionId !== sessionId) continue
@@ -312,7 +329,8 @@ export class BackgroundTaskService {
    * 本轮广播。kill 流程的锁内重读同样上抛 → 既有 catch 归 registry-write-failed。
    */
   listTasks(sessionId: string): BackgroundTaskListResult {
-    return readRegistryEntriesWithStatus(this.registryPathFor(sessionId))
+    // 主会话 + 其全部 pi 子代理的后台任务合并返回（子代理各写自身 pi sessionId 目录的 registry）
+    return this.registrySource.readAggregate(sessionId, (p) => readRegistryEntriesWithStatus(p))
   }
 
   // ── output tail（D7） ────────────────────────────────────────────
@@ -328,23 +346,19 @@ export class BackgroundTaskService {
     return readOutputTail(entry.outputFile, { maxBytes, maxLines: OUTPUT_TAIL_MAX_LINES })
   }
 
-  // ── 变更检测（D2：三触发面共享同一 last-seen，单广播源） ───────────
-
-  /** stat registry mtime；ENOENT（垃圾 sid / 从未有任务 / 自愈 rename 走空）静默 undefined。 */
-  private statMtime(sessionId: string): number | undefined {
-    return tryStatOrNull(this.registryPathFor(sessionId))?.mtimeMs
-  }
+  // ── 变更检测（D2：pi 事件 / 自写自检 / registry 目录 fs.watch 共享同一 last-seen 签名） ───────────
 
   /**
-   * 对 watched 集合跑一次完整变更检测：mtime 变化才重读+广播。pi 事件
-   * 钩子（u-runtime-rpc 接线）、service 自写自检两方都收敛到本方法——共享 last-seen
-   * 保证同一变化至多广播一次（D2：事件钩子不是第二广播源）。
+   * 对 watched 集合跑一次完整变更检测：聚合签名（全部归属 registry 文件 mtime+size）变化才
+   * 重读+广播。pi 事件钩子（主会话 spawn/exit 事件）、service 自写自检、registry 目录 fs.watch
+   * （子代理进程写自身 registry 时主 pi 无事件，靠 fs.watch 事件驱动捕获）三方收敛到本方法，
+   * 共享 lastSeenSig 保证同一变化至多广播一次（D2 单广播源）。
    */
   checkForChanges(): void {
     for (const sessionId of this.watched) {
-      const mtime = this.statMtime(sessionId)
-      if (mtime === this.lastSeenMtime.get(sessionId)) continue
-      this.lastSeenMtime.set(sessionId, mtime)
+      const sig = this.registrySource.signatureFor(sessionId)
+      if (sig === this.lastSeenSig.get(sessionId)) continue
+      this.lastSeenSig.set(sessionId, sig)
       // 广播时点文件已完整落盘（tmp+rename 原子性），消费方读到的即最新值
       this.onTasksChanged(sessionId)
     }
@@ -352,10 +366,70 @@ export class BackgroundTaskService {
     this.reapTerminalOutputSubscriptions()
   }
 
+  /** 同步 registry 相关目录的 fs.watch 集（非递归 + persistent:false；关闭不再被引用的句柄）。 */
+  private syncRegistryDirWatchers(): void {
+    const targetDirs = new Set<string>()
+    for (const sid of this.watched) {
+      for (const dir of this.registrySource.candidateWatchDirs(sid)) targetDirs.add(dir)
+    }
+    for (const [dir, watcher] of [...this.registryDirWatchers]) {
+      if (targetDirs.has(dir)) continue
+      this.registryDirWatchers.delete(dir)
+      try {
+        watcher.close()
+      } catch {
+        // 已关闭句柄 close 幂等容错：继续处理下一个句柄
+        continue
+      }
+    }
+    for (const dir of targetDirs) {
+      if (this.registryDirWatchers.has(dir)) continue
+      try {
+        const watcher = fsWatch(dir, { persistent: false }, () => this.onRegistryWatchEvent())
+        // 被监听目录被删除/卸载时 FSWatcher 会 emit 'error'——无监听会抛未捕获异常炸 runtime 进程
+        watcher.on('error', (err: unknown) => {
+          if (this.registryDirWatchers.get(dir) !== watcher) return
+          this.registryDirWatchers.delete(dir)
+          try {
+            watcher.close()
+          } catch (closeErr) {
+            // best-effort：句柄已报错关闭，close 失败不再上抛
+            console.debug(`${LOG_TAG} registry dir watch close failed:`, closeErr instanceof Error ? closeErr.message : closeErr)
+          }
+          console.debug(`${LOG_TAG} registry dir watch closed on error: dir=${sanitizeLogValue(dir)}`, err instanceof Error ? err.message : err)
+        })
+        this.registryDirWatchers.set(dir, watcher)
+      } catch (err) {
+        // 目录在 stat 后 watch 前被并发清理（正常竞态）：降级 debug 留痕不 warn，下次事件或切入再补挂
+        console.debug(`${LOG_TAG} registry dir watch skipped: dir=${sanitizeLogValue(dir)}`, err instanceof Error ? err.message : err)
+      }
+    }
+  }
+
+  /** 目录 fs.watch 回调：先补齐新出现的子目录 watcher，再按签名判定是否广播（异常不外抛进 OS 回调）。 */
+  private onRegistryWatchEvent(): void {
+    try {
+      this.syncRegistryDirWatchers()
+      this.checkForChanges()
+    } catch (err) {
+      // best-effort 旁路：单次 watch 回调异常不中断后续 OS 监听事件，下次事件自然重算
+      console.warn(`${LOG_TAG} registry dir watch handler failed:`, err instanceof Error ? err.message : err)
+    }
+  }
+
   /** 清空 watched 状态（service 生命周期终点）。 */
   dispose(): void {
     this.watched.clear()
-    this.lastSeenMtime.clear()
+    this.lastSeenSig.clear()
+    for (const watcher of this.registryDirWatchers.values()) {
+      try {
+        watcher.close()
+      } catch {
+        // dispose 幂等容错：继续关闭剩余 watcher
+        continue
+      }
+    }
+    this.registryDirWatchers.clear()
     for (const sub of this.outputSubscriptions.values()) {
       this.outputFileWatcher?.unwatch(sub.sessionId, sub.taskId)
     }
@@ -457,12 +531,17 @@ export class BackgroundTaskService {
    * `<registry.json>.lock` RMW（与 extension/reaper 写侧互斥同一把锁）。
    */
   async killTask(sessionId: string, taskId: string): Promise<BackgroundTaskKillResult> {
-    const registryPath = this.registryPathFor(sessionId)
     const current = this.listTasks(sessionId).entries.find((e) => e.taskId === taskId)
     // 条目不存在 / 已终态（含 registry 损坏被隔离的空表）→ already-exited
     if (!current || isTerminalBackgroundTaskState(current.state)) {
       return { killed: false, reason: 'already-exited' }
     }
+    // 条目可能属于子代理 registry：锁内 RMW 必须落在该条目实际所在的 registry 文件上
+    const registryPath = this.registrySource.registryPathOfTask(
+      sessionId,
+      taskId,
+      (p) => readRegistryEntriesWithStatus(p),
+    )
 
     // 锁外初判：任务 pid 已死 → 分支③（不发信号）
     if (!this.deps.isPidAlive(current.pid)) {
