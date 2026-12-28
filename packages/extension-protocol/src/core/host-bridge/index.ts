@@ -41,10 +41,17 @@ export {
   HOST_DIALOG_METHODS,
   HOST_DIALOG_METHOD_FRAME,
   HOST_DIALOG_FORM_QUESTIONS_KEY,
+  PI_TO_RUNTIME_METHODS,
   isHostDialogMethod,
   policyForMethod,
 } from './methods'
-export type { BridgeActor, BridgePrincipal, BridgeCallContext, MethodPolicy } from './methods'
+export type {
+  BridgeActor,
+  BridgePrincipal,
+  BridgeCallContext,
+  MethodPolicy,
+  PiToRuntimeMethod,
+} from './methods'
 
 export {
   isBridgeBootstrapPayload,

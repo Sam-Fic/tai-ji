@@ -5,11 +5,13 @@
 //
 // 落点依据（d5-tools-protocol-tests §2.1「波 6 终裁」）：session-manager 扩展被孙进程
 // 剔除（pi-host GRANDCHILD_EXCLUDED_PKG_SEGMENTS），message_manage「任意目标」要求
-// 子代理进程可达 → 注册落点 = subagent-workflow。执行链 = 工具 → SESSION_MANAGER_MARKER
+// 子代理进程可达 → 注册落点 = subagent-workflow。执行链 = 工具 → 传输选路（仅调用前，
+// MF-8 收口：session-manager executeTool 同款）——Host Bridge READY 且声明
+// session-manager 特性直发 message.manage bridge 方法（幂等键 UUID）；否则 SESSION_MANAGER_MARKER
 // select 通道 {action:'manage', params}（嵌套载荷契约 SSOT =
 // @zhushanwen/extension-protocol session-manager 模块，watch action 先例）→ runtime
 // SessionManagerHandler manage 路由 → MessageManageService（pending/landed 两层语义 +
-// 六码回执闭集，api §2）。
+// 六码回执闭集，api §2）。已发帧后失败不回退（禁止双发）。
 //
 // 失败纪律与 session-manager 工具族同款（execute throw → pi agent-loop catch 置
 // isError:true；通道异常 / error envelope 均 throw，不伪装成功——extension-conventions
@@ -23,6 +25,10 @@
 
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import {
+	ChannelRpcError,
+	callHostBridgeOrFallback,
+} from "@zhushanwen/extension-protocol/host-bridge";
 import {
 	callMarkerRpc,
 	formatChannelErrorText,
@@ -112,6 +118,59 @@ function callMessageManage(
 	});
 }
 
+/**
+ * 传输选路（仅调用前，session-manager executeTool 同款）：Host Bridge READY 且声明
+ * session-manager 特性 → 直发 message.manage bridge 方法（幂等键每次新 UUID，
+ * MethodRouter required 门只校验键存在性）；否则旧 SESSION_MANAGER_MARKER select。
+ * 已发帧后的失败不回退（禁止双发）。两链返回统一为字符串 JSON（marker value 恒 raw
+ * 字符串；bridge value 为对象，序列化对齐，execute 消费端单形状）。
+ */
+async function callMessageManageOverTransport(
+	ctx: ExtensionContext,
+	params: MessageManageInput,
+): Promise<string> {
+	const bridgeParams = {
+		target: params.target,
+		action: params.action,
+		...(params.entryId !== undefined ? { entryId: params.entryId } : {}),
+		...(params.deliveryId !== undefined ? { deliveryId: params.deliveryId } : {}),
+		...(params.content !== undefined ? { content: params.content } : {}),
+	};
+	let raw: unknown;
+	try {
+		raw = await callHostBridgeOrFallback(
+			"session-manager",
+			"message.manage",
+			bridgeParams,
+			async () => {
+				const result = await callMessageManage(ctx, params);
+				if (!result.ok) {
+					// cancelled / channel-error / timeout / non-json 统一 throw（session-manager
+					// executeTool 同款文案纪律；error envelope 走调用方 isChannelErrorResult 分支）
+					throw new Error(
+						result.reason === "non-json"
+							? `message_manage: non-JSON response from runtime (protocol mismatch — redeploy same-version runtime + extension; see extension logs).`
+							: `message_manage: cancelled or channel error — check the taiji runtime connection first; if it is up, retrying the call is safe.`,
+					);
+				}
+				return result.value;
+			},
+			{ idempotencyKey: crypto.randomUUID() },
+		);
+	} catch (error) {
+		// bridge 直发后的 ChannelRpcError 是明确失败（不回退旧通道），文案与 marker 通道
+		// 异常同族（session-manager bridge 分支同款）：错误码 + 恢复动作可操作。
+		if (error instanceof ChannelRpcError) {
+			throw new Error(
+				`message_manage: ${params.action} 被拒绝 [${error.code}] ${error.message}` +
+					(error.hint !== undefined && error.hint !== "" ? ` 恢复动作：${error.hint}` : ""),
+			);
+		}
+		throw error;
+	}
+	return typeof raw === "string" ? raw : JSON.stringify(raw ?? null);
+}
+
 /** 运行时检查（读侧不信任外部格式）：回包是否 JSON object——摘要分流前的类型 guard。 */
 function asResultRecord(v: unknown): Record<string, unknown> | undefined {
 	return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
@@ -178,17 +237,8 @@ Locate the message by ONE key: entryId (conversation entry, works after landing)
 					`message_manage: edit requires non-empty "content" (the replacement text). Provide the full replacement text and retry with the same locate key.`,
 				);
 			}
-			const result = await callMessageManage(ctx, params);
-			if (!result.ok) {
-				// cancelled / channel-error / timeout / non-json 统一 throw（session-manager
-				// executeTool 同款文案纪律；error envelope 走下方 isChannelErrorResult 分支）
-				const text =
-					result.reason === "non-json"
-						? `message_manage: non-JSON response from runtime (protocol mismatch — redeploy same-version runtime + extension; see extension logs).`
-						: `message_manage: cancelled or channel error — check the taiji runtime connection first; if it is up, retrying the call is safe.`;
-				throw new Error(text);
-			}
-			const parsed: unknown = JSON.parse(result.value);
+			const valueText = await callMessageManageOverTransport(ctx, params);
+			const parsed: unknown = JSON.parse(valueText);
 			// error envelope（runtime 异常闭环 {error,hint?,code?}）→ throw（session-manager
 			// 同款「禁止错误成功模式」）；manage 服务回执内嵌失败闭集（{revoked:false,
 			// error:<六码>}，api §2 回执表）→ 结构化透传——两类形状都含 error 键，以
@@ -200,7 +250,7 @@ Locate the message by ONE key: entryId (conversation entry, works after landing)
 				throw new Error(formatChannelErrorText(parsed));
 			}
 			return {
-				content: [{ type: "text" as const, text: result.value }],
+				content: [{ type: "text" as const, text: valueText }],
 				details: { summary: summarize(params, parsed) },
 			};
 		}) as MessageManageExecuteCb,

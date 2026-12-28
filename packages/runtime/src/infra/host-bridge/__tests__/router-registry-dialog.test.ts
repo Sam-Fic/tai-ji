@@ -12,6 +12,7 @@ function ctx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
     callerSessionId: 's1',
     actor: { kind: 'main' },
     signal: new AbortController().signal,
+    features: ['artifact', 'canvas', 'session-manager', 'workflow-control', 'ui-dialog', 'commands', 'child-bootstrap'],
     ...overrides,
   }
 }

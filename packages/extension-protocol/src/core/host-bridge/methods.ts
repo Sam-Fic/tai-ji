@@ -11,7 +11,7 @@
  * 方法策略（设计 §6.3）：`allow: 'main' | 'any'` 是 runtime 的结构约束——
  * 孙进程未加载某扩展不是唯一防线，MethodPolicy 在 runtime 二次拦截。
  */
-import type { HostBridgeFeature, HostBridgeMethod } from './constants'
+import { HOST_BRIDGE_METHODS, type HostBridgeFeature, type HostBridgeMethod } from './constants'
 
 export type BridgeActor = {
   kind: 'main' | 'subagent'
@@ -50,69 +50,88 @@ export type BridgeCallContext = {
   signal: AbortSignal
   /** 幂等键（方法声明 required/optional 时由调用方提供） */
   idempotencyKey?: string
+  /**
+   * 该连接协商的能力特性集（hello_ok.features；MF-9 feature 策略的校验输入——
+   * 声明了 feature 的方法不在协商集内 = method_unavailable）。由 runtime 受理点
+   * 从连接握手事实注入，调用方不可伪造。
+   */
+  features: readonly HostBridgeFeature[]
 }
 
 export type MethodPolicy = {
+  /**
+   * 通信方向（MF-9）：`pi-to-runtime` = 入站方法（runtime MethodRouter 注册消费）；
+   * `runtime-to-pi` = 反向方法（pi 侧 registerMethod 注册，runtime 只发起调用、
+   * MethodRouter 拒绝注册）。每条策略必须显式标注，杜绝「一张表混装两方向、
+   * 策略被错误解释成入站规则」的错位。
+   */
+  direction: 'pi-to-runtime' | 'runtime-to-pi'
   /** 允许的主体范围；'main' = 仅主 pi（孙进程调用返回 not_authorized） */
   allow: 'main' | 'any'
   /** 是否真 dialog（进 HostDialogQueue）；缺省 false */
   interactive?: boolean
   /** 幂等要求 */
   idempotency?: 'none' | 'optional' | 'required'
-  /** 需要的能力特性（hello_ok.features 协商；缺席则方法视为不可用） */
+  /** 需要的能力特性（hello_ok.features 协商；缺席则 method_unavailable） */
   feature?: HostBridgeFeature
 }
 
 /**
  * 方法名 → 策略（method contract map 闭集）。表外方法 method_not_found。
- * 默认策略：allow 'any'、非交互、无幂等要求。
+ * 每条策略显式标 direction（两方向闭集不混表）；表内缺省字段由 runtime
+ * defaultPolicy 兜底（direction 'pi-to-runtime' / allow 'any' / 非交互 / 无幂等）。
  */
 export const HOST_BRIDGE_METHOD_POLICIES: Readonly<Record<HostBridgeMethod, MethodPolicy>> = {
   // ── 机器 RPC（无真人对话框）──
-  'artifact.register': { allow: 'any', feature: 'artifact' },
-  'artifact.present': { allow: 'any', feature: 'artifact' },
-  'artifact.comments_list': { allow: 'any', feature: 'artifact' },
-  'artifact.comment_respond': { allow: 'any', feature: 'artifact' },
-  'canvas.call': { allow: 'any', feature: 'canvas' },
-  'workflow.control': { allow: 'main', feature: 'workflow-control' },
-  'session.create': { allow: 'main', feature: 'session-manager', idempotency: 'required' },
-  'session.send': { allow: 'any', feature: 'session-manager', idempotency: 'optional' },
-  'session.history': { allow: 'any', feature: 'session-manager' },
-  'session.status': { allow: 'any', feature: 'session-manager' },
-  'session.list': { allow: 'main', feature: 'session-manager' },
-  'session.abort': { allow: 'main', feature: 'session-manager' },
-  'session.delete': { allow: 'main', feature: 'session-manager', idempotency: 'required' },
-  'session.archive': { allow: 'main', feature: 'session-manager', idempotency: 'required' },
-  'session.watch': { allow: 'main', feature: 'session-manager' },
-  'session.set_model': { allow: 'main', feature: 'session-manager' },
-  'message.manage': { allow: 'any', feature: 'session-manager' },
-  'subagent_log.report': { allow: 'any' },
-  // ── 命令式控制（runtime → pi 反向方法）──
-  'system_prompt.get_current': { allow: 'main', feature: 'commands' },
-  'session.navigate_tree': { allow: 'main', feature: 'commands' },
-  'session.inject_custom_message': { allow: 'main', feature: 'commands' },
-  'background.reconcile': { allow: 'main', feature: 'commands' },
-  'context.compact': { allow: 'main', feature: 'commands' },
-  'models.refresh': { allow: 'main', feature: 'commands' },
-  'plan.abort': { allow: 'main', feature: 'commands' },
-  'subagent.cancel': { allow: 'main', feature: 'commands' },
-  'subagent.message': { allow: 'main', feature: 'commands' },
-  'subagent.start': { allow: 'main', feature: 'commands' },
-  'subagent.model_set': { allow: 'main', feature: 'commands' },
-  // ── 对话框与 GUI（真 dialog 进 HostDialogQueue；notify/widget 不进队列）──
-  'ui.select': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  'ui.confirm': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  'ui.input': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  'ui.editor': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  'ui.form': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  'ui.notify': { allow: 'any', feature: 'ui-dialog' },
-  'gui.widget_set': { allow: 'any', feature: 'ui-dialog' },
-  'plan.review': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  'permission.approval': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  'scheduler.create': { allow: 'any', interactive: true, feature: 'ui-dialog' },
-  // ── 主体签发（父进程为下一代签发独立票据）──
-  'host.issue_child_bootstrap': { allow: 'any', feature: 'child-bootstrap' },
+  'artifact.register': { direction: 'pi-to-runtime', allow: 'any', feature: 'artifact' },
+  'artifact.present': { direction: 'pi-to-runtime', allow: 'any', feature: 'artifact' },
+  'artifact.comments_list': { direction: 'pi-to-runtime', allow: 'any', feature: 'artifact' },
+  'artifact.comment_respond': { direction: 'pi-to-runtime', allow: 'any', feature: 'artifact' },
+  'canvas.call': { direction: 'pi-to-runtime', allow: 'any', feature: 'canvas' },
+  // 实际方向核查（MF-9）：workflow.control 由 runtime 反向调用（callPiBridge → pi 侧
+  // registerDeferredMethod("workflow-next", ...) 注册的 provider，与工具面共用
+  // runWorkflowControlAction），是 runtime-to-pi 方法，非入站机器 RPC。
+  'workflow.control': { direction: 'runtime-to-pi', allow: 'main', feature: 'workflow-control' },
+  'session.create': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager', idempotency: 'required' },
+  'session.send': { direction: 'pi-to-runtime', allow: 'any', feature: 'session-manager', idempotency: 'optional' },
+  'session.history': { direction: 'pi-to-runtime', allow: 'any', feature: 'session-manager' },
+  'session.status': { direction: 'pi-to-runtime', allow: 'any', feature: 'session-manager' },
+  'session.list': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
+  'session.abort': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
+  'session.delete': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager', idempotency: 'required' },
+  'session.archive': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager', idempotency: 'required' },
+  'session.watch': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
+  'session.set_model': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
+  'message.manage': { direction: 'pi-to-runtime', allow: 'any', feature: 'session-manager' },
+  // ── 命令式控制（runtime → pi 反向方法；pi 侧注册面 = host-bridge registerMethod +
+  // 各扩展 deferred providers；runtime MethodRouter 对这些方法拒绝注册）──
+  'system_prompt.get_current': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  'session.navigate_tree': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  'session.inject_custom_message': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  'background.reconcile': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  'context.compact': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  'models.refresh': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  'plan.abort': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  'subagent.model_set': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },
+  // ── 对话框（真 dialog 进 HostDialogQueue）──
+  'ui.select': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  'ui.confirm': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  'ui.input': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  'ui.editor': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  'ui.form': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  'plan.review': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  'permission.approval': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  'scheduler.create': { direction: 'pi-to-runtime', allow: 'any', interactive: true, feature: 'ui-dialog' },
+  // ── 主体签发（父进程为下一代签发独立票据；pi 调 runtime，runtime wiring 注册消费）──
+  'host.issue_child_bootstrap': { direction: 'pi-to-runtime', allow: 'any', feature: 'child-bootstrap' },
 }
+
+/** pi → runtime 入站方法闭集（MethodRouter 可注册面；反向方法被 register 拒绝）。 */
+export const PI_TO_RUNTIME_METHODS = HOST_BRIDGE_METHODS.filter(
+  (method): method is HostBridgeMethod => HOST_BRIDGE_METHOD_POLICIES[method]?.direction === 'pi-to-runtime',
+)
+
+export type PiToRuntimeMethod = (typeof PI_TO_RUNTIME_METHODS)[number]
 
 /**
  * 真 dialog 方法闭集（HostDialogQueue 只收这些；ui.notify / gui.widget_set 不进队列，

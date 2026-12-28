@@ -4,10 +4,12 @@ import {
   ChannelRpcError,
   HOST_BRIDGE_CLIENT_SLOT_KEY,
   HOST_BRIDGE_CLIENT_SLOT_VERSION,
+  HOST_BRIDGE_FEATURES,
   HOST_BRIDGE_METHODS,
   HOST_BRIDGE_METHOD_POLICIES,
   HOST_BRIDGE_PROTOCOL_VERSION,
   HOST_DIALOG_METHODS,
+  PI_TO_RUNTIME_METHODS,
   callHostBridgeOrFallback,
   canCallHostBridge,
   createNdjsonDecoder,
@@ -89,12 +91,51 @@ describe('method contract map', () => {
     expect(HOST_DIALOG_METHODS).toContain('plan.review')
     expect(HOST_DIALOG_METHODS).toContain('permission.approval')
     expect(HOST_DIALOG_METHODS).toContain('scheduler.create')
-    expect(isHostDialogMethod('ui.notify')).toBe(false)
-    expect(isHostDialogMethod('gui.widget_set')).toBe(false)
     expect(isHostDialogMethod('canvas.call')).toBe(false)
     expect(isHostDialogMethod('artifact.register')).toBe(false)
     expect(HOST_BRIDGE_METHOD_POLICIES['session.delete'].idempotency).toBe('required')
     expect(HOST_BRIDGE_METHOD_POLICIES['session.list'].allow).toBe('main')
+  })
+
+  // MF-9 宪法：方向维度闭集完整性 + 无实现无调用方的方法不入词表（收窄裁决 MF-8）。
+  it('labels every method with a direction and keeps pi-to-runtime closed set consistent', () => {
+    for (const m of HOST_BRIDGE_METHODS) {
+      const policy = HOST_BRIDGE_METHOD_POLICIES[m]
+      expect(['pi-to-runtime', 'runtime-to-pi'], m).toContain(policy.direction)
+    }
+    // pi-to-runtime 闭集 ⊆ 词表，且由 direction 过滤精确派生
+    expect(PI_TO_RUNTIME_METHODS.every((m) => (HOST_BRIDGE_METHODS as readonly string[]).includes(m))).toBe(true)
+    const runtimeToPi = HOST_BRIDGE_METHODS.filter((m) => HOST_BRIDGE_METHOD_POLICIES[m].direction === 'runtime-to-pi')
+    expect([...PI_TO_RUNTIME_METHODS, ...runtimeToPi].sort()).toEqual([...HOST_BRIDGE_METHODS].sort())
+    // 反向方法闭集（pi 侧注册面 = host-bridge registerMethod + deferred providers；
+    // runtime 只发起调用，方向逐个核查过实际消费方）
+    expect(runtimeToPi.sort()).toEqual([
+      'background.reconcile',
+      'context.compact',
+      'models.refresh',
+      'plan.abort',
+      'session.inject_custom_message',
+      'session.navigate_tree',
+      'subagent.model_set',
+      'system_prompt.get_current',
+      'workflow.control',
+    ])
+    // 收窄裁决（MF-8）：零实现零调用方的方法不入词表（后续按需重进，须同批带实现与调用方）
+    const narrowed = ['subagent.cancel', 'subagent.message', 'subagent.start', 'subagent_log.report', 'ui.notify', 'gui.widget_set']
+    const policyKeys = Object.keys(HOST_BRIDGE_METHOD_POLICIES)
+    for (const m of narrowed) {
+      expect(policyKeys, m).not.toContain(m)
+      expect(HOST_BRIDGE_METHODS as readonly string[], m).not.toContain(m)
+    }
+    // host.issue_child_bootstrap 是 pi → runtime（pi 调 runtime 签发子票据，runtime wiring 注册）
+    expect(HOST_BRIDGE_METHOD_POLICIES['host.issue_child_bootstrap'].direction).toBe('pi-to-runtime')
+  })
+
+  it('exposes no feature without a method referencing it', () => {
+    const referenced = new Set(HOST_BRIDGE_METHODS.map((m) => HOST_BRIDGE_METHOD_POLICIES[m].feature))
+    for (const f of HOST_BRIDGE_FEATURES) {
+      expect(referenced.has(f), `feature "${f}" has no referencing method`).toBe(true)
+    }
   })
 })
 

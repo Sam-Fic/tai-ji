@@ -36,6 +36,11 @@ export type BridgeConnection = {
   binding: Binding
   socket: net.Socket
   queue: OutboundQueue
+  /**
+   * 握手协商的能力特性集（hello_ok 时冻结；MF-9 feature 策略校验输入——
+   * 服务端回包即全量 HOST_BRIDGE_FEATURES，客户端按同闭集过滤，两端一致）。
+   */
+  features: readonly HostBridgeFeature[]
   pendingToPi: Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void; method: string; abort: AbortController }>
   /** 入站（pi → runtime）call 的取消句柄表（MF-5：cancel 帧按此 abort handler signal）。 */
   inboundCalls: Map<string, AbortController>
@@ -216,6 +221,7 @@ export class HostBridgeServer {
       binding,
       socket,
       queue,
+      features: [...HOST_BRIDGE_FEATURES],
       pendingToPi: new Map(),
       inboundCalls: new Map(),
       handlersReadyGeneration: undefined,
@@ -352,6 +358,8 @@ export class HostBridgeServer {
       callerSessionId: identity.callerSessionId,
       actor: identity.actor,
       signal: controller.signal,
+      // MF-9：协商 feature 集从连接握手事实注入（不可由调用方 payload 伪造）。
+      features: conn.features,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     }
     let outcome: Awaited<ReturnType<MethodRouter['dispatch']>>

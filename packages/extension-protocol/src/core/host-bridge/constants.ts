@@ -25,14 +25,14 @@ export const HOST_BRIDGE_ENDPOINT_FAMILY = 'pi-host-bridge'
 
 /**
  * 能力协商特性闭集（hello_ok.features）。调用前 fallback 只认「对端明确声明不支持」
- * （feature 缺席）或未配置通道，禁止已发后回退（双发）。
+ * （feature 缺席）或未配置通道，禁止已发后回退（双发）；runtime 侧 MethodRouter 对
+ * 声明了 feature 的方法强制校验协商集（不在集内 method_unavailable）。
  */
 export const HOST_BRIDGE_FEATURES = [
   'artifact',
   'canvas',
   'session-manager',
   'workflow-control',
-  'delivery',
   'ui-dialog',
   'commands',
   'child-bootstrap',
@@ -43,7 +43,12 @@ export type HostBridgeFeature = (typeof HOST_BRIDGE_FEATURES)[number]
 /** 帧类型闭集。 */
 export const BRIDGE_FRAME_TYPES = ['hello', 'hello_ok', 'call', 'result', 'cancel', 'event'] as const
 
-/** 方法名闭集（pi → runtime）。表外方法 method_not_found（不自动 fallback）。 */
+/** 方法名闭集（pi → runtime 入站）。表外方法 method_not_found（不自动 fallback）。
+ * 收窄裁决（阶段 8 检查 MF-8）：只收有实现且有生产调用方的方法——runtime-to-pi
+ * 反向方法由 MethodPolicy.direction 标注（见 methods.ts），不在本表方向语义内；
+ * subagent.cancel/message/start、subagent_log.report、ui.notify、gui.widget_set
+ * 曾登记却零实现零调用，已剔除（后续按需重进词表，须同批带实现与调用方）。
+ */
 export const HOST_BRIDGE_METHODS = [
   // 机器 RPC：artifact
   'artifact.register',
@@ -66,9 +71,8 @@ export const HOST_BRIDGE_METHODS = [
   'session.watch',
   'session.set_model',
   'message.manage',
-  // 机器 RPC：运行日志
-  'subagent_log.report',
-  // 命令式控制（runtime → pi 反向方法的 pi→runtime 对称面）
+  // 命令式控制（runtime → pi 反向方法；pi 侧 registerMethod 面，runtime MethodRouter
+  // 拒绝注册这些方法——direction 校验见 method-router）
   'system_prompt.get_current',
   'session.navigate_tree',
   'session.inject_custom_message',
@@ -76,22 +80,17 @@ export const HOST_BRIDGE_METHODS = [
   'context.compact',
   'models.refresh',
   'plan.abort',
-  'subagent.cancel',
-  'subagent.message',
-  'subagent.start',
   'subagent.model_set',
-  // 对话框与 GUI
+  // 对话框
   'ui.select',
   'ui.confirm',
   'ui.input',
   'ui.editor',
   'ui.form',
-  'ui.notify',
-  'gui.widget_set',
   'plan.review',
   'permission.approval',
   'scheduler.create',
-  // 主体签发（父进程为下一代签发独立票据）
+  // 主体签发（父进程为下一代签发独立票据；pi → runtime 方向，runtime 注册消费）
   'host.issue_child_bootstrap',
 ] as const
 

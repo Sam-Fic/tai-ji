@@ -19,6 +19,7 @@ import {
   encodeBridgeFrame,
   HOST_BRIDGE_CLIENT_SLOT_KEY,
   HOST_BRIDGE_CLIENT_SLOT_VERSION,
+  HOST_BRIDGE_FEATURES,
   HOST_BRIDGE_PROTOCOL_VERSION,
   setHostBridgeChannel,
   type BridgeBootstrapPayload,
@@ -153,8 +154,10 @@ export class PiBridgeClient implements HostBridgeChannel {
           if (frame === null) continue
           if (frame.type === 'hello_ok' && !settled) {
             this._state = 'ready'
+            // feature 白名单复用协议闭集常量（S-1：手抄数组会随闭集演化漂移）。
+            const negotiated = new Set<string>(HOST_BRIDGE_FEATURES)
             this._features = frame.features.filter((f): f is HostBridgeFeature =>
-              (['artifact', 'canvas', 'session-manager', 'workflow-control', 'delivery', 'ui-dialog', 'commands', 'child-bootstrap'] as string[]).includes(f),
+              negotiated.has(f),
             )
             settleOk()
             continue
@@ -169,6 +172,9 @@ export class PiBridgeClient implements HostBridgeChannel {
       socket.on('close', () => {
         if (this._state === 'ready') this._state = 'degraded'
         this.failAll('transport_closed', 'host bridge socket closed')
+        // connect 阶段 server 干净 FIN（无 hello_ok）→ settleErr 结算（原实现只 failAll
+        // 不 settle，connect 永挂且 state 卡 connecting——检查报告 §2.1 缺陷）。
+        settleErr(new Error('host bridge socket closed before hello_ok'))
       })
     })
   }
@@ -454,6 +460,8 @@ export function installPiBridgeClient(payload: BridgeBootstrapPayload): PiBridge
     if (rec.channel instanceof PiBridgeClient && rec.channel.state === 'ready') {
       return rec.channel
     }
+    // 非 READY 旧实例（connecting 卡死 / degraded）替换前 close——不泄漏旧 socket 与 pending。
+    if (rec.channel instanceof PiBridgeClient) rec.channel.close()
   }
   const client = new PiBridgeClient({ payload })
   setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel: client })
