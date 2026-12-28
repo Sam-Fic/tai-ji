@@ -216,8 +216,20 @@ export interface ProviderInfo {
      * （条目未落盘，pi 执行侧不可选）。快照/override 条目恒缺省。
      */
     discoveredFromCatalog?: boolean
+    /**
+     * 已持久化的官网端点直拉新模型标记（设置页徽章展示用，如「官网新模型」）。
+     * 与 discoveredFromCatalog 严格区分：本字段只作展示标识，不进候选排除与
+     * isModelInRegistry 执行校验排除——此类条目已落盘可执行。
+     */
+    catalogFetched?: boolean
   }>
   enabled?: boolean
+  /**
+   * 该 provider 行最近一次成功拉取模型目录（官网 /models 直拉）的时间戳（epoch ms）。
+   * 仅拉取成功且落盘后更新（即使无新增模型）；拉取失败或节流跳过不更新；从未成功拉取则缺省。
+   * 数据源 = <dataDir>/provider-catalog-discovery-state.json 的 providers[row.id].checkedAt。
+   */
+  modelCatalogRefreshedAt?: number
   /**
    * K8 常驻定义行（provider-instance-identity F2）：taijiExtra 渠道未配置时的目录占位行。
    * 该行不是用户资产——启停开关与移除按钮不适用（renderer 据此隐藏两个无效动作：开关会被
@@ -308,9 +320,38 @@ export interface ProviderInstance {
    */
   models?: Array<Record<string, unknown>>
   /**
+   * 官网 /models 直拉新增的「非 base 快照」完整模型定义集（实例自有增量数据）。
+   * 与 models（选择覆盖位，仅按 base 定义折叠 id）语义分离：本字段条目自带完整定义
+   * （api / baseUrl / contextWindow / input 等），由 pi 实例注册桥并入 config.models
+   * （含 refreshModels 钩子返回值）与 runtime 实例可见集/默认裁定合并集（同 id 时 base
+   * 条目优先，本字段只追加新 id），不剥除模型级 baseUrl。删除实例随文件条目一并清除。
+   */
+  discoveredModels?: DiscoveredModelDefinition[]
+  /**
    * 缺省 true；false = 注册层过滤不注册进 pi，定义与凭据保留（R1）。停用对新会话即刻生效。
    */
   enabled?: boolean
+}
+
+/**
+ * 实例增量直拉模型的落盘完整定义（写侧保证 id/name/api/baseUrl/contextWindow/input/reasoning
+ * 非缺省——pi 注册期无需回 base 定义折叠即可独立成模）。
+ */
+export type DiscoveredModelDefinition = {
+  id: string
+  name: string
+  api: string
+  baseUrl: string
+  contextWindow: number
+  reasoning: boolean
+  input: Array<'text' | 'image'>
+  maxTokens?: number
+  thinkingLevelMap?: Record<string, string | null>
+  cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
+  compat?: Record<string, unknown>
+  userLocked?: boolean
+  /** 落盘来源标记（存储层退位/合并语义用；投影到 ProviderInfo.models 时转 catalogFetched） */
+  discoveredFromCatalog?: boolean
 }
 
 /** provider-instances.json 文件结构（version 恒写 1、读侧不解读：演进由「只增不改 + 缺省值兼容读」承载，不建版本分叉迁移器）。 */

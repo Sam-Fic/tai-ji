@@ -1114,28 +1114,37 @@ describe('攻击面矩阵（A2 单测化：两级白名单 + 交互借用剥除�
   })
 })
 
-describe('哨兵连带销毁回归（D3 接缝节四形态，钉设计白名单配置）', () => {
-  // 触发机制：xmp/template/noscript 均不在 markdown-it html_block 标签名单 → 走
-  // paragraph + html_inline 产生 math token（哨兵在 <p> 包裹内）；三者均在 DOMPurify
-  // 硬编码连删集 FORBID_CONTENTS 内——剥标签连内容删，哨兵销毁 → 回填完整性断言失败
-  // → 降级纯文本（出声优于静默丢公式）。inline script 形态：math token 产生于 script
-  // 开闭 html_inline 之间，script 连删同理。
-  // ※ 必须钉设计白名单配置（经 renderMarkdown 全链路）跑：template 在 DOMPurify 默认
-  //   配置（不限 ALLOWED_TAGS）下白名单内原样保留，行为相反——脱离设计配置的直测假阴性。
+describe('可信标签内公式不静默丢失（用户 HTML 节点级净化，旧哨兵摘出-回填已退役）', () => {
+  // [迁移] 旧机制（nonce 哨兵摘出-回填 + 整串出口净化）已随文档树 VNode 渲染链退役；
+  // 本组迁移为新机制（用户 HTML 节点级分通道净化）下的等价安全/不丢内容语义：
+  // - xmp/template/noscript 不在 markdown-it html_block 标签名单 → paragraph + html_inline
+  //   拆散，夹在开闭标签之间的公式是独立 math token 经 KaTeX 正常渲染；包裹标签本身进
+  //   净化通道（FORBID_CONTENTS 连删）消失——公式保留、标签剥除，无静默丢失也无降级告警；
+  // - inline script 形态：mergeInlineHtmlRuns 把 [text|html_inline] 序列合并净化，script
+  //   标签剥除，夹在其中的公式 token 同样独立渲染，前后文保留。
+  // ※ 经 renderMarkdown 全链路（HTML 输出层 renderer rule）跑；VNode 层
+  //   renderMarkdownDocTree 的用户 HTML 节点走同一 sanitizeUserHtml 入口（同配置同语义）。
   it.each([
-    { name: '独立行 <xmp>$x$</xmp>', input: '<xmp>$x$</xmp>\n' },
-    { name: '独立行 <template>$x$</template>', input: '<template>$x$</template>\n' },
-    { name: '独立行 <noscript>$x$</noscript>', input: '<noscript>$x$</noscript>\n' },
-    { name: 'inline foo <script>$x$</script> bar', input: 'foo <script>$x$</script> bar\n' },
-  ])('$name → 降级纯文本 + console.error 出声（公式不静默丢失）', async ({ input }) => {
+    { name: '独立行 <xmp>$x$</xmp>', input: '<xmp>$x$</xmp>\n', tag: 'xmp' },
+    { name: '独立行 <template>$x$</template>', input: '<template>$x$</template>\n', tag: 'template' },
+    { name: '独立行 <noscript>$x$</noscript>', input: '<noscript>$x$</noscript>\n', tag: 'noscript' },
+    { name: 'inline foo <script>$x$</script> bar', input: 'foo <script>$x$</script> bar\n', tag: 'script' },
+  ])('$name → 公式渲染保留 + 可信标签剥除（内容不静默丢失，无降级告警）', async ({ input, tag }) => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const html = await freshRender(input)
-    expect(html).toBe(escapeHtml(input).trimEnd()) // 转义全文（原文可读，公式源码可见）
-    expect(errSpy).toHaveBeenCalledTimes(1)
-    expect(errSpy.mock.calls[0]?.[0]).toContain('[markdown] sanitize failed')
+    expect(html).toContain('class="katex"') // 公式正常渲染（未丢失、未降级为转义纯文本）
+    expect(html).not.toContain(`<${tag}`)
+    expect(html).not.toContain(`</${tag}`)
+    expect(errSpy).not.toHaveBeenCalled() // 节点净化成功：无 sanitize-failed 降级出声
   })
 
-  it('反例 <marquee>：不在连删集，KEEP_CONTENT 剥标签留内容 → 哨兵存活正常回填', async () => {
+  it('inline script 形态前后文逐字保留（script 剥除不吞正文）', async () => {
+    const html = await freshRender('foo <script>$x$</script> bar\n')
+    expect(html).toContain('foo')
+    expect(html).toContain('bar')
+  })
+
+  it('反例 <marquee>：不在连删集，KEEP_CONTENT 剥标签留内容', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const html = await freshRender('<marquee>$x$</marquee>\n')
     expect(html).toContain('class="katex"') // 公式正常渲染（非降级）

@@ -71,25 +71,20 @@ const OUTPUT_STALL_GUIDANCE_PROMPT = [
 /** 判卡 notice 文案的事实分档入参（动作落定后按实际结果出文案，ADR-0122 ⑨不乐观回显）。 */
 interface OutputStallNoticeFacts {
   abortedOk: boolean
-  injectGuidance: boolean
   injectedOk: boolean
   userStopped: boolean
-  stallCount: number
 }
 
 function outputStallNoticeText(facts: OutputStallNoticeFacts): string {
   if (!facts.abortedOk) {
     return '输出速率持续过低（<10 tokens/s 超过 3 分钟），但回合已不在运行——未执行中断，请观察输出或手动停止。'
   }
-  if (facts.injectGuidance) {
-    return facts.injectedOk
-      ? '输出速率持续过低（<10 tokens/s 超过 3 分钟），已自动中断本轮，并已注入分片输出引导。'
-      : '输出速率持续过低，已自动中断本轮；但分片引导注入失败——请手动继续任务并分片输出（单次写入 ≤ 8KB）。'
-  }
   if (facts.userStopped) {
     return '输出速率持续过低，已自动中断本轮；检测到本会话有手动停止记录，未注入引导——请按需手动继续。'
   }
-  return `输出速率持续过低（第 ${facts.stallCount} 次判卡），已自动中断本轮，不再自动注入引导——请手动处理：停止任务或切换模型/渠道。`
+  return facts.injectedOk
+    ? '输出速率持续过低（<10 tokens/s 超过 3 分钟），已自动中断本轮，并已注入分片输出引导。'
+    : '输出速率持续过低，已自动中断本轮；但分片引导注入失败——请手动继续任务并分片输出（单次写入 ≤ 8KB）。'
 }
 
 /**
@@ -718,27 +713,27 @@ export class MessageDispatcher {
   }
 
   /**
-   * 输出速率判卡自动中断编排（output-stall-guard 动作段）：abort → 引导注入（仅首次判卡）→
-   * notice。检测器在 services/session（output-stall-detector.ts，与本件同层），动作集中在此：
+   * 输出速率判卡自动中断编排（output-stall-guard 动作段）：abort → 引导注入 → notice。
+   * 检测器在 services/session（output-stall-detector.ts，与本件同层），动作集中在此：
    * ① abort 走 abort(sid,'stall') 全编排（终态留痕 + message.complete 广播 + occupancy
    *    复位 + 对账），不绕行 client.abort 裸调；② notice 复用 stream-warn kind（core
    *    投影链现成，零前端改动）；③ 引导 prompt 在 abort await 之后发（此时 client 必空闲，
    *    默认忙时抛错语义不会误拒）；④ notice 在全部动作落定后按各步实际结果出文案
    *   （ADR-0122 ⑨成功才呈现，不乐观回显）。
    *
-   * 有界性（output-stall-detector.ts 头注「有界性」的同侧约束）：引导注入仅首次判卡
-   * （stallCount === 1）执行——后续判卡只中断不再注入，guard 不自产新 run，循环天然
-   * 终止；再推进必须由用户输入驱动。判卡计数跨 run 累积由检测器负责。
+   * 动作策略（output-stall-detector.ts 头注「动作策略」的同侧约束）：每次判卡均中断 +
+   * 注入分片引导自动继续任务（次数不设上限），唯一例外是 userStoppedGate 有手动停止标记
+   * 时不注入——不覆盖用户停止决策。判卡计数跨 run 累积由检测器负责。
    *
    * 每步独立吞错：判卡动作的任何一步失败都不应级联炸掉检测器回调链（回调方在 pi 事件
    * 流 listener 内同步调用，抛错会侵入 rpc-client 分发循环）。
    */
   async abortForOutputStall(sessionId: string, opts?: { stallCount: number }): Promise<void> {
     const stallCount = opts?.stallCount ?? 1
-    // 引导注入分界：仅首次判卡注入（第二次起只中断不再喂新 run）；且尊重用户停止意图——
-    // userStoppedGate 在场（用户手动停止过）时不注入，避免覆盖用户的停止决策。
+    // 引导注入次数不设上限（2026-12-28 用户裁决）：每次判卡均中断并注入引导自动恢复，不转人工；
+    // 唯一例外是尊重用户停止意图——userStoppedGate 在场（用户手动停止过）时不注入。
     const userStopped = userStoppedGate.hasUserStoppedMark(sessionId)
-    const injectGuidance = stallCount === 1 && !userStopped
+    const injectGuidance = !userStopped
 
     let abortedOk = false
     try {
@@ -764,7 +759,7 @@ export class MessageDispatcher {
     }
 
     // notice 最后发（动作全部落定后），文案跟随事实：中断成败 × 注入分界各自有准确表述。
-    const text = outputStallNoticeText({ abortedOk, injectGuidance, injectedOk, userStopped, stallCount })
+    const text = outputStallNoticeText({ abortedOk, injectedOk, userStopped })
     try {
       this.messageBus?.publish(
         sessionId,

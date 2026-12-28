@@ -17,7 +17,7 @@ import type {
 } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_PROVIDER_ID_RESERVED, PI_THINKING_LEVELS } from '@taiji/shared'
 import { annotateDanglingMembers, collectOrphanAggregationRefs } from '@taiji/shared'
-import { isCatalogProvider, deriveEnabled, getBaseDefinitionModels, getInstanceVisibleModels, getMergedCatalogModels, getMergedCatalogModelsWithDiscovery, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
+import { isCatalogProvider, deriveEnabled, getBaseDefinitionModels, getInstanceVisibleModels, getMergedCatalogModels, getMergedCatalogModelsWithDiscovery, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels, mergeDiscoveredIntoInstanceModels } from './provider-catalog.js'
 // coding-plan 额度显示自动开启（新增即默认同意）：判定 + 落盘与导入路径（provider-importer）共用
 import { autoEnableQuotaDisplayOnCreate, isPlaintextCredential, resolveCreateMatchIdentity } from './quota-auto-enable.js'
 // U6①：模型项 id 谓词（写侧与启动清洗侧共享单点，分层说明见该模块 JSDoc）
@@ -507,13 +507,20 @@ function buildInstanceProviderInfo(
   // 继承集 = 实例在 pi 执行侧的真可执行集（getInstanceVisibleModels，同 id 形态不取定义集）
   const resolved = resolveInstanceModels(instance, getBaseDefinitionModels(instance.instanceOf), getInstanceVisibleModels(instance))
   if (resolved.state === 'malformed') return undefined
+  // 实例自有官网直拉增量（instance.discoveredModels）并入展示模型集：同 id base 条目优先，
+  // 打 catalogFetched 展示标记（非 discoveredFromCatalog——已落盘可执行，不进候选/注册排除）。
+  const mergedModels = mergeDiscoveredIntoInstanceModels(resolved.models, instance.discoveredModels)
+  const discoveredIds = new Set((instance.discoveredModels ?? []).map(d => d.id))
   return {
     id: instance.id as ProviderId,
     name: resolveInstanceDisplayName(instance, builtinP),
     apiKeySet,
     authMethod: hasApiKey ? 'api_key' : undefined,
     status: apiKeySet ? 'connected' as const : 'not_configured' as const,
-    models: resolved.models.map(m => toProviderModel(m, extras?.modelStates)),
+    models: mergedModels.map(m => ({
+      ...toProviderModel(m, extras?.modelStates),
+      ...(discoveredIds.has(m.id) ? { catalogFetched: true as const } : {}),
+    })),
     enabled: instance.enabled !== false && deriveEnabled(instance.id, enabledModels),
     kind: 'instance' as const,
     instanceOf: instance.instanceOf,

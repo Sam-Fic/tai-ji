@@ -183,6 +183,7 @@ export class SettingsMessageHandler {
     // ── provider 域（provider-message-handler.ts）──
     'config.getProviders': (msg, ws) => this.providerHandler.handle(msg, ws),
     'config.refreshProviderCatalogs': (msg, ws) => this.providerHandler.handle(msg, ws),
+    'config.refreshProviderModels': (msg, ws) => this.providerHandler.handle(msg, ws),
     'config.setProvider': (msg, ws) => this.providerHandler.handle(msg, ws),
     'config.deleteProvider': (msg, ws) => this.providerHandler.handle(msg, ws),
     'config.toggleProviderEnabled': (msg, ws) => this.providerHandler.handle(msg, ws),

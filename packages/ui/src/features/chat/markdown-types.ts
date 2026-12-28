@@ -1,3 +1,5 @@
+import type { MarkdownDocument } from './markdown-doc-types'
+
 /**
  * markdown 渲染协议类型 —— ui 单一源（SSOT）。
  *
@@ -10,7 +12,7 @@
  * - html-preview 段（chat-html-support §6.3 D3 / §7「fence 段」行，v16 内联容器）：content 为
  *   被预览 HTML 文件的路径字符串（fence info 首词 = 'html-preview'，单行路径；绝对路径直用、
  *   相对路径按 resourceBaseDir ?? sessionCwdOf(sessionId) 矩阵解析）。容器 DOM 由
- *   HtmlPreviewInline 组件产出，**不进 v-html / DOMPurify 信任槽**——纯路径载荷。
+ *   HtmlPreviewInline 组件产出，**不进 v-html / DOMPurify 净化通道**——纯路径载荷。
  * - streaming-fence 段（D-5 增量渲染，W22 协议 / W23 消费）：未结束 fence 的流式态
  *   ——content 为 fence 内已到达源码，lang 为语言名，mermaid 标记是否 mermaid fence；
  *   UI 由 MarkdownRenderer 分流：代码 fence → StreamingFenceBlock（已到达源码纯文本实时呈现 +
@@ -31,6 +33,11 @@ export interface MarkdownSegment {
   lang?: string
   /** streaming-fence 专属：是否 mermaid fence */
   mermaid?: boolean
+  /** text 段专属：本段对应的文档树子树（markdown-doc-types SSOT）。渲染层（MarkdownRenderer）
+   *  优先用它走 renderMarkdownDocTree 的 VNode 路径（结构化点击路由 + 用户 HTML 节点净化），
+   *  缺省（旧产物 / 降级路径）回退 content HTML 字符串。mermaid / html-preview /
+   *  streaming-fence 段不携带（各自是组件态）。 */
+  doc?: MarkdownDocument
 }
 
 /**
@@ -56,8 +63,8 @@ export interface MarkdownSegment {
  *   t deps token 同族先例）；未注入时按钮省略 title 属性。每次渲染调用求值，locale
  *   切换后下一帧即生效（增量前缀缓存内已 bake 的段随前缀冻结，属既有机制语义）。
  *
- * 净化层信任槽（Symbol 键）挂 env 但不属于本公开类型——管线内部自产自销，不随
- * markdown-types 镜像/序列化泄漏、不参与增量轴 env 签名，见 markdown-sanitize.ts。
+ * 渲染管线内部键（Symbol，如 markdown.ts 的 fence 高亮缓存）挂 env 但不属于本公开类型
+ * ——管线内部自产自销，不随 markdown-types 镜像/序列化泄漏、不参与增量轴 env 签名。
  */
 export interface MarkdownEnv {
   /** 含/路径识别的白名单（FileNode.path 集合，相对 cwd，无前导 /） */
@@ -101,9 +108,13 @@ export interface IncrementalMarkdownCache {
   prefixText: string
   prefixSegments: MarkdownSegment[]
   nextSegId: number
+  /** 文件列表白名单镜像（env 回填，不参与缓存失效判定）。[HISTORICAL] filePaths /
+   *  localFiles 已退出缓存签名——文件列表变化只失效 FileReferenceService 存在性缓存
+   *  （links 层），不触发整篇重解析；链接化产物随前缀缓存冻结（设计裁决：文件白名单不是
+   *  解析结果的一部分）。字段保留为回填镜像（既有协议消费方与测试读它核对同步时机）。 */
   envFilePaths?: Set<string>
   envLocalFiles?: Set<string>
-  /** 相对资源解析基准目录（设计 D4）：壳侧 env 签名第三项（值恒等），变化触发全量重建 */
+  /** 相对资源解析基准目录（设计 D4）：壳侧 env 签名项（值恒等），变化触发全量重建 */
   envResourceBaseDir?: string
   /** 取消组标志：shiki-highlight-client 的 cancelShikiHighlightGroup（组件卸载路径）置位。
    *  置位后本 cache 在途渲染 resolve 出的结果含纯文本降级 fence（取消哨兵 → 高亮留空），

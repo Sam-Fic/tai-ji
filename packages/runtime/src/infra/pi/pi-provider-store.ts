@@ -463,8 +463,8 @@ function adjudicateInstanceDefault(
   const models = resolved.state === 'selection' ? resolved.models : executable.state === 'resolved' ? executable.models : null
   // 无从判定（pi store 缺失 / 损坏 / 无该 base 条目）：pass-through 不改写 settings——pi 没刷新过目录 ≠ 用户选的模型不存在
   if (models === null) return { result: { provider: instance.id as ProviderId, modelId: defaultModel }, wasFixed: false }
-  if (models.length === 0) return null
-  const effectiveModels = models.map(m => m.id)
+  const effectiveModels = [...new Set([...models.map(m => m.id), ...(instance.discoveredModels ?? []).map(d => d.id)])]
+  if (effectiveModels.length === 0) return null
   const found = effectiveModels.includes(defaultModel)
   if (found) {
     // instance.id 来自 provider-instances.json 磁盘读（反序列化边界，design D5）→ as ProviderId

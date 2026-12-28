@@ -3,27 +3,39 @@
     展示组件 · Markdown 渲染（W03）。
     shiki 代码高亮（VSCode 级）+ markdown-it 结构解析（标题/列表/表格/行内代码/链接）。
 
-    渲染模式：renderMarkdownSegments 把 markdown 拆成 text 段（HTML，走 v-html）+ mermaid 段
-    （源码，走 <MermaidRenderer> 组件）交替。mermaid 作为 template 里的正常 Vue 组件，
+    渲染模式：deps.renderMarkdownIncremental 把 markdown 拆成 segments 交替流（增量协议，
+    useMarkdownStreaming 状态机）。text 段优先走文档树 VNode 路径（seg.doc →
+    renderMarkdownDocTree：结构化点击路由 + 用户 HTML 节点净化 + shiki/KaTeX 受控可信
+    片段组件）；缺 doc（旧产物/降级路径）回退 content HTML 走 v-html（markdown.ts 已做
+    节点级分通道净化）。mermaid 段作为 template 里的正常 Vue 组件（<MermaidRenderer>），
     无 Vue render 函数动态挂载（该模式不可靠，曾导致渲染失败）。
 
-    代码块增强（fence 规则覆盖，markdown.ts）：语言标签 + 复制按钮（事件委托）。
+    代码块增强：复制按钮在两条路径各自内建（VNode 路径 renderMarkdownDocTree 的
+    renderCodeBlock 自带 onClick 复制；v-html 回退路径由本组件 DOM 委托）。
 
     双主题（ADR-0022-B：暗为默认）：shiki defaultColor:false 产出 --shiki-dark(暗)/--shiki-light(亮)
     双套 span，由 :root(暗默认) / [data-theme="light"] 的 scoped 样式切换，走 design-tokens 体系。
 
-    v-html：text 段消费 renderMarkdown 输出，已经 markdown-sanitize 分通道净化——markdown-it html:true，
-    可信段（shiki/KaTeX/md-* 契约）以 nonce 哨兵摘出-回填绕过净化，用户 HTML 走 DOMPurify 两级
-    白名单（class/style/data-* 构造性全剥）。故在此受控渲染点局部放开 taste-lint vue/no-v-html。仅此组件。
+    v-html：仅 text 段无 doc 的回退分支消费 markdown.ts 输出（用户 HTML 已在 renderer rule
+    内过 DOMPurify 两级白名单净化）。仅此受控渲染点局部放开 taste-lint vue/no-v-html。
   -->
-  <div ref="rootRef" class="md-render select-text" :class="{ 'md-render--thinking': variant === 'thinking' }" @click="onClick">
+  <div
+    ref="rootRef"
+    class="md-render select-text"
+    :class="{ 'md-render--thinking': variant === 'thinking' }"
+    @click.capture="onClickCapture"
+    @click="onClick"
+  >
     <!-- v-for key：增量路径用段稳定键 segId（前缀段引用与 segId 跨帧不变 → DOM 复用，R-19）；
          streaming-fence 占位段例外——segId 每帧重分配，若 key 随帧变 → 占位 DOM 重建 →
          spinner 旋转动画每帧重启（W23 review Fix-2），故用固定哨兵 'sf'（见 segKey）；
          全量/降级路径不携带 segId → 回退 index（等价旧版行为）。s/i 前缀隔离防两类 key 撞号。 -->
     <template v-for="(seg, i) in segments" :key="segKey(seg, i)">
-      <!-- eslint-disable-next-line vue/no-v-html -- text 段已经 markdown-sanitize 分通道净化（可信段摘出-回填 + 用户内容白名单），仅此受控点放开。 -->
-      <div v-if="seg.type === 'text'" v-html="seg.content" />
+      <!-- 文档树 VNode 路径：点击路由结构化（onFileClick/onLinkClick 由 docTreeOptions 接线
+           到 deps），文件链接存在性状态（data-file-status）只读 FileReferenceService 缓存 -->
+      <MdDocSegment v-if="seg.type === 'text' && seg.doc" :doc="seg.doc" :options="docTreeOptions" />
+      <!-- eslint-disable-next-line vue/no-v-html -- 回退分支：content 已节点级净化（用户 HTML 白名单），仅此受控点放开。 -->
+      <div v-else-if="seg.type === 'text'" v-html="seg.content" />
       <!-- streaming-fence（D-5/W23，R-20）：未结束 fence 流式期不跑 shiki/mermaid。
            代码 fence → StreamingFenceBlock：已到达源码纯文本实时呈现（thinking-liveness 后续「机制 1」，此前
            只有 loader，整块代码在闭合 / complete 才涌出），complete 后 finalize 换完整渲染；
@@ -41,7 +53,7 @@
         <span data-testid="md-streaming-fence-lang" class="font-mono text-[length:var(--text-2xs)] font-semibold lowercase tracking-[0.08em] text-neutral-dim">{{ seg.lang }}</span>
       </div>
       <!-- html-preview 段（chat-html-support §6.3 D3，v16 内联容器）：纯路径载荷走
-           HtmlPreviewInline 组件（不经 v-html/净化信任槽）；路径解析矩阵与 ④路同源——
+           HtmlPreviewInline 组件（不经 v-html/净化通道）；路径解析矩阵与 ④路同源——
            props.resourceBaseDir 覆盖优先、缺省由容器经 deps.sessionCwdOf 拿 session cwd。
            源码态经 #source 作用域插槽由本组件承接渲染（fence 高亮通道）：渲染能力由宿主
            单向下供，容器不反向 import 本组件（无组件间静态循环依赖）。插槽内容里的
@@ -78,44 +90,42 @@
 
 <script setup lang="ts">
 /**
- * Markdown 渲染器（w6 迁 ui，deps 注入重构）。
- * - D-5 增量消费（W23）：流式渲染状态机在 useMarkdownStreaming（rAF 节流 + latest-wins 串行 +
- *   前缀段引用恒等缓存 + tail 段每帧重建 + streaming-fence 占位/finalize + 卸载清理）；
- *   渲染模式 = deps.renderMarkdownIncremental（必填注入，无全量回退路径）
- * - 文件路径经 deps.onFileClick/openDrawer 桥接；歧义浮层选中是本组件本地编排
- *   （onAmbiguousSelect → onFileClick + openDrawer + 清浮层状态）
- * - 代码块复制是 DOM 副作用（v-html 内），ui 内本地处理（base64 解码 data-code + is-copied class）
- * - mermaid 段走 <MermaidRenderer>（经 deps.renderMermaid 渲染 SVG）
+ * Markdown 渲染器（w6 迁 ui，deps 注入重构；文档树 VNode 路径改造）。
+ * - D-5 增量消费（W23）：流式状态机在 useMarkdownStreaming（rAF 节流 + latest-wins + 前缀缓存）
+ * - 静态渲染：text 段 doc → renderMarkdownDocTree 产 VNode，点击路由结构化（onFileClick /
+ *   onLinkClick 接线 ChatViewDeps），DOM closest 链接路由与 data-path base64 解码已退役
+ * - 文件存在性：FileReferenceService 本组件装配，渲染路径只 peek；文件列表变化只失效存在性缓存
  */
-import { nextTick, ref, watch } from 'vue'
+import { computed, defineComponent, nextTick, ref, watch } from 'vue'
+import type { PropType } from 'vue'
 import type { FileNode } from '@taiji/shared'
 import type { MarkdownSegment } from './markdown-types'
-import { findByBasename } from '../../lib/file-basename'
+import type { MarkdownDocument } from './markdown-doc-types'
+import { collectBasenames, collectFilePaths, findByBasename } from '../../lib/file-basename'
 import { RUNNING_LOADER_SVG } from './block-icon'
 import AmbiguousFilePopover from './AmbiguousFilePopover.vue'
 import HtmlPreviewInline from './HtmlPreviewInline.vue'
 import MermaidRenderer from './MermaidRenderer.vue'
 import StreamingFenceBlock from './StreamingFenceBlock.vue'
 import { useChatViewDeps } from './chat-view-deps'
-import { decodeB64, isOverlayBrowserHref, isRelativeHref, resolveHrefPath } from './markdown-links'
 import { useMarkdownStreaming } from './composables/useMarkdownStreaming'
+import { renderMarkdownDocTree } from './markdown-vnode'
+import type { RenderDocTreeOptions } from './markdown-vnode'
+import { resolveResourcePath } from './markdown-sanitize'
+import { createFileReferenceService } from './links/file-reference-service'
+import { classifyLinkTarget } from './links/classify'
+import type { LinkResolutionBase, LinkTarget } from './links/types'
+import { collectFileRefs } from './markdown-doc-tree'
 
 const props = defineProps<{
   content: string
   /** 所属 session（文件路径识别 + 歧义候选加载用）；命令文档等无 session 场景传 undefined */
   sessionId?: string | null
-  /** 渲染变体：默认 undefined（正文级排版）；'thinking' 用于 thinking 块/次要过程信息。 */
+  /** 渲染变体：'thinking' 用于 thinking 块/次要过程信息，缺省正文级排版 */
   variant?: 'thinking'
-  /** 所属 assistant 是否正在流式（Block text 分支透传）。true 期间未结束 fence 走 streaming-fence
-   *  占位（finalize 只由翻 false（消息 complete）触发，流中停顿不提前；fence 结束标记到达时
-   *  占位分支自然不进入）；false/undefined（complete/静态内容）直接完整渲染。 */
+  /** true = 未结束 fence 走占位，finalize 只由翻 false（complete）触发；缺省直接完整渲染 */
   streaming?: boolean
-  /** 相对资源解析基准目录（绝对路径；设计 markdown-html-sanitize-render D4，双通道取值
-   *  props 覆盖优先）：props 供 DetailPane 等静态宿主传打开文件所在目录（④路点击语义）；
-   *  缺省（对话流/命令文档零模板传 props）经 deps.sessionCwdOf 拿 session cwd；两者皆缺
-   *  （未知 sid）→ ④路 preventDefault 无动作（死链无害）。
-   *  注意：本 props 只喂 ④路点击；img 相对 src 重写走 deps env（壳层工厂装配）——drawer
-   *  宿主经工厂 override 参数使 env 与本 props 同值（D4 矩阵 drawer 行「两通道同值」）。 */
+  /** 相对资源解析基准目录（props 覆盖优先，供静态宿主传文件目录）；缺省经 deps 拿 cwd */
   resourceBaseDir?: string
 }>()
 
@@ -123,30 +133,170 @@ const deps = useChatViewDeps()
 // D-5 增量流式渲染状态机（content watch → rAF 节流 → 增量协议 → 渲染树，生命周期同组件实例）
 const { segments } = useMarkdownStreaming(props, deps)
 
-// ── 远程图片异步 hydrate（remote-host-parity E15/F18 + F-08-1）──────────────
-// sanitize 同步 hook 只查解析器缓存表（env.imageSrcLookup 桥）：远程未缓存图两形态——
-// ① 旧形态 local-file:// 直拼（本地模式或旧缓存命中产物），② F-08-1 后远程未命中
-// data-remote-src 占位（不产 src：客户端 local-file 白名单字符串命中即静默错位）。
-// 本通道在每轮 segments 落 DOM 后扫两类 img，经 deps.resolveImageSrc 拉取
-// （readBinary → 客户端 CAS 缓存）并就地补 src；拉取失败置 data-remote-failed 显式占位
-// （无 src 不可见 = 静默丢图，违反 UI 跟随事实）。缓存命中图短路（lookup 命中即 hook
-// 已产出正确 URL）；并发拉取由解析器 in-flight 去重。
+// 段组件：doc 引用稳定（前缀恒等）时 patch 复用 DOM；options 变化（存在性状态到位）触发重渲染。
+const MdDocSegment = defineComponent({
+  name: 'MdDocSegment',
+  props: {
+    doc: { type: Object as PropType<MarkdownDocument>, required: true },
+    options: { type: Object as PropType<RenderDocTreeOptions>, required: true },
+  },
+  setup(renderProps: { doc: MarkdownDocument; options: RenderDocTreeOptions }) {
+    return () => renderMarkdownDocTree(renderProps.doc, renderProps.options)
+  },
+})
+
+/** 相对资源/文件解析基准目录（props 覆盖优先，缺省经 deps 拿 session cwd） */
+function baseDirOf(): string | undefined {
+  return props.resourceBaseDir ?? deps.sessionCwdOf?.(props.sessionId ?? '')
+}
+
+function linkBaseOf(): LinkResolutionBase {
+  return {
+    baseDir: baseDirOf(),
+    sessionId: props.sessionId ?? undefined,
+    filePaths: fileIndex.value?.paths,
+    localBasenames: fileIndex.value?.basenames,
+  }
+}
+
+// 文件索引快照（FileReferenceService 宿主端口数据源）：deps 只有 loadFileCandidates（无 exists 桥），
+// exists/candidatesOf 从全量 FileNode[] 派生；每轮驱动前刷新一次（同 session+baseDir 命中即跳过）。
+interface FileIndex {
+  paths: Set<string>
+  basenames: Set<string>
+  baseDir: string
+  sessionId: string
+}
+const fileIndex = ref<FileIndex | null>(null)
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  return a.size === b.size && [...a].every((v) => b.has(v))
+}
+
+/** 刷新快照；返回文件集内容是否变化（变化 → 存在性缓存失效）。 */
+async function refreshFileIndex(): Promise<boolean> {
+  const emptied = fileIndex.value !== null
+  const sid = props.sessionId
+  const base = baseDirOf()
+  if (!sid || !base) {
+    fileIndex.value = null
+    return emptied
+  }
+  const prev = fileIndex.value
+  if (prev && prev.sessionId === sid && prev.baseDir === base) return false
+  const nodes = await deps.loadFileCandidates(sid, undefined)
+  if (props.sessionId !== sid) return false // 代际检查：await 期间已切 session，丢弃迟到结果
+  const next: FileIndex = { paths: collectFilePaths(nodes), basenames: collectBasenames(nodes), baseDir: base, sessionId: sid }
+  const changed = prev === null || prev.baseDir !== base ||
+    !setsEqual(prev.paths, next.paths) || !setsEqual(prev.basenames, next.basenames)
+  fileIndex.value = next
+  return changed
+}
+
+// FileReferenceService 装配（渲染路径只 peek；resolve 由 driveFileResolution 驱动）
+const fileRefService = createFileReferenceService({
+  exists: async (absPath) => {
+    const base = baseDirOf()?.replace(/\/+$/, '')
+    if (!base) return false
+    const prefix = `${base}/`
+    if (!absPath.startsWith(prefix)) return false
+    await refreshFileIndex()
+    return fileIndex.value?.paths.has(absPath.slice(prefix.length)) ?? false
+  },
+  candidatesOf: async (basename) => {
+    const base = baseDirOf()?.replace(/\/+$/, '')
+    if (!base) return []
+    await refreshFileIndex()
+    return [...(fileIndex.value?.paths ?? [])]
+      .filter((p) => p.slice(p.lastIndexOf('/') + 1) === basename)
+      .map((p) => `${base}/${p}`)
+  },
+})
+
+/** 存在性状态版本号：resolveMany 落缓存后 bump → docTreeOptions 重算 → peek 读新状态重渲染 */
+const fileRefVersion = ref(0)
+
+async function driveFileResolution(): Promise<void> {
+  const sid = props.sessionId
+  const base = baseDirOf()
+  if (!sid || !base) {
+    fileRefVersion.value++
+    return
+  }
+  const refs = segments.value.flatMap((seg) => (seg.type === 'text' && seg.doc ? collectFileRefs(seg.doc) : []))
+  let listChanged = false
+  try {
+    listChanged = await refreshFileIndex()
+  } catch (e) {
+    // 出声降级（lessons：静默吞错不可查）：本轮状态呈现退为 unknown
+    console.warn('[chat/markdown] file index refresh failed; file links degrade to unknown status:', e)
+  }
+  if (listChanged) fileRefService.invalidate()
+  if (refs.length > 0) await fileRefService.resolveMany(refs, linkBaseOf())
+  fileRefVersion.value++
+}
+
+const docTreeOptions = computed<RenderDocTreeOptions>(() => {
+  void fileRefVersion.value
+  const sid = props.sessionId ?? undefined
+  return {
+    linkBase: linkBaseOf(),
+    fileReferenceService: fileRefService,
+    imageSrcLookup: sid ? (absPath: string) => deps.lookupImageSrc?.(sid, absPath) : undefined,
+    onFileClick: handleStructuredFileClick,
+    onLinkClick: handleLinkClick,
+  }
+})
+
+// 最近一次点击的目标元素（capture 阶段记录；仅歧义浮层锚定用，非点击路由）
+const lastClickEl = ref<HTMLElement | null>(null)
+function onClickCapture(e: MouseEvent): void {
+  lastClickEl.value = e.target instanceof HTMLElement ? e.target : null
+}
+
+/**
+ * 文件链接结构化路由：歧义（peek 缓存状态）弹浮层；其余 onFileClick（相对白名单形态原样）
+ * + openDrawer('detail')（有基准目录时 POSIX resolve 绝对化；相对路径缺基准目录 = 死链无害
+ * 无动作，旧④路语义保留——preventDefault 归 renderLink，不产窗口导航与垃圾 drawer）。
+ */
+function handleStructuredFileClick(path: string): void {
+  const base = baseDirOf()
+  const ref = classifyLinkTarget(path, { origin: 'bare' })
+  const state = base && ref.kind === 'file' ? fileRefService.peek(ref, linkBaseOf()) : undefined
+  if (state?.status === 'ambiguous' && lastClickEl.value) {
+    ambiguousState.value = { basename: ref.kind === 'file' ? ref.path : path, anchorEl: lastClickEl.value }
+    return
+  }
+  if (ref.kind === 'file' && ref.pathKind === 'relative' && !base) return // 死链无害：不产动作
+  deps.onFileClick(path)
+  deps.openDrawer('detail', {
+    filePath: base && ref.kind === 'file' && ref.pathKind === 'relative' ? resolveResourcePath(base, path) : path,
+  })
+}
+
+/**
+ * 文档链接结构化分流：浮层浏览器白名单主机（localhost/127.0.0.1）→ preventDefault +
+ * openBrowser；普通外链不拦截（默认 href → setWindowOpenHandler → 系统浏览器）。
+ */
+function handleLinkClick(target: LinkTarget, event?: MouseEvent): void {
+  const sid = props.sessionId
+  if (target.kind !== 'external' || !target.overlayBrowser || !sid) return
+  event?.preventDefault()
+  deps.openBrowser(target.destination, sid)
+}
+
+// ── 远程图片异步 hydrate（remote-host-parity E15/F18 + F-08-1）：两条路径产出的远程未命中
+// img 挂 data-remote-src 占位，每轮 segments 落 DOM 后扫出经 deps.resolveImageSrc 拉取补 src
+// （远程不产 src：客户端 local-file 白名单字符串命中即静默错位），失败置占位标记不静默丢图。
 const rootRef = ref<HTMLElement | null>(null)
 
 /** 从单个 img 读远程待拉路径：data-remote-src 优先（F-08-1 占位），旧直拼 src 兜底解码。 */
 function remotePathOf(img: Element): string | null {
   const marked = img.getAttribute('data-remote-src')
-  if (marked !== null) {
-    try {
-      return decodeURIComponent(marked)
-    } catch {
-      return null // URL 解码失败（非本管线产出的形态）：跳过不动
-    }
-  }
-  const raw = img.getAttribute('src') ?? ''
-  if (!raw.startsWith('local-file:///')) return null
+  const raw = marked !== null ? marked : img.getAttribute('src')
+  if (raw === null || (marked === null && !raw.startsWith('local-file:///'))) return null
   try {
-    return decodeURIComponent(raw.slice('local-file:///'.length))
+    return decodeURIComponent(marked !== null ? raw : raw.slice('local-file:///'.length))
   } catch {
     return null
   }
@@ -179,16 +329,11 @@ async function hydrateRemoteImages(): Promise<void> {
 
 watch(segments, () => {
   void nextTick().then(hydrateRemoteImages)
+  void driveFileResolution()
 }, { immediate: true })
 
-/**
- * v-for 段 key（W23 review Fix-2）：streaming-fence 占位段固定哨兵 'sf'——占位段的 segId
- * 在协议层每帧重分配（tail 段每帧重建），若 key 随帧变则占位 DOM 重建、loader 旋转动画
- * 每帧从头重启、视觉冻结在起始相位（宿主 tailwind loader-spin，周期随宿主配置）。
- * 文档级至多一个未结束 fence，哨兵不撞号。
- * 其余段沿用 segId（前缀段跨帧不变 → DOM 复用）/ index（全量降级路径）。html-preview 段
- * （fence 结束后才成段，属前缀/稳定区）走 segId——容器预检态随实例保活，不被重建重置。
- */
+/** v-for 段 key：streaming-fence 占位段固定哨兵 'sf'（segId 每帧重分配，key 随帧变则占位
+ *  DOM 重建、loader 动画每帧重启，W23 Fix-2）；其余段 segId（前缀跨帧不变→复用）/ index（降级路径）。 */
 function segKey(seg: MarkdownSegment, i: number): string {
   if (seg.type === 'streaming-fence') return 'sf'
   return seg.segId !== undefined ? `s${seg.segId}` : `i${i}`
@@ -196,21 +341,15 @@ function segKey(seg: MarkdownSegment, i: number): string {
 
 // ── 歧义文件选择浮层（多匹配 basename 点击时弹出，见 AmbiguousFilePopover）──
 const ambiguousState = ref<{ basename: string; anchorEl: HTMLElement } | null>(null)
-/** 歧义浮层候选（经 deps.loadFileCandidates 加载，findByBasename 过滤） */
 const ambiguousCandidates = ref<FileNode[]>([])
 
-// ambiguousState 变化 → 经 deps 桥接 useFileSearch 加载候选
+// 浮层开 → 经 deps 桥接 useFileSearch 加载候选；关 → 清候选
 watch(ambiguousState, async (st) => {
-  if (!st) {
+  if (!st || !props.sessionId) {
     ambiguousCandidates.value = []
     return
   }
-  const sid = props.sessionId
-  if (!sid) {
-    ambiguousCandidates.value = []
-    return
-  }
-  const nodes = await deps.loadFileCandidates(sid, st.basename)
+  const nodes = await deps.loadFileCandidates(props.sessionId, st.basename)
   ambiguousCandidates.value = findByBasename(nodes, st.basename)
 })
 
@@ -220,31 +359,23 @@ function onAmbiguousSelect(path: string): void {
   deps.openDrawer('detail', { filePath: path })
   ambiguousState.value = null
 }
-
-// ── 代码块复制反馈态（DOM imperative：v-html 内 .md-codeblock__copy 无 Vue 响应式）──
+// ── 代码块复制反馈态（v-html 回退路径 DOM imperative：.md-codeblock__copy 无 Vue 响应式）──
 let copiedBtn: HTMLElement | null = null
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
-// demo 权威 1.6s 后复原（specs/chat.md 3.3：成功态对勾图标 1.6s 后复原）
+/** demo 权威 1.6s 后复原（specs/chat.md 3.3） */
 const COPIED_FEEDBACK_MS = 1600
 
-// ④⑤路链接判定/resolve 与 data-path 解码 → ./markdown-links.ts（镜像纯函数模块，设计 markdown-html-sanitize-render D4）
-
-/**
- * v-html 内点击事件委托路由（代码块复制 / 文件路径 / 歧义 basename / 相对链接 / 外链 / 浮层浏览器）。
- * 文件操作经 deps 桥接（onFileClick/openDrawer）；浮层浏览器经 deps.openBrowser 桥接。代码块复制是 DOM 副作用，ui 本地处理。
- */
-/** ① 代码块复制按钮（data-code 是 base64 编码的源码）。代码块复制是 DOM 副作用，ui 本地处理。 */
-function handleCodeblockCopy(e: MouseEvent, btn: HTMLElement): void {
+/** v-html 回退路径的复制按钮委托（VNode 路径 renderCodeBlock 自带 onClick，不经过此） */
+function onClick(e: MouseEvent): void {
+  const btn = (e.target as HTMLElement).closest('.md-codeblock__copy') as HTMLElement | null
+  if (!btn) return
   e.preventDefault()
-  // base64 解码失败（无合法 data-code）：code 保持空串，跳过剪贴板写入，仅保留反馈态
   let code = ''
   try {
     code = atob(btn.dataset.code ?? '')
   } catch {
     code = ''
   }
-  // 非安全上下文（LAN http，如移动壳远程访问）clipboard 为 undefined——同步访问即抛
-  // TypeError（.catch 接不住），检查早退且不置 is-copied（反馈态须与复制结果一致）。
   if (code && !navigator.clipboard) return
   if (code) {
     navigator.clipboard.writeText(code).catch(() => { /* 剪贴板失败静默 */ })
@@ -258,88 +389,7 @@ function handleCodeblockCopy(e: MouseEvent, btn: HTMLElement): void {
     if (copiedBtn === btn) copiedBtn = null
   }, COPIED_FEEDBACK_MS)
 }
-
-/** ② 含/路径文件链接（.md-filepath 带 data-path，base64 编码）→ 打开文件 detail */
-function handleFilepathClick(e: MouseEvent, pathLink: HTMLElement): void {
-  e.preventDefault()
-  const raw = pathLink.dataset.path
-  const path = raw ? decodeB64(raw) : (pathLink.textContent ?? '')
-  if (path) {
-    deps.onFileClick(path)
-    deps.openDrawer('detail', { filePath: path })
-  }
-}
-
-/** ③ 裸 basename（.md-ambiguous）：弹歧义浮层（多匹配时由 AmbiguousFilePopover 选择） */
-function handleAmbiguousClick(e: MouseEvent, ambLink: HTMLElement): void {
-  e.preventDefault()
-  const basename = ambLink.textContent ?? ''
-  if (basename) ambiguousState.value = { basename, anchorEl: ambLink }
-}
-
-/**
- * ④⑤路链接分流：相对链接 → 应用内文件详情（④路，设计 D4）；http(s) localhost/127.0.0.1 →
- * 浮层浏览器（⑤路，display-containers §7.4 URL 注入链：openBrowser(url) → 浮层壳 + BrowserPane）。
- * 其余 scheme 链接不拦截（target=_blank 默认冒泡 → setWindowOpenHandler → 系统浏览器，维持现状）。
- */
-function handleAnchorClick(e: MouseEvent, anchor: Element): void {
-  // 用 getAttribute 原始值判定：element.href 是浏览器绝对化后的值，相对形态失真（D4）
-  const href = anchor.getAttribute('href')
-  if (!href) return
-
-  if (!isRelativeHref(href)) {
-    // ⑤路浮层浏览器分流：需发起会话（view 键 + 级联/谓词锚）；无会话宿主（命令文档等）
-    // 回落系统浏览器（默认冒泡）
-    if (isOverlayBrowserHref(href) && props.sessionId) {
-      e.preventDefault()
-      deps.openBrowser(href, props.sessionId)
-    }
-    return
-  }
-
-  e.preventDefault()
-  // 基准目录双通道（D4 传值矩阵）：props 覆盖优先（drawer 文件目录语义）；props 缺省
-  // （对话流/命令文档）经 deps.sessionCwdOf 拿 session cwd；两者皆缺（未知 sid）→
-  // preventDefault + 无动作（死链无害，优于窗口导航走）
-  const base = props.resourceBaseDir ?? deps.sessionCwdOf?.(props.sessionId ?? '')
-  if (base) {
-    deps.openDrawer('detail', { filePath: resolveHrefPath(base, href) })
-  }
-}
-
-/**
- * v-html 内点击事件委托路由（代码块复制 / 文件路径 / 歧义 basename / 相对链接 / 外链 / 浮层浏览器）。
- * 文件操作经 deps 桥接（onFileClick/openDrawer）。
- */
-function onClick(e: MouseEvent): void {
-  const target = e.target as HTMLElement
-
-  const btn = target.closest('.md-codeblock__copy') as HTMLElement | null
-  if (btn) {
-    handleCodeblockCopy(e, btn)
-    return
-  }
-
-  const pathLink = target.closest('.md-filepath') as HTMLElement | null
-  if (pathLink) {
-    handleFilepathClick(e, pathLink)
-    return
-  }
-
-  const ambLink = target.closest('.md-ambiguous') as HTMLElement | null
-  if (ambLink) {
-    handleAmbiguousClick(e, ambLink)
-    return
-  }
-
-  const anchor = target.closest('a')
-  if (anchor) {
-    handleAnchorClick(e, anchor)
-  }
-  // 其余点击：默认冒泡，不拦截
-}
 </script>
-
 <style scoped>
 /* ── markdown 排版（design-tokens 语义色，不硬编码）──
    全局默认已翻转：style.css 内容默认可选，交互控件统一禁选。

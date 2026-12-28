@@ -45,6 +45,7 @@
     "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts",
     "packages/renderer/src/components/panel/__tests__/model-tier-row.test.ts",
     "packages/renderer/src/components/settings/**",
+    "packages/renderer/src/components/settings/provider/__tests__/ProviderRowCard-model-refresh.test.ts",
     "packages/renderer/src/components/settings/remote-connection/__tests__/ConnectionEntrySection.test.ts",
     "packages/renderer/src/composables/features/settings/__tests__/use-route-page-orchestration.test.ts",
     "packages/renderer/src/composables/shell/__tests__/useSettingsShell.test.ts",

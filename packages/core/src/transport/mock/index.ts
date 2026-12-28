@@ -1625,6 +1625,11 @@ const configImpl = {
     await sleep(TIMING.ack)
     return { refreshed: [], failed: [], corrupt: [] }
   },
+  // 单 provider 手动模型刷新：mock 轨无网络层，回显当前列表与模拟刷新时间（不改动模型集合）。
+  async refreshProviderModels(providerId: string) {
+    await sleep(TIMING.ack)
+    return { providerId, success: true, modelCount: 0, addedCount: 0, addedIds: [], lastRefreshAt: Date.now() }
+  },
   // quota presets 合并视图：mock 无 remote-config 层，返编译期基线（与 runtime
   // listQuotaPresets() 的「远程 presets ?? 基线」同口径——mock 层额度类型下拉非空）。
   async listQuotaPresets(): Promise<QuotaPreset[]> {

@@ -1,8 +1,8 @@
 <template>
   <!--
     provider 实体行卡（从 ProviderPage 拆出，纯结构重构、行为零变化）。
-    行头 demo .prow 形态：状态点 → 启用开关 → 名称(点击展开就地编辑) → 认证徽章 → 默认 pill
-    → 模型数 → dirty 徽章 → 删除 → chevron。展开体 = ProviderEditBody（就地编辑）。
+    行头方案 A：启用开关 → 名称(点击展开) → 纯文字轻注记(默认/认证/插件图标) → 右侧模型数·时间·刷新 meta 组 → chevron。
+    删除收进展开体底部；展开体 = ProviderEditBody（精简就地编辑）+ 路由引用区。
     状态全由父组件下发（真值在 settings store / 手风琴 guard / oauth 状态机，均在 ProviderPage
     单实例持有），本组件纯受控展示 + 动作上抛，不做 v-model——enabled 等值经父侧乐观更新链路回写，
     行卡不是真值源。新建态合成行（isNew）无开关/状态点/徽章/默认 pill/计数/删除。
@@ -16,18 +16,10 @@
     :data-provider-id="provider.id"
     class="rounded-md bg-surface p-[12px_14px] hover:bg-surface-hover"
   >
-    <!-- 行头（demo .prow：状态点/开关/名称/徽标/计数/删除/chevron，gap 12px） -->
-    <div class="flex min-w-0 items-center gap-3">
-      <span
-        v-if="!isNew"
-        class="size-[7px] shrink-0 rounded-full"
-        :class="statusDot(provider.status)"
-      />
-
-      <!-- 启用开关（名称左侧）。新建态无开关；K8 未配置定义行无开关（builtinDefinitionRow：
-           门控恒拉回 enabled=false，开关是点了回弹的无效动作；填 key 后同行转正即恢复）。
-           aria-label 用展示名（P-c07-3：与行名同一身份——同名行时读屏听到的名字必须可辨，
-           原始 name 无消歧后缀） -->
+    <!-- 行头方案 A（单行极简）：开关 + 名称（停用降灰）+ 纯文字轻注记（默认/认证异常/插件小图标）
+         → 右侧 meta 组（模型数 / 内联成功提示 / 最后刷新时间 / 低对比刷新钮）+ 展开箭头。
+         启停由开关与名称灰度表达，不再叠 7px 状态点；删除入口收进展开体底部。 -->
+    <div class="flex min-w-0 items-center gap-2.5">
       <Switch
         v-if="!isNew && !provider.builtinDefinitionRow"
         :model-value="provider.enabled"
@@ -38,42 +30,32 @@
         @update:model-value="emit('toggle-enabled', $event)"
       />
 
-      <!-- 供应商名称（点击展开/收起就地编辑；demo .pname = 14px / fw-mid / neutral-fg）。
-           实例行（provider-instances 设计）同样可展开：编辑体保存走实例更新 RPC
-           （config.providerInstances.update，core form module 按 kind 分流），不进 setProvider -->
       <span
-        class="flex-1 truncate text-[length:var(--text-base)] font-semibold text-neutral-fg"
-        :class="rowExpandable ? 'cursor-pointer' : ''"
+        class="min-w-0 max-w-[220px] truncate text-[length:var(--text-base)]"
+        :class="[provider.enabled || isNew ? 'font-semibold text-neutral-fg' : 'font-medium text-neutral-mid', rowExpandable ? 'cursor-pointer' : '']"
         :role="rowExpandable ? 'button' : undefined"
         :aria-expanded="rowExpandable ? expanded : undefined"
+        :title="nameTooltip"
         @click="rowExpandable && emit('toggle', provider.id)"
       >{{ isNew ? t('settings.provider.newProvider') : (displayName ?? provider.name) }}</span>
 
-      <!-- 实例标识徽章（provider-instances 设计：instanceOf 关系可见，与 base 行并存可辨）。
-           首实例（id = instanceOf，base 行不存在、自身即该渠道唯一行）不展示——关系退化，
-           徽标是纯噪音；递增序号实例才承载「谁的实例」信息 -->
-      <span
-        v-if="!isNew && isInstance && instanceOfName !== undefined && provider.id !== provider.instanceOf"
-        data-testid="provider-instance-badge"
-        class="inline-flex h-[18px] shrink-0 items-center rounded-full border border-border bg-surface-2 px-[7px] text-[length:var(--text-2xs)] font-semibold text-neutral-mid"
-      >{{ t('settings.provider.instanceBadge', { base: instanceOfName }) }}</span>
-
-      <!-- 插件来源标记（D1 终态样例「WorkBuddy · 插件」：来源类型在列表可辨） -->
+      <!-- 插件来源小图标（去胶囊底色，保留 testid 与来源可辨 tooltip） -->
       <span
         v-if="!isNew && pluginInfo"
         data-testid="provider-plugin-badge"
-        class="inline-flex h-[18px] shrink-0 items-center rounded-full bg-accent-soft px-[7px] text-[length:var(--text-2xs)] font-semibold text-accent"
-      >{{ t('pluginProvider.row.pluginBadge') }}</span>
+        class="inline-flex shrink-0 items-center text-neutral-dim"
+        :title="t('pluginProvider.row.pluginBadge')"
+      ><Puzzle class="size-[13px]" /></span>
 
-      <!-- 认证方式徽章（demo .tag 形态：h18 / px7 / 圆角 999 / text-2xs / fw-mid；配色读 provider-badge） -->
+      <!-- 认证轻注记：默认 API Key 已配不标；OAuth / $ENV / 云凭证为无底色短文字；未配 Key 为 warn「缺密钥」 -->
       <span
-        v-if="!isNew"
+        v-if="!isNew && showAuthBadge"
         data-testid="provider-auth-badge"
-        class="inline-flex h-[18px] shrink-0 items-center rounded-full px-[7px] text-[length:var(--text-2xs)] font-semibold"
-        :class="authBadgeClass(provider)"
-      >{{ t(`settings.provider.builtinTemplate.authBadge.${authBadgeTextKey(provider)}`) }}</span>
+        class="shrink-0 whitespace-nowrap text-[length:var(--text-xs)]"
+        :class="authTextClass"
+      >{{ authText }}</span>
 
-      <!-- 默认供应商 pill（P2：可点击 → 弹模型选择，选中后 config.setDefaultModel；demo .tag.ok 形态） -->
+      <!-- 默认短文字「默认」（去胶囊底色，仍可点击弹模型选择改默认模型） -->
       <ModelSelectPopover
         v-if="!isNew && isDefault"
         :selected="defaultModel"
@@ -84,60 +66,71 @@
           <PopoverTrigger as-child>
             <Button
               variant="ghost"
-              class="h-[18px] shrink-0 rounded-full bg-accent-soft px-[7px] py-0 text-[length:var(--text-2xs)] font-semibold text-accent hover:bg-accent-soft"
+              class="h-auto shrink-0 rounded-sm bg-transparent px-0 py-0 text-[length:var(--text-xs)] font-medium text-accent hover:bg-transparent hover:text-accent hover:underline"
               :title="t('panel.modelSelect.switchModel')"
               data-testid="provider-default-pill"
-            >{{ t('settings.provider.defaultPill') }}</Button>
+            >{{ t('settings.provider.defaultShort') }}</Button>
           </PopoverTrigger>
         </template>
       </ModelSelectPopover>
 
-      <span v-if="!isNew" class="shrink-0 text-[length:var(--text-xs)] text-neutral-fg-2">{{ t('settings.provider.modelsCount', { count: provider.models.length }) }}</span>
+      <span v-if="expanded && dirty" data-testid="provider-dirty-badge" class="shrink-0 text-[length:var(--text-2xs)] text-warn">{{ t('settings.provider.unsavedBadge') }}</span>
 
-      <!-- 路由引用摘要（provider-aggregation U5 补呈现 · 外部 spec §6.3：认证徽章/模型数之外的
-           第三段摘要；routeCount 按路由去重口径由 shared 投影单点保证。routeRefs 缺席 = 引用
-           数据未到位（首拉中/失败），零 DOM 不渲染「未参与路由」错态 -->
-      <span
-        v-if="!isNew && routeRefs"
-        data-testid="provider-route-ref-summary"
-        class="shrink-0 text-[length:var(--text-xs)] text-neutral-fg-2"
-      >{{ routeRefs.routeCount > 0
-        ? t('settings.provider.routeRefCount', { count: routeRefs.routeCount })
-        : t('settings.provider.routeRefNone') }}</span>
+      <span class="min-w-2 flex-1" />
 
-      <!-- dirty 徽章（展开编辑且有未保存改动时） -->
-      <span
-        v-if="expanded && dirty"
-        data-testid="provider-dirty-badge"
-        class="flex shrink-0 items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-3xs)] font-semibold text-warn"
-      >
-        <span class="size-1.5 rounded-full bg-warn" />
-        {{ t('settings.provider.unsavedBadge') }}
-      </span>
+      <!-- 右侧 meta 组：模型数 · [成功提示] · 最后刷新时间 + 刷新图标钮 -->
+      <div v-if="!isNew" class="flex shrink-0 items-center gap-2">
+        <span class="whitespace-nowrap text-[length:var(--text-xs)] tabular-nums text-neutral-mid">{{ t('settings.provider.modelsCount', { count: provider.models.length }) }}</span>
+        <span
+          v-if="modelRefresh?.notice && !modelRefresh?.error"
+          class="max-w-[160px] truncate text-[length:var(--text-xs)] text-accent"
+          :title="modelRefresh.notice"
+          data-testid="provider-models-refresh-feedback"
+          data-state="notice"
+        >{{ modelRefresh.notice }}</span>
+        <span class="text-[length:var(--text-2xs)] text-neutral-faint" aria-hidden="true">·</span>
+        <span
+          class="whitespace-nowrap text-[length:var(--text-xs)] tabular-nums text-neutral-dim"
+          :title="lastRefreshTitle"
+          data-testid="provider-models-refreshed-at"
+        >{{ lastRefreshText }}</span>
+        <Button
+          variant="ghost"
+          class="h-[26px] w-[26px] shrink-0 rounded-md p-0 text-neutral-dim hover:bg-surface-hover hover:text-neutral-fg [&_svg]:size-[14px]"
+          :disabled="modelRefresh?.loading === true"
+          :title="modelRefresh?.loading ? t('settings.provider.modelsRefreshing') : t('settings.provider.refreshModelsTitle')"
+          :aria-label="t('settings.provider.refreshModelsTitle')"
+          data-testid="provider-refresh-models-btn"
+          @click.stop="emit('refresh-models', provider.id)"
+        >
+          <RefreshCw :class="modelRefresh?.loading ? 'animate-spin' : ''" />
+        </Button>
+      </div>
 
-      <span class="flex-1" />
-
-      <!-- 删除按钮（demo .btn.icon.danger-hover：28px 方钮 / neutral-mid / hover danger；
-           wave4 TC5：title 按差异收窄——catalog=移除/custom=删除）。K8 未配置定义行无删除
-           （builtinDefinitionRow：定义行是目录占位非用户资产，未配置时无可清凭据、移除后
-           行仍在——点了没反应；填 key 后同行转正即恢复） -->
-      <Button
-        v-if="!isNew && !provider.builtinDefinitionRow"
-        variant="ghost"
-        class="h-[28px] w-[28px] shrink-0 rounded-md p-0 text-neutral-mid hover:bg-surface-hover hover:text-danger [&_svg]:size-[14px]"
-        :title="provider.kind === 'catalog' ? t('settings.provider.removeTitle') : t('settings.provider.deleteTitle')"
-        :data-testid="provider.kind === 'catalog' ? 'provider-remove-btn' : 'provider-delete-btn'"
-        @click.stop="emit('remove', provider)"
-      >
-        <Trash2 />
-      </Button>
-
-      <!-- 展开指示（demo：chevron-down 14px mid，收窄 -90°，展开归位） -->
       <ChevronDown
         v-if="rowExpandable"
-        class="size-[14px] shrink-0 text-neutral-mid transition-transform duration-[var(--duration-fast)]"
+        class="size-[14px] shrink-0 text-neutral-dim transition-transform duration-[var(--duration-fast)]"
         :class="expanded ? '' : '-rotate-90'"
       />
+    </div>
+
+    <!-- 手动刷新反馈：成功提示已内联在上方 meta 组（不撑第二行）；失败才出单行原因 + 重试，
+         失败不覆盖上方最后刷新时间（时间戳真值只来自 modelCatalogRefreshedAt）。 -->
+    <div
+      v-if="!isNew && modelRefresh?.error"
+      class="mt-[6px] flex items-center gap-1.5 text-[length:var(--text-xs)] text-danger"
+      data-state="error"
+      data-testid="provider-models-refresh-feedback"
+    >
+      <AlertCircle class="size-3.5 shrink-0" />
+      <span class="min-w-0 truncate" :title="modelRefresh.error">{{ modelRefresh.error }}</span>
+      <Button
+        variant="ghost"
+        class="h-auto shrink-0 px-1 py-0 text-[length:var(--text-xs)] text-danger hover:bg-transparent hover:underline"
+        data-testid="provider-models-refresh-retry"
+        :disabled="modelRefresh?.loading === true"
+        @click.stop="emit('refresh-models', provider.id)"
+      >{{ t('settings.provider.refreshRetry') }}</Button>
     </div>
 
     <!-- 展开就地编辑体（R4；demo 展开体 = 行内 border-top hairline + pt 12px）。
@@ -182,7 +175,15 @@
         class="mt-[12px] border-t border-hairline pt-[12px]"
         data-testid="provider-route-ref-section"
       >
-        <p class="mb-[8px] text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ t('settings.provider.routeRefTitle') }}</p>
+        <div class="mb-[6px] flex items-center gap-2">
+          <p class="text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ t('settings.provider.routeRefTitle') }}</p>
+          <span
+            data-testid="provider-route-ref-summary"
+            class="text-[length:var(--text-2xs)] text-neutral-dim"
+          >{{ routeRefs.routeCount > 0
+            ? t('settings.provider.routeRefCount', { count: routeRefs.routeCount })
+            : t('settings.provider.routeRefNone') }}</span>
+        </div>
         <div v-if="routeRefs.refs.length > 0" class="flex flex-wrap items-center gap-1.5">
           <Button
             v-for="r in routeRefs.refs"
@@ -232,6 +233,20 @@
           >{{ t('pluginProvider.actions.reauthorize') }}</Button>
         </div>
       </template>
+
+      <!-- 展开底部轻量操作行：删除/移除入口从行头收至此处（保留原 testid 与二次确认链路） -->
+      <div
+        v-if="!isNew && !provider.builtinDefinitionRow"
+        class="mt-[10px] flex items-center border-t border-hairline pt-[8px]"
+      >
+        <Button
+          variant="ghost"
+          class="h-auto px-0 py-0.5 text-[length:var(--text-xs)] text-danger hover:bg-transparent hover:underline"
+          :title="provider.kind === 'catalog' ? t('settings.provider.removeTitle') : t('settings.provider.deleteTitle')"
+          :data-testid="provider.kind === 'catalog' ? 'provider-remove-btn' : 'provider-delete-btn'"
+          @click.stop="emit('remove', provider)"
+        >{{ provider.kind === 'catalog' ? t('settings.provider.removeTitle') : t('settings.provider.deleteTitle') }}</Button>
+      </div>
     </div>
   </div>
 </template>
@@ -239,7 +254,7 @@
 <script setup lang="ts">
 import { computed, inject, provide, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, Trash2 } from '@lucide/vue'
+import { AlertCircle, ChevronDown, Puzzle, RefreshCw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { PopoverTrigger } from '@/components/ui/popover'
@@ -247,8 +262,9 @@ import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue'
 import { ProviderEditBody } from '@taiji/ui/features/settings'
 import { VIEW_HOST_SOURCE_KEY, ViewHost } from '@taiji/ui/extension-host'
 import { ACTION_EXECUTOR_KEY, UI_EVENT_SENDER_KEY } from '@taiji/ui/rendering-protocol'
-import type { AggregationProviderRouteRefs, PluginViewScope, ProviderId, ProviderInfo, ProviderStatus, QuotaPreset } from '@taiji/shared'
-import { authBadgeClass, authBadgeTextKey } from './provider-badge'
+import type { AggregationProviderRouteRefs, PluginViewScope, ProviderId, ProviderInfo, QuotaPreset } from '@taiji/shared'
+import { authBadgeTextKey } from './provider-badge'
+import { formatModelCatalogRefreshedAt, formatModelRefreshFullTime } from './model-refresh-time'
 import { createPluginActionExecutor, createPluginUiEventSender, type CredentialStatusPayload, type PluginEntryInfo } from './PluginProviderSource'
 
 /** 条目扩展区挂载位 id（core bootstrap 注册 + 本组件消费，同字面量即约定）。 */
@@ -271,6 +287,8 @@ const props = defineProps<{
   defaultModel?: string
   /** 启用开关 in-flight（防双击，父侧 toggling 集合含该 id） */
   toggling: boolean
+  /** 手动模型列表刷新行状态（loading 旋转防连点；error/notice 行内反馈；undefined = 尚未触发） */
+  modelRefresh?: { loading?: boolean; error?: string; notice?: string }
   /** OAuth presence 三态（undefined=未查询/查询失败，见 useProviderOAuth） */
   oauthPresent?: boolean
   /** 该 provider 支持 OAuth 登录（父侧按 builtinProviders 模板判定） */
@@ -300,6 +318,8 @@ const emit = defineEmits<{
   toggle: [id: string]
   /** 启用开关拨动 → 父侧 useApiKeyAutoEnable 乐观更新 + 持久化 */
   'toggle-enabled': [enabled: boolean]
+  /** 行头刷新按钮点击 → 父页强制拉取该 provider（支持实例行 id）最新模型列表 */
+  'refresh-models': [providerId: ProviderId]
   /** 默认 pill 选模型（payload 透传 ModelSelectPopover select）→ setDefaultModel */
   'set-default': [payload: { modelId: string; provider: ProviderId }]
   /** 删除/移除按钮点击（父侧弹 ConfirmDialog 二次确认） */
@@ -328,11 +348,28 @@ const { t } = useI18n()
 const isInstance = computed(() => props.provider.kind === 'instance')
 /** 名称可点展开（新建合成行不可展开） */
 const rowExpandable = computed(() => !props.isNew)
+const lastRefreshText = computed(() => formatModelCatalogRefreshedAt(props.provider.modelCatalogRefreshedAt, Date.now(), t))
+const lastRefreshTitle = computed(() => {
+  const ts = props.provider.modelCatalogRefreshedAt
+  return ts !== undefined
+    ? t('settings.provider.lastRefreshAtTitle', { time: formatModelRefreshFullTime(ts) })
+    : t('settings.provider.lastRefreshNever')
+})
 
-function statusDot(status: ProviderStatus): string {
-  const map = { connected: 'bg-success', not_configured: 'bg-neutral-dim', error: 'bg-danger' }
-  return map[status]
-}
+/** 名称 tooltip：递增实例携带 base 归属说明（行头实例胶囊移除后由悬停补充），其余不设额外提示 */
+const nameTooltip = computed(() => {
+  if (props.isNew) return undefined
+  if (isInstance.value && props.instanceOfName !== undefined && props.provider.id !== props.provider.instanceOf) {
+    return `${props.displayName ?? props.provider.name} · ${t('settings.provider.instanceBadge', { base: props.instanceOfName })}`
+  }
+  return undefined
+})
+const authKey = computed(() => authBadgeTextKey(props.provider))
+const showAuthBadge = computed(() => authKey.value !== 'apiKey')
+const authText = computed(() => authKey.value === 'apiKeyUnset'
+  ? t('settings.provider.missingKeyShort')
+  : t(`settings.provider.builtinTemplate.authBadge.${authKey.value}`))
+const authTextClass = computed(() => authKey.value === 'apiKeyUnset' ? 'text-warn' : 'text-neutral-dim')
 
 // ── 插件来源条目扩展区（D2/D5/D8）──
 

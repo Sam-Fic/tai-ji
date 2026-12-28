@@ -52,6 +52,7 @@ import type {
   NetworkProxyValidationResult,
   AggregationRoute,
   ProviderInstancesCorruption,
+  ProviderModelRefreshReply,
 } from '@taiji/shared'
 import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 import type { SaveAppConfigResult } from './services/app-config-store.js'
@@ -501,6 +502,8 @@ export interface IConfigService {
   listProviders(): ProviderInfo[]
   /** 远程模型目录按需刷新（settings-provider 页进入时触发，fail-safe）。 */
   refreshProviderCatalogs(): Promise<CatalogRefreshResult>
+  /** 手动强制刷新单个 provider（行 id，支持实例 id）的官网 /models 模型列表；失败保留旧数据与旧时间戳。 */
+  refreshProviderModels(providerId: string): Promise<ProviderModelRefreshReply>
   /**
    * taiji 远程配置拉取 + 两域同步（remote-config 域 1 provider 清单 + 域 2 quota-fetchers；
    * 进设置页与启动延迟触发，checkedAt 4h 节流在 fetch 层内建）。

@@ -93,6 +93,7 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
     listBuiltinProviders: vi.fn(async () => []),
     detectSources: vi.fn(async () => []),
     refreshProviderCatalogs: vi.fn(async () => ({ refreshed: [], failed: [], corrupt: [] })),
+    refreshProviderModels: vi.fn(async (providerId: string) => ({ providerId, success: true, modelCount: 0, addedCount: 0, addedIds: [] })),
     listQuotaPresets: vi.fn(async () => []),
     scanSkills: vi.fn(async () => []),
     scanAgents: vi.fn(async () => []),

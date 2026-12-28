@@ -198,7 +198,7 @@ describe('ProviderPage R4 手风琴就地编辑（取代 ProviderEditModal）', 
 })
 
 describe('ProviderPage 默认模型从 settingsStore.defaultModel 派生（U5）', () => {
-  it('U5: store.defaultModel 归属 provider → 行头显示「默认供应商」pill', async () => {
+  it('U5: store.defaultModel 归属 provider → 行头显示「默认」短文字（方案 A）', async () => {
     getSettingsStore().defaultModel.value = 'anthropic/claude-sonnet-4'
     wrapper = mount(ProviderPage, {
       props: { providers: PROVIDERS },
@@ -206,8 +206,8 @@ describe('ProviderPage 默认模型从 settingsStore.defaultModel 派生（U5）
     })
     await flushPromises()
 
-    // anthropic 行头显示默认 pill（行头常驻，不需展开）
-    expect(wrapper.text()).toContain('默认供应商')
+    // anthropic 行头显示短「默认」文字触发钮（方案 A 去胶囊）
+    expect(wrapper.get('[data-testid="provider-default-pill"]').text()).toBe('默认')
   })
 
   it('U5b: 改 store.defaultModel 到 openai → 默认 pill 跟随切换到 openai 行', async () => {
@@ -219,7 +219,7 @@ describe('ProviderPage 默认模型从 settingsStore.defaultModel 派生（U5）
     await flushPromises()
     // 默认 pill 出现在 anthropic 行
     const cards = wrapper.findAll('[data-testid="provider-card"]')
-    expect(cards[0]!.text()).toContain('默认供应商')
+    expect(cards[0]!.get('[data-testid="provider-default-pill"]').text()).toBe('默认')
 
     // 切默认到 openai/gpt-4o
     getSettingsStore().defaultModel.value = 'openai/gpt-4o'
@@ -227,8 +227,8 @@ describe('ProviderPage 默认模型从 settingsStore.defaultModel 派生（U5）
     await flushPromises()
 
     const cardsAfter = wrapper.findAll('[data-testid="provider-card"]')
-    expect(cardsAfter[0]!.text()).not.toContain('默认供应商')
-    expect(cardsAfter[1]!.text()).toContain('默认供应商')
+    expect(cardsAfter[0]!.find('[data-testid="provider-default-pill"]').exists()).toBe(false)
+    expect(cardsAfter[1]!.get('[data-testid="provider-default-pill"]').text()).toBe('默认')
   })
 })
 
@@ -267,6 +267,9 @@ describe('ProviderPage W1 robustness', () => {
     })
     await flushPromises()
 
+    // 删除按钮已收进展开体底部：先展开首行再点删除
+    await wrapper.findAll('[data-testid="provider-card"] span[role="button"]')[0]!.trigger('click')
+    await flushPromises()
     const trashBtns = wrapper.findAll('button[title="删除供应商"]')
     await trashBtns[0]!.trigger('click')
     await flushPromises()
@@ -283,7 +286,7 @@ describe('ProviderPage W1 robustness', () => {
 })
 
 describe('ProviderPage 认证徽章（wave-list-badge TC3）', () => {
-  it('env_var → $ENV 徽章（info 色）；oauth → OAuth（warn 色）', async () => {
+  it('env_var → $ENV 淡字注记；oauth → OAuth 淡字注记（方案 A 去色块胶囊，无底色）', async () => {
     const badgeProviders: ProviderInfo[] = [
       { id: 'a', name: 'A', apiKeySet: true, status: 'connected', authMethod: 'env_var', enabled: true, models: [] },
       { id: 'b', name: 'B', apiKeySet: false, status: 'connected', authMethod: 'oauth', enabled: true, models: [] },
@@ -299,12 +302,13 @@ describe('ProviderPage 认证徽章（wave-list-badge TC3）', () => {
     // renderer vitest.setup 的 t 是真实翻译实例（返回翻译值），断言真实文案
     expect(badges[0]!.textContent).toBe('$ENV')
     expect(badges[1]!.textContent).toBe('OAuth')
-    // env info 色 / oauth warn 色
-    expect(badges[0]!.className).toContain('bg-info-soft')
-    expect(badges[1]!.className).toContain('bg-warn-soft')
+    // 方案 A：纯文字注记不再带胶囊底色
+    expect(badges[0]!.className).not.toContain('bg-info-soft')
+    expect(badges[1]!.className).not.toContain('bg-warn-soft')
+    expect(badges[0]!.className).toContain('text-neutral-dim')
   })
 
-  it('api_key 已设置 → API Key（中性色）；无凭据 → API Key（未设置）', async () => {
+  it('api_key 已设置 → 不显示认证注记（默认不标）；无凭据 → warn 短字「缺密钥」', async () => {
     const badgeProviders: ProviderInfo[] = [
       { id: 'a', name: 'A', apiKeySet: true, status: 'connected', authMethod: 'api_key', enabled: true, models: [] },
       { id: 'b', name: 'B', apiKeySet: false, status: 'not_configured', enabled: true, models: [] },
@@ -315,11 +319,11 @@ describe('ProviderPage 认证徽章（wave-list-badge TC3）', () => {
     })
     await flushPromises()
 
-    const badges = document.body.querySelectorAll('[data-testid="provider-auth-badge"]')
-    expect(badges[0]!.textContent).toBe('API Key')
-    expect(badges[1]!.textContent).toBe('API Key（未设置）')
-    // 中性色
-    expect(badges[0]!.className).toContain('bg-surface-hover')
+    const cards = document.body.querySelectorAll('[data-testid="provider-card"]')
+    expect(cards[0]!.querySelector('[data-testid="provider-auth-badge"]')).toBeNull()
+    const unsetBadge = cards[1]!.querySelector('[data-testid="provider-auth-badge"]') as HTMLElement
+    expect(unsetBadge.textContent).toBe('缺密钥')
+    expect(unsetBadge.className).toContain('text-warn')
   })
 })
 
@@ -592,16 +596,19 @@ function routeViewFixture(): AggregationRouteView {
 }
 
 describe('ProviderPage 路由引用呈现（U5 补呈现 · spec §6.3/§6.4）', () => {
-  it('行摘要:引用数据到位 → 参与数按路由去重展示（anthropic 同路由两端点 = 1 条 / openai 跨两路由 = 2 条）', async () => {
+  it('引用摘要（移入展开路由区）：引用数据到位 → 参与数按路由去重展示（anthropic = 1 / openai = 2）', async () => {
     wrapper = mount(ProviderPage, { props: { providers: PROVIDERS, routeView: routeViewFixture() }, attachTo: document.body })
     await flushPromises()
-
-    const summaries = wrapper.findAll('[data-testid="provider-route-ref-summary"]')
-    expect(summaries.length).toBe(2)
-    // anthropic：单路由两端点 → routeCount 去重 = 1（spec §6.3「不是端点数」）
-    expect(summaries[0]!.text()).toContain('参与 1 条路由')
-    // openai：glm-flash 与 sonnet-route 各一端点 → 两条路由
-    expect(summaries[1]!.text()).toContain('参与 2 条路由')
+    // 方案 A：路由引用摘要收进展开路由区，行头不再常驻
+    expect(wrapper.find('[data-testid="provider-route-ref-summary"]').exists()).toBe(false)
+    // 单手风琴一次展开一行：分别展开 anthropic 与 openai 验证各自路由区摘要
+    const btns = wrapper.findAll('[data-testid="provider-card"] span[role="button"]')
+    await btns[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="provider-route-ref-summary"]').text()).toContain('参与 1 条路由')
+    await wrapper.findAll('[data-testid="provider-card"] span[role="button"]')[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="provider-route-ref-summary"]').text()).toContain('参与 2 条路由')
   })
 
   it('引用区:展开行渲染引用 chip（模型简称 · 第 N 顺位），点击经 open-route-ref 透传为带 focus 的 open-route-page', async () => {

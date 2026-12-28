@@ -16,7 +16,8 @@
   "tests": [
     "extensions/taiji/system-prompt-trace/src/__tests__/baseline-wiring-bundle.test.ts",
     "extensions/taiji/system-prompt-trace/src/__tests__/trace.a11.test.ts",
-    "extensions/taiji/system-prompt/src/__tests__/system-prompt.test.ts",
+    "extensions/taiji/system-prompt/src/__tests__/md-arch/capabilities-contract.test.ts",
+  "extensions/taiji/system-prompt/src/__tests__/system-prompt.test.ts",
     "extensions/universal/cache-probe/src/__tests__/fingerprint.test.ts",
     "extensions/universal/cache-probe/src/__tests__/state-machine.test.ts",
     "extensions/universal/network-proxy/src/__tests__/dispatcher-construction.test.ts",

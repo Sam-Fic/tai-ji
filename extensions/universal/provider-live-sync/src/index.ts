@@ -18,8 +18,9 @@
  *
  * 两条刷新通道（同一同步链 `syncModelSnapshot`，不各写一份）：
  *   ① 会话加载时（`session_start`）——零网络刷新一次，新配置从这里生效；
- *   ② 按需触发（内部命令 `REFRESH_MODELS_COMMAND`）——runtime 在 `set_model` 失败后发
- *      一次并等待完成回执，然后重试切换（见 runtime SessionModelControl 的自愈链）。
+ *   ② 按需触发（内部命令 `REFRESH_MODELS_COMMAND`）——runtime 在 `set_model` 失败后自愈、
+ *      或设置页手动刷新模型列表成功后发送一次并等待完成回执；handler 先 `instancesBridge.reconcile()`
+ *      对齐实例磁盘定义（含实例直拉增量模型），再执行零网络模型快照刷新。
  * 没有周期轮询、没有文件 watcher、没有可配置周期：周期化监视存储模拟实时属 ADR-0122
  * 禁止形态（活状态走订阅推送，存储只做恢复源），故原 2s 轮询已整体退役（CHANGELOG 0.4.0）。
  *
@@ -170,6 +171,10 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
    * 扩展日志通道反而无痕。收容后失败形态 = 'sent' 照常 + `host-triggered refresh failed`
    * ERROR 日志；runtime 侧重试 `set_model` 即事后校验（不新增刷新后校验 RPC，ADR-0122）。
    *
+   * 实例对账同步（设置页单 provider 手动刷新模型列表的生效通道）：handler 在刷新快照前先执行
+   * `instancesBridge.reconcile()`——实例落盘增量（`discoveredModels` 等）指纹变化经 unregister+register
+   * 立即重注册进 pi，随后零网络快照刷新收敛整体模型集。这也让 `set_model` 失败自愈场景顺带对齐实例磁盘态。
+   *
    * 不做的事（划界）：不联网（恒 `allowNetwork:false`，本包的零网络语义不因这条新通道破例）、
    * 不写任何持久化报告 entry（这是高频自愈路径，落 session JSONL 会污染会话）。
    */
@@ -177,6 +182,7 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
     description: "Internal: reload the model snapshot from disk (host-triggered when a model switch hits a stale engine snapshot)",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       try {
+        if (instancesBridge !== null) instancesBridge.reconcile();
         await syncModelSnapshot(ctx.modelRegistry, "host-triggered refresh");
       } catch (err) {
         // 吞错不抛：pi 对 handler 抛错仍判 handled（'sent' 照发），异常须落扩展自身日志

@@ -1,131 +1,80 @@
 <template>
   <!--
-    CodingPlanSection —— ProviderEditBody 内「Coding Plan 额度查询」子组件。
-
-    契约 v2（coding-plan-quota-config-ux §7.4 方案 B 重写）：
-    - D8 未选类型：只渲染类型下拉 + 一句说明（开关 / 凭证区 / 按钮全部不渲染）
-    - D1 齐备性门控：唯一主动作按钮「保存并测试」按 readiness.ready 置灰
-    - D3 凭证来源分段控件（api-key 类）：UI 显示的选择与 runtime 使用的凭证同源
-    - D4 开关退化为纯配置位（无网络副作用，即时落盘经 module setEnabled 完成）
-    - D7 cookie / 专属 Key 输入框不回显掩码，草稿即真相；「已配置 / 必填」徽标与专属 Key 占位
-      均与 readiness.missing 同源（§7.4：不在缺口里 = 该字段此刻有效），与字段级提示结构性一致
-    - D2 保存与测试合一：按钮 onclick → saveAndTest
-
-    [C1] 本组件跨过 typed InjectionKey seam 直接持有 quota configure module 实例
-    （core QuotaConfigureModule：draft / view / test 三个状态透镜 + 3 个写动作），
-    逐名 props/emits 管道已删除；规则（类型切换清凭证草稿 / 齐备性 / 失败原因归一 /
-    警示分档）全部在 module 内，本组件纯展示 + i18n 映射。
+    CodingPlanSection —— Q1 行内折叠条形态（方案 A 精简裁决）：
+    - 平时收起为紧凑条：标题「额度查询」+ 状态摘要（未配置 / 类型·未开启 / 已开启 + 类型 + 窗口%），
+      右侧「启用额度查询」开关（D4 纯配置位即时落盘不查询；未选类型不渲染开关，守 D8）+ 展开箭头。
+    - 展开面板用 v-show 保留控件挂载；D8 分层与 D1 齐备性门控仍由 v-if 决定。
+    - 未选类型只渲染类型下拉，不再输出教学说明句（用户裁决删 quotaTypeFirstHint 段落）。
+    - 全部既有 quota-* testid 与 module 动作契约保留，仅重排布局。
   -->
-  <div class="border-t border-border pt-4" data-testid="coding-plan-section">
-    <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
-      {{ t('settings.providerEdit.quotaSection') }}
-    </Label>
-
-    <!-- 类型选择（始终渲染：区块对所有 provider 显示，内部按「是否已选类型」分层，D8） -->
-    <div class="mb-2">
-      <Label class="mb-1 block text-[length:var(--text-3xs)] text-neutral-mid">
-        {{ t('settings.providerEdit.quotaType') }}
-        <span class="normal-case text-neutral-dim">{{ t('settings.providerEdit.quotaTypeHint') }}</span>
-      </Label>
-      <Select
-        :model-value="view.type.selected"
-        @update:model-value="selectType"
+  <div class="mt-3 flex flex-col" data-testid="coding-plan-section">
+    <div class="flex min-h-[38px] items-center gap-2 rounded-md bg-surface-2 px-2.5 py-1">
+      <Button
+        variant="ghost"
+        class="h-auto min-w-0 flex-1 justify-start gap-2 px-0 py-0.5 text-left hover:bg-transparent"
+        :aria-expanded="open"
+        data-testid="quota-compact-bar"
+        @click="open = !open"
       >
-        <SelectTrigger class="h-8 text-[length:var(--text-xs)]" data-testid="quota-type-select">
-          <SelectValue :placeholder="t('settings.providerEdit.quotaTypePlaceholder')" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem
-            v-for="opt in view.type.options"
-            :key="opt.value"
-            :value="opt.value"
-          >{{ opt.label }}</SelectItem>
-        </SelectContent>
-      </Select>
+        <span class="shrink-0 text-[length:var(--text-xs)] font-semibold text-neutral-fg-2">{{ t('settings.providerEdit.quotaCompactTitle') }}</span>
+        <span class="min-w-0 truncate text-[length:var(--text-2xs)] text-neutral-dim">
+          <span v-if="view.type.undetermined">{{ t('settings.providerEdit.quotaCompactUnconfigured') }}</span>
+          <span v-else-if="!view.enabled">{{ quotaTypeLabel }} · {{ t('settings.providerEdit.quotaCompactDisabled') }}</span>
+          <span v-else class="inline-flex items-center gap-1.5">
+            <span class="font-medium text-accent">{{ t('settings.providerEdit.quotaCompactEnabled') }}</span>
+            <span>{{ quotaTypeLabel }}</span>
+            <template v-if="compactWindowSummary"><span>·</span><span class="tabular-nums text-neutral-fg-2">{{ compactWindowSummary }}</span></template>
+          </span>
+        </span>
+      </Button>
+
+      <Switch
+        v-if="!view.type.undetermined"
+        :model-value="view.enabled"
+        data-testid="quota-enabled-switch"
+        :disabled="view.configuring"
+        :aria-label="t('settings.providerEdit.quotaEnable')"
+        :title="t('settings.providerEdit.quotaEnableHintIdle')"
+        @update:model-value="onToggleEnabled"
+      />
+      <Button
+        variant="ghost"
+        class="size-6 shrink-0 rounded-sm p-0 text-neutral-dim hover:text-neutral-fg"
+        :aria-expanded="open"
+        :aria-label="t('settings.providerEdit.quotaCompactToggle')"
+        data-testid="quota-compact-toggle"
+        @click="open = !open"
+      >
+        <ChevronDown class="size-3.5 transition-transform duration-[var(--duration-fast)]" :class="open ? '' : '-rotate-90'" />
+      </Button>
     </div>
 
-    <!--
-      D8：类型未定——只留下拉与一句说明，不渲染开关 / 凭证区 / 按钮（也天然堵掉「没选类型就开开关」）。
-      「类型未定」有两种来源（§7.2）：草稿为空，或草稿有值但 preset 未命中（历史数据 / 手工编辑
-      providers.json）。后者若继续渲染参数区，未知 fetcher 会借 api-key 分支给出一组永远无法生效
-      的控件，正是 D8 要堵的反例；两来源共用同一指引（module view.type.undetermined 归一）。
-    -->
-    <p v-if="view.type.undetermined" class="text-[length:var(--text-3xs)] text-neutral-dim" data-testid="quota-no-type-hint">
-      {{ t('settings.providerEdit.quotaTypeFirstHint') }}
-    </p>
+    <div v-show="open" class="mt-1.5 flex flex-col rounded-md bg-surface-2 px-3 py-2.5" data-testid="quota-compact-panel">
+      <div class="flex flex-wrap items-center gap-2">
+        <Select
+          :model-value="view.type.selected"
+          @update:model-value="selectType"
+        >
+          <SelectTrigger class="h-8 w-[168px] text-[length:var(--text-xs)]" data-testid="quota-type-select">
+            <SelectValue :placeholder="t('settings.providerEdit.quotaTypePlaceholder')" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem
+              v-for="opt in view.type.options"
+              :key="opt.value"
+              :value="opt.value"
+            >{{ opt.label }}</SelectItem>
+          </SelectContent>
+        </Select>
 
-    <template v-else>
-      <!-- 启用开关（D4：纯配置位——拨动即时落盘，不触发任何网络请求） -->
-      <div class="flex items-center justify-between py-1.5">
-        <span class="text-[length:var(--text-xs)] text-neutral-fg">
-          {{ t('settings.providerEdit.quotaEnable') }}
-          <span class="text-[length:var(--text-3xs)] text-neutral-dim">{{ t('settings.providerEdit.quotaEnableHintIdle') }}</span>
-        </span>
-        <Switch
-          :model-value="view.enabled"
-          data-testid="quota-enabled-switch"
-          :disabled="view.configuring"
-          @update:model-value="onToggleEnabled"
-        />
-      </div>
-
-      <!-- Cookie 类：cookie 输入（D7 掩码哨兵：已保存显示 QUOTA_SECRET_MASK，聚焦全选粘贴即覆盖） -->
-      <div v-if="view.credential.form === 'cookie'" class="mt-2" data-testid="quota-cookie-block">
-        <Label class="mb-1 block text-[length:var(--text-3xs)] text-neutral-mid">
-          Cookie
-          <span class="normal-case text-neutral-dim">· {{ fieldBadgeLabel(isMissing('cookie')) }}</span>
-        </Label>
-        <Textarea
-          v-model="draft.cookie"
-          class="min-h-[56px] resize-y font-mono text-[length:var(--text-2xs)]"
-          :placeholder="t('settings.providerEdit.quotaCookiePlaceholder')"
-          data-testid="quota-cookie-input"
-          @focus="selectSecretMask('cookie', $event)"
-        />
-        <p
-          v-if="isMissing('cookie')"
-          class="mt-1 text-[length:var(--text-3xs)] text-warn"
-          data-testid="quota-missing-cookie"
-        >{{ missingHint('cookie') }}</p>
-        <!--
-          cookie 自动续期：执行体是 main 隐藏窗口刷新器（写回 secrets 文件，写盘即生效），
-          成功后 module 内重跑 testQuery 且保留「已续期」状态（重查成败由测试结果区独立
-          呈现）。可用性判定（cookie 形态 + fetcher 在册 + 类型未变）在 module
-          （view.cookieRefresh.available），此处只做渲染与 i18n 映射；不在册的
-          cookie 类 fetcher（如 opendesign）不渲染本入口。
-        -->
-        <div v-if="view.cookieRefresh.available" class="mt-1.5 flex items-center gap-2" data-testid="quota-cookie-refresh">
-          <Button
-            class="h-6 gap-1 px-2 text-[length:var(--text-2xs)]"
-            :disabled="view.cookieRefresh.running || view.cookieRefresh.remoteDisabled"
-            :title="view.cookieRefresh.remoteDisabled ? t('remoteMode.quotaCookieRefresh') : undefined"
-            data-testid="quota-cookie-refresh-btn"
-            @click="refreshCookie()"
+        <template v-if="!view.type.undetermined">
+          <div
+            v-if="view.credential.form !== 'cookie' && view.credential.exclusiveApplicable"
+            data-testid="quota-credential-source"
+            class="inline-flex gap-0.5 rounded-sm bg-bg-input p-0.5"
+            role="group"
+            :aria-label="t('settings.providerEdit.quotaCredentialSourceLabel')"
           >
-            <Loader2 v-if="view.cookieRefresh.running" class="animate-spin" />
-            {{ cookieRefreshButtonText }}
-          </Button>
-          <span
-            v-if="view.cookieRefresh.remoteDisabled && !view.cookieRefresh.running"
-            class="text-[length:var(--text-3xs)] text-warn"
-            data-testid="quota-cookie-refresh-remote-hint"
-          >{{ t('remoteMode.quotaCookieRefresh') }}</span>
-          <span
-            v-if="cookieRefreshStatusText"
-            class="text-[length:var(--text-3xs)]"
-            :class="view.cookieRefresh.result === 'fail' ? 'text-danger' : 'text-neutral-dim'"
-            data-testid="quota-cookie-refresh-status"
-          >{{ cookieRefreshStatusText }}</span>
-        </div>
-      </div>
-
-      <!-- api-key 类：凭证来源分段控件（D3）+ 专属 Key 输入（仅选「用专属 Key」时出现） -->
-      <template v-else>
-        <div v-if="view.credential.exclusiveApplicable" class="mt-1.5" data-testid="quota-credential-source">
-          <Label class="mb-1 block text-[length:var(--text-3xs)] text-neutral-mid">
-            {{ t('settings.providerEdit.quotaCredentialSourceLabel') }}
-          </Label>
-          <div class="inline-flex gap-0.5 rounded-sm bg-bg-input p-0.5" role="group">
             <Button
               variant="ghost"
               class="h-6 rounded-sm px-2.5 text-[length:var(--text-2xs)]"
@@ -144,48 +93,123 @@
               @click="setCredentialSource('exclusive')"
             >{{ t('settings.providerEdit.quotaSourceExclusive') }}</Button>
           </div>
-          <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim" data-testid="quota-source-hint">{{ sourceHintText }}</p>
-        </div>
+          <span class="min-w-1 flex-1" />
+          <a
+            v-if="view.help"
+            :href="view.help.url"
+            target="_blank"
+            rel="noopener"
+            class="inline-flex shrink-0 items-center gap-1 text-[length:var(--text-2xs)] text-accent hover:underline"
+            :title="`${view.help.text} · ${view.help.url}`"
+          >
+            {{ t('settings.providerEdit.quotaGetCredential') }}
+            <ExternalLink class="size-3" />
+          </a>
+          <Button
+            class="h-7 shrink-0 gap-1 px-2.5 text-[length:var(--text-2xs)]"
+            :disabled="!view.readiness.ready || view.configuring"
+            data-testid="quota-save-test-btn"
+            @click="saveAndTest()"
+          >
+            <Loader2 v-if="view.configuring" class="animate-spin" />
+            {{ view.configuring ? t('settings.providerEdit.quotaSaveAndTestRunning') : t('settings.providerEdit.quotaSaveAndTest') }}
+          </Button>
+        </template>
+      </div>
 
-        <div v-if="view.credential.exclusiveApplicable && draft.credentialSource === 'exclusive'" class="mt-1.5" data-testid="quota-exclusive-key-block">
-          <Label class="mb-1 block text-[length:var(--text-3xs)] text-neutral-mid">
-            {{ t('settings.providerEdit.quotaApiKey') }}
-            <span class="normal-case text-neutral-dim">· {{ fieldBadgeLabel(isMissing('apiKey')) }}</span>
+      <template v-if="!view.type.undetermined">
+        <p
+          v-if="!view.readiness.ready"
+          class="mt-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
+          data-testid="quota-ready-hint"
+        >{{ t('settings.providerEdit.quotaReadyHint') }}</p>
+
+        <div v-if="view.credential.form === 'cookie'" class="mt-2" data-testid="quota-cookie-block">
+          <Label class="mb-1 block text-[length:var(--text-2xs)] text-neutral-mid">
+            Cookie
+            <span class="font-normal text-neutral-dim">· {{ fieldBadgeLabel(isMissing('cookie')) }}</span>
           </Label>
-          <Input
-            v-model="draft.apiKey"
-            type="password"
-            class="h-8 font-mono text-[length:var(--text-2xs)]"
-            :placeholder="exclusiveKeyPlaceholder"
-            data-testid="quota-apikey-input"
-            @focus="selectSecretMask('apiKey', $event)"
+          <Textarea
+            v-model="draft.cookie"
+            class="min-h-[52px] resize-y font-mono text-[length:var(--text-2xs)]"
+            :placeholder="t('settings.providerEdit.quotaCookiePlaceholder')"
+            data-testid="quota-cookie-input"
+            @focus="selectSecretMask('cookie', $event)"
           />
           <p
-            v-if="isMissing('apiKey')"
-            class="mt-1 text-[length:var(--text-3xs)] text-warn"
-            data-testid="quota-missing-apikey"
-          >{{ missingHint('apiKey') }}</p>
+            v-if="isMissing('cookie')"
+            class="mt-1 text-[length:var(--text-2xs)] text-warn"
+            data-testid="quota-missing-cookie"
+          >{{ missingHint('cookie') }}</p>
+          <div v-if="view.cookieRefresh.available" class="mt-1.5 flex flex-wrap items-center gap-2" data-testid="quota-cookie-refresh">
+            <Button
+              class="h-6 gap-1 px-2 text-[length:var(--text-2xs)]"
+              :disabled="view.cookieRefresh.running || view.cookieRefresh.remoteDisabled"
+              :title="view.cookieRefresh.remoteDisabled ? t('remoteMode.quotaCookieRefresh') : undefined"
+              data-testid="quota-cookie-refresh-btn"
+              @click="refreshCookie()"
+            >
+              <Loader2 v-if="view.cookieRefresh.running" class="animate-spin" />
+              {{ cookieRefreshButtonText }}
+            </Button>
+            <span
+              v-if="view.cookieRefresh.remoteDisabled && !view.cookieRefresh.running"
+              class="text-[length:var(--text-2xs)] text-warn"
+              data-testid="quota-cookie-refresh-remote-hint"
+            >{{ t('remoteMode.quotaCookieRefresh') }}</span>
+            <span
+              v-if="cookieRefreshStatusText"
+              class="text-[length:var(--text-2xs)]"
+              :class="view.cookieRefresh.result === 'fail' ? 'text-danger' : 'text-neutral-dim'"
+              data-testid="quota-cookie-refresh-status"
+            >{{ cookieRefreshStatusText }}</span>
+          </div>
         </div>
-        <!--
-          凭证来源 = Provider 且不可用：两套文案（§7.4 跨区块时序）——provider 表单是草稿模型，
-          用户刚填了 Key 但没保存 provider 时，runtime 读不到（按钮仍灰不是判定错误），必须说清。
-          分档判定在 module（view.credential.providerWarning），此处只映射文案。
-        -->
-        <p
-          v-else-if="view.credential.providerWarning"
-          class="mt-1 text-[length:var(--text-3xs)] text-warn"
-          data-testid="quota-provider-credential-warning"
-        >{{ providerCredentialWarningText }}</p>
-      </template>
 
-      <!-- 用户维度参数（2026-10 泛化，原 workspace 单框；按 preset.params 逐项渲染；
-           明文回显，D13 判定只看草稿。缺口提示 / 徽标按 key 判定（isParamMissing）：
-           多必填参数时只挂真正缺的那个框——missing 的 'param' 条目按键聚合、不编码 key） -->
-      <template v-for="param in view.params" :key="param.key">
-        <div class="mt-2" :data-testid="`quota-param-block-${param.key}`">
-          <Label class="mb-1 block text-[length:var(--text-3xs)] text-neutral-mid">
+        <div v-else class="mt-2 flex flex-col gap-1.5">
+          <p
+            v-if="view.credential.exclusiveApplicable"
+            class="text-[length:var(--text-2xs)] text-neutral-dim"
+            data-testid="quota-source-hint"
+          >{{ sourceHintText }}</p>
+          <div
+            v-if="view.credential.exclusiveApplicable && draft.credentialSource === 'exclusive'"
+            data-testid="quota-exclusive-key-block"
+          >
+            <Label class="mb-1 block text-[length:var(--text-2xs)] text-neutral-mid">
+              {{ t('settings.providerEdit.quotaApiKey') }}
+              <span class="text-neutral-dim">· {{ fieldBadgeLabel(isMissing('apiKey')) }}</span>
+            </Label>
+            <Input
+              v-model="draft.apiKey"
+              type="password"
+              class="h-8 font-mono text-[length:var(--text-2xs)]"
+              :placeholder="exclusiveKeyPlaceholder"
+              data-testid="quota-apikey-input"
+              @focus="selectSecretMask('apiKey', $event)"
+            />
+            <p
+              v-if="isMissing('apiKey')"
+              class="mt-1 text-[length:var(--text-2xs)] text-warn"
+              data-testid="quota-missing-apikey"
+            >{{ missingHint('apiKey') }}</p>
+          </div>
+          <p
+            v-else-if="view.credential.providerWarning"
+            class="text-[length:var(--text-2xs)] text-warn"
+            data-testid="quota-provider-credential-warning"
+          >{{ providerCredentialWarningText }}</p>
+        </div>
+
+        <div
+          v-for="param in view.params"
+          :key="param.key"
+          class="mt-2"
+          :data-testid="`quota-param-block-${param.key}`"
+        >
+          <Label class="mb-1 block text-[length:var(--text-2xs)] text-neutral-mid">
             {{ param.label }}
-            <span class="normal-case text-neutral-dim">· {{ fieldBadgeLabel(isParamMissing(param)) }}</span>
+            <span class="text-neutral-dim">· {{ fieldBadgeLabel(isParamMissing(param)) }}</span>
           </Label>
           <Input
             :model-value="draft.params[param.key] ?? ''"
@@ -196,92 +220,60 @@
           />
           <p
             v-if="isParamMissing(param)"
-            class="mt-1 text-[length:var(--text-3xs)] text-warn"
+            class="mt-1 text-[length:var(--text-2xs)] text-warn"
             :data-testid="`quota-missing-param-${param.key}`"
           >{{ missingHint('param') }}</p>
-          <p v-if="param.helpText" class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim">{{ param.helpText }}</p>
+          <p v-if="param.helpText" class="mt-0.5 text-[length:var(--text-2xs)] text-neutral-dim">{{ param.helpText }}</p>
         </div>
+
+        <div v-if="test.status === 'success' && test.row" class="mt-2.5" data-testid="quota-result">
+          <div class="flex items-center gap-1.5 text-[length:var(--text-2xs)] text-success">
+            <CheckCircle2 class="size-3" />
+            {{ t('settings.providerEdit.quotaTestSuccess') }}
+            <span v-if="test.lastFetchAt" class="text-neutral-dim">· {{ formatTimeAgo(test.lastFetchAt) }}</span>
+          </div>
+          <div class="mt-1.5 rounded-sm bg-bg-input px-2.5 py-1.5" data-testid="quota-result-windows">
+            <QuotaWindowList :windows="visibleWindows" :labels="windowLabels" tone="current" />
+          </div>
+        </div>
+
+        <div v-if="test.status === 'error'" class="mt-2.5" data-testid="quota-error">
+          <div class="flex items-center gap-1.5 text-[length:var(--text-2xs)] text-danger" data-testid="quota-error-msg">
+            <AlertCircle class="size-3" />
+            {{ failMessage }}
+          </div>
+          <Button
+            v-if="view.credential.form === 'cookie'"
+            variant="ghost"
+            class="mt-1 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
+            data-testid="quota-update-cookie-btn"
+            @click="clearCookieDraft"
+          >
+            {{ t('settings.providerEdit.quotaUpdateCookie') }}
+          </Button>
+          <Button
+            v-if="test.row"
+            variant="ghost"
+            class="mt-1 ml-2 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
+            data-testid="quota-toggle-last-success"
+            @click="showLastSuccess = !showLastSuccess"
+          >
+            {{ showLastSuccess ? t('settings.providerEdit.collapse') : t('settings.providerEdit.quotaLastSuccessToggle') }}
+          </Button>
+          <div v-if="showLastSuccess && test.row" class="mt-1.5 rounded-sm bg-bg-input px-2.5 py-1.5" data-testid="quota-last-success">
+            <p v-if="test.lastFetchAt" class="mb-1 text-[length:var(--text-3xs)] text-neutral-dim">
+              {{ t('settings.providerEdit.quotaLastSuccessAt', { time: formatAbsoluteTime(test.lastFetchAt) }) }}
+            </p>
+            <QuotaWindowList :windows="visibleWindows" :labels="windowLabels" tone="muted" />
+          </div>
+        </div>
+
+        <p v-if="view.configureError" class="mt-1.5 text-[length:var(--text-2xs)] text-danger" data-testid="quota-configure-error">{{ view.configureError }}</p>
       </template>
-
-      <!-- 帮助链接 -->
-      <p v-if="view.help" class="mt-1.5 flex items-start gap-1 text-[length:var(--text-3xs)] text-neutral-dim">
-        <ExternalLink class="mt-0.5 size-3 shrink-0" />
-        <span>{{ view.help.text }}
-          <a
-            :href="view.help.url"
-            target="_blank"
-            rel="noopener"
-            class="text-accent hover:underline"
-          >{{ view.help.url }}</a>
-        </span>
-      </p>
-
-      <!-- D2 单动作按钮：保存并测试（D1 齐备性置灰是唯一门控；无网络副作用之外的第二个动作） -->
-      <div class="mt-2 flex items-center gap-2" data-testid="quota-actions">
-        <Button
-          class="h-7 gap-1 px-2.5 text-[length:var(--text-2xs)]"
-          :disabled="!view.readiness.ready || view.configuring"
-          data-testid="quota-save-test-btn"
-          @click="saveAndTest()"
-        >
-          <Loader2 v-if="view.configuring" class="animate-spin" />
-          {{ view.configuring ? t('settings.providerEdit.quotaSaveAndTestRunning') : t('settings.providerEdit.quotaSaveAndTest') }}
-        </Button>
-        <span v-if="!view.readiness.ready" class="text-[length:var(--text-3xs)] text-neutral-dim" data-testid="quota-ready-hint">
-          {{ t('settings.providerEdit.quotaReadyHint') }}
-        </span>
-      </div>
-
-      <!-- 测试查询成功 + 内联额度预览（3 窗口行；B-3：used/limit 绝对量 + pct 双轨） -->
-      <div v-if="test.status === 'success' && test.row" class="mt-2" data-testid="quota-result">
-        <div class="flex items-center gap-1.5 text-[length:var(--text-2xs)] text-success">
-          <CheckCircle2 class="size-3" />
-          {{ t('settings.providerEdit.quotaTestSuccess') }}
-          <span v-if="test.lastFetchAt" class="text-neutral-dim">· {{ formatTimeAgo(test.lastFetchAt) }}</span>
-        </div>
-        <div class="mt-2 rounded-sm border border-border bg-bg-input p-2.5" data-testid="quota-result-windows">
-          <QuotaWindowList :windows="visibleWindows" :labels="windowLabels" tone="current" />
-        </div>
-      </div>
-
-      <!-- 测试查询失败（B-3 / A2-4）：失败态整体替换数据展示，旧缓存只经「查看上次成功数据」展开可见 -->
-      <div v-if="test.status === 'error'" class="mt-2" data-testid="quota-error">
-        <div class="flex items-center gap-1.5 text-[length:var(--text-2xs)] text-danger" data-testid="quota-error-msg">
-          <AlertCircle class="size-3" />
-          {{ failMessage }}
-        </div>
-        <Button
-          v-if="view.credential.form === 'cookie'"
-          variant="ghost"
-          class="mt-1 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
-          data-testid="quota-update-cookie-btn"
-          @click="clearCookieDraft"
-        >
-          {{ t('settings.providerEdit.quotaUpdateCookie') }}
-        </Button>
-        <!-- 「查看上次成功数据」入口（design §3.4：旧缓存保留内存不直接展示，防陈旧数据当当前额度） -->
-        <Button
-          v-if="test.row"
-          variant="ghost"
-          class="mt-1 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
-          data-testid="quota-toggle-last-success"
-          @click="showLastSuccess = !showLastSuccess"
-        >
-          {{ showLastSuccess ? t('settings.providerEdit.collapse') : t('settings.providerEdit.quotaLastSuccessToggle') }}
-        </Button>
-        <div v-if="showLastSuccess && test.row" class="mt-2 rounded-sm border border-border bg-bg-input p-2.5" data-testid="quota-last-success">
-          <p v-if="test.lastFetchAt" class="mb-1 text-[length:var(--text-3xs)] text-neutral-dim">
-            {{ t('settings.providerEdit.quotaLastSuccessAt', { time: formatAbsoluteTime(test.lastFetchAt) }) }}
-          </p>
-          <QuotaWindowList :windows="visibleWindows" :labels="windowLabels" tone="muted" />
-        </div>
-      </div>
-
-      <!-- 配置错误（D9：统一走 i18n 的保存类错误出口） -->
-      <p v-if="view.configureError" class="mt-1 text-[length:var(--text-2xs)] text-danger" data-testid="quota-configure-error">{{ view.configureError }}</p>
-    </template>
+    </div>
   </div>
 </template>
+
 
 <script setup lang="ts">
 /**
@@ -293,11 +285,11 @@
  */
 import { Button, Switch, Label, Textarea, Input, Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@taiji/ui'
 import { computed, ref } from 'vue'
-import { Loader2, CheckCircle2, AlertCircle, ExternalLink } from '@lucide/vue'
+import { Loader2, CheckCircle2, AlertCircle, ChevronDown, ExternalLink } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { formatQuotaTimeAgo } from './format-time-ago'
 
-import type { QuotaCredentialSource } from '@taiji/shared'
+import { formatQuotaPct, type QuotaCredentialSource } from '@taiji/shared'
 import { QUOTA_SECRET_MASK, isQuotaParamMissing } from '@taiji/core'
 import type { QuotaParamView } from '@taiji/core'
 import { useQuotaConfigureModule } from '../injection-keys'
@@ -402,6 +394,30 @@ const visibleWindows = computed<VisibleWindow[]>(() => {
 
 /** 「查看上次成功数据」展开态（B-3 / design §3.4：失败态下旧缓存折叠展示） */
 const showLastSuccess = ref(false)
+
+/** Q1 折叠面板展开态（默认收起；仅本地展示位，不写盘不发请求） */
+const open = ref(false)
+/** 摘要窗口数上限：只取前两个窗口（5h / 本周）组成紧凑摘要 */
+const QUOTA_SUMMARY_WINDOW_COUNT = 2
+
+const quotaTypeLabel = computed<string>(() => {
+  const sel = view.value.type.selected
+  const opt = view.value.type.options.find((o) => o.value === sel)
+  return opt?.label ?? String(sel ?? '')
+})
+
+/** 已有本次会话成功结果时拼「5h 24% · 本周 61%」摘要；无结果（未查询过）返回空串不编造数字 */
+const compactWindowSummary = computed<string>(() => {
+  const row = test.value.row
+  if (!row) return ''
+  const parts: string[] = []
+  const n = Math.min(QUOTA_SUMMARY_WINDOW_COUNT, row.wins.length)
+  for (let i = 0; i < n; i++) {
+    const w = row.wins[i]
+    if (w && w.pct !== null) parts.push(`${windowLabels[i] ?? ''} ${formatQuotaPct(w.pct)}%`)
+  }
+  return parts.join(' · ')
+})
 
 /** 缺口判定（cookie / apiKey 直查 readiness.missing；'type' 已在模板层走 D8 分支，不进入本判定） */
 function isMissing(key: 'cookie' | 'apiKey'): boolean {

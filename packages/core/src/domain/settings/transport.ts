@@ -120,6 +120,9 @@ export interface ProviderCatalogsRefreshResult {
   persistFailed?: boolean
 }
 
+/** 单 provider 手动模型列表刷新回包（与 protocol ServerMessageMap['config.refreshProviderModels'] 同源）。 */
+export type ProviderModelRefreshResult = ServerMessage<'config.refreshProviderModels'>['payload']
+
 /** OAuth 事件 payload（token 永不出现在 payload，脱敏红线）。 */
 export type AuthDeviceCodePayload = ServerMessage<'auth.deviceCode'>['payload']
 export type AuthAuthUrlPayload = ServerMessage<'auth.authUrl'>['payload']
@@ -198,6 +201,8 @@ export interface SettingsTransport {
   detectSources(): Promise<SourceDetectResult[]>
   /** 进入 Settings Provider 页触发远程模型目录刷新（fail-safe；failed 非空 → 目录可能过期） */
   refreshProviderCatalogs(): Promise<ProviderCatalogsRefreshResult>
+  /** 手动强制刷新单个 provider（行 id，含实例 id）的模型列表；成功更新 checkedAt 并广播，失败返回 error 保留旧数据。 */
+  refreshProviderModels(providerId: string): Promise<ProviderModelRefreshResult>
   /** quota presets 合并视图拉取（基线 ⊕ 远程；连接建立即拉缓存，聊天面板 hover 依赖） */
   listQuotaPresets(): Promise<QuotaPreset[]>
   /** 按 sources 扫描 skill（加入 discovery） */

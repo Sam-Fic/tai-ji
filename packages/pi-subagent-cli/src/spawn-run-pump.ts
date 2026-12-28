@@ -12,10 +12,13 @@ import { PassThrough } from "node:stream";
 import { isBrokenPipeError } from "@zhushanwen/pi-rpc";
 import { getLogger, pumpNdjsonLines } from "@zhushanwen/subagent-engine-sdk";
 
+// 经 leaf 子出口取（不进裸 barrel）：bin 的 workspace src 回退形态由 node 原生
+// type-stripping 直载，barrel 内无后缀相对导入 node ESM 解析不了（ERR_MODULE_NOT_FOUND），
+// leaf 文件零相对导入可安全直载（子出口声明见 extension-protocol package.json）。
+import { classifyPendingEntryEvent } from "@zhushanwen/extension-protocol/pending-entries";
 import { unregisterActiveChild } from "./active-children.ts";
 import { dispatchControlResponse } from "./control-responses.ts";
 import { toErrorMessage } from "./error-message.ts";
-import { classifyPendingEntryEvent } from "@zhushanwen/extension-protocol";
 import { extractGetStateFields, type GetStateResult } from "./get-state-handshake.ts";
 import type { PromptAckTracker, PromptAckResult } from "./prompt-ack.ts";
 import type { RawMirrorWriter } from "./raw-mirror.ts";

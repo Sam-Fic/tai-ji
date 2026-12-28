@@ -1632,6 +1632,7 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     listBuiltinProviders: fwd('config', 'listBuiltinProviders', [], (t) => t.listBuiltinProviders()),
     detectSources: fwd('config', 'detectSources', [], (t) => t.detectSources()),
     refreshProviderCatalogs: fwd('config', 'refreshProviderCatalogs', [], (t) => t.refreshProviderCatalogs()),
+    refreshProviderModels: fwd('config', 'refreshProviderModels', ['deepseek-2'], (t, providerId) => t.refreshProviderModels(providerId)),
     scanSkills: fwd('config', 'scanSkills', ['probe-skill-src'], (t, sources) => t.scanSkills(sources)),
     scanAgents: fwd('config', 'scanAgents', ['probe-agent-src'], (t, sources) => t.scanAgents(sources)),
     listQuotaPresets: fwd('config', 'listQuotaPresets', [], (t) => t.listQuotaPresets()),
