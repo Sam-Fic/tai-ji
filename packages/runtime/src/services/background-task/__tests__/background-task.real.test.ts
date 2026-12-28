@@ -12,6 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -444,7 +445,7 @@ function makeDeps(overrides: Partial<BackgroundTaskServiceDeps> = {}): Backgroun
   const isPidAlive = overrides.isPidAlive ?? vi.fn((pid: number) => pid === TASK_PID || pid === OWNER_PID)
   const killProcessTree = overrides.killProcessTree ?? vi.fn()
   const probeProcessStartTimeMs = overrides.probeProcessStartTimeMs ?? vi.fn(async () => STARTED_AT) // 缺省：进程启于登记前（降级档恒过）
-  return { isPidAlive, killProcessTree, probeProcessStartTimeMs }
+  return { isPidAlive, killProcessTree, probeProcessStartTimeMs, ...(overrides.watchDir ? { watchDir: overrides.watchDir } : {}) }
 }
 
 function makeService(deps: BackgroundTaskServiceDeps, onTasksChanged = vi.fn()): BackgroundTaskService {
@@ -639,39 +640,62 @@ describe('子代理后台任务聚合视图', () => {
     }
   })
 
-  it('子代理进程新写 registry 触发 fs.watch 事件驱动推送（无 pi 事件、不手动 checkForChanges）', async () => {
-    vi.useRealTimers()
-    let pushResolve: ((sid: string) => void) | undefined
-    const firstPush = new Promise<string>((resolve) => { pushResolve = resolve })
-    const onTasksChanged = vi.fn((sid: string) => pushResolve?.(sid))
-    const service = makeService(makeDeps(), onTasksChanged)
-    try {
-      service.markWatched(SID)
-      onTasksChanged.mockClear()
-
-      // 完全模拟子代理进程内扩展写侧：watch 建立后才新建 pi sessionId 目录与 registry.json
-      writeSubagentSessionFile('sa-live.jsonl', SUB_PI_A)
-      writeSubRegistry(SUB_PI_A, [makeEntry({ taskId: 'bt-sub-live', sessionId: SUB_PI_A, state: 'running' })])
-
-      // 直接 await 推送回调确定性信号（超时仅作断言失败兜底，非轮询）
-      const PUSH_ASSERT_TIMEOUT_MS = 5000
-      const sidPushed = await Promise.race([
-        firstPush,
-        new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('backgroundTask push not delivered')), PUSH_ASSERT_TIMEOUT_MS)
-        }),
-      ])
-      expect(sidPushed).toBe(SID)
-      const lastCallArgs = onTasksChanged.mock.calls.at(-1)
-      expect(lastCallArgs?.[0]).toBe(SID)
-
-      // 签名未再变：手动再跑一次检测不重播
-      const callsAfterPush = onTasksChanged.mock.calls.length
-      service.checkForChanges()
-      expect(onTasksChanged).toHaveBeenCalledTimes(callsAfterPush)
-    } finally {
-      service.dispose()
+  it('fs.watch 事件驱动子代理任务推送：回调触发重算监听目录+签名去重广播，dispose 关闭全部句柄', () => {
+    interface FakeHandle {
+      dir: string
+      listener: () => void
+      errorCb?: (err: unknown) => void
+      closed: boolean
     }
+    const handles = new Map<string, FakeHandle>()
+    const allHandles: FakeHandle[] = []
+    const fakeWatchDir = (dir: string, listener: () => void) => {
+      const h: FakeHandle = { dir, listener, closed: false }
+      handles.set(dir, h)
+      allHandles.push(h)
+      return {
+        on: (ev: string, cb: (err: unknown) => void) => {
+          if (ev === 'error') h.errorCb = cb
+        },
+        close: () => {
+          if (!h.closed) {
+            h.closed = true
+            if (handles.get(dir) === h) handles.delete(dir)
+          }
+        },
+      } as unknown as FSWatcher
+    }
+
+    const onTasksChanged = vi.fn()
+    const service = makeService(makeDeps({ watchDir: fakeWatchDir }), onTasksChanged)
+    service.markWatched(SID)
+    // 子代理目录尚不存在 → 全部回落监听现存祖先目录 <dataDir>
+    expect([...handles.keys()]).toEqual([dataDir])
+
+    // 子代理进程写侧：新会话头 + 新 registry.json，随后 OS 向已挂监听目录投递事件
+    writeSubagentSessionFile('sa-live.jsonl', SUB_PI_A)
+    writeSubRegistry(SUB_PI_A, [makeEntry({ taskId: 'bt-sub-live', sessionId: SUB_PI_A, command: 'sub-live' })])
+    const rootHandle = handles.get(dataDir)
+    expect(rootHandle).toBeDefined()
+    rootHandle?.listener()
+
+    // 推送恰一次且会话归属主会话；监听集重算下移：补上子代理 registry 目录、撤掉不再引用的根祖先句柄
+    expect(onTasksChanged).toHaveBeenCalledTimes(1)
+    expect(onTasksChanged).toHaveBeenLastCalledWith(SID)
+    expect(rootHandle?.closed).toBe(true)
+    expect(handles.has(dirname(subRegistryPath(SUB_PI_A)))).toBe(true)
+
+    // 同签名无新写入时再次收到目录事件不重播
+    const handleAfter = handles.get(dirname(subRegistryPath(SUB_PI_A)))
+    handleAfter?.listener()
+    expect(onTasksChanged).toHaveBeenCalledTimes(1)
+
+    // watcher error 分支：移除失效句柄不抛出；dispose 关闭其余全部活跃句柄
+    handleAfter?.errorCb?.(new Error('simulated watcher dir removed'))
+    expect(handleAfter?.closed).toBe(true)
+    service.dispose()
+    expect([...handles.keys()]).toEqual([])
+    expect(allHandles.every((h) => h.closed)).toBe(true)
   })
 
   it('killTask 从主会话入口终止子代理任务：killing 预写落在子代理 registry，主 registry 不受影响', async () => {

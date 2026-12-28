@@ -120,6 +120,8 @@ export interface BackgroundTaskServiceDeps {
    * 默认 ps（macOS/Linux）/ Get-Process ISO 8601（Windows）。undefined = 探测不可得。
    */
   probeProcessStartTimeMs?: (pid: number) => Promise<number | undefined>
+  /** registry 目录非递归监听工厂。默认 fs.watch(dir, { persistent: false }, listener)；测试注入可控句柄以确定性驱动事件。 */
+  watchDir?: (dir: string, listener: () => void) => FSWatcher
 }
 
 export interface BackgroundTaskServiceOptions {
@@ -135,6 +137,7 @@ interface ResolvedDeps {
   isPidAlive: (pid: number) => boolean
   killProcessTree: (pid: number) => void
   probeProcessStartTimeMs: (pid: number) => Promise<number | undefined>
+  watchDir: (dir: string, listener: () => void) => FSWatcher
 }
 
 /** 锁内校验的分支裁决（killTask 消费；kind 与 D6 表格行号对应见各 return 点）。 */
@@ -179,6 +182,7 @@ export class BackgroundTaskService {
       // 默认实现包一层 onFallback 注入：进程组 kill 失败的回退诊断落 console（与原本地实现日志语义等价）
       killProcessTree: options.deps?.killProcessTree ?? ((pid: number) => killProcessTree(pid, processFallbackLog)),
       probeProcessStartTimeMs: options.deps?.probeProcessStartTimeMs ?? probeProcessStartTimeMs,
+      watchDir: options.deps?.watchDir ?? ((dir, listener) => fsWatch(dir, { persistent: false }, listener)),
     }
   }
 
@@ -385,7 +389,7 @@ export class BackgroundTaskService {
     for (const dir of targetDirs) {
       if (this.registryDirWatchers.has(dir)) continue
       try {
-        const watcher = fsWatch(dir, { persistent: false }, () => this.onRegistryWatchEvent())
+        const watcher = this.deps.watchDir(dir, () => this.onRegistryWatchEvent())
         // 被监听目录被删除/卸载时 FSWatcher 会 emit 'error'——无监听会抛未捕获异常炸 runtime 进程
         watcher.on('error', (err: unknown) => {
           if (this.registryDirWatchers.get(dir) !== watcher) return
