@@ -1936,12 +1936,35 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * maintenance 维护豁免口（SendCommandOptions）已随 ADR-0122 防御机制清查退役；
    * 60s 触发节流（BG_RECONCILE_TRIGGER_THROTTLE_MS 抑制窗）同批退役——无待补任务时
    * 扩展侧三判据早退，零输出零 turn。
+   *
+   * Host Bridge 直发（C2 命令式控制）：通道 READY → `background.reconcile` 反向方法
+   * （pi 侧 handler 与 `__taiji_bg_reconcile__` 命令共用同一条三域对账编排）；未 READY
+   * （{ok:false}）或端口未实装 → 旧 prompt 链（仅未发帧前回退）；已发帧后失败 throw →
+   * warn 留痕不回退（fire-and-forget 语义保持：不炸 getCommands 调用方，且禁止双发）。
    */
   private maybeTriggerBgReconcile(sessionId: string, client: IPiEngine): void {
-    // fire-and-forget：void 前缀表达「不消费结果」，.catch 防 unhandled rejection
-    void client.prompt(BG_RECONCILE_COMMAND).catch((err) => {
-      console.warn(`[session-service] bg reconcile trigger failed (sessionId=${sessionId}):`, err)
-    })
+    const triggerViaCommand = (): void => {
+      // fire-and-forget：void 前缀表达「不消费结果」，.catch 防 unhandled rejection
+      void client.prompt(BG_RECONCILE_COMMAND).catch((err) => {
+        console.warn(`[session-service] bg reconcile trigger failed (sessionId=${sessionId}):`, err)
+      })
+    }
+    const callPiBridge = this.pm.callPiBridge?.bind(this.pm)
+    if (callPiBridge === undefined) {
+      triggerViaCommand()
+      return
+    }
+    void callPiBridge(sessionId, 'background.reconcile', {})
+      .then((bridged) => {
+        if (bridged.ok) return
+        triggerViaCommand()
+      })
+      .catch((err) => {
+        console.warn(
+          `[session-service] bg reconcile bridge call failed (post-send failure, no fallback, sessionId=${sessionId}):`,
+          err,
+        )
+      })
   }
 
   /**

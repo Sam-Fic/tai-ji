@@ -37,6 +37,7 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { setActiveBackgroundTaskQuery } from "@zhushanwen/extension-protocol";
+import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
 import { dispatchResumeReconcile, getDeliveryPort, onDeliveryPortReady } from "@zhushanwen/pi-notify/delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
@@ -67,6 +68,14 @@ const logger = getLogger("base-tool-enhance");
 let pendingStartupReconcile: { pi: ExtensionAPI; ctx: ExtensionContext; reason: SessionStartEvent["reason"] } | null =
 	null;
 let portReadyUnsub: (() => void) | null = null;
+
+/**
+ * 最新 session 的 ctx（Host Bridge `background.reconcile` 延迟方法的 ctx 来源）：
+ * 延迟 handler 无 ctx 入参，读最近一次 session_start 的 ctx（同 host-bridge currentSession
+ * 范式——session 替换即覆盖，无 stale 累积）；首个 session_start 前为 null，handler 以
+ * method_unavailable 明确失败（不静默吞）。
+ */
+let latestResumeReconcileCtx: ExtensionContext | null = null;
 
 export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	// 端口就绪边沿订阅（factory 二调先退订旧订阅，防同进程重复 load 累积——同 notify
@@ -123,6 +132,8 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	// handler 消费该 promise，runner.js:632），
 	// promise 由其消费不产生 unhandled rejection；错误在维护链内 async 捕获
 	pi.on("session_start", (event: SessionStartEvent, ctx: ExtensionContext) => {
+		// Host Bridge background.reconcile 延迟方法的 ctx 源（见 latestResumeReconcileCtx 注释）
+		latestResumeReconcileCtx = ctx;
 		// G3-1 ②：会话启动清一次超龄残留 .log（前台截断保留日志无登记条目，唯一回收
 		// 边沿；ADR-0190 白名单 ③）。best-effort 不抛，不影响启动链
 		reapStaleTaskLogs(resolveTaijiDataDir(), ctx.sessionManager.getSessionId());
@@ -174,16 +185,30 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("__taiji_bg_reconcile__", {
 		description:
 			"Internal: rerun pending background-task reconcile + completion-notify redelivery (triggered by taiji runtime on session resume; session_start does not refire for same-process reattach)",
-		handler: async (_args: string, ctx: ExtensionCommandContext) => {
-			getSubagentService()?.runNotifyReconcileMaintenance("resume");
-			for (const failure of dispatchResumeReconcile(ctx)) {
-				logger.warn("resume reconcile listener failed; that domain retried at next reconcile edge", {
-					detail: { domain: failure.domain, err: toErrorMessage(failure.error) },
-				});
-			}
-			return runReconcileMaintenance(pi, ctx, "resume");
-		},
+		handler: async (_args: string, ctx: ExtensionCommandContext) => runResumeReconcile(pi, ctx),
 	});
+	// Host Bridge `background.reconcile` 方法提供者（延迟登记）：与上方内部命令同一编排
+	// （runResumeReconcile——三域切回对账链单一执行体，禁止第二套逻辑），host-bridge 扩展在
+	// 通道 READY 后经 installDeferredMethods 消费本登记（mount 早于 bootstrap 也不丢）。
+	// handler 无 ctx 入参，读最近一次 session_start 的 ctx（latestResumeReconcileCtx）；
+	// 首个 session_start 前到达 = method_unavailable 明确失败（runtime 侧 warn 留痕，
+	// fire-and-forget 语义不炸调用方）。
+	registerDeferredMethod("base-tool-enhance", "background.reconcile", async () => {
+		const ctx = latestResumeReconcileCtx;
+		if (ctx === null) {
+			throw Object.assign(
+				new Error("background.reconcile: no session context yet (session_start has not fired)"),
+				{ code: "method_unavailable" },
+			);
+		}
+		await runResumeReconcile(pi, ctx);
+		return { accepted: true };
+	});
+}
+
+/** 测试复位（mock-unit-bundle.test.ts 同目录用例；生产链路不消费）：清 module 级 ctx 槽。 */
+export function _resetResumeReconcileCtxForTest(): void {
+	latestResumeReconcileCtx = null;
 }
 
 /**
@@ -245,4 +270,20 @@ async function runReconcileMaintenance(
 			detail: { err: toErrorMessage(err) },
 		});
 	}
+}
+
+/**
+ * 切回对账全量编排（`__taiji_bg_reconcile__` 内部命令与 Host Bridge `background.reconcile`
+ * 延迟方法的唯一执行体——两入口必须共用本函数，禁止第二套编排）：① subagent 域经进程
+ * 单例转发（V4b 入口③）；② session-manager / subagent-workflow 两域经 delivery-port
+ * 注册槽派发（D8②）；③ bash 域维护链收尾。三步顺序与单入口时代逐字一致。
+ */
+async function runResumeReconcile(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+	getSubagentService()?.runNotifyReconcileMaintenance("resume");
+	for (const failure of dispatchResumeReconcile(ctx)) {
+		logger.warn("resume reconcile listener failed; that domain retried at next reconcile edge", {
+			detail: { domain: failure.domain, err: toErrorMessage(failure.error) },
+		});
+	}
+	await runReconcileMaintenance(pi, ctx, "resume");
 }

@@ -36,7 +36,7 @@ import {
 	loadBaseToolEnhanceConfig,
 	normalizeBaseToolEnhanceConfig,
 } from "../config.ts";
-import baseToolEnhanceExtension from "../index.ts";
+import baseToolEnhanceExtension, { _resetResumeReconcileCtxForTest } from "../index.ts";
 import { buildBashKillSummary, buildBashOutputSummary, renderBashToolResult } from "../render-result.ts";
 import { clearExitWatchesForTest } from "../background/exit-watch.ts";
 import { refreshPiReference, resetNotifyForTest } from "../background/notify.ts";
@@ -1086,6 +1086,129 @@ describe("__taiji_bg_reconcile__ command: two-domain reconcile dispatch via deli
 			await agentSettled({}, ctx);
 
 			expect(dispatchResumeReconcileMock).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+});
+
+// [Host Bridge C2 命令式控制] `background.reconcile` 延迟方法：runtime 经桥接直调的
+// pi 侧提供者。契约 = 与 `__taiji_bg_reconcile__` 命令共用同一编排（runResumeReconcile
+// ——三域切回对账链单一执行体，禁止第二套逻辑），本组用例锁三件事：
+// ① 注册 + 与命令同链（三域转发与 bash 域 zombie 收殓效果逐字段一致）；
+// ② ctx 来源 = 最近一次 session_start（延迟 handler 无 ctx 入参）；
+// ③ 首个 session_start 前到达 = method_unavailable 明确失败（不静默吞，
+//   runtime 侧 warn 留痕；fire-and-forget 语义不炸调用方）。
+describe("background.reconcile deferred method (Host Bridge provider, same chain as the command)", () => {
+	// 共享模块 mock：调用历史每用例清零（前面用例的 handler 派发不串入计数断言）
+	beforeEach(() => {
+		dispatchResumeReconcileMock.mockClear();
+		_resetResumeReconcileCtxForTest();
+	});
+
+	/** 安装扩展并从 fake channel 取出延迟 handler（host-bridge installDeferredMethods 同款消费面）。 */
+	async function mountAndFlushDeferredHandler() {
+		setupOfficialFactory();
+		const pi = createMockPi();
+		baseToolEnhanceExtension(pi as unknown as ExtensionAPI);
+		const registerMethod = vi.fn(() => () => {});
+		const { installDeferredMethods } = await import("@zhushanwen/extension-protocol/host-bridge");
+		installDeferredMethods({ registerMethod } as never);
+		const call = registerMethod.mock.calls.find((entry) => entry[1] === "background.reconcile");
+		expect(call, "background.reconcile deferred method must be registered").toBeDefined();
+		return { pi, handler: call?.[2] as (params: unknown, signal: AbortSignal) => Promise<unknown> };
+	}
+
+	it("runs the same reconcile chain as the command (three-domain forward + zombie settle on the SAME pi reference)", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "bte-bridge-"));
+		dataDirRef.dir = dataDir;
+		vi.stubEnv("TAIJI_AGENT_DATA_DIR", dataDir);
+		const service = { runNotifyReconcileMaintenance: vi.fn() };
+		subagentServiceRef.current = service;
+		const sessionId = "sess-bridge";
+		const writeZombie = (): void =>
+			writeRegistryEntry(getRegistryPath(dataDir, sessionId), {
+				taskId: "bt-1700000000-brg001",
+				pid: 12345,
+				command: "sleep 3600",
+				outputFile: "/tmp/brg.log",
+				startedAt: 1_700_000_000_000,
+				state: "orphaned",
+				ownerPiPid: 1,
+				sessionId,
+			});
+		try {
+			const { pi, handler } = await mountAndFlushDeferredHandler();
+			// ctx 唯一注入点 = session_start 边沿（延迟 handler 无 ctx 入参）；entries 预置
+			// pending:register（与命令路径用例同款最小 entries 集，zombie 收殓的判据输入）
+			const sessionStart = pi.on.mock.calls.find((call) => call[0] === "session_start")?.[1] as (
+				event: unknown,
+				ctx: unknown,
+			) => Promise<void>;
+			const ctx = {
+				sessionManager: {
+					getSessionId: () => sessionId,
+					getSessionFile: () => undefined,
+					getEntries: () => [
+						{
+							customType: "pending:register",
+							data: { id: "bt-1700000000-brg001", type: "bash", name: "sleep 3600" },
+						},
+					],
+				},
+			};
+			// 端口就绪形态（生产由 pi-notify 的 session_start 保证）：session_start 直跑
+			// 维护链不登记待办——本次链先消费首批僵尸（与延迟 handler 的链互不干扰）
+			const { bindDeliveryPort, _resetDeliveryPortForTest } = await import("@zhushanwen/pi-notify/delivery-port");
+			_resetDeliveryPortForTest();
+			bindDeliveryPort({
+				appendEntry: () => {},
+				readSessionEntries: () => [],
+				sessionId: () => sessionId,
+				sendMessage: () => {},
+				onMessageEnd: () => () => {},
+				onAgentSettled: () => () => {},
+				onSessionBeforeCompact: () => () => {},
+				onSessionCompact: () => () => {},
+				onSessionCompactFailed: () => () => {},
+				logger: { debug: () => {}, warn: () => {} },
+			});
+			writeZombie();
+			await sessionStart({ type: "session_start", reason: "resume" }, ctx);
+
+			// session_start 边沿已消费一次维护链；重置观察点后重写同 id 僵尸，桥接 handler
+			// 必须产出与命令路径逐字段一致的收殓效果（同 appendEntry 权威路径）
+			writeZombie();
+			(pi.appendEntry as ReturnType<typeof vi.fn>).mockClear();
+
+			const result = await handler({}, new AbortController().signal);
+
+			expect(result).toEqual({ accepted: true });
+			expect(service.runNotifyReconcileMaintenance).toHaveBeenCalledWith("resume");
+			expect(dispatchResumeReconcileMock).toHaveBeenCalledWith(ctx);
+			expect(pi.appendEntry).toHaveBeenCalledWith("pending:unregister", {
+				id: "bt-1700000000-brg001",
+				reason: "cancelled",
+				status: "cancelled",
+			});
+		} finally {
+			subagentServiceRef.current = null;
+			const { _resetDeliveryPortForTest } = await import("@zhushanwen/pi-notify/delivery-port");
+			_resetDeliveryPortForTest();
+			rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+			dataDirRef.dir = "/tmp/bte-fake-agent-dir";
+			vi.unstubAllEnvs();
+			resetNotifyForTest();
+		}
+	});
+
+	it("no session context yet (session_start has not fired) → method_unavailable, no silent skip", async () => {
+		vi.stubEnv("TAIJI_AGENT_DATA_DIR", dataDirRef.dir);
+		try {
+			const { handler } = await mountAndFlushDeferredHandler();
+			await expect(handler({}, new AbortController().signal)).rejects.toMatchObject({
+				code: "method_unavailable",
+			});
 		} finally {
 			vi.unstubAllEnvs();
 		}
