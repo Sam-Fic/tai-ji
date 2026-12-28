@@ -910,3 +910,65 @@ describe('共享协议面对齐（protocol / core api / core mock 三方一致�
     await expect(mockSessionApi.workflowAction(SESSION, 'setModel', RUN_ID_A, { provider: 'p1', modelId: 'm1' })).resolves.toBeUndefined()
   })
 })
+
+// ======================================================================
+// ← C1 Host Bridge 直发路径（bridge READY 直调，未 READY 回退旧链）
+// ======================================================================
+
+describe('workflow.control bridge 直发路径', () => {
+  const RUN_OK = 'wf-11111111-1111-4111-8111-111111111111'
+
+  function bridgedClient(): { getCommands: () => Promise<Array<{ name: string }>>; prompt: ReturnType<typeof vi.fn> } {
+    return { getCommands: async () => [{ name: 'workflows' }], prompt: vi.fn(() => Promise.resolve('handled')) }
+  }
+
+  it('bridge READY → 直发 workflow.control 且不走 prompt / 回执文件', async () => {
+    const callPiBridge = vi.fn(async () => ({ ok: true as const, value: { runs: [] } }))
+    const client = bridgedClient()
+    const control = makeControl({ getClient: () => client, callPiBridge })
+    await expect(control.action(SESSION, 'stop', RUN_OK)).resolves.toEqual({ ok: true })
+    expect(callPiBridge).toHaveBeenCalledWith(SESSION, 'workflow.control', { action: 'stop', runId: RUN_OK })
+    expect(client.prompt).not.toHaveBeenCalled()
+  })
+
+  it('setModel 经 bridge 携带 provider/modelId 归一串', async () => {
+    const callPiBridge = vi.fn(async () => ({ ok: true as const, value: null }))
+    const control = makeControl({
+      getClient: () => bridgedClient(),
+      callPiBridge,
+    })
+    await expect(
+      control.action(SESSION, 'setModel', RUN_OK, { provider: 'p1', modelId: 'm1', thinkingLevel: 'high' }),
+    ).resolves.toEqual({ ok: true })
+    expect(callPiBridge).toHaveBeenCalledWith(SESSION, 'workflow.control', {
+      action: 'setModel',
+      runId: RUN_OK,
+      model: 'p1/m1',
+      thinkingLevel: 'high',
+    })
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧 prompt+回执链（仅未发帧前）', async () => {
+    const replyIo: WorkflowNextActionReplyIo = {
+      ensureRepliesDir: vi.fn(),
+      readReplyText: () => JSON.stringify({ ok: true }),
+      unlinkReply: () => {},
+    }
+    const callPiBridge = vi.fn(async () => ({ ok: false as const }))
+    const client = bridgedClient()
+    const control = new WorkflowNextControl({ getClient: () => client, replyIo, callPiBridge, createRequestId: () => 'req-bridge-fallback-1234' })
+    await expect(control.action(SESSION, 'stop', RUN_OK)).resolves.toEqual({ ok: true })
+    expect(callPiBridge).toHaveBeenCalledTimes(1)
+    expect(client.prompt).toHaveBeenCalledWith(`/workflows stop ${RUN_OK} --__req req-bridge-fallback-1234`)
+  })
+
+  it('bridge 已发帧后的明确失败原样上抛（不回退双发）', async () => {
+    const callPiBridge = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: workflow.control'), { code: 'method_unavailable' })
+    })
+    const client = bridgedClient()
+    const control = makeControl({ getClient: () => client, callPiBridge })
+    await expect(control.action(SESSION, 'stop', RUN_OK)).rejects.toMatchObject({ code: 'method_unavailable' })
+    expect(client.prompt).not.toHaveBeenCalled()
+  })
+})

@@ -52,8 +52,13 @@ export {
 } from './bootstrap'
 export type { BridgeBootstrapPayload } from './bootstrap'
 
-export { awaitChildBridgeReady } from './child-ready'
+export {
+  awaitChildBridgeReady
+} from './child-ready'
 export type { ChildReadySettlement } from './child-ready'
+
+export { registerDeferredMethod, installDeferredMethods } from './deferred-methods'
+export type { DeferredMethodHandler, DeferredMethodEntry } from './deferred-methods'
 
 export {
   getHostBridgeChannel,

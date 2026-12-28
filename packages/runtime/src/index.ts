@@ -1682,6 +1682,9 @@ async function main(): Promise<void> {
       getClient: (sessionId) => pm.getClient(sessionId),
       replyIo: createWorkflowNextActionReplyIo(),
       dataDir,
+      // Host Bridge 直发路径（C1 机器 RPC）：通道 READY → workflow.control 反向方法
+      // （pi 侧 handler 直调同一 WorkflowService，无回执文件）；未 READY → 旧 prompt+回执链。
+      callPiBridge: (sessionId, method, params) => pm.callPiBridge(sessionId, method, params),
     })
     setWorkflowNextServices({
       projection: workflowNextProjection,

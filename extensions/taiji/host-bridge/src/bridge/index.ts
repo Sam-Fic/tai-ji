@@ -15,6 +15,7 @@ import {
   decodeBootstrapArg,
   getHostBridgeChannel,
   HOST_BRIDGE_PROTOCOL_VERSION,
+  installDeferredMethods,
   type BridgeBootstrapPayload,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
@@ -77,6 +78,9 @@ function registerSessionMethods(ctx: ExtensionContext): Array<() => void> {
   const ch = getHostBridgeChannel()
   if (ch === undefined) return []
   const offs: Array<() => void> = []
+  // 延迟方法（其他扩展 mount 期经 registerDeferredMethod 登记的提供者）——bootstrap
+  // 后与每次 session_start 都重 flush（channel.registerMethod 同 owner 幂等覆盖）。
+  installDeferredMethods(ch)
   if (piRef !== undefined) offs.push(registerCrossSessionSend(piRef))
   offs.push(
     ch.registerMethod(OWNER, 'system_prompt.get_current', async () => {
@@ -141,6 +145,7 @@ export function registerHostBridge(pi: ExtensionAPI): void {
       }
       client = installPiBridgeClient(payload)
       await client.connect()
+      installDeferredMethods(client)
       if (currentSession !== undefined) {
         registerSessionMethods(currentSession.ctx)
         emitHandlersReady()
