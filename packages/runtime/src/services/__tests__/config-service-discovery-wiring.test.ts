@@ -94,3 +94,78 @@ describe('ConfigService.refreshRemoteProviders 直拉/模板接线（MF-4/MF-5�
     expect(warn.mock.calls.some(args => String(args[0]).includes('discovery template cache refresh failed'))).toBe(true)
   })
 })
+
+type RefreshListRow = ReturnType<ConfigService['listProviders']>[number]
+
+function makeInstanceRefreshService(opts: { cred?: unknown; updateOk?: boolean; listRows?: RefreshListRow[] }) {
+  const resolver = {
+    resolveProviderCredential: vi.fn(async () => opts.cred !== undefined ? opts.cred : ({ key: 'sk-inst-key', source: 'auth.json', kind: 'api_key' })),
+    resolveProviderBaseUrl: vi.fn(() => 'https://api.deepseek.com/v1'),
+  }
+  const update = vi.fn(async () => opts.updateOk !== false)
+  const instStore = {
+    getSync: (id: string) => ({ id, instanceOf: 'deepseek', apiKey: 'sk-inst-key', discoveredModels: [] }),
+    update,
+    isCorruptedSync: () => false,
+  }
+  const configStore = {
+    readModels: () => ({ providers: {} }),
+    getProviderConfig: () => ({ api: 'openai-completions', models: [] }),
+  } as unknown as IConfigStore
+  const svc = new ConfigService(
+    '/tmp/project',
+    configStore,
+    undefined,
+    undefined,
+    undefined,
+    resolver as unknown as IProviderCredentialResolver,
+    undefined,
+    undefined,
+    instStore as unknown as ConstructorParameters<typeof ConfigService>[8],
+  )
+  const row = { id: 'deepseek-2', models: [{ id: 'deepseek-v4-pro' }, { id: 'ds-new-1' }], modelCatalogRefreshedAt: 999 }
+  vi.spyOn(svc, 'listProviders').mockReturnValue(opts.listRows ?? [row as unknown as RefreshListRow])
+  return { svc, update }
+}
+
+describe('ConfigService.refreshProviderModels 手动刷新结果映射', () => {
+  it('实例增量写入成功 → success=true、透传 addedIds 与当前列表 modelCount/lastRefreshAt', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+      JSON.stringify({ data: [{ id: 'ds-new-1' }, { id: 'deepseek-v4-pro' }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ))
+    const { svc, update } = makeInstanceRefreshService({})
+    const r = await svc.refreshProviderModels('deepseek-2')
+    expect(r.success).toBe(true)
+    expect(r.providerId).toBe('deepseek-2')
+    expect(r.modelCount).toBe(2)
+    expect(r.addedIds).toContain('ds-new-1')
+    expect(r.addedCount).toBe(r.addedIds.length)
+    expect(r.lastRefreshAt).toBe(999)
+    expect(update).toHaveBeenCalledWith('deepseek-2', expect.objectContaining({ discoveredModels: expect.any(Array) }))
+  })
+
+  it('实例配置写入失败 → success=false、addedIds 清空且保留当前 modelCount 与错误原因', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+      JSON.stringify({ data: [{ id: 'ds-new-1' }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ))
+    const { svc } = makeInstanceRefreshService({ updateOk: false })
+    const r = await svc.refreshProviderModels('deepseek-2')
+    expect(r.success).toBe(false)
+    expect(r.addedCount).toBe(0)
+    expect(r.addedIds).toEqual([])
+    expect(r.modelCount).toBe(2)
+    expect(r.error).toContain('实例配置已不存在或写入失败')
+    expect(r.lastRefreshAt).toBe(999)
+  })
+
+  it('凭据缺失且 provider 不在列表 → success=false、modelCount=0 且省略 lastRefreshAt', async () => {
+    const { svc } = makeInstanceRefreshService({ cred: null, listRows: [] })
+    const r = await svc.refreshProviderModels('missing-prov')
+    expect(r.success).toBe(false)
+    expect(r.modelCount).toBe(0)
+    expect(r.error).toContain('未配置可用的凭据')
+    expect('lastRefreshAt' in r).toBe(false)
+  })
+})

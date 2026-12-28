@@ -18,6 +18,7 @@ import type { IConfigService } from '../interfaces.js'
 import type { SettingsHandlerContext } from './settings-message-handler.js'
 import { attachSupportedLevelsSafe } from './message-broker.js'
 import { listQuotaPresets } from '../services/quota-providers/index.js'
+import { REFRESH_MODELS_COMMAND, REFRESH_MODELS_COMMAND_NAME } from '@zhushanwen/extension-protocol'
 
 /**
  * provider 增删后统一维护 defaultModel（design provider-arch-hardening §3.3 D3 / Phase 3）。
@@ -58,6 +59,7 @@ export class ProviderMessageHandler {
     this.routes = new Map<string, ProviderCaseHandler>([
       ['config.getProviders', (ws, msg) => this.handleGetProviders(ws, msg as Extract<ClientMessage, { type: 'config.getProviders' }>)],
       ['config.refreshProviderCatalogs', (ws, msg) => this.handleRefreshProviderCatalogs(ws, msg as Extract<ClientMessage, { type: 'config.refreshProviderCatalogs' }>)],
+      ['config.refreshProviderModels', (ws, msg) => this.handleRefreshProviderModels(ws, msg as Extract<ClientMessage, { type: 'config.refreshProviderModels' }>)],
       ['config.setProvider', (ws, msg) => this.handleSetProvider(ws, msg as Extract<ClientMessage, { type: 'config.setProvider' }>)],
       ['config.deleteProvider', (ws, msg) => this.handleDeleteProvider(ws, msg as Extract<ClientMessage, { type: 'config.deleteProvider' }>)],
       ['config.toggleProviderEnabled', (ws, msg) => this.handleToggleProviderEnabled(ws, msg as Extract<ClientMessage, { type: 'config.toggleProviderEnabled' }>)],
@@ -135,6 +137,53 @@ export class ProviderMessageHandler {
   // msg.id 发出成功 envelope，异常冒泡到 server.ts handleMessage 的 catch 会对同一 id 补发
   // error envelope（成功 + 失败双回复）。降级形态与启动路径 index.ts 的 startup refresh
   // 同构（warn 留痕、不阻断、不影响已发 reply 与广播语义）。
+  /**
+   * 单 provider 手动强制刷新模型列表（设置页行头「刷新」按钮）。
+   * 成功：reply 回执 → broadcastProviderList（config.providers + model.list 广播真值）→
+   * 旁路通知进程已在运行的会话刷新模型快照（__taiji_refresh_models__ handler 内部同时执行
+   * instancesBridge.reconcile，实例新增模型与 models.json 新模型均对运行中 pi 生效）。
+   * 领域失败（凭据/端点/HTTP/解析/写盘失败）：按 success:false reply 返回 error，不广播假更新。
+   */
+  private async handleRefreshProviderModels(
+    ws: WsType,
+    msg: Extract<ClientMessage, { type: 'config.refreshProviderModels' }>,
+  ): Promise<boolean> {
+    const providerId = msg.payload?.providerId
+    if (typeof providerId !== 'string' || providerId.trim() === '') {
+      this.ctx.sendError(ws, 'invalid_payload', 'config.refreshProviderModels requires a non-empty "providerId" string', msg.id)
+      return true
+    }
+    const result = await this.ctx.configService.refreshProviderModels(providerId)
+    this.ctx.reply(ws, msg.id, 'config.refreshProviderModels', result)
+    if (!result.success) return true
+    this.ctx.broadcastProviderList()
+    this.mirrorAfterMutation()
+    // reply 已发出：旁路同步必须自收容异常，禁止向 server.ts 冒泡补发同 id error envelope。
+    void this.refreshRunningPiModelSnapshots().catch(e => {
+      console.warn('[provider-message-handler] running pi snapshot refresh failed:', e instanceof Error ? e.message : String(e))
+    })
+    return true
+  }
+
+  /**
+   * 向「当前已有 pi 进程在跑」的会话投递 __taiji_refresh_models__。
+   * 先用 getRpcClient 纯查询过滤（pm.getClient 不触发 ensureActive），避免设置页一次刷新
+   * 把后台未激活的旧会话重新拉起 pi 子进程。
+   */
+  private async refreshRunningPiModelSnapshots(): Promise<void> {
+    const sids = this.ctx.sessionService.getActiveSessionIds().filter(sid => this.ctx.sessionService.getRpcClient(sid) !== undefined)
+    await Promise.allSettled(sids.map(async (sid) => {
+      const outcome = await this.ctx.sessionService.sendSystemCommand(
+        sid,
+        `/${REFRESH_MODELS_COMMAND}`,
+        REFRESH_MODELS_COMMAND_NAME,
+      )
+      if (outcome.kind !== 'sent') {
+        console.warn(`[provider-message-handler] pi model refresh sid=${sid} outcome=${outcome.kind}`)
+      }
+    }))
+  }
+
   private async handleRefreshProviderCatalogs(
     ws: WsType,
     msg: Extract<ClientMessage, { type: 'config.refreshProviderCatalogs' }>,

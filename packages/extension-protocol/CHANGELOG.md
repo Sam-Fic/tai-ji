@@ -1,5 +1,11 @@
 # @zhushanwen/extension-protocol
 
+## 3.1.1
+
+### Patch Changes
+
+- 10005e2974: Add a `./pending-entries` subpath export (types + ESM dist entry) so consumers can import pending-entry classification helpers directly instead of loading the full barrel.
+
 ## 3.1.0
 
 ### Minor Changes

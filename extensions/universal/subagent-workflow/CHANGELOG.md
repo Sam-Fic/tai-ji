@@ -1,5 +1,11 @@
 # @zhushanwen/pi-subagent-workflow
 
+## 13.0.2
+
+### Patch Changes
+
+- 10005e2974: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.1.0 → @zhushanwen/extension-protocol@3.1.1, @zhushanwen/pi-delivery-port@0.7.1 → @zhushanwen/pi-delivery-port@0.7.2, @zhushanwen/pi-subagent-cli@0.15.2 → @zhushanwen/pi-subagent-cli@0.15.3, @zhushanwen/pi-pending-notifications@0.13.1 → @zhushanwen/pi-pending-notifications@0.13.2, @zhushanwen/pi-structured-output@6.5.4 → @zhushanwen/pi-structured-output@6.5.5)
+
 ## 13.0.1
 
 ### Patch Changes

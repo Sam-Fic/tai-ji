@@ -601,6 +601,11 @@ function allocSegId(src: SegIdSource): number {
  * 缓存一致性校验（env 签名 / append-only / 边界单调）。
  * 返回 false = 需 fallback-full（前缀被改写或边界回退）；env 签名变化时就地重置缓存
  * （本帧走正常路径全量重建前缀）并返回 true。无缓存（首次帧）恒 stable。
+ *
+ * env 签名只含 resourceBaseDir（值恒等）——[HISTORICAL] filePaths / localFiles 已退出签名：
+ * 文件列表变化只失效 FileReferenceService 存在性缓存（links 层职责），不触发整篇重解析；
+ * 链接化产物随前缀缓存冻结（设计裁决：文件白名单不是解析结果的一部分）。两文件字段仍在
+ * 回填镜像（envFilePaths/envLocalFiles），但不参与失效判定。
  */
 function isCacheStable(
   c: IncrementalMarkdownCache,
@@ -610,11 +615,7 @@ function isCacheStable(
 ): boolean {
   const hasCache = c.boundary > 0 || c.prefixSegments.length > 0
   if (!hasCache) return true
-  if (
-    c.envFilePaths !== env?.filePaths ||
-    c.envLocalFiles !== env?.localFiles ||
-    c.envResourceBaseDir !== env?.resourceBaseDir
-  ) {
+  if (c.envResourceBaseDir !== env?.resourceBaseDir) {
     // env 签名变化：重置缓存走正常路径（本帧全量重渲染 prefix+tail 并重建前缀缓存）
     resetIncrementalCache(c, env)
   } else if (c.boundary > content.length || content.slice(0, c.boundary) !== c.prefixText) {
@@ -625,7 +626,7 @@ function isCacheStable(
   return true
 }
 
-/** 边界前进：新增稳定区独立渲染并入前缀缓存（空白区只推进边界不产段）；并同步 env 引用签名 */
+/** 边界前进：新增稳定区独立渲染并入前缀缓存；同步 env 引用签名（仅 resourceBaseDir） */
 async function advancePrefixCache(
   content: string,
   boundary: number,

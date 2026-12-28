@@ -658,7 +658,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
     )
   })
 
-  it('P7 env 签名失效：filePaths 引用变化 → 前缀缓存重建（全量重渲染）', async () => {
+  it('P7 env 镜像同步且不触发重解析：filePaths 引用变化 → 前缀缓存保持（文件列表已退出签名）', async () => {
     const m = await freshModule()
     const cache = m.createIncrementalRenderCache()
     const envA = { filePaths: new Set(['src/a.ts']) }
@@ -672,16 +672,17 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
     const r2 = await m.renderIncremental(content, cache, envA)
     expect(r2.prefixSegments).toBe(r1.prefixSegments)
 
-    // env 引用变化（内容相同）：缓存失效 → 前缀重建（新对象），链接化语义不丢
+    // env 引用变化（内容相同）：文件列表已退出缓存签名 → 前缀缓存保持（引用恒等，零重渲染），
+    // 链接化产物随前缀冻结（设计裁决：文件白名单不是解析结果的一部分）；存在性失效归
+    // FileReferenceService（links 层职责），镜像字段只回填同步、不参与失效判定。
     const envB = { filePaths: new Set(['src/a.ts']) }
     const r3 = await m.renderIncremental(content, cache, envB)
-    expect(r3.prefixSegments).not.toBe(r1.prefixSegments)
-    expect(r3.prefixSegments[0]).not.toBe(r1.prefixSegments[0])
+    expect(r3.prefixSegments).toBe(r1.prefixSegments)
+    expect(r3.prefixSegments[0]).toBe(r1.prefixSegments[0])
     expect(r3.prefixSegments[0].content).toContain('md-filepath')
     expect(r3.stableBoundary).toBe(19)
-    // 重建后同 env 再渲染 → 新缓存命中
-    const r4 = await m.renderIncremental(content, cache, envB)
-    expect(r4.prefixSegments).toBe(r3.prefixSegments)
+    // 镜像同步（下一帧可读新引用）；前缀段对象恒等（上方 toBe）即无重建的直接证据
+    expect(cache.envFilePaths).toBe(envB.filePaths)
   })
 
   it('P7b env 签名失效：resourceBaseDir 值变化 → 前缀缓存重建（切 session cwd 防旧基准残留，设计 D4）', async () => {
@@ -804,21 +805,23 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
     expect(ph.content).toBe('code streaming')
   })
 
-  it('P14 env 签名失效且新边界不前进：重置走正常路径（非 fallback），env 引用同步', async () => {
+  it('P14 env 签名失效且新边界不前进：resourceBaseDir 变化重置走正常路径（非 fallback），env 引用同步', async () => {
     const m = mod
     const cache = m.createIncrementalRenderCache()
-    const envA = { filePaths: new Set(['src/a.ts']) }
+    const envA = { resourceBaseDir: '/repo-a' }
     await m.renderIncremental('A\n\nB', cache, envA)
     expect(cache.boundary).toBe(3)
 
-    // env 引用变化 + 新内容 boundary 0：reset 后 boundary 不前进 → 前缀缓存保持空、tail 全文
-    const envB = { filePaths: new Set(['src/b.ts']) }
+    // 签名项变化（resourceBaseDir 值）+ 新内容 boundary 0：reset 后 boundary 不前进
+    // → 前缀缓存保持空、tail 全文（正常路径，非 fallback-full）
+    const envB = { resourceBaseDir: '/repo-b', filePaths: new Set(['src/b.ts']) }
     const r = await m.renderIncremental('hello\nworld', cache, envB)
     expect(r.mode).toBe('incremental')
     expect(r.stableBoundary).toBe(0)
     expect(r.prefixSegments).toEqual([])
     expect(r.tailSegments.length).toBe(1)
-    // env 引用签名已同步为新引用（下一帧同 env 命中缓存校验）
+    // env 签名与镜像已同步（下一帧同 env 命中缓存校验；filePaths 为镜像回填项）
+    expect(cache.envResourceBaseDir).toBe('/repo-b')
     expect(cache.envFilePaths).toBe(envB.filePaths)
     expect(cache.boundary).toBe(0)
   })

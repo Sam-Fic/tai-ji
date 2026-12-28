@@ -38,6 +38,7 @@ import {
   loadProviderModelMetadata,
 } from './remote-config/remote-provider-metadata.js'
 import { OPENDESIGN_DISCOVERY } from '@taiji/shared/provider-catalog-discovery'
+import type { DiscoveredModelDefinition } from '@taiji/shared'
 import { loadDiscoveryTemplateCache, type DiscoveryTemplateCache } from './provider-catalog-discovery.js'
 
 // taiji 附加段判据的对外消费面（实现在本层下游 provider-catalog-refresh——本模块
@@ -48,7 +49,40 @@ export { isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProvide
  * 快照/合并视图的模型元素类型（= BuiltinModelSummary，shared 未从 index 导出该名，
  * 沿用 provider-config-helper 的 `BuiltinProviderTemplate['models'][number]` 惯用法取同形）。
  */
-type CatalogModel = BuiltinProviderTemplate['models'][number]
+export type CatalogModel = BuiltinProviderTemplate['models'][number]
+
+/**
+ * 实例 `discoveredModels`（官网端点直拉落盘的实例增量完整定义）并入实例可见模型集：
+ * base / selection 已有同 id 条目优先（不覆盖内置定义），只追加尚不存在的新 id。
+ * 消费方 = 设置页实例行组装（buildInstanceProviderInfo）；pi 侧注册桥在
+ * instances-bridge.ts 按同一规则并入 config.models（跨包字面量镜像）。
+ */
+export function mergeDiscoveredIntoInstanceModels(
+  models: readonly CatalogModel[],
+  discovered: readonly DiscoveredModelDefinition[] | undefined,
+): CatalogModel[] {
+  const out = [...models]
+  if (!discovered || discovered.length === 0) return out
+  const ids = new Set(out.map(m => m.id))
+  for (const d of discovered) {
+    if (ids.has(d.id)) continue
+    ids.add(d.id)
+    out.push({
+      id: d.id,
+      name: d.name,
+      api: d.api,
+      baseUrl: d.baseUrl,
+      reasoning: d.reasoning,
+      input: [...d.input],
+      contextWindow: d.contextWindow,
+      ...(d.maxTokens !== undefined ? { maxTokens: d.maxTokens } : {}),
+      ...(d.thinkingLevelMap ? { thinkingLevelMap: { ...d.thinkingLevelMap } } : {}),
+      ...(d.cost ? { cost: { ...d.cost } } : {}),
+      ...(d.compat ? { compat: { ...d.compat } } : {}),
+    })
+  }
+  return out
+}
 
 /**
  * 判断 providerId 是否为 pi 内置 catalog provider。

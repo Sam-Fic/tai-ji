@@ -803,9 +803,9 @@ const KEY_REF = /providerEdit\.([A-Za-z0-9_]+)(?=["'`])/g
  * 限定 quotaFail 前缀：panel.context 下非 quota 语义的 key 不在本检查范围。 */
 const PANEL_CONTEXT_KEY_REF = /panel\.context\.(quotaFail[A-Za-z0-9_]+)(?=["'`])/g
 
-/** 本改动新增的 providerEdit key（locale 基线 62a9651e5 → HEAD 的 providerEdit 新增键全量） */
+/** 方案 A 精简在册的 providerEdit key（locale 基线 62a9651e5 → HEAD 的 providerEdit 新增键全量） */
 const NEW_UI_KEYS_REQUIRED = [
-  'quotaTypeFirstHint',
+  'advancedSettings', 'modelSearchPlaceholder', 'modelNoMatch', 'modelsShowMore', 'modelNewTag', 'modelParamsEdit', 'quotaCompactTitle', 'quotaCompactUnconfigured', 'quotaCompactEnabled', 'quotaCompactDisabled', 'quotaCompactToggle', 'quotaGetCredential',
   'quotaEnableHintIdle',
   'quotaProviderCredentialMissing',
   'quotaProviderCredentialPendingSave',
@@ -876,7 +876,7 @@ describe('providerEdit i18n key 存在性机器门禁（U-3）', () => {
   })
 
   for (const locale of ['zh-CN', 'en-US'] as const) {
-    it(`${locale}: 本改动新增的 ${NEW_UI_KEYS_REQUIRED.length} 个 providerEdit key 都存在且非空`, () => {
+    it(`${locale}: 方案 A 精简在册的 ${NEW_UI_KEYS_REQUIRED.length} 个 providerEdit key 都存在且非空`, () => {
       const providerEdit = locale === 'zh-CN' ? ZH_PROVIDER_EDIT : EN_PROVIDER_EDIT
       const missing = NEW_UI_KEYS_REQUIRED.filter((key) => {
         const value = providerEdit[key]

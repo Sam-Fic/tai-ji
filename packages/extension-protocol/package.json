@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/extension-protocol",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Cross-layer pi extension contract package: dual-mode (TUI/GUI) rendering helpers, session/background-task/pending-entries protocols, and shared behavior primitives",
   "type": "module",
   "main": "src/index.ts",
@@ -50,6 +50,10 @@
     "./fs-guard": {
       "types": "./src/fs-guard-entry.ts",
       "import": "./src/fs-guard-entry.ts"
+    },
+    "./pending-entries": {
+      "types": "./src/pending-entries.ts",
+      "import": "./src/pending-entries.ts"
     }
   },
   "publishConfig": {
@@ -100,6 +104,10 @@
       "./fs-guard": {
         "types": "./dist/fs-guard-entry.d.ts",
         "import": "./dist/fs-guard-entry.js"
+      },
+      "./pending-entries": {
+        "types": "./dist/pending-entries.d.ts",
+        "import": "./dist/pending-entries.js"
       }
     }
   },

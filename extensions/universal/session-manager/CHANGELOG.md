@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-manager
 
+## 0.11.3
+
+### Patch Changes
+
+- 10005e2974: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.1.0 → @zhushanwen/extension-protocol@3.1.1, @zhushanwen/pi-delivery-port@0.7.1 → @zhushanwen/pi-delivery-port@0.7.2)
+
 ## 0.11.2
 
 ### Patch Changes

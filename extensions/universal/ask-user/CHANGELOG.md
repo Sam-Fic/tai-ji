@@ -1,5 +1,11 @@
 # @zhushanwen/pi-ask-user
 
+## 7.5.7
+
+### Patch Changes
+
+- 10005e2974: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.1.0 → @zhushanwen/extension-protocol@3.1.1)
+
 ## 7.5.6
 
 ### Patch Changes

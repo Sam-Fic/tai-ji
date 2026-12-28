@@ -451,6 +451,12 @@ function describeInstanceShapeProblem(entry: unknown): string | null {
     const value = entry[field]
     if (value !== undefined && typeof value !== expected) return `${field} must be a ${expected}`
   }
+  if (entry.discoveredModels !== undefined && (
+    !Array.isArray(entry.discoveredModels)
+    || entry.discoveredModels.some(m => !isRecordObject(m) || typeof m.id !== 'string' || m.id === '')
+  )) {
+    return 'discoveredModels must be an array of objects with a non-empty string id'
+  }
   return null
 }
 
@@ -802,7 +808,7 @@ export class ProviderInstancesStore {
    */
   async update(
     id: string,
-    patch: Partial<Pick<ProviderInstance, 'name' | 'apiKey' | 'enabled'>>,
+    patch: Partial<Pick<ProviderInstance, 'name' | 'apiKey' | 'enabled' | 'discoveredModels'>>,
   ): Promise<boolean> {
     let updated = false
     await withFileLock(this.filePath, async () => {

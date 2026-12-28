@@ -446,18 +446,42 @@ describe('markdown-renderer', () => {
       expect(mockOnFileClick).not.toHaveBeenCalled()
     })
 
-    it('U14: 点文件路径 → deps.onFileClick + openDrawer(detail, {filePath})', async () => {
+    it('U14: 点文件引用 → deps.onFileClick + openDrawer(detail, {filePath})（结构化路由，带 doc 文档树段）', async () => {
+      // [迁移] 旧形态构造 data-path base64 锚走 DOM 委托（已退役）；新结构化路由的等价断言：
+      // text 段携带 doc 文档树（file target LinkNode）→ renderLink md-filepath 锚 → 点击
+      // preventDefault + onFileClick(原样路径) + openDrawer(detail, 基准目录 resolve 后路径)
       const path = 'src/foo.ts'
       mockRenderMarkdown.mockResolvedValue([
-        { type: 'text', content: `<a class="md-filepath" data-path="${encodeB64(path)}">src/foo.ts</a>` },
+        {
+          type: 'text',
+          content: '<p>src/foo.ts</p>',
+          doc: {
+            type: 'document',
+            children: [
+              {
+                type: 'paragraph',
+                children: [
+                  {
+                    type: 'link',
+                    target: { kind: 'file', path, rawPath: path, pathKind: 'relative', origin: 'bare' },
+                    rawDestination: path,
+                    children: [{ type: 'text', text: path }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
       ] as MarkdownSegment[])
-      const wrapper = mountMd({ content: 'x', sessionId: 's1' })
+      const wrapper = mountMd({ content: 'x', sessionId: 's1', resourceBaseDir: '/repo' })
       await nextTick()
       await nextTick()
-      await wrapper.find('.md-filepath').trigger('click')
-      // ui 组件 onClick ②：直接 onFileClick + openDrawer（无 file.read 预检查，见文件头注释）
+      const anchor = wrapper.find('.md-filepath')
+      expect(anchor.text()).toBe(path)
+      expect(anchor.attributes('data-path')).toBeUndefined()
+      await anchor.trigger('click')
       expect(mockOnFileClick).toHaveBeenCalledWith(path)
-      expect(mockOpenDrawer).toHaveBeenCalledWith('detail', { filePath: path })
+      expect(mockOpenDrawer).toHaveBeenCalledWith('detail', { filePath: '/repo/src/foo.ts' })
     })
 
     it('U15: 空内容 → segments 空，不渲染不挂载', async () => {

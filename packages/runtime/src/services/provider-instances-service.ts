@@ -137,7 +137,7 @@ export interface ProviderInstancesServiceDeps { // oe-exempt:20261202:framework:
       externalOccupied: () => Iterable<string>,
       assign: (occupied: ReadonlySet<string>) => ProviderInstance,
     ): Promise<string>
-    update(id: string, patch: Partial<Pick<ProviderInstance, 'name' | 'apiKey' | 'enabled'>>): Promise<boolean>
+    update(id: string, patch: Partial<Pick<ProviderInstance, 'name' | 'apiKey' | 'enabled' | 'discoveredModels'>>): Promise<boolean>
     remove(id: string): Promise<boolean>
     /**
      * 降级态查询（实例文件损坏 / 不可读）。删除链用它区分「① 未提交」与「① 已提交后抛错」：

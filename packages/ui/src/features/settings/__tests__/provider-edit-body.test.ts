@@ -459,20 +459,18 @@ describe('形态切换：双向确认弹窗', () => {
 // ══ 场景 ④：混合模型列表（catalog）═════════════════════════════════════════
 
 describe('混合模型列表：builtin 只读 + override 可编辑', () => {
-  it('builtin 条目只读渲染（Built-in 徽章、无删除按钮）与 override 条目（Custom 徽章、可删）同时显示', async () => {
+  it('builtin 条目紧凑 chip 渲染（方案 A 去内置徽章、无删除按钮）与 override 条目（Custom 小字、可删）同时显示', async () => {
     wrapper = mountBody(APIKEY_P)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="provider-models-mixed"]').exists()).toBe(true)
-    // builtin 只读区：1 条（glm-5.3）+ 徽章 key 断言（t() 返回 key）
+    // builtin 只读 chip：1 条（glm-5.3），默认内置不挂「内置」徽章（用户裁决方案 A 降噪）
     const builtinSection = wrapper.find('[data-testid="provider-models-builtin"]')
     expect(builtinSection.exists()).toBe(true)
     const builtinRows = builtinSection.findAll('[data-testid="builtin-model-row"]')
     expect(builtinRows.length).toBe(1)
     expect(builtinRows[0].text()).toContain('glm-5.3')
-    const builtinBadge = builtinSection.find('[data-testid="model-badge-builtin"]')
-    expect(builtinBadge.exists()).toBe(true)
-    expect(builtinBadge.text().trim()).toBe('settings.providerEdit.modelSourceBuiltin')
+    expect(wrapper.find('[data-testid="model-badge-builtin"]').exists()).toBe(false)
 
     // 编辑区（ModelListSection 真实渲染）：仅 override 条目 + Custom 徽章 + 可删
     const customBadges = wrapper.findAll('[data-testid="model-badge-custom"]')
@@ -491,7 +489,7 @@ describe('混合模型列表：builtin 只读 + override 可编辑', () => {
 
     const builtinSection = wrapper.find('[data-testid="provider-models-builtin"]')
     expect(builtinSection.findAll('[data-testid="builtin-model-row"]').length).toBe(2)
-    expect(builtinSection.findAll('[data-testid="model-badge-builtin"]').length).toBe(2)
+    expect(builtinSection.findAll('[data-testid="model-badge-builtin"]').length).toBe(0)
     // 编辑区只含 override 条目（my-kimi-alias）
     expect(wrapper.findAll('[data-testid="model-badge-custom"]').length).toBe(1)
     expect(wrapper.text()).toContain('my-kimi-alias')
@@ -1254,9 +1252,13 @@ describe('行级模型 Select：ctx / 策略检查透传', () => {
     wrapper = mountBody(APIKEY_P)
     await flushPromises()
 
-    // 行级两个 combobox（ctx + 策略）；排除 CodingPlanSection 的 quota-type-select
-    const rowCombos = wrapper.findAll('button[role="combobox"]')
-      .filter((c) => c.attributes('data-testid') !== 'quota-type-select')
+    // 方案 A：override 参数 Select 收进按需展开的单模型参数抽屉——先点「编辑模型参数」打开抽屉
+    expect(wrapper.find('[data-testid="model-param-selects"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="model-params-toggle"]').trigger('click')
+    const paramPanel = wrapper.find('[data-testid="model-param-selects"]')
+    expect(paramPanel.exists()).toBe(true)
+    const rowCombos = paramPanel.findAll('button[role="combobox"]')
+    expect(rowCombos.length).toBe(2)
     expect(rowCombos.length).toBe(2)
     const ctxTrigger = rowCombos[0]!
     const strategyTrigger = rowCombos[1]!
@@ -1322,9 +1324,9 @@ describe('实例行编辑体（provider-instances 设计）：保存走 updatePr
     // 模型区：实例的全部模型只读呈现，徽章行数 = 模型数
     expect(wrapper.find('[data-testid="provider-models-instance"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="builtin-model-row"]')).toHaveLength(2)
-    // 不提供 OAuth 切换 / 模型发现，并明示实例凭据只支持 API 密钥
+    // 不提供 OAuth 切换 / 模型发现；精简展开体不再挂「实例只支持 API Key」解释段（无切换入口即自明）
     expect(wrapper.find('[data-testid="auth-switch-to-oauth"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="provider-instance-oauth-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="provider-instance-oauth-hint"]').exists()).toBe(false)
   })
 
   it('改 API Key → 保存调 updateProviderInstance（只带 name / apiKey），setProvider 不被调用', async () => {
@@ -1417,5 +1419,60 @@ describe('发现条目单条添加入口（onAddDiscovered）', () => {
     const input = w.find('input[placeholder="settings.providerEdit.modelNamePlaceholder"]')
     expect(input.exists()).toBe(true)
     expect((input.element as HTMLInputElement).value).toBe('od-disc-1')
+  })
+})
+
+describe('方案 A 精简展开体：折叠分层、额度 Q1 与紧凑模型网格', () => {
+  it('高级设置默认折叠（authHeader/headers 不显示），点击切换按钮后展开可见', async () => {
+    wrapper = mountBody(APIKEY_P)
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="provider-advanced-toggle"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('[data-testid="provider-advanced-panel"]').isVisible()).toBe(false)
+    await toggle.trigger('click')
+    expect(wrapper.get('[data-testid="provider-advanced-toggle"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('[data-testid="provider-advanced-panel"]').isVisible()).toBe(true)
+    expect(wrapper.get('[data-testid="auth-header-switch"]').isVisible()).toBe(true)
+    expect(wrapper.get('[data-testid="headers-editor"]').isVisible()).toBe(true)
+  })
+
+  it('额度查询 Q1：面板默认收起（38px 折叠条形态），点击折叠条展开类型下拉，开关在折叠条上', async () => {
+    wrapper = mountBody(APIKEY_P)
+    await flushPromises()
+    const panel = wrapper.get('[data-testid="quota-compact-panel"]')
+    expect(panel.isVisible()).toBe(false)
+    expect(wrapper.get('[data-testid="quota-compact-bar"]').attributes('aria-expanded')).toBe('false')
+    await wrapper.get('[data-testid="quota-compact-bar"]').trigger('click')
+    expect(wrapper.get('[data-testid="quota-compact-panel"]').isVisible()).toBe(true)
+    expect(wrapper.get('[data-testid="quota-compact-bar"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('[data-testid="quota-type-select"]').isVisible()).toBe(true)
+  })
+
+  it('模型网格：默认前 9 个预览 + 展开全部；搜索实时过滤且不显示「更多」截断钮；catalogFetched 标新、内置无徽章', async () => {
+    const base = CATALOG_UNIFORM_P
+    const manyModels: ProviderInfo['models'] = Array.from({ length: 14 }, (_, i) => ({
+      id: `m-${i + 1}`,
+      name: `Model ${i + 1}`,
+      source: 'builtin',
+      catalogFetched: i === 12 ? true : undefined,
+    })) as ProviderInfo['models']
+    const p: ProviderInfo = { ...base, models: manyModels }
+    wrapper = mountBody(p)
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-testid="builtin-model-row"]')).toHaveLength(9)
+    expect(wrapper.find('[data-testid="model-badge-builtin"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="models-show-more"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="models-show-more"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="builtin-model-row"]')).toHaveLength(14)
+    expect(wrapper.get('[data-testid="model-badge-catalog-fetched"]').text()).toBe('settings.providerEdit.modelNewTag')
+
+    // 收起预览后搜索：命中第 13 条（第 9 预览之外）也能直接搜出，不受预览上限截断
+    await wrapper.get('[data-testid="models-show-less"]').trigger('click')
+    await wrapper.get('[data-testid="model-search-input"]').setValue('m-13')
+    const hits = wrapper.findAll('[data-testid="builtin-model-row"]')
+    expect(hits).toHaveLength(1)
+    expect(hits[0].text()).toContain('m-13')
+    expect(wrapper.find('[data-testid="models-show-more"]').exists()).toBe(false)
   })
 })
