@@ -61,8 +61,14 @@ import { CRITERIA_HINTS_TOOL, validateSuccessCriteriaItems } from "./success-cri
 export const GoalControlParams = Type.Object(
 	{
 		action: Type.Union(
-			[Type.Literal("create"), Type.Literal("complete"), Type.Literal("report_blocked")],
-			{ description: "create | complete | report_blocked" },
+			[
+				Type.Literal("create"),
+				Type.Literal("complete"),
+				Type.Literal("report_blocked"),
+				Type.Literal("resume"),
+				Type.Literal("cancel"),
+			],
+			{ description: "create | complete | report_blocked | resume | cancel" },
 		),
 		slug: Type.Optional(
 			Type.String({
@@ -131,7 +137,7 @@ function runUiChannelSafe(action: GoalControlDetails["action"], goalId: string, 
 // ── Details（renderResult 数据来源）──────────────────
 
 export interface GoalControlDetails {
-	action: "create" | "complete" | "report_blocked";
+	action: "create" | "complete" | "report_blocked" | "resume" | "cancel";
 	goalId: string;
 	status: GoalStatus;
 	slug?: string;
@@ -172,6 +178,10 @@ export function buildGoalControlSummary(
 			if (reason === "") return "Blocked";
 			return `Blocked: ${elide(reason, BLOCKED_REASON_SUMMARY_CHARS)}`;
 		}
+		case "resume":
+			return "Goal resumed";
+		case "cancel":
+			return `Goal cancelled: ${details.goalId}`;
 		default:
 			return "Done";
 	}
@@ -334,6 +344,61 @@ export function handleReportBlocked(
 	return { action: "report_blocked", goalId: state.goalId, status: state.status };
 }
 
+/**
+ * resume 业务逻辑（agent 侧开放，Goal.status 机 paused/blocked → active 边）：
+ * 清 blocker / noProgressTurns（MVP §3.4 不变量：resume 清计数）+ persist + widget。
+ * 用户命令 /goal resume 语义同边（command-adapter 复用同一迁移），两通道共存。
+ */
+export function handleResume(
+	_params: GoalControlParamsT,
+	session: GoalSession,
+	ports: ServicePorts,
+): GoalControlDetails {
+	const state = session.state;
+	if (!state) throw new Error("Goal mode not active.");
+	if (state.status !== "paused" && state.status !== "blocked") {
+		throw new Error(`Goal is not paused or blocked (status: ${state.status}). Only a paused/blocked goal can resume.`);
+	}
+
+	state.lastBlockerReason = null;
+	state.noProgressTurns = 0;
+	state.status = transitionStatus(state.status, "active");
+
+	persistState(session, ports);
+	runUiChannelSafe("resume", state.goalId, () => {
+		updateWidget(session, ports.ui);
+		ports.ui.notify("Goal resumed.", "info");
+	});
+
+	return { action: "resume", goalId: state.goalId, status: state.status };
+}
+
+/**
+ * cancel 业务逻辑（agent 侧开放，Goal.status 机 active/paused/blocked → cancelled 边）：
+ * 终态持久保留（finalizeAndPersist 写 history + 落盘终态）。cancel reason 落盘依赖
+ * link.reasons.cancelReason 结构（MVP §3.4），该结构随 Plan 修订机制落地，本版不接
+ * reason 参数（已登记模型对齐遗留项）。
+ */
+export function handleCancel(
+	_params: GoalControlParamsT,
+	session: GoalSession,
+	ports: ServicePorts,
+): GoalControlDetails {
+	const state = session.state;
+	if (!state) throw new Error("Goal mode not active.");
+	if (state.status === "complete" || state.status === "cancelled") {
+		throw new Error(`Goal is already terminal (status: ${state.status}). Only an active/paused/blocked goal can cancel.`);
+	}
+
+	finalizeAndPersist(state, "cancelled", ports);
+	runUiChannelSafe("cancel", state.goalId, () => {
+		updateWidget(session, ports.ui);
+		ports.ui.notify("Goal cancelled.", "warning");
+	});
+
+	return { action: "cancel", goalId: state.goalId, status: state.status };
+}
+
 /** renderResult 的 result 是否含 details 字段（类型检查，替代全可选结构断言 as {details?}）。
  * 收紧：除检查 "details" in r 外，还验证其值为 object 或 undefined（防 details 是 string/number
  * 时下游读 d.status 得到 undefined 却被类型系统当作 GoalControlDetails）。 */
@@ -349,11 +414,11 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 	pi.registerTool({
 		name: "goal_control",
 		label: "Goal Control",
-		description: `管理当前会话的目标（goal）。目标用于追踪需要完成验证的复杂工作。动作：create（创建）| complete（完成）| report_blocked（阻塞报告）——各参数必填性与用法见 schema 字段说明，触发纪律见 guidelines。
+		description: `管理当前会话的目标（goal）。目标用于追踪需要完成验证的复杂工作。动作：create（创建）| complete（完成）| report_blocked（阻塞报告）| resume（恢复 paused/blocked 目标）| cancel（取消目标）——各参数必填性与用法见 schema 字段说明，触发纪律见 guidelines。
 
-控制权归属：pause/resume 由用户经 /goal 命令控制，你不能修改。`,
+控制权归属：pause 由用户经 /goal 命令控制；resume/cancel 你也可以经本工具调用（用户命令与 agent 调用共存）。`,
 		promptSnippet:
-			"用 goal_control 管理会话目标：为复杂多步骤工作主动 create（含 slug + objective + successCriteria），达成时 complete（含满足每条 successCriteria 的 evidence），穷尽方案后 report_blocked（含 reason）。",
+			"用 goal_control 管理会话目标：为复杂多步骤工作主动 create（含 slug + objective + successCriteria），达成时 complete（含满足每条 successCriteria 的 evidence），穷尽方案后 report_blocked（含 reason）；目标 paused/blocked 时可 resume（恢复推进），用户裁决不再继续时 cancel（终态持久保留）。",
 		// promptGuidelines：进 system prompt guidelines 段（强信号位）。
 		// D1 单源化后本层是使用纪律的唯一承载位（何时该用/禁用什么）；字段语义
 		// （参数是什么、必填性、合法值）单源在 schema 字段说明，此处不复述。
@@ -388,6 +453,10 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 			} else if (params.action === "complete") {
 				// 全解耦：不再做 todo 完成前置硬检查。AI 自行判断 todo 是否全完成（prompt 软建议）。
 				details = handleComplete(params, session, ports);
+			} else if (params.action === "resume") {
+				details = handleResume(params, session, ports);
+			} else if (params.action === "cancel") {
+				details = handleCancel(params, session, ports);
 			} else {
 				details = handleReportBlocked(params, session, ports);
 			}
@@ -401,7 +470,11 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 					? `Goal created.\nGoal ID: ${details.goalId}\nSlug: ${details.slug ?? ""}\nObjective: ${params.objective?.trim() ?? ""}`
 					: params.action === "complete"
 						? `Goal completed.\nGoal ID: ${details.goalId}`
-						: `Goal reported blocked.\nGoal ID: ${details.goalId}\nReason: ${params.reason?.trim() ?? ""}`;
+						: params.action === "resume"
+							? `Goal resumed.\nGoal ID: ${details.goalId}`
+							: params.action === "cancel"
+								? `Goal cancelled.\nGoal ID: ${details.goalId}`
+								: `Goal reported blocked.\nGoal ID: ${details.goalId}\nReason: ${params.reason?.trim() ?? ""}`;
 
 			// 状态展示不再进 tool result（GUI 渲染字段已移除）：GUI 由 handle* 内的 updateWidget
 			// 经 setWidgetDual 推送（GUI 臂 = guiSetWidget/marker 通道，低层原语不单独调用；

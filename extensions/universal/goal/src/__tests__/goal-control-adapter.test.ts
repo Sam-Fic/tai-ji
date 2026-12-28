@@ -20,7 +20,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+	handleCancel,
 	handleComplete,
+	handleResume,
 	handleCreate,
 	handleReportBlocked,
 } from "../adapters/goal-control-adapter";
@@ -219,6 +221,54 @@ describe("handleCreate — objective/successCriteria 必填（handler 运行时�
 	});
 });
 
+
+// ── handleResume / handleCancel（agent 侧 Goal.status 机边）──────────────
+
+describe("handleResume — paused/blocked → active + 清 blocker/noProgressTurns", () => {
+	it("paused resume → active，blocker 清空、noProgressTurns 归零、落盘", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "paused", lastBlockerReason: "stuck", noProgressTurns: 2 });
+		const ports = makeFakePorts();
+		const details = handleResume({ action: "resume" }, session, ports);
+		expect(details).toMatchObject({ action: "resume", status: "active" });
+		expect(session.state?.lastBlockerReason).toBeNull();
+		expect(session.state?.noProgressTurns).toBe(0);
+		expect(ports.states.at(-1)?.status).toBe("active");
+	});
+
+	it("blocked resume → active（同边对称）", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "blocked", lastBlockerReason: "blocked reason" });
+		const details = handleResume({ action: "resume" }, session, makeFakePorts());
+		expect(details).toMatchObject({ action: "resume", status: "active" });
+	});
+
+	it("active 直调 resume 拒绝（机器边外）", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "active" });
+		expect(() => handleResume({ action: "resume" }, session, makeFakePorts())).toThrow(/not paused or blocked/);
+	});
+});
+
+describe("handleCancel — active/paused/blocked → cancelled（终态持久保留，不置空 session）", () => {
+	it.each(["active", "paused", "blocked"] as const)("cancel 自 %s → cancelled + history 落盘", (from) => {
+		const session = createGoalSession();
+		session.state = activeState({ status: from });
+		const ports = makeFakePorts();
+		const details = handleCancel({ action: "cancel" }, session, ports);
+		expect(details).toMatchObject({ action: "cancel", status: "cancelled" });
+		expect(session.state?.status).toBe("cancelled"); // 终态持久保留，不置空
+		expect(ports.history).toHaveLength(1); // FR-8.7 所有终态写 history
+		expect(ports.states.at(-1)?.status).toBe("cancelled");
+	});
+
+	it.each(["complete", "cancelled"] as const)("终态 %s 直调 cancel 拒绝", (from) => {
+		const session = createGoalSession();
+		session.state = activeState({ status: from });
+		expect(() => handleCancel({ action: "cancel" }, session, makeFakePorts())).toThrow(/already terminal/);
+	});
+});
+
 // ── handleReportBlocked ──────────────────────────────
 
 describe("handleReportBlocked — active 检查 + transition + persist", () => {
@@ -292,13 +342,16 @@ function extractDescription(src: string): string {
 const DESCRIPTION = extractDescription(ADAPTER_SRC);
 
 describe("goal_control description — 功能定位 + action 枚举 + 控制权归属", () => {
-	it("含管理目标总述 + 三动作枚举（create/complete/report_blocked）", () => {
+	it("含管理目标总述 + 五动作枚举（create/complete/report_blocked/resume/cancel）", () => {
 		expect(DESCRIPTION).toContain("管理当前会话的目标");
 		expect(DESCRIPTION).toContain("create（创建）| complete（完成）| report_blocked（阻塞报告）");
+		expect(DESCRIPTION).toContain("resume（恢复 paused/blocked 目标）");
+		expect(DESCRIPTION).toContain("cancel（取消目标）");
 	});
 
-	it("pause/resume 归用户；报告预算纪律不复述（D50：budget 面整体退役）", () => {
-		expect(DESCRIPTION).toContain("pause/resume 由用户经 /goal 命令控制");
+	it("pause 归用户 + agent resume/cancel 共存；报告预算纪律不复述（D50：budget 面整体退役）", () => {
+		expect(DESCRIPTION).toContain("pause 由用户经 /goal 命令控制");
+		expect(DESCRIPTION).toContain("resume/cancel 你也可以经本工具调用");
 		expect(DESCRIPTION).not.toContain("报告最终 token 用量");
 	});
 
