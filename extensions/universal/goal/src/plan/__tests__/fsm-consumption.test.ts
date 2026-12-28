@@ -241,8 +241,8 @@ describe("六 action 状态写走 transition()（D1 边表接线）", () => {
     }
   });
 
-  it("submit-review：planning|revising --submit--> reviewing 两源；approve 决策 --approve--> dispatching", async () => {
-    for (const from of ["planning", "revising"] as const) {
+  it("submit-review：planning --submit--> reviewing；approve 决策经 later 锚落 approved（8→5 收窄）", async () => {
+    for (const from of ["planning"] as const) {
       const h = setup({ ...planningState(), state: from });
       h.ctx.mode = "rpc";
       (h.ctx.ui.select as ReturnType<typeof vi.fn>).mockResolvedValue(JSON.stringify({ decision: "dismiss" }));
@@ -259,11 +259,11 @@ describe("六 action 状态写走 transition()（D1 边表接线）", () => {
       .mockResolvedValueOnce(JSON.stringify({ "Execution method": "Execute" }));
     await g.exec({ action: "submit-review", selfReview: "fresh review." });
     const states = entries(g.pi).map((e) => e.state);
-    expect(states).toContain("dispatching"); // approve 边（reviewing → dispatching）
+    expect(states).toContain("approved"); // 入口 later 锚（reviewing → approved）
     expect(states.at(-1)).toBe("completed"); // exec_chosen 边 + terminal='completed'
   });
 
-  it("complete：reviewing --approve--> dispatching（文本流转直调 complete 同边，§三B）→ later --> approved", async () => {
+  it("complete：reviewing --later--> approved 入口锚（文本流转直调 complete，§三B）→ later 保持 approved", async () => {
     const h = setup(planningState());
     // 有技能才挂表单（D7②）——later 边只存在于表单的「暂不执行」档
     (detectExecSkills as ReturnType<typeof vi.fn>).mockReturnValue([
@@ -275,8 +275,8 @@ describe("六 action 状态写走 transition()（D1 边表接线）", () => {
     const res = await h.exec({ action: "complete" });
     expect(res.details).toMatchObject({ action: "complete-later" });
     const states = entries(h.pi).map((e) => e.state);
-    expect(states).toContain("dispatching");
-    expect(states.at(-1)).toBe("approved"); // later 边
+    expect(states).toContain("approved"); // 入口 later 锚
+    expect(states.at(-1)).toBe("approved"); // later 选择不改变状态
   });
 
   it("complete later 档转移被拒（挂起窗口内 exit 交错已落终态）→ 中性 state-changed 出口，不落 approved", async () => {
@@ -285,7 +285,7 @@ describe("六 action 状态写走 transition()（D1 边表接线）", () => {
       { name: "dev-flow", description: "d", skillEntryPath: "/tmp/skills/dev-flow/SKILL.md" },
     ]);
     // select 应答受控（忽略 signal，解散不代答）：挂起窗口内先让 /plan abort 介入
-    //（fresh-read 后已非 dispatching），再以「Not now」落定——later 选择与交错退出
+    //（fresh-read 后已非 approved），再以「Not now」落定——later 选择与交错退出
     // 同窗到达的真实竞态形态
     let settleSelect: (label: string | undefined) => void = () => {};
     (h.ctx.ui.select as ReturnType<typeof vi.fn>).mockImplementation(
@@ -302,9 +302,9 @@ describe("六 action 状态写走 transition()（D1 边表接线）", () => {
     const text = (res as { content: Array<{ text: string }> }).content[0].text;
     expect(text).toContain("state changed");
     expect(text).not.toContain("APPROVED");
-    // 落盘终态：dispatching（complete 入口 approve 边）→ exited（abort 介入）——无 approved 新落盘
+    // 落盘终态：approved 入口不写锚（已是 approved）→ exited（abort 介入）——仅一条新落盘
     const states = entries(h.pi).map((e) => e.state);
-    expect(states).toEqual(["dispatching", "exited"]);
+    expect(states).toEqual(["exited"]);
   });
 
   it("complete 未经审批闸口（planning 直调）→ out-of-order 纠偏，不落盘（执行前用户审批结构性保证）", async () => {
@@ -338,7 +338,7 @@ describe("六 action 状态写走 transition()（D1 边表接线）", () => {
     // state 值不变、重挂回 reviewing（单一记录点照常落盘）
     const states = entries(h.pi).map((e) => e.state);
     expect(states[0]).toBe("reviewing"); // 重挂落盘（自环 ok:true）
-    expect(states).toContain("dispatching"); // 接续 approve 边正常
+    expect(states).toContain("approved"); // 接续 exec_chosen 正常
     expect(states.at(-1)).toBe("completed"); // exec_chosen 终局
     expect(res.details.action).toBe("complete");
   });
@@ -350,7 +350,7 @@ describe("CompleteChoiceOutcome via 构造点（D3 连带段：显式枚举，�
   // 构造点③（rpc cancel：select 解散 + signal aborted）已并入 tool.test.ts「turn abort
   // during the pending execution-method select」（controller-abort→select-解散接线保留者）；
   // 「signal aborted → reason cancelled」的库层判别由 extension-protocol ui-form 测试归属。
-  it("构造点④（rpc timeout：undefined resolve 且 signal 未 abort）→ 折叠 reason 'cancelled' 外部解散（review_aborted→approved）", async () => {
+  it("构造点④（rpc timeout：undefined resolve 且 signal 未 abort）→ 外部解散保持 approved（approved 入口直入表单，8→5 收窄）", async () => {
     const h = setup({ ...planningState(), state: "approved" });
     (detectExecSkills as ReturnType<typeof vi.fn>).mockReturnValue([
       { name: "dev-flow", description: "d", skillEntryPath: "/tmp/skills/dev-flow/SKILL.md" },
@@ -358,6 +358,6 @@ describe("CompleteChoiceOutcome via 构造点（D3 连带段：显式枚举，�
     (h.ctx.ui.select as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     const res = await h.exec({ action: "complete" });
     expect(res.details).toMatchObject({ action: "complete-cancelled", source: "external" });
-    expect(entries(h.pi).at(-1)?.state).toBe("approved"); // review_aborted：dispatching → approved
+    expect(entries(h.pi)).toHaveLength(0); // 外部解散零新落盘（approved 入口无锚写、解散不改状态）
   });
 });

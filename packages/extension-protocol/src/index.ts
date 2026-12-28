@@ -125,21 +125,17 @@ export {
   onceCronToDate,
 } from './extensions/scheduler-create/helpers'
 
-// ── ./extensions/plan：plan 模式生命周期状态机（D1：states/events/transition/derivePhase）+
+// ── ./extensions/plan：plan 生命周期 wire 契约（枚举/derivePhase）+
 // 审阅回传值域契约（D3①⑤/D9③：值域检查 + error envelope + selfReview 有界截断）+
 // 旧 entry legacy 读取（D-B4-1：lifecycle/resumeHint 映射 + entry customType 常量单源）——
-// 纯数据 + 纯函数零 pi 依赖，pi-plan 扩展（转移接管）/ runtime（派生归一）/ renderer（呈现映射）三层共用；
-// 消费方勾销锚 = src/extensions/plan/consumers.md ──
+// 纯数据 + 纯函数零 pi 依赖，runtime（派生归一）/ renderer（呈现映射）消费；领域机器已迁
+// pi-goal plan/machine.ts（8→5 收窄，单一写者纪律），wire 枚举不收窄（旧会话回放）──
 export type {
   PlanLifecycleState,
-  PlanLifecycleEvent,
-  PlanTransitionResult,
   PlanPhase,
 } from './extensions/plan/state-machine'
 export {
   PLAN_LIFECYCLE_STATES,
-  PLAN_LIFECYCLE_EVENTS,
-  transition,
   derivePhase,
 } from './extensions/plan/state-machine'
 export type { PlanReviewResponseEnvelope } from './extensions/plan/review-contract'

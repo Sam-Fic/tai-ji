@@ -16,9 +16,16 @@
  * 纯数据 + 纯函数，零外部依赖（仅同包 state-machine 契约——词表与 coerceState 判定），与 state-machine.ts（纯契约模块）
  * 刻意分文件——legacy 读取规则有自己的退役时钟，不混入长期契约范围。
  */
-import { PLAN_MACHINE } from './state-machine'
 import type { PlanLifecycleState } from './state-machine'
+import { PLAN_LIFECYCLE_STATES } from './state-machine'
 import type { PlanDocMeta } from '../../core/types'
+
+/**
+ * 收窄后的读出值域（8→5 领域收窄的 codec 出口）：`revising` → planning、`dispatching` →
+ * approved 在本函数单点完成（MVP §6.2 Plan codec），消费方（扩展 state 重建 / runtime
+ * extractor）不再见两旧值。
+ */
+export type PlanLifecycleStateRead = Exclude<PlanLifecycleState, 'revising' | 'dispatching'>
 
 /**
  * plan-state entry 的 customType（pi appendEntry custom entry 判别键）。磁盘形态冻结：
@@ -39,11 +46,18 @@ export const PLAN_STATE_CUSTOM_TYPE = 'plan-state'
 export function readLifecycleState(
   data: { state?: unknown; reviewState?: unknown },
   isActive: boolean,
-): PlanLifecycleState {
-  const coerced = PLAN_MACHINE.coerceState(data.state)
-  if (coerced !== null) return coerced
+): PlanLifecycleStateRead {
+  const raw = data.state
+  if (typeof raw === 'string' && (PLAN_LIFECYCLE_STATES as readonly string[]).includes(raw)) {
+    // 收窄 codec 单点：revising→planning（修订归规划期）、dispatching→approved（批准事实
+    // 保留——表单挂起期等同已批准未执行）。其余值直读；includes 词表守卫是运行时白名单，
+    // TS 不随 includes 收窄，此处 cast 安全（raw 已验为词表成员）。
+    if (raw === 'revising') return 'planning'
+    if (raw === 'dispatching') return 'approved'
+    return raw as PlanLifecycleStateRead
+  }
   if (data.reviewState === 'awaiting') return 'reviewing'
-  if (data.reviewState === 'revising') return 'revising'
+  if (data.reviewState === 'revising') return 'planning'
   return isActive ? 'planning' : 'idle'
 }
 

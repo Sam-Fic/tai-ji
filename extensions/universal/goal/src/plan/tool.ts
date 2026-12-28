@@ -111,7 +111,7 @@ interface CompleteCancelledDetails {
   summary?: string;
 }
 
-/** later 档结果（D3 连带段）：dispatching --later--> approved 已落盘——用户显式「暂不执行」，不是解散 */
+/** later 档结果：approved 已落盘（入口 'later' 边）——用户显式「暂不执行」，不是解散 */
 interface CompleteLaterDetails {
   action: "complete-later";
   /** 用户点选的 label（i18n 文案，诊断用） */
@@ -806,7 +806,7 @@ async function executeSubmitReview(
     state.lastSubmitReviewDocsFingerprint !== undefined &&
     state.lastSubmitReviewDocsFingerprint === fingerprint;
 
-  // 状态写走 transition()（D1 'submit' 边：planning|revising → reviewing）。reviewing 重挂
+  // 状态写走 transition()（'submit' 边：planning → reviewing；reviewing 重挂
   //（E3 恢复 / D8「重新提交审批」按钮）走 reviewing --submit--> reviewing 自环（D-B1-8
   // 补边——自环前后落盘产物等价：state 值不变、照常落盘重挂；resumeHint 清除与快照更新
   // 同点）。其余 ok:false = FSM 合法性兜底，不落盘直接纠偏
@@ -981,7 +981,7 @@ async function executeSubmitReview(
   switch (response.decision) {
     case "approve":
       // approve → 走 complete 流程（执行方式 select 同样挂 signal）；approve 边
-      //（reviewing --approve--> dispatching，D5）由 executeComplete 入口的 transition 承载
+      //（表单挂起锚 reviewing --later--> approved）由 executeComplete 入口的 transition 承载
       return await executeComplete(pi, ctx, {}, state, planCtx, sessionId, projectDir, signal);
 
     case "dismiss": {
@@ -1015,7 +1015,7 @@ async function executeSubmitReview(
       // deliverAs:'steer' 排队至下一次 LLM 调用（语义登记 PS-58，verifiedWith 以
       // pi-semantics.json 为准——isStreaming 分支 steer 走 _queueSteer；sendMessage 缺省
       // deliverAs 同为 steer，显式传保持排队语义自明）；非 streaming 由 triggerTurn:true 开轮
-      // 状态写走 transition()（D1 'revise' 边：reviewing → revising）且先于 steer 注入：
+      // 状态写走 transition()（'revise' 边：reviewing → planning，8→5 收窄后修订归规划期）且先于 steer 注入：
       // ok:false = 审批已被交错操作推进，此时注入评论并报成功会让 agent 空跑一轮——
       // 评论不进队、不落盘，按 out-of-order 返回（与 submit-review 同款出口）；交错安全同 dismiss 分支注释
       const movedRevise = applyPlanEvent(state, "revise");
@@ -1096,7 +1096,7 @@ export function buildExecOptions(execSkills: ExecSkill[]): ExecOption[] {
 
 /**
  * 「暂不执行」档的 mode 值（选项集内的固定成员，label 经 i18n；选中即 later 边——
- * dispatching --later--> approved，留在 plan mode）。
+ * reviewing --later--> approved，留在 plan mode）。
  */
 const LATER_MODE = "later";
 
@@ -1256,9 +1256,9 @@ function completeResultText(
 }
 
 /**
- * complete action（D5/D3 连带段）：approve 边入 dispatching → 选档 → 收尾② / exec_chosen 终局。
- * 双入口共用：① submit-review 的 approve 决策消费（reviewing --approve--> dispatching）；
- * ② agent 再调 complete 重新选择执行方式（approved --approve--> dispatching，事件命名裁决
+ * complete action：入口 'later' 边落 approved（表单挂起锚）→ 选档 → 收尾② / exec_chosen 终局。
+ * 双入口共用：① submit-review 的批准决策消费（reviewing --later--> approved）；
+ * ② agent 再调 complete 重新选择执行方式（已 approved 再入表单，事件命名裁决
  * consumers.md §三B）。
  */
 async function executeComplete(
@@ -1278,20 +1278,32 @@ async function executeComplete(
       "Plan mode is not active (it already completed or exited) — nothing to complete. No plan has been approved for execution here — do not implement any changes. Briefly tell the user, then wait for further user instructions.",
     );
   }
-  // 状态写走 transition()（D1）：'approve' 双入口同边。D5：审批消费后、执行方式表单挂起前
-  // 落盘 dispatching（取代「先清 reviewState」——挂起期间 derivePhase(dispatching)='approved'
-  // 映射「③审阅确认·已完成」，阶段不倒退，F5 不复活；崩溃后 E3 按 state 查表可恢复）
-  const movedApprove = applyPlanEvent(state, "approve");
-  if (!movedApprove.ok) {
-    // FSM 合法性兜底：未经审批闸口（planning/revising 等）不进执行方式选择——纠偏指回
-    // submit-review（ok:false 不落盘、不执行副作用；执行前的用户审批闸口是结构性保证）
+  // 状态写走 transition()（8→5 收窄，双入口分流）：
+  // ① reviewing 首次批准：执行方式表单挂起前落 approved（'later' 边：reviewing → approved
+  //    「批准后未选定执行方式」）——取代旧 dispatching 锚：批准事实先落盘，挂起期间
+  //    derivePhase(approved) 阶段不倒退（F5 不复活），崩溃后 E3 按 state 查表可恢复；
+  // ② approved 重选执行方式：磁盘已是 approved，无需再写，直入表单。
+  // 表单任一结局从 approved 出发（exec_chosen→completed / later 保持 approved /
+  // 外部解散保持 approved）。其余态（planning/idle/终态）未经审批闸口，不进表单。
+  if (state.state === "reviewing") {
+    const movedAnchor = applyPlanEvent(state, "later");
+    if (!movedAnchor.ok) {
+      // FSM 合法性兜底（防御双检：机器词表外态不进表单）——纠偏指回 submit-review
+      //（ok:false 不落盘、不执行副作用；执行前的用户审批闸口是结构性保证）
+      return reviewErrorResult(
+        "out-of-order",
+        `The plan is in state '${state.state}' and has not been approved — do NOT execute anything. ` +
+        `Present the plan for review first: when all documents are done, call plan(action='submit-review', selfReview='<your self-review>') and wait for the user's approval.`,
+      );
+    }
+    persistPlanState(pi, state);
+  } else if (state.state !== "approved") {
     return reviewErrorResult(
       "out-of-order",
       `The plan is in state '${state.state}' and has not been approved — do NOT execute anything. ` +
       `Present the plan for review first: when all documents are done, call plan(action='submit-review', selfReview='<your self-review>') and wait for the user's approval.`,
     );
   }
-  persistPlanState(pi, state);
 
   const choice = await resolveCompleteChoice(ctx, planCtx, sessionId, signal);
   if (choice.kind === "cancelled") {
@@ -1299,19 +1311,18 @@ async function executeComplete(
     // 不涉解散源判别）。读-转移-落盘同一同步临界段（禁闭包快照跨 await 复用）
     const current = getPlanState(planCtx.states, sessionId, ctx);
     if (choice.via === "later") {
-      // later 边（D1）：dispatching --later--> approved——用户显式「暂不执行」是明确选择，
-      // **不是解散**，不得进 review_aborted/外部解散文案桶（否则 A9 反向重演）。
-      const movedLater = applyPlanEvent(current, "later");
-      // ok:false（fresh-read 后已非 dispatching，如 exitPlanMode 交错已落 exited）不落盘
-      //（终态上不落盘 = 收尾点双保险），走与下方 exec_chosen ok:false 同型的中性
-      // state-changed 出口——此时复用 APPROVED 成功文案会与真实状态相反，误导 agent 下一步
-      if (!movedLater.ok) {
+      // later 选择（8→5 收窄）：入口已落 approved（'later' 边），显式「暂不执行」不改变
+      // 状态——fresh-read 后仍 approved 即成功出口；非 approved（如 exitPlanMode 交错
+      // 已落 exited）走与下方 exec_chosen 同型的中性 state-changed 出口——此时复用
+      // APPROVED 成功文案会与真实状态相反，误导 agent 下一步。
+      if (current.state !== "approved") {
         return reviewErrorResult(
           "out-of-order",
           "The plan state changed while the execution-method prompt was pending — nothing was dispatched and no changes were made. Check the current plan state with the user before proceeding.",
         );
       }
-      persistPlanState(pi, current);
+      // later 选择不改变状态（入口锚已落 approved，重入场景磁盘亦已 approved）——
+      // 零写出口，避免同值重复 entry。
       return {
         content: [{
           type: "text" as const,
@@ -1332,10 +1343,8 @@ async function executeComplete(
         details: { action: "complete-cancelled", reason: choice.reason, source: "self" },
       };
     }
-    // 外部解散（turn abort 级联 / 表单取消 / 超时 / 通道故障折叠）：
-    // dispatching --review_aborted--> approved（批准事实保留——不把「已批准」打回规划期，F5 不复活）
-    const movedDissolve = applyPlanEvent(current, "review_aborted");
-    if (movedDissolve.ok) persistPlanState(pi, current);
+    // 外部解散（turn abort 级联 / 表单取消 / 超时 / 通道故障折叠）：入口已落 approved
+    //（批准事实保留——不把「已批准」打回规划期，F5 不复活），解散不改变状态、无需再落盘。
     return {
       content: [{
         type: "text" as const,
@@ -1351,7 +1360,7 @@ async function executeComplete(
   // 最终态由下方 resetPlanState 的终态 entry 权威记录。
   const planFilePath = state.planFilePath;
 
-  // exec_chosen（D1）：dispatching --exec_chosen--> completed（选定执行方式并派发，终态）。
+  // exec_chosen（8→5 收窄）：approved --exec_chosen--> completed（选定执行方式并派发，终态）。
   // 副作用内联在转移成功后；ok:false（reset 介入等异常格）→ 不派发不落盘的降级出口
   const movedExec = applyPlanEvent(state, "exec_chosen");
   if (!movedExec.ok) {

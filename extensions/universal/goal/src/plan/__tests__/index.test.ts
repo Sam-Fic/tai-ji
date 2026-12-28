@@ -241,11 +241,11 @@ describe("session_start hook（E3：按 state 查表恢复）", () => {
 
     await handlers.get("session_start")!({ type: "session_start" }, ctx);
 
-    // 崩溃消散的表单 = 无选择解散极端形态：dispatching --review_aborted--> approved 落盘
-    //（批准事实保留，且使重调 complete 的 approve 边合法）
-    expect(pi.appendEntry).toHaveBeenCalledWith(
+    // 崩溃消散的表单 = 无选择解散极端形态：codec 把磁盘值 dispatching 收窄 approved
+    //（批准事实保留），恢复只 steer 重调 complete、不再转移落盘（状态已是 approved）
+    expect(pi.appendEntry).not.toHaveBeenCalledWith(
       "plan-state",
-      expect.objectContaining({ state: "approved", isActive: true }),
+      expect.objectContaining({ isActive: true }),
     );
     expect(pi.sendMessage).toHaveBeenCalledWith(
       {

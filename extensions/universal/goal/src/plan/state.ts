@@ -3,11 +3,9 @@ import { dirname } from "node:path";
 
 import type {
   PlanDocMeta,
-  PlanLifecycleEvent,
-  PlanLifecycleState,
-  PlanTransitionResult,
 } from "@zhushanwen/extension-protocol";
-import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readPlanDocMetas, readResumeHint, transition, truncateSelfReview } from "@zhushanwen/extension-protocol";
+import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readPlanDocMetas, readResumeHint, truncateSelfReview } from "@zhushanwen/extension-protocol";
+import { transition, type PlanEvent, type PlanStorageState, type PlanTerminalState, type PlanTransitionResult } from "./machine.js";
 import type { CustomEntry, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
@@ -26,8 +24,8 @@ const logger = getLogger("pi-plan");
  */
 export type PlanResumeHint = "resubmit";
 
-/** 终态两值（D1）：completed = 批准并派发执行；exited = 主动退出。共享全部终态规则。 */
-export type PlanTerminalState = Extract<PlanLifecycleState, "completed" | "exited">;
+/** 终态两值（领域机）：completed = 批准并派发执行；exited = 主动退出。共享全部终态规则。 */
+export type { PlanTerminalState };
 
 export interface PlanState {
   isActive: boolean;
@@ -53,12 +51,19 @@ export interface PlanState {
   /** 产物文档清单（register-doc 登记；reset 时保留——产物 tab 与 isActive 解耦，跨重开留存） */
   docs: PlanDocMeta[];
   /**
-   * 生命周期状态（D1 八值，D2 取代式演进）：每次转移落盘，取代 reviewState/reviewStateSource
-   * 的隐含编码（两旧键停写，仅旧 entry 映射读——见 applyPlanStateEntry）。生命周期写唯一
-   * 通道 = applyPlanEvent（transition 纯函数）；登记例外 = resetPlanState 的终态直写
-   * （收尾落点，非第二转移通道——因果序与幂等性质见其函数注释）。
+   * 生命周期状态（领域机五值 + idle 哨兵，8→5 收窄）：每次转移落盘，写唯一通道 =
+   * applyPlanEvent（transition 纯函数，机器实体 plan/machine.ts）；登记例外 =
+   * resetPlanState 的终态直写。`idle` 为「无实例」哨兵（不落盘）；旧 entry 的
+   * revising/dispatching 在 readLifecycleState codec 单点收窄。
    */
-  state: PlanLifecycleState;
+  state: PlanStorageState;
+  /**
+   * 旧值瞬态标记（内存独占，persistPlanState 白名单不含——不落盘）：8→5 收窄后旧
+   * entry 的 revising / dispatching 在 readLifecycleState codec 收窄为 planning /
+   * approved，本字段保留原始旧值供 E3 会话重启恢复分支判定（修订续接 steer /
+   * 表单挂起恢复 steer）。新写入恒 undefined。
+   */
+  legacyRawState?: "revising" | "dispatching";
   /**
    * 上次 submit-review 的 selfReview（D9①④）：单字段双角色——E3 重挂回传源 + 防照抄
    * 比较基线（同值同写点无分歧路径）。写入点 = submit-review 转移落盘（写侧 4KB 截断）；
@@ -272,7 +277,7 @@ export function restoreActiveTools(pi: ExtensionAPI, planCtx: PlanCtx, sessionId
  * 不执行副作用（终态上 ok:false 不落盘 = 收尾点的兜底保险）。登记例外 = resetPlanState
  * 的终态直写（收尾落点，见其函数注释）。
  */
-export function applyPlanEvent(state: PlanState, event: PlanLifecycleEvent): PlanTransitionResult {
+export function applyPlanEvent(state: PlanState, event: PlanEvent): PlanTransitionResult {
   const result = transition(state.state, event);
   if (result.ok) state.state = result.next;
   return result;
@@ -365,6 +370,8 @@ export function clearRoundFields(state: PlanState): void {
   // 指纹快照随轮次失效：新 plan 轮次从「无既往提交」重新计数，首次 submit-review
   // 不触发无变化警告（docs 虽保留供回看，但不作为检测基线）
   delete state.lastSubmitReviewDocsFingerprint;
+  // 旧值瞬态标记只服务当次 E3 恢复分支，跨轮残留会误触发旧值 steer（新写入恒无值）
+  delete state.legacyRawState;
 }
 
 /**
@@ -416,6 +423,7 @@ export function resetPlanState(
   // 终态参数（D3 连带段）：默认 'exited'，complete 终局传 'completed'——防 reset 覆写
   // completed（终态两值仅留诊断/审计区分，共享全部终态规则）
   state.state = terminal;
+  delete state.legacyRawState;
   // per-round 字段随退出失效（D4 单函数出口，字段语义见 clearRoundFields）
   clearRoundFields(state);
   persistPlanState(pi, state);
@@ -507,6 +515,11 @@ function applyPlanStateEntry(state: PlanState, data: LegacyPlanEntryData | undef
   state.docs = readPlanDocMetas(entryData.docs);
   // 生命周期状态：新字段直读 + 旧 reviewState 映射（isActive 兜底，D2 读方①）
   state.state = readLifecycleState(entryData, state.isActive);
+  // 旧值瞬态标记（E3 恢复分支判定源；新写入经 persistPlanState 白名单天然不落）。
+  // 磁盘事实早于领域类型——收窄后旧值仍可能在旧 entry 上，显式按 string 读。
+  const rawWire = entryData.state as string | undefined;
+  state.legacyRawState =
+    rawWire === "revising" || rawWire === "dispatching" ? rawWire : undefined;
   state.selfReview = readSelfReview(entryData);
   state.resumeHint = readResumeHint(entryData);
   state.lastSubmitReviewDocsFingerprint = readDocsFingerprint(entryData);

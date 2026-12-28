@@ -8,7 +8,6 @@ import { registerPlanCommand, runPlanAbort } from "./command.js";
 import {
   PLAN_CONTEXT_CUSTOM_TYPE,
   PLAN_MODE_TOOLS,
-  applyPlanEvent,
   createPlanCtx,
   isTaijiGuiHost,
   persistPlanState,
@@ -129,7 +128,7 @@ export default function planExtension(pi: ExtensionAPI, deps?: PlanExtensionDeps
         // 出口，D4）。宿主形态该 hint 即 degraded 分源文案的判定源（无 steer，按钮文案依赖它）。
         state.resumeHint = "resubmit";
         persistPlanState(pi, state);
-      } else if (state.state === "revising") {
+      } else if (state.legacyRawState === "revising") {
         pi.sendMessage(
           {
             customType: PLAN_CONTEXT_CUSTOM_TYPE,
@@ -139,13 +138,12 @@ export default function planExtension(pi: ExtensionAPI, deps?: PlanExtensionDeps
           },
           { deliverAs: "steer", triggerTurn: true },
         );
-        // revising 恢复不落 resumeHint（'resubmit' 只描述 reviewing 降级等待；revising 由
-        // steer triggerTurn 立即开轮接续，恢复期间显示的 revising 是真实进行中）
-      } else if (state.state === "dispatching") {
-        // review_aborted 边（D1：dispatching --review_aborted--> approved）+ steer 双动作：
-        // 转移/落盘先于 steer，恢复后持久态与指示一致；ok:false（坏数据格）不落盘照常 steer
-        const moved = applyPlanEvent(state, "review_aborted");
-        if (moved.ok) persistPlanState(pi, state);
+        // 修订续接恢复不落盘（与旧 revising 分支同语义：steer triggerTurn 立即开轮接续）。
+        // 8→5 收窄后判定源 = legacyRawState 内存瞬态（旧 entry 磁盘值 revising 经 codec
+        // 已收窄 planning，state 字段不再承载旧值）。
+      } else if (state.legacyRawState === "dispatching") {
+        // 表单挂起恢复（旧 dispatching 分支）：codec 已把磁盘值收窄为 approved（批准事实
+        // 保留，无需再转移落盘），直接 steer 恢复执行方式选择。
         pi.sendMessage(
           {
             customType: PLAN_CONTEXT_CUSTOM_TYPE,
