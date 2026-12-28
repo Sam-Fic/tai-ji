@@ -295,6 +295,15 @@ export class RuntimeServer implements IMessageBroker {
     pendingCountOf: (rootSessionId) => this.extensionTimeoutMgr.sessionRequestCount(rootSessionId),
     onPendingSettled: (rootSessionId, cb) => this.extensionTimeoutMgr.onSettled(rootSessionId, cb),
   })
+  // ── MF-10 双向互斥（旧链侧）：旧链 dialog 展示期占位与挂起登记 ──
+  /** 旧链已展示 dialog 的占位 release（requestId → release 闭包；摘除口释放）。 */
+  private readonly legacyDialogReleases = new Map<string, () => void>()
+  /** session 级占位索引（clearForSession / invalidate 批量释放用）。 */
+  private readonly legacyDialogReleasesBySession = new Map<string, Set<string>>()
+  /** bridge busy 期间挂起的旧链 dialog（等 root 空闲边沿后登记广播；不进挂起单表防互等死锁）。 */
+  private readonly deferredLegacyDialogs = new Map<string, Array<{ requestId: string; method: string; payload: Record<string, unknown> }>>()
+  /** root-free 订阅句柄（挂起队列空时退订）。 */
+  private readonly offRootFreeHandlers = new Map<string, () => void>()
   private settingsHandler!: SettingsMessageHandler
   private sessionHandler!: SessionMessageHandler
   private routableHandlers!: RoutableHandlers
@@ -782,13 +791,91 @@ export class RuntimeServer implements IMessageBroker {
   // per-notify 异常隔离在 publisher 内，不影响挂起表本体语义。publisher 未注入（测试装
   // 配）= no-op。
 
-  registerExtensionTimeout(sessionId: string, requestId: string, method: string, payload: Record<string, unknown>): void {
+  registerExtensionTimeout(sessionId: string, requestId: string, method: string, payload: Record<string, unknown>): boolean {
+    // MF-10 双向互斥：bridge busy（current / 待弹项 / 外部占位）→ 旧链 dialog 挂起，
+    // 不广播不登记（防同 root 双框），返回 true 供 interpreter 跳过 adapter 帧。
+    // 挂起项不进挂起单表——进了会被 pendingCountOf 挡住 bridge pump，而挂起项自身又
+    // 在等 bridge 空闲，双方互等死锁；改在 server 内 root 级队列等待，onRootFree 边沿
+    //（事件驱动，无 timer）后登记 + 补投帧。
+    if (this.dialogQueue.busyOf(sessionId)) {
+      this.deferLegacyDialog(sessionId, { requestId, method, payload })
+      return true
+    }
+    this.doRegisterLegacyDialog(sessionId, requestId, method, payload)
+    return false
+  }
+
+  /**
+   * 旧链 dialog 登记 + 占位（互斥闸内的登记点；帧发布分两路：正常路径帧由 event-adapter
+   * 的 dialogRequestEvents ② 发（本函数不 publish）；挂起补投路径帧由本函数 publish）。
+   */
+  private doRegisterLegacyDialog(sessionId: string, requestId: string, method: string, payload: Record<string, unknown>, options?: { publish?: boolean }): void {
+    // 原子占位先于登记：bridge pump 的 current 判定含外部占位，占位后 bridge 不会在旧链
+    // 展示期 pop 新项（对称不变量：同一 root 的已展示集合大小 ≤ 1，不分来源）。
+    const release = this.dialogQueue.occupyExternal(sessionId, requestId)
+    this.legacyDialogReleases.set(requestId, release)
+    let ids = this.legacyDialogReleasesBySession.get(sessionId)
+    if (ids === undefined) {
+      ids = new Set()
+      this.legacyDialogReleasesBySession.set(sessionId, ids)
+    }
+    ids.add(requestId)
     // 挂起单表登记（D-B2-2：session 跟踪 + pending 缓存合一 entry，一次登记）：
     // 交互式 UI 请求无超时（2026-07-16 取消），block 等待用户决策，session 结束由
     // clearExtensionTimeoutsForSession 统一清理；缓存的 pending 请求在 session 重新
     // 激活时推送
     this.extensionTimeoutMgr.registerRequest(sessionId, requestId, method, payload)
     this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
+    if (options?.publish === true && this.messageBus) {
+      this.messageBus.publish(sessionId, {
+        type: 'extension.dialog' as ServerMessageType,
+        id: this.broker.nextPushId(),
+        payload: payload as never,
+      })
+    }
+  }
+
+  /** 旧链 dialog 挂起登记（bridge busy 期间；onRootFree 边沿驱动补投）。 */
+  private deferLegacyDialog(
+    sessionId: string,
+    entry: { requestId: string; method: string; payload: Record<string, unknown> },
+  ): void {
+    let queue = this.deferredLegacyDialogs.get(sessionId)
+    if (queue === undefined) {
+      queue = []
+      this.deferredLegacyDialogs.set(sessionId, queue)
+    }
+    queue.push(entry)
+    if (!this.offRootFreeHandlers.has(sessionId)) {
+      const off = this.dialogQueue.onRootFree(sessionId, () => this.flushDeferredLegacyDialogs(sessionId))
+      this.offRootFreeHandlers.set(sessionId, off)
+    }
+  }
+
+  /** root 空闲边沿：逐条补投挂起旧链 dialog（每条补投即重新占位；余项由摘除边沿驱动）。 */
+  private flushDeferredLegacyDialogs(sessionId: string): void {
+    const queue = this.deferredLegacyDialogs.get(sessionId)
+    if (queue === undefined || queue.length === 0) return
+    const entry = queue.shift()
+    if (entry === undefined) return
+    if (queue.length === 0) this.deferredLegacyDialogs.delete(sessionId)
+    // 补投 = 登记 + 占位 + 帧发布（正常路径的 adapter 帧已跳过，见 registerExtensionTimeout 返回值）。
+    this.doRegisterLegacyDialog(sessionId, entry.requestId, entry.method, entry.payload, { publish: true })
+    if (queue.length === 0) {
+      this.offRootFreeHandlers.get(sessionId)?.()
+      this.offRootFreeHandlers.delete(sessionId)
+    }
+  }
+
+  /** 摘除口的占位释放（幂等；未知 requestId no-op——bridge 登记无占位）。 */
+  private releaseLegacyDialogHold(sessionId: string | undefined, requestId: string): void {
+    const release = this.legacyDialogReleases.get(requestId)
+    if (release === undefined) return
+    this.legacyDialogReleases.delete(requestId)
+    release()
+    if (sessionId !== undefined) {
+      this.legacyDialogReleasesBySession.get(sessionId)?.delete(requestId)
+    }
   }
 
   /** 摘除命中与否（挂起表 miss = false）——respond 路径据此判「未知/已终结 requestId」。 */
@@ -796,6 +883,7 @@ export class RuntimeServer implements IMessageBroker {
     const removed = this.extensionTimeoutMgr.removeRequest(requestId)
     // N2 respond 口：摘除命中才发（miss = 幂等重复应答，计数未变）。
     if (removed !== undefined) {
+      this.releaseLegacyDialogHold(removed.sessionId, requestId)
       this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
     }
     return removed !== undefined
@@ -809,6 +897,7 @@ export class RuntimeServer implements IMessageBroker {
   takePendingUiRequest(requestId: string): PendingUIRequest | undefined {
     const removed = this.extensionTimeoutMgr.removeRequest(requestId)
     if (removed !== undefined) {
+      this.releaseLegacyDialogHold(removed.sessionId, requestId)
       this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
     }
     return removed
@@ -871,7 +960,31 @@ export class RuntimeServer implements IMessageBroker {
 
   clearExtensionTimeoutsForSession(sessionId: string): void {
     this.extensionTimeoutMgr.clearForSession(sessionId)
+    this.releaseLegacyDialogHoldsForSession(sessionId)
+    this.dropDeferredLegacyDialogs(sessionId)
     this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
+  }
+
+  /** session 级占位批量释放（clearForSession 不返回清单，按 server 侧索引释放）。 */
+  private releaseLegacyDialogHoldsForSession(sessionId: string): void {
+    const ids = this.legacyDialogReleasesBySession.get(sessionId)
+    if (ids === undefined) return
+    for (const id of [...ids]) {
+      const release = this.legacyDialogReleases.get(id)
+      this.legacyDialogReleases.delete(id)
+      release?.()
+    }
+    this.legacyDialogReleasesBySession.delete(sessionId)
+  }
+
+  /**
+   * 挂起中的旧链 dialog 随 session 终结丢弃（从未广播无帧可发；pi 侧 promise 已随
+   * turn/session 事实收敛）。
+   */
+  private dropDeferredLegacyDialogs(sessionId: string): void {
+    this.deferredLegacyDialogs.delete(sessionId)
+    this.offRootFreeHandlers.get(sessionId)?.()
+    this.offRootFreeHandlers.delete(sessionId)
   }
 
   /**
@@ -924,8 +1037,15 @@ export class RuntimeServer implements IMessageBroker {
    * （两壳移除本屏对应审批条/表单）。返回被摘清单（空清单两者均不发——常态 abort 无挂起）。
    */
   invalidatePendingUiRequests(sessionId: string, reason: PendingUiTerminationReason): PendingUIRequestResolved[] {
+    // MF-10：会话级失效时丢弃互斥挂起的旧链 dialog（deferred 补投语义只服务于
+    // 「等待展示」，root 被终结 = 挂起项作废，失效后不再补投弹框）。
+    this.deferredLegacyDialogs.delete(sessionId)
+    this.offRootFreeHandlers.get(sessionId)?.()
+    this.offRootFreeHandlers.delete(sessionId)
     const invalidated = this.extensionTimeoutMgr.invalidatePendingForSession(sessionId)
     if (invalidated.length > 0) {
+      // 旧链占位释放（MF-10 双向互斥）：挂起表摘除即旧链展示终结，root 让位给 bridge 队列。
+      this.releaseLegacyDialogHoldsForSession(sessionId)
       // 失效信令闭环（askuser-float 根治）：非 respond 终结时向发起方 pi 回投 cancelled
       // 应答，settle pi 侧 dialog promise。细节见 deliverCancellationToHostPi。
       this.deliverCancellationToHostPi(sessionId, invalidated, reason)

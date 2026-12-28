@@ -9,7 +9,8 @@
   "scope": {
     "runtime": [
       "packages/runtime/src/infra/host-bridge/**",
-      "packages/runtime/src/transport/host-bridge-methods.ts"
+      "packages/runtime/src/transport/host-bridge-methods.ts",
+      "packages/runtime/src/transport/rich-interaction-frame.ts"
     ],
     "protocol": [
       "packages/extension-protocol/src/core/host-bridge/**"

@@ -8,12 +8,12 @@
  */
 import type { BridgeCallContext, MethodPolicy } from '@zhushanwen/extension-protocol/host-bridge'
 import {
-  HOST_DIALOG_FORM_QUESTIONS_KEY,
   HOST_DIALOG_METHOD_FRAME,
   HOST_DIALOG_METHODS,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { SESSION_MANAGER_ACTIONS, type SessionManagerAction } from '@zhushanwen/extension-protocol'
 import { randomUUID } from 'node:crypto'
+import { buildRichInteractionFrame } from './rich-interaction-frame.js'
 import type { ArtifactFeatureMessageHandler } from './artifact-feature-message-handler.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
 import type { SessionManagerHandler } from './session-manager-handler.js'
@@ -140,20 +140,12 @@ export function registerTransportHostBridgeMethods(
           handle: (params, ctx) => {
             const sessionId = requireOwnerSession(ctx, method)
             const requestId = `hb-${randomUUID()}`
-            const record = toParamsRecord(params)
-            const formQuestions = record[HOST_DIALOG_FORM_QUESTIONS_KEY]
-            // 帧 payload：业务字段原样透传在前，sessionId / requestId / dialogKind /
-            // 变体键在后写覆盖（帧判别字段不被业务字段同名值覆盖）。
-            const payload: Record<string, unknown> = {
-              ...record,
-              sessionId,
-              requestId,
-              dialogKind: frame.dialogKind,
-              ...(frame.variantKeys ?? {}),
-              ...(frame.variantKeys?.form === true && Array.isArray(formQuestions)
-                ? { formQuestions }
-                : {}),
-            }
+            // 帧 payload 单源构造（MF-10）：isFormQuestion 过滤 / allowCancel 归一 /
+            // expectTurn 条件落键 / plan.review docs 不透传，与 legacy event-adapter
+            // 同一组规则（rich-interaction-frame.ts）；sessionId / requestId 由本点后写。
+            const payload = buildRichInteractionFrame(frame.dialogKind, frame.variantKeys, params)
+            payload.sessionId = sessionId
+            payload.requestId = requestId
             // 经 HostDialogQueue 入队：每 root 串行（pump 到 current 才登记 pending 表 +
             // 广播帧），跨队列互斥在 pump 内查挂起单表（旧链 marker 请求计入）。
             if (dialogQueue !== undefined) {

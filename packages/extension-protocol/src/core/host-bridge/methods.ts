@@ -155,8 +155,16 @@ export function isHostDialogMethod(method: string): boolean {
 /**
  * bridge dialog 方法 → dialogKind + 变体键（extension.dialog 帧 payload 的判别字段，
  * 前端按键分流渲染；词表 SSOT = shared protocol 'extension.dialog' payload 注释）。
- * 约定：pi 侧调用点的 params 形状 = 同域 marker 通道 options[0] JSON 同形状
- * （runtime 只补 sessionId / requestId / dialogKind / 变体键，不重排业务字段）。
+ *
+ * params 形状契约（MF-10 收口：消「options[0] 同形状」两套说法，逐方法写准）：
+ * - ui.form：{ questions, allowCancel?, expectTurn? }（pi 调用点形状；帧构造单源
+ *   buildRichInteractionFrame 按 legacy 同款规则过滤/归一/条件落键）
+ * - plan.review：{ docs, selfReview? }（request 同形状；docs 永不入帧，派生视图链承载）
+ * - permission.approval：{ title, options }
+ * - scheduler.create：{ scheduleDraft }（draft 源变体，非 uiFormInteract options[0]——
+ *   已裁决例外；旧链 questions 源表单的 expectTurn:false 语义由帧恒带 expectTurn:false 承接）
+ * 帧形状规则单源 = runtime transport rich-interaction-frame.ts（bridge 与 legacy
+ * event-adapter 共用；测试对拍两通道帧关键键全等）。
  */
 export const HOST_DIALOG_METHOD_FRAME: Readonly<Record<string, {
   dialogKind: 'confirm' | 'select' | 'input' | 'editor'
@@ -166,7 +174,7 @@ export const HOST_DIALOG_METHOD_FRAME: Readonly<Record<string, {
   'ui.confirm': { dialogKind: 'confirm' },
   'ui.input': { dialogKind: 'input' },
   'ui.editor': { dialogKind: 'editor' },
-  // 统一提问表单（FormOverlay 渲染 questions；formQuestions 由 params.questions 摊平）
+  // 统一提问表单（FormOverlay 渲染 questions；formQuestions 由 params.questions 过滤后落帧）
   'ui.form': { dialogKind: 'select', variantKeys: { form: true } },
   // plan 审批条三键（前端 C4 分流 PlanReviewBar）
   'plan.review': { dialogKind: 'select', variantKeys: { planReview: true } },
@@ -175,11 +183,10 @@ export const HOST_DIALOG_METHOD_FRAME: Readonly<Record<string, {
   // scheduler 创建确认（FormOverlay draft 源：扁平 FormResult 应答）。form:true 必带——
   // renderer 富交互消费门（isRichInteractionFrame）只放行 form ∨ planReview，缺它则
   // bridge 帧 renderer 两头不可达（旧链 event-adapter scheduler 分支同样落 form:true）。
-  'scheduler.create': { dialogKind: 'select', variantKeys: { form: true, scheduleCreate: true } },
+  // expectTurn:false 恒落帧（MF-10：command handler 内 select 提交后无 turn 跟随，缺它
+  // renderer pendingSend 假忙残留——useExtensionUI 只在 expectTurn===false 才清 pendingSend）。
+  'scheduler.create': { dialogKind: 'select', variantKeys: { form: true, scheduleCreate: true, expectTurn: false } },
 }
-
-/** ui.form 的 formQuestions 摘取键（params.questions → 帧 formQuestions）。 */
-export const HOST_DIALOG_FORM_QUESTIONS_KEY = 'questions'
 
 export function policyForMethod(method: string): MethodPolicy | undefined {
   return (HOST_BRIDGE_METHOD_POLICIES as Record<string, MethodPolicy | undefined>)[method]
