@@ -8,6 +8,7 @@
  */
 import type { BridgeCallContext, MethodPolicy } from '@zhushanwen/extension-protocol/host-bridge'
 import type { ArtifactFeatureMessageHandler } from './artifact-feature-message-handler.js'
+import type { CanvasMessageHandler } from './canvas-message-handler.js'
 
 export type HostBridgeMethodRegistration = {
   policy?: Partial<MethodPolicy>
@@ -19,6 +20,7 @@ export type HostBridgeMethodRegistrar = (method: string, registration: HostBridg
 
 export type TransportHostBridgeMethodDeps = {
   artifactFeatureHandler?: ArtifactFeatureMessageHandler
+  canvasHandler?: CanvasMessageHandler
 }
 
 function requireOwnerSession(ctx: BridgeCallContext, method: string): string {
@@ -53,6 +55,17 @@ export function registerTransportHostBridgeMethods(
         }),
       )
     }
+  }
+  const canvas = deps.canvasHandler
+  if (canvas !== undefined) {
+    offs.push(
+      registrar('canvas.call', {
+        handle: (params, ctx) => {
+          const sessionId = requireOwnerSession(ctx, 'canvas.call')
+          return canvas.invokeCanvasCall(sessionId, params)
+        },
+      }),
+    )
   }
   return () => {
     for (const off of offs) off()

@@ -168,6 +168,31 @@ export class CanvasMessageHandler {
    * @returns 结构性不外抛（dispatch 全段 try-catch 兜底收口为结构化错误应答）——
    *          server 侧 fire-and-forget 调用免 catch。
    */
+  /**
+   * Host Bridge `canvas.call` 入口：params = marker 请求 {action, params}，返回与
+   * marker 通道同一份应答对象（mutate / read / list / enter 结果或 {ok:false, error}）。
+   * 业务逻辑复用 dispatch（与 handle 同一 CanvasService 入口，不形成第二套领域状态）。
+   */
+  async invokeCanvasCall(sessionId: string, params: unknown): Promise<unknown> {
+    const malformedReply: CanvasMutateReply = {
+      ok: false,
+      error: canvasError('invalid_params', 'canvas 请求畸形：params 不在 marker 契约内（CANVAS_MARKER_ACTIONS 词表 + 对应 params 形状）'),
+    }
+    const request: unknown = params
+    if (typeof request !== 'object' || request === null || !isCanvasMarkerRequest(request)) {
+      return malformedReply
+    }
+    try {
+      return await this.dispatch(request.action, sessionId, request.params)
+    } catch (e: unknown) {
+      if (isCanvasDomainError(e)) {
+        return { ok: false, error: e.detail } satisfies CanvasMutateReply
+      }
+      console.error(`[canvas] bridge 请求处理失败（session=${sessionId} action=${request.action}）：`, e)
+      return { ok: false, error: canvasError('invalid_params', toErrorMessage(e)) } satisfies CanvasMutateReply
+    }
+  }
+
   async handle(requestId: string, sessionId: string, action: CanvasMarkerAction | CanvasMarkerMalformed, params: Record<string, unknown>): Promise<void> {
     // 畸形应答（结构化错误回 marker 通道，不降级对话框）：'__malformed__'（JSON 解析失败 /
     // 契约守卫不过）与词表外 action 统一 invalid_params + 恢复指引。

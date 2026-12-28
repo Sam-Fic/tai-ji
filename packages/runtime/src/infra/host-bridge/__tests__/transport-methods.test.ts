@@ -6,6 +6,7 @@ import {
   type HostBridgeMethodRegistration,
 } from '../../../transport/host-bridge-methods'
 import type { ArtifactFeatureMessageHandler } from '../../../transport/artifact-feature-message-handler'
+import type { CanvasMessageHandler } from '../../../transport/canvas-message-handler'
 
 function ctx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
   return {
@@ -64,5 +65,19 @@ describe('registerTransportHostBridgeMethods（artifact.*）', () => {
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.error.code).toBe('not_connected')
     expect(invokeAction).not.toHaveBeenCalled()
+  })
+})
+
+describe('registerTransportHostBridgeMethods（canvas.call）', () => {
+  it('routes canvas.call to invokeCanvasCall with the principal session id and keeps the reply object', async () => {
+    const router = new MethodRouter()
+    const invokeCanvasCall = vi.fn(async () => ({ ok: true, canvasId: 'c1' }))
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      { canvasHandler: { invokeCanvasCall } as unknown as CanvasMessageHandler },
+    )
+    const outcome = await router.dispatch('canvas.call', { action: 'read', params: { canvasId: 'c1' } }, ctx({ ownerSessionId: 's9' }))
+    expect(outcome).toEqual({ ok: true, value: { ok: true, canvasId: 'c1' } })
+    expect(invokeCanvasCall).toHaveBeenCalledWith('s9', { action: 'read', params: { canvasId: 'c1' } })
   })
 })
