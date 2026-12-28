@@ -58,6 +58,10 @@
     "./extension-features": {
       "types": "./src/extension-features.ts",
       "import": "./src/extension-features.ts"
+    },
+    "./host-bridge": {
+      "types": "./src/core/host-bridge/index.ts",
+      "import": "./src/core/host-bridge/index.ts"
     }
   },
   "publishConfig": {
@@ -116,6 +120,10 @@
       "./extension-features": {
         "types": "./dist/extension-features.d.ts",
         "import": "./dist/extension-features.js"
+      },
+      "./host-bridge": {
+        "types": "./dist/core/host-bridge/index.d.ts",
+        "import": "./dist/core/host-bridge/index.js"
       }
     }
   },

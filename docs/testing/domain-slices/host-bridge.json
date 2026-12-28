@@ -1,0 +1,27 @@
+{
+  "name": "host-bridge",
+  "summary": "Host Bridge 传输适配带（runtime infra/host-bridge：IPC server / principal 票据 / method router / HostDialogQueue；pi 侧 PiBridgeClient 与 bootstrap；协议契约在 extension-protocol/src/core/host-bridge，测试归 foundation）",
+  "layers": [
+    "runtime",
+    "protocol",
+    "extension"
+  ],
+  "scope": {
+    "runtime": [
+      "packages/runtime/src/infra/host-bridge/**"
+    ],
+    "protocol": [
+      "packages/extension-protocol/src/core/host-bridge/**"
+    ],
+    "extension": [
+      "extensions/taiji/host-bridge/src/bridge/**"
+    ]
+  },
+  "tests": [
+    "packages/runtime/src/infra/host-bridge/__tests__/router-registry-dialog.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts"
+  ],
+  "sharedBy": {},
+  "contracts": [],
+  "e2eRules": []
+}
