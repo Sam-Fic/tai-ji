@@ -444,8 +444,10 @@ export class PiBridgeClient implements HostBridgeChannel {
 }
 
 /**
- * 进程级单例装配：槽已有同版本实例且同 processInstanceId → 复用（重复 bootstrap 幂等）；
+ * 进程级单例装配：槽已有同版本实例且 READY → 复用（重复 bootstrap 幂等）；
  * 槽 version 不一致 → 显式抛错（跨版本槽污染，禁止静默共享）。
+ * processInstanceId 相等性判定未做：重发 bootstrap 带新票据会被 READY 复用吞掉，
+ * 登记为已知缺口（diff-review-p2-backlog #9）。
  */
 export function installPiBridgeClient(payload: BridgeBootstrapPayload): PiBridgeClient { // oe-exempt:20261228:wip:WP-B bootstrap command consumes this entry
   const slot = (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)]
