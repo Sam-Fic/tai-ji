@@ -160,11 +160,8 @@
     "packages/ui/src/__tests__/form-protocol.test.ts",
     "packages/ui/src/primitives/__tests__/Tooltip.test.ts",
     "packages/ui/src/primitives/__tests__/button-variants.test.ts",
-    "packages/ui/src/primitives/__tests__/empty-state.test.ts",
-    "packages/ui/src/primitives/__tests__/pane-head.test.ts",
-    "packages/ui/src/primitives/__tests__/segmented-control.test.ts",
+    "packages/ui/src/primitives/__tests__/primitives-variant.test.ts",
     "packages/ui/src/primitives/__tests__/sheet.test.ts",
-    "packages/ui/src/primitives/__tests__/status-pill.test.ts",
     "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
     "packages/shared/src/__tests__/update-domain.test.ts",
     "packages/shared/src/__tests__/update-b1-ipc.test.ts"

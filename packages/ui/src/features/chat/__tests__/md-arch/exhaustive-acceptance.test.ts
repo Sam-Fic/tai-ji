@@ -14,10 +14,12 @@
  *   少数形态行为不一致（详见各 case 注释），主路径安全行为为必须绿断言，回退层断言现状
  *   仅作行为快照，报告列为已知问题。
  *
- * 与既有测试的关系：md-arch/ 下 10 文件覆盖各子系统的针对性用例，本文件按维度穷举扫荡
+ * 与既有测试的关系：md-arch/ 下其余文件覆盖各子系统的针对性用例，本文件按维度穷举扫荡
  * （含组合形态与挂载/流式对拍），不修改、不复述它们。
  */
-import { it, vi, expect } from 'vitest'
+// 并簇降装载成本：final-acceptance 一文件并入本文件（断言原样迁移）
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
@@ -1409,4 +1411,159 @@ it('穷举验收：markdown 渲染架构改造全维度 case 矩阵（单一 it�
       `穷举验收失败 ${failures.length}/${caseCounter} 项：\n  - ${failures.join('\n  - ')}`,
     )
   }
+})
+
+// merged from final-acceptance.test.ts
+
+function parseHtml(html: string): HTMLElement {
+  const el = document.createElement('div')
+  el.innerHTML = html
+  return el
+}
+
+const HtmlPreviewStubFinal = defineComponent({
+  name: 'HtmlPreviewInline',
+  props: { path: { type: String, default: '' } },
+  setup(props) {
+    return () => h('div', { 'data-testid': 'html-preview-stub', 'data-path': props.path })
+  },
+})
+
+const ENV_FINAL = {
+  filePaths: new Set(['src/a.ts']),
+  localFiles: new Set(['a.ts']),
+  resourceBaseDir: '/repo',
+}
+
+function createDeps(): ChatViewDeps {
+  const renderMarkdownIncremental: ChatViewDeps['renderMarkdownIncremental'] = async (
+    source,
+    cache,
+    _sid,
+    opts,
+  ) => {
+    void _sid
+    const c = cache ?? createIncrementalRenderCache()
+    const result = await renderIncremental(source, c, ENV_FINAL, opts)
+    return { ...result, cache: c }
+  }
+  return createMockDeps({
+    sessionCwdOf: () => '/repo',
+    renderMarkdownIncremental,
+    renderMarkdown: async (source) => renderMarkdownSegments(source, ENV_FINAL),
+  })
+}
+
+function mountMdFinal(props: Record<string, unknown>, deps: ChatViewDeps) {
+  return mount(MarkdownRenderer, {
+    props: props as never,
+    global: {
+      provide: { [ChatViewDepsKey as symbol]: deps },
+      stubs: {
+        MermaidRenderer: MermaidStub,
+        HtmlPreviewInline: HtmlPreviewStubFinal,
+        AmbiguousFilePopover: EmptyStub,
+      },
+    },
+  })
+}
+
+const ORIGINAL_SENTENCE =
+  '> 浏览器打开 **http://192.168.1.202:8091/**（NUC5 控制台）→「扫码登录 QQ 音乐」→ 手机 QQ 扫码'
+
+beforeEach(() => {
+  fakeCodeToHtml.mockClear()
+  rafQueue.length = 0
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafQueue.push(cb)
+    return rafQueue.length
+  }) as typeof requestAnimationFrame
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame
+})
+
+afterEach(() => {
+  globalThis.requestAnimationFrame = originalRAF
+  globalThis.cancelAnimationFrame = originalCAF
+})
+
+describe('final-acceptance：原句 bug 场景全链路', () => {
+  it('renderMarkdown：strong 内链接，全角括号与后文完整在链接外', async () => {
+    const html = await renderMarkdown(ORIGINAL_SENTENCE)
+    expect(html).not.toContain('**<a')
+
+    const root = parseHtml(html)
+    const strong = root.querySelector('strong')
+    if (!strong) throw new Error('expected <strong>')
+    const a = strong.querySelector('a')
+    if (!a) throw new Error('expected <a> inside <strong>')
+    expect(a.getAttribute('href') ?? '').not.toContain('%EF%BC%88')
+    expect(decodedHref(a)).toBe('http://192.168.1.202:8091/')
+    expect(strong.textContent).toBe('http://192.168.1.202:8091/')
+    expect(strong.nextSibling?.textContent).toBe('（NUC5 控制台）→「扫码登录 QQ 音乐」→ 手机 QQ 扫码')
+  })
+
+  it('MarkdownRenderer 挂载后 DOM 等价（strong 内链接 + 后文在链接外）', async () => {
+    const wrapper = mountMdFinal({ content: ORIGINAL_SENTENCE }, createDeps())
+    await flushRaf()
+    const strong = wrapper.find('strong')
+    expect(strong.exists()).toBe(true)
+    expect(strong.text()).toBe('http://192.168.1.202:8091/')
+    const a = strong.find('a')
+    expect(a.exists()).toBe(true)
+    expect(a.text()).toBe('http://192.168.1.202:8091/')
+    expect(wrapper.text()).toContain('（NUC5 控制台）→「扫码登录 QQ 音乐」→ 手机 QQ 扫码')
+  })
+})
+
+describe('final-acceptance：文件链接行号点击', () => {
+  it('裸路径文件链接点击 → onFileClick + openDrawer(detail)', async () => {
+    const deps = createDeps()
+    const wrapper = mountMdFinal({ content: '修复见 src/a.ts 第 24 行', sessionId: 'sess-1' }, deps)
+    await flushRaf()
+
+    const anchor = wrapper.findAll('a').find((a) => a.text() === 'src/a.ts')
+    if (!anchor) throw new Error('expected a file link anchor')
+    await anchor.trigger('click')
+
+    expect(deps.onFileClick).toHaveBeenCalledWith('src/a.ts')
+    const drawerCall = vi.mocked(deps.openDrawer).mock.calls.find((c) => c[0] === 'detail')
+    expect(drawerCall).toBeDefined()
+    expect(String(drawerCall?.[1]?.filePath ?? '')).toContain('src/a.ts')
+  })
+
+  it('显式文件链接带行号点击 → openDrawer(detail)', async () => {
+    const deps = createDeps()
+    const wrapper = mountMdFinal({ content: '见 [src/a.ts](src/a.ts#L24-L30)', sessionId: 'sess-1' }, deps)
+    await flushRaf()
+
+    const anchor = wrapper.findAll('a').find((a) => a.text() === 'src/a.ts')
+    if (!anchor) throw new Error('expected explicit file link anchor')
+    await anchor.trigger('click')
+
+    const drawerCall = vi.mocked(deps.openDrawer).mock.calls.find((c) => c[0] === 'detail')
+    expect(drawerCall).toBeDefined()
+    expect(String(drawerCall?.[1]?.filePath ?? '')).toContain('src/a.ts')
+  })
+})
+
+describe('final-acceptance：CJK 强调与链接共存', () => {
+  it('renderMarkdown：**注意：**内容 闭合且与裸 URL 链接共存', async () => {
+    const root = parseHtml(await renderMarkdown('见 **注意：**内容 与 https://example.com/a'))
+    expect(root.querySelector('strong')?.textContent).toBe('注意：')
+    expect(root.querySelector('a')?.textContent).toBe('https://example.com/a')
+  })
+})
+
+describe('final-acceptance：流式 ≡ 落定', () => {
+  it('原句 + CJK 强调 + 裸 URL 流式渲染最终结果与一次性渲染等价', async () => {
+    const content = `${ORIGINAL_SENTENCE}\n\n**注意：**内容 与 https://example.com/a，下一句`
+    const cache = createIncrementalRenderCache()
+    for (let end = 2; end < content.length; end += 2) {
+      await renderIncremental(content.slice(0, end), cache)
+    }
+    const last = await renderIncremental(content, cache, undefined, { finalizeOpenFence: true })
+    const streamed = [...last.prefixSegments, ...last.tailSegments]
+    const full = await renderMarkdownSegments(content)
+    expect(normalizeHtml(segsToHtml(streamed))).toBe(normalizeHtml(segsToHtml(full)))
+  })
 })
