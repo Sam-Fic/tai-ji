@@ -511,6 +511,22 @@ describe('update orchestrator b1 delegate wiring', () => {
     }
   })
 
+  it('check 委托 force 透传到 checker（缓存绕过锚）', async () => {
+    const checkCalls: Array<boolean | undefined> = []
+    const { channel } = makeFixture({
+      checker: makeChecker({
+        checkForLatestRelease: async (_version, opts) => {
+          checkCalls.push(opts?.force)
+          return makeRelease('9.9.9')
+        },
+      }),
+    })
+    channel.emitMessage({ type: B1_UPDATE_CHECK_REQUEST_TYPE, force: true })
+    await flushAsync()
+    await flushAsync()
+    expect(checkCalls).toEqual([true])
+  })
+
   it('main download 委托经编排执行并回推 preloaded resultRef', async () => {
     const { channel, state, calls } = makeFixture({ checker: makeChecker({ checkForLatestRelease: async () => makeRelease('9.9.9') }) })
     channel.emitMessage({ type: B1_UPDATE_DOWNLOAD_REQUEST_TYPE, version: '9.9.9' })

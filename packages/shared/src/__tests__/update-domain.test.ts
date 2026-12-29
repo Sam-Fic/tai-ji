@@ -17,6 +17,7 @@ import {
   isUpdateErrorSnapshot,
   isUpdateProgressFrame,
   isUpdateActionReceipt,
+  isUpdateCheckRequestPayload,
   isUpdateRpcRequestPayload,
   type UpdateStatusSnapshot,
 } from '../update-domain'
@@ -273,5 +274,21 @@ describe('isUpdateRpcRequestPayload', () => {
     expect(isUpdateRpcRequestPayload(null)).toBe(false)
     expect(isUpdateRpcRequestPayload([])).toBe(false)
     expect(isUpdateRpcRequestPayload('{}')).toBe(false)
+  })
+})
+
+describe('isUpdateCheckRequestPayload', () => {
+  it('空载荷与 force 布尔两态通过', () => {
+    expect(isUpdateCheckRequestPayload({})).toBe(true)
+    expect(isUpdateCheckRequestPayload({ force: true })).toBe(true)
+    expect(isUpdateCheckRequestPayload({ force: false })).toBe(true)
+  })
+
+  it('force 非布尔与非对象载荷拒绝', () => {
+    expect(isUpdateCheckRequestPayload({ force: 'yes' })).toBe(false)
+    expect(isUpdateCheckRequestPayload({ version: '0.14.0' })).toBe(false)
+    expect(isUpdateCheckRequestPayload(null)).toBe(false)
+    expect(isUpdateCheckRequestPayload([])).toBe(false)
+    expect(isUpdateCheckRequestPayload('{}')).toBe(false)
   })
 })

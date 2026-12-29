@@ -296,6 +296,21 @@ describe('b1 委托转发与回执回帧', () => {
     await expect(pending).resolves.toEqual({ info: null, rateLimited: false })
   })
 
+  it('check 委托：renderer payload force 随帧透传；缺省不带 force 字段', async () => {
+    const child = register()
+    const forced = handlers.get('update:check')!({}, { force: true })
+    const forcedFrame = framesOfType(child, B1_UPDATE_CHECK_REQUEST_TYPE)[0]
+    expect(forcedFrame).toMatchObject({ type: B1_UPDATE_CHECK_REQUEST_TYPE, force: true })
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: FIXTURE, rateLimited: false }, resultRef: null, error: null, requestId: forcedFrame.requestId })
+    await expect(forced).resolves.toEqual({ info: FIXTURE, rateLimited: false })
+
+    const plain = handlers.get('update:check')!({}, {})
+    const plainFrame = framesOfType(child, B1_UPDATE_CHECK_REQUEST_TYPE)[1]
+    expect(plainFrame).not.toHaveProperty('force')
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: null, rateLimited: false }, resultRef: null, error: null, requestId: plainFrame.requestId })
+    await expect(plain).resolves.toEqual({ info: null, rateLimited: false })
+  })
+
   it('check 失败回帧 → fail-visible 拒绝（error 细节透出，不改写为假阴性）', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const child = register()

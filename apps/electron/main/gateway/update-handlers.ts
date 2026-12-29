@@ -310,7 +310,7 @@ function sendProxyHintToRuntime(): void {
   })
 }
 
-function delegateUpdateCheck(): Promise<UpdateCheckResult> {
+function delegateUpdateCheck(force?: boolean): Promise<UpdateCheckResult> {
   const proxyUrl = delegateProxyUrl()
   return new Promise<UpdateCheckResult>((resolve, reject) => {
     const requestId = randomUUID()
@@ -319,6 +319,7 @@ function delegateUpdateCheck(): Promise<UpdateCheckResult> {
     const sent = sendB1FrameToRuntime({
       type: B1_UPDATE_CHECK_REQUEST_TYPE,
       requestId,
+      ...(force !== undefined ? { force } : {}),
       ...(proxyUrl !== undefined ? { proxyUrl } : {}),
     })
     if (!sent) {
@@ -632,9 +633,9 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // ── update:check（w2：检测最新版）──────────────────────────────
   // 返回 UpdateCheckResult（RM2.3 信号透传）：info=null 时经 rateLimited 区分
   // 「确认无新版」与「限额退避中」——renderer 据此显示非侵入提示而非假阴性。
-  ipcMain.handle(UPDATE_CHECK, async (_event, _payload?: { force?: boolean }): Promise<UpdateCheckResult> => {
+  ipcMain.handle(UPDATE_CHECK, async (_event, payload?: { force?: boolean }): Promise<UpdateCheckResult> => {
     try {
-      return await delegateUpdateCheck()
+      return await delegateUpdateCheck(typeof payload?.force === 'boolean' ? payload.force : undefined)
     } catch (err) {
       console.error('[update:check] delegate failed:', err)
       logDelegateError('check', 'downloading', err)

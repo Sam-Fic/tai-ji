@@ -160,6 +160,16 @@ export function isUpdateActionReceipt(value: unknown): value is UpdateActionRece
   return value.piOnly === undefined || typeof value.piOnly === 'boolean'
 }
 
+export interface UpdateCheckRequestPayload { // oe-exempt:20261228:framework:WS 协议载体接口——跨进程/跨包契约形状，接口先立、单实现常态
+  force?: boolean
+}
+
+export function isUpdateCheckRequestPayload(value: unknown): value is UpdateCheckRequestPayload {
+  if (!isPlainObject(value)) return false
+  if (Object.keys(value).some((key) => key !== 'force')) return false
+  return value.force === undefined || typeof value.force === 'boolean'
+}
+
 export function isUpdateRpcRequestPayload(value: unknown): value is Record<string, never> {
   return isPlainObject(value) && Object.keys(value).length === 0
 }

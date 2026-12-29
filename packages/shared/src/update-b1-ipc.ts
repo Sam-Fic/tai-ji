@@ -65,6 +65,7 @@ export interface B1UpdateResultRef { // oe-exempt:20261228:framework:B1 协议�
 export interface B1UpdateCheckRequest { // oe-exempt:20261228:framework:B1 协议载体接口——跨进程/跨包契约形状，接口先立、单实现常态
   type: typeof B1_UPDATE_CHECK_REQUEST_TYPE
   proxyUrl?: string
+  force?: boolean
   requestId?: string
 }
 
@@ -119,8 +120,12 @@ function isOptionalRequestId(value: unknown): boolean {
   return value === undefined || (typeof value === 'string' && value.length > 0)
 }
 
-function isOptionalPiOnly(value: unknown): boolean {
+function isOptionalBoolean(value: unknown): boolean {
   return value === undefined || typeof value === 'boolean'
+}
+
+function isOptionalPiOnly(value: unknown): boolean {
+  return isOptionalBoolean(value)
 }
 
 function isUpdateErrorInfoShape(value: unknown): value is UpdateErrorInfo {
@@ -145,7 +150,7 @@ export function isB1UpdateResultRef(value: unknown): value is B1UpdateResultRef 
 }
 
 export function isB1UpdateCheckRequest(value: unknown): value is B1UpdateCheckRequest {
-  return isPlainRecord(value) && value.type === B1_UPDATE_CHECK_REQUEST_TYPE && isOptionalProxyUrl(value.proxyUrl) && isOptionalRequestId(value.requestId)
+  return isPlainRecord(value) && value.type === B1_UPDATE_CHECK_REQUEST_TYPE && isOptionalProxyUrl(value.proxyUrl) && isOptionalBoolean(value.force) && isOptionalRequestId(value.requestId)
 }
 
 export function isB1UpdateDownloadRequest(value: unknown): value is B1UpdateDownloadRequest {

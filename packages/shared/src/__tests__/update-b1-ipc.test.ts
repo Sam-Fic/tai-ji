@@ -110,6 +110,13 @@ describe('isB1UpdateCheckRequest', () => {
     expect(isB1UpdateMessage({ type: 'b1.update.check' })).toBe(true)
   })
 
+  it('force 布尔两态与缺省均通过，非布尔拒绝', () => {
+    expect(isB1UpdateCheckRequest({ type: 'b1.update.check', force: true })).toBe(true)
+    expect(isB1UpdateCheckRequest({ type: 'b1.update.check', force: false })).toBe(true)
+    expect(isB1UpdateCheckRequest({ type: 'b1.update.check', force: 'yes' })).toBe(false)
+    expect(isB1UpdateMessage({ type: 'b1.update.check', force: 'yes' })).toBe(false)
+  })
+
   it('缺 type、未知 type、非对象拒绝', () => {
     expect(isB1UpdateCheckRequest({})).toBe(false)
     expect(isB1UpdateCheckRequest({ type: 'b1.update.frobnicate' })).toBe(false)

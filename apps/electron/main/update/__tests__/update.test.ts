@@ -25,8 +25,7 @@ import { createStartupErrorQueue } from '../startup-error-queue.js'
 
 // ─── error-log mock ──────────────────────────────────────────────
 
-// constants 路径函数重定向到 tmpdir（隔离真实数据目录）。延迟求值后 hoisted
-// 不再是硬约束（模块加载期无路径求值），保留结构最小化 diff。
+// 隔离路径（appendUpdateError 的 updateDir 参数；TMPDIR 与 os.tmpdir() 在 macOS 同目录）。
 const { TEST_LOG_DIR, TEST_LOG_PATH } = vi.hoisted(() => {
   // 此处不能用已导入的 join/tmpdir（hoisted 工厂执行时 import 绑定尚未初始化），
   // 用全局 process.env 构造等价路径；TMPDIR 与 os.tmpdir() 在 macOS 上指向同一目录
@@ -35,10 +34,6 @@ const { TEST_LOG_DIR, TEST_LOG_PATH } = vi.hoisted(() => {
   return { TEST_LOG_DIR: dir, TEST_LOG_PATH: `${dir}/update-error.log` }
 })
 
-vi.mock('../constants.js', () => ({
-  getUpdateErrorLog: () => TEST_LOG_PATH,
-  getUpdateDir: () => TEST_LOG_DIR,
-}))
 
 const { appendUpdateError } = await import('../error-log.js')
 
@@ -457,7 +452,7 @@ describe('W1-error-log-append', () => {
       errorCode: 'UPDATE_PROXY_UNREACHABLE',
       rawCause: 'EHOSTUNREACH',
       proxyUrl: 'http://192.168.1.202:7890',
-    })
+    }, TEST_LOG_DIR)
 
     const lines = readLogLines()
     expect(lines).toHaveLength(1)
@@ -473,7 +468,7 @@ describe('W1-error-log-append', () => {
       source: 'install',
       stage: 'replacing',
       errorCode: 'UPDATE_PERMISSION_DENIED',
-    })
+    }, TEST_LOG_DIR)
 
     const lines = readLogLines()
     for (const line of lines) {
@@ -489,7 +484,7 @@ describe('W1-error-log-append', () => {
         at: '2026-08-26T12:00:00Z',
         source: 'perform',
         stage: 'downloading',
-      })
+      }, TEST_LOG_DIR)
     }).not.toThrow()
   })
 
@@ -500,7 +495,7 @@ describe('W1-error-log-append', () => {
         at: '2026-08-26T12:00:00Z',
         source,
         stage: 'downloading',
-      })
+      }, TEST_LOG_DIR)
     }
     const lines = readLogLines()
     expect(lines).toHaveLength(5)
@@ -516,7 +511,7 @@ describe('W1-error-log-append', () => {
       at: '2026-08-26T12:00:00Z',
       source: 'download',
       stage: 'downloading',
-    })
+    }, TEST_LOG_DIR)
 
     expect(existsSync(`${TEST_LOG_PATH}.1`)).toBe(true)
     const rotated = readFileSync(`${TEST_LOG_PATH}.1`, 'utf-8')
@@ -534,7 +529,7 @@ describe('W1-error-log-append', () => {
       at: '2026-08-26T12:00:00Z',
       source: 'test-proxy',
       stage: 'downloading',
-    })
+    }, TEST_LOG_DIR)
 
     expect(existsSync(`${TEST_LOG_PATH}.1`)).toBe(false)
     const lines = readLogLines()
@@ -547,7 +542,7 @@ describe('W1-error-log-append', () => {
       at: '2026-08-26T12:00:00Z',
       source: 'download',
       stage: 'downloading',
-    })
+    }, TEST_LOG_DIR)
 
     const current = readFileSync(TEST_LOG_PATH, 'utf-8')
     writeFileSync(TEST_LOG_PATH, current + 'y'.repeat(512 * 1024), 'utf-8')
@@ -556,7 +551,7 @@ describe('W1-error-log-append', () => {
       at: '2026-08-26T12:01:00Z',
       source: 'preload',
       stage: 'downloading',
-    })
+    }, TEST_LOG_DIR)
 
     expect(existsSync(`${TEST_LOG_PATH}.1`)).toBe(true)
     const lines = readLogLines()

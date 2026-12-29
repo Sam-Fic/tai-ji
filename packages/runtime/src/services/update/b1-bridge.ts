@@ -27,7 +27,7 @@ export interface B1Channel { // oe-exempt:20261228:framework:B1 通道注入契�
 }
 
 export interface B1UpdateDelegates { // oe-exempt:20261228:framework:B1 委托受理契约（orchestrator 注册，接口先立）
-  handleCheckRequest(proxyUrl?: string): Promise<{ checkResult: UpdateCheckResult }>
+  handleCheckRequest(proxyUrl?: string, force?: boolean): Promise<{ checkResult: UpdateCheckResult }>
   handleDownloadRequest(version: string, proxyUrl?: string): Promise<{ resultRef: B1UpdateResultRef }>
 }
 
@@ -101,7 +101,7 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
 
   function handleFrame(frame: unknown): void {
     if (isB1UpdateCheckRequest(frame)) {
-      void runCheckDelegate(frame.requestId, delegates?.handleCheckRequest(frame.proxyUrl))
+      void runCheckDelegate(frame.requestId, delegates?.handleCheckRequest(frame.proxyUrl, frame.force))
       return
     }
     if (isB1UpdateDownloadRequest(frame)) {

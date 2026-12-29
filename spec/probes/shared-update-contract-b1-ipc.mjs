@@ -94,6 +94,9 @@ for (const [type, sample] of LEGAL_SAMPLES) {
   check(`合法消息 ${type} 经总入口分发通过`, isB1UpdateMessage(sample) === true)
 }
 
+check('check 委托请求：force 布尔两态正样例通过（true/false）', isB1UpdateCheckRequest({ type: B1_UPDATE_CHECK_REQUEST_TYPE, force: true }) === true && isB1UpdateCheckRequest({ type: B1_UPDATE_CHECK_REQUEST_TYPE, force: false }) === true)
+check('check 委托请求：force + proxyUrl + requestId 组合正样例通过', isB1UpdateCheckRequest({ type: B1_UPDATE_CHECK_REQUEST_TYPE, force: true, proxyUrl: 'http://proxy.test:8080', requestId: 'req-1' }) === true)
+
 for (const action of B1_UPDATE_ACTIONS) {
   const s = successResult(action)
   const f = failureResult(action)
@@ -113,6 +116,7 @@ const NEGATIVES = [
   [`${B1_UPDATE_DOWNLOAD_REQUEST_TYPE} 空 version 拒绝`, { type: B1_UPDATE_DOWNLOAD_REQUEST_TYPE, version: '' }],
   [`${B1_UPDATE_PROXY_HINT_TYPE} 空 proxyUrl 拒绝`, { type: B1_UPDATE_PROXY_HINT_TYPE, proxyUrl: '' }],
   [`${B1_UPDATE_CHECK_REQUEST_TYPE} 空 requestId 拒绝`, { type: B1_UPDATE_CHECK_REQUEST_TYPE, requestId: '' }],
+  [`${B1_UPDATE_CHECK_REQUEST_TYPE} force 非布尔拒绝`, { type: B1_UPDATE_CHECK_REQUEST_TYPE, force: 'yes' }],
   [`${B1_UPDATE_INSTALL_ACCEPTED_TYPE} 缺 piOnly 拒绝`, { type: B1_UPDATE_INSTALL_ACCEPTED_TYPE, accepted: true, version: '0.14.0' }],
   [`${B1_UPDATE_INSTALL_ACCEPTED_TYPE} accepted 非 true 拒绝`, { type: B1_UPDATE_INSTALL_ACCEPTED_TYPE, accepted: false, version: '0.14.0', piOnly: false }],
   [`${B1_UPDATE_PROGRESS_TYPE} 缺 progress 拒绝`, { type: B1_UPDATE_PROGRESS_TYPE, phase: 'downloading' }],

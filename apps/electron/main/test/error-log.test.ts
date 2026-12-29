@@ -6,9 +6,8 @@
  * 变化检测（首条必写、写失败不推进快照）/ 512KB×2 轮转通道复用不回退 /
  * 写入失败不抛（对齐既有容错语义）。
  *
- * 隔离：vi.mock constants 将日志路径重定向到 tmpdir 唯一子目录（写法对齐
- * update/__tests__/update.test.ts 的 W1-error-log-append 组），目录自建自删，
- * 不触碰真实数据目录。
+ * 隔离：各登记函数显式传 updateDir 指向 tmpdir 唯一子目录（目录自建自删，
+ * 不触碰真实数据目录；隔离锚 = 实现的 updateDir 参数而非路径模块 mock）。
  *
  * 注意：source-selection 降频快照是模块内状态，同文件用例按定义顺序串行执行，
  * 各用例的输入值已错开（tags 版本号递增）保证「首步必写」断言不依赖隐式顺序。
@@ -27,18 +26,12 @@ import type {
   DownloadSuccessLogInput,
 } from '../update/error-log.js'
 
-// constants 路径函数重定向到 tmpdir 唯一目录。hoisted 工厂执行时 import 绑定尚未
-// 初始化，用 process.env 构造等价路径（TMPDIR 与 os.tmpdir() 在 macOS 指向同一目录）。
-const { TEST_LOG_DIR, TEST_LOG_PATH } = vi.hoisted(() => {
+// 隔离路径（各登记函数的 updateDir 参数；TMPDIR 与 os.tmpdir() 在 macOS 指向同一目录）。
+const { TEST_LOG_DIR, TEST_LOG_PATH } = (() => {
   const base = process.env.TMPDIR || '/tmp'
   const dir = `${base}/error-log-diagnostics-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   return { TEST_LOG_DIR: dir, TEST_LOG_PATH: `${dir}/update-error.log` }
-})
-
-vi.mock('../update/constants.js', () => ({
-  getUpdateErrorLog: () => TEST_LOG_PATH,
-  getUpdateDir: () => TEST_LOG_DIR,
-}))
+})()
 
 interface ProbeShape {
   executed: boolean
@@ -114,7 +107,7 @@ afterEach(() => {
 
 describe('source-selection 登记', () => {
   it('首条必写且字段齐（order/winner/probe/tags）', () => {
-    logSourceSelection(selectionInput())
+    logSourceSelection(selectionInput(), TEST_LOG_DIR)
 
     const entries = readEntries()
     expect(entries).toHaveLength(1)
@@ -135,11 +128,11 @@ describe('source-selection 登记', () => {
   it('降频：同输入不重复写；tags/探测结果/排序/胜出源任一变化才写', () => {
     // 起点输入与上一用例错开（winner + order 相异保证首步必写），本用例自含完整状态序列
     const base = selectionInput({ winner: 'gitcode', order: ['gitcode', 'github'] })
-    logSourceSelection(base)
+    logSourceSelection(base, TEST_LOG_DIR)
     expect(readLogLines()).toHaveLength(1)
 
     // 完全相同输入：不写
-    logSourceSelection(selectionInput({ winner: 'gitcode', order: ['gitcode', 'github'] }))
+    logSourceSelection(selectionInput({ winner: 'gitcode', order: ['gitcode', 'github'] }), TEST_LOG_DIR)
     expect(readLogLines()).toHaveLength(1)
 
     // tags 变化：写（F5 观测范围依赖维度）
@@ -148,8 +141,7 @@ describe('source-selection 登记', () => {
         winner: 'gitcode',
         order: ['gitcode', 'github'],
         tags: { github: 'v0.9.16', gitcode: 'v0.9.15' },
-      }),
-    )
+      }), TEST_LOG_DIR)
     let entries = readEntries()
     expect(entries).toHaveLength(2)
     expect(entries[1].tags).toEqual({ github: 'v0.9.16', gitcode: 'v0.9.15' })
@@ -164,8 +156,7 @@ describe('source-selection 登记', () => {
           executed: true,
           results: [{ source: 'gitcode', reachable: true, basis: 'curl-200' }],
         },
-      }),
-    )
+      }), TEST_LOG_DIR)
     entries = readEntries()
     expect(entries).toHaveLength(3)
     expect((entries[2].probe as ProbeShape).results).toHaveLength(1)
@@ -180,8 +171,7 @@ describe('source-selection 登记', () => {
           executed: true,
           results: [{ source: 'gitcode', reachable: true, basis: 'curl-200' }],
         },
-      }),
-    )
+      }), TEST_LOG_DIR)
     entries = readEntries()
     expect(entries).toHaveLength(4)
     expect(entries[3].order).toEqual(['github', 'gitcode'])
@@ -196,8 +186,7 @@ describe('source-selection 登记', () => {
           executed: true,
           results: [{ source: 'gitcode', reachable: true, basis: 'curl-200' }],
         },
-      }),
-    )
+      }), TEST_LOG_DIR)
     entries = readEntries()
     expect(entries).toHaveLength(5)
     expect(entries[4].winner).toBe('github')
@@ -209,8 +198,7 @@ describe('source-selection 登记', () => {
         winner: 'github',
         tags: { github: 'v0.9.17', gitcode: 'v0.9.15' },
         probe: { executed: false, reason: 'proxy-short-circuit' },
-      }),
-    )
+      }), TEST_LOG_DIR)
 
     const entry = readEntries()[0]
     const probe = entry.probe as ProbeShape
@@ -232,8 +220,7 @@ describe('source-selection 登记', () => {
             { source: 'gitcode', reachable: false, basis: 'curl-timeout' },
           ],
         },
-      }),
-    )
+      }), TEST_LOG_DIR)
 
     const entry = readEntries()[0]
     expect(entry.winner).toBeNull()
@@ -245,7 +232,7 @@ describe('source-selection 登记', () => {
 
 describe('source-failover 登记', () => {
   it('检查段降级：字段齐（from/to/errorCode/manifestFrom，stage=checking）', () => {
-    logSourceFailover(failoverInput())
+    logSourceFailover(failoverInput(), TEST_LOG_DIR)
 
     const entries = readEntries()
     expect(entries).toHaveLength(1)
@@ -266,8 +253,7 @@ describe('source-failover 登记', () => {
         to: 'github',
         errorCode: 'UPDATE_NETWORK_TIMEOUT',
         manifestFrom: undefined, // 显式抹掉基础值，断言缺省形态不落 key
-      }),
-    )
+      }), TEST_LOG_DIR)
 
     const entry = readEntries()[0]
     expect(entry.stage).toBe('downloading')
@@ -282,7 +268,7 @@ describe('source-failover 登记', () => {
 
 describe('download-success 登记', () => {
   it('每次下载成功落一条且字段齐（multiPart/engine/releaseSource）', () => {
-    logDownloadSuccess(downloadSuccessInput())
+    logDownloadSuccess(downloadSuccessInput(), TEST_LOG_DIR)
 
     const entries = readEntries()
     expect(entries).toHaveLength(1)
@@ -295,7 +281,7 @@ describe('download-success 登记', () => {
   })
 
   it('curl 引擎形态：multiPart=false 与 engine=curl 同条落盘（S1 注记形态）', () => {
-    logDownloadSuccess(downloadSuccessInput({ multiPart: false, engine: 'curl', releaseSource: 'github' }))
+    logDownloadSuccess(downloadSuccessInput({ multiPart: false, engine: 'curl', releaseSource: 'github' }), TEST_LOG_DIR)
 
     const entry = readEntries()[0]
     expect(entry.multiPart).toBe(false)
@@ -315,7 +301,7 @@ describe('releaseSource 字段透传（失败登记）', () => {
       errorCode: 'UPDATE_NETWORK_FAILED',
       engine: 'undici',
       releaseSource: 'github',
-    })
+    }, TEST_LOG_DIR)
     expect(ok).toBe(true)
 
     const entry = readEntries()[0]
@@ -329,7 +315,7 @@ describe('releaseSource 字段透传（失败登记）', () => {
       source: 'install',
       stage: 'replacing',
       errorCode: 'UPDATE_PERMISSION_DENIED',
-    })
+    }, TEST_LOG_DIR)
 
     const entry = readEntries()[0]
     expect('releaseSource' in entry).toBe(false)
@@ -341,7 +327,7 @@ describe('轮转通道复用（512KB×2 语义不回退）', () => {
     const bigContent = 'x'.repeat(512 * 1024 + 1)
     writeFileSync(TEST_LOG_PATH, bigContent, 'utf-8')
 
-    logDownloadSuccess(downloadSuccessInput())
+    logDownloadSuccess(downloadSuccessInput(), TEST_LOG_DIR)
 
     expect(existsSync(`${TEST_LOG_PATH}.1`)).toBe(true)
     expect(readFileSync(`${TEST_LOG_PATH}.1`, 'utf-8')).toBe(bigContent)
@@ -353,12 +339,12 @@ describe('轮转通道复用（512KB×2 语义不回退）', () => {
   it('第二次轮转覆盖旧 .1（×2 上界保持）', () => {
     const bigContent = 'x'.repeat(512 * 1024 + 1)
     writeFileSync(TEST_LOG_PATH, bigContent, 'utf-8')
-    logSourceFailover(failoverInput())
+    logSourceFailover(failoverInput(), TEST_LOG_DIR)
     expect(readFileSync(`${TEST_LOG_PATH}.1`, 'utf-8')).toBe(bigContent)
 
     const current = readFileSync(TEST_LOG_PATH, 'utf-8')
     writeFileSync(TEST_LOG_PATH, current + 'y'.repeat(512 * 1024), 'utf-8')
-    logSourceFailover(failoverInput({ from: 'gitcode', to: 'github' }))
+    logSourceFailover(failoverInput({ from: 'gitcode', to: 'github' }), TEST_LOG_DIR)
 
     // 旧 .1（首轮大内容）被第二轮转覆盖为上一轮主文件内容（failover 条目）
     const rotated = readFileSync(`${TEST_LOG_PATH}.1`, 'utf-8')
@@ -376,8 +362,7 @@ describe('轮转通道复用（512KB×2 语义不回退）', () => {
         winner: null,
         tags: { github: 'v0.9.18' },
         probe: { executed: false, reason: 'explicit-preference' },
-      }),
-    )
+      }), TEST_LOG_DIR)
 
     expect(existsSync(`${TEST_LOG_PATH}.1`)).toBe(false)
     expect(readLogLines()).toHaveLength(2)
@@ -390,13 +375,13 @@ describe('写入失败不抛（对齐既有容错语义）', () => {
     mkdirSync(TEST_LOG_PATH, { recursive: true })
 
     expect(() =>
-      appendUpdateError({ at: '2026-09-07T12:00:00Z', source: 'download', stage: 'downloading' }),
+      appendUpdateError({ at: '2026-09-07T12:00:00Z', source: 'download', stage: 'downloading' }, TEST_LOG_DIR),
     ).not.toThrow()
-    expect(() => logSourceSelection(selectionInput())).not.toThrow()
-    expect(() => logSourceFailover(failoverInput())).not.toThrow()
-    expect(() => logDownloadSuccess(downloadSuccessInput())).not.toThrow()
+    expect(() => logSourceSelection(selectionInput(), TEST_LOG_DIR)).not.toThrow()
+    expect(() => logSourceFailover(failoverInput(), TEST_LOG_DIR)).not.toThrow()
+    expect(() => logDownloadSuccess(downloadSuccessInput(), TEST_LOG_DIR)).not.toThrow()
     expect(
-      appendUpdateError({ at: '2026-09-07T12:00:00Z', source: 'download', stage: 'downloading' }),
+      appendUpdateError({ at: '2026-09-07T12:00:00Z', source: 'download', stage: 'downloading' }, TEST_LOG_DIR),
     ).toBe(false)
   })
 
@@ -405,11 +390,11 @@ describe('写入失败不抛（对齐既有容错语义）', () => {
     const input = selectionInput({ winner: null, tags: { gitcode: 'v0.9.19' } })
 
     // 写失败阶段：不抛（快照不推进）
-    expect(() => logSourceSelection(input)).not.toThrow()
+    expect(() => logSourceSelection(input, TEST_LOG_DIR)).not.toThrow()
 
     // 恢复目录为可写路径后，同状态再次调用应补写（证明快照未被失败推进）
     rmSync(TEST_LOG_PATH, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    logSourceSelection(input)
+    logSourceSelection(input, TEST_LOG_DIR)
 
     const entries = readEntries()
     expect(entries).toHaveLength(1)

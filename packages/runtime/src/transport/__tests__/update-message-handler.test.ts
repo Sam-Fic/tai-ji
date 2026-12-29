@@ -109,6 +109,18 @@ describe('UpdateMessageHandler 分发（统一升级域 l2 RPC 门面）', () =>
     expect(errors).toEqual([{ code: 'UPDATE_CHECK_BUSY', message: 'update check not allowed from phase downloading', id: 'm1' }])
   })
 
+  it('update.check payload force 透传 orchestrator.check', async () => {
+    const { handler, orchestrator } = makeEnv(snapshotOf('idle'))
+    await handler.handleUpdateMessage({ type: 'update.check', id: 'm1', payload: { force: true } } as unknown as ClientMessage, TEST_WS)
+    expect(orchestrator.check).toHaveBeenCalledWith({ force: true })
+  })
+
+  it('update.check 乱形态 payload force 按缺省处理', async () => {
+    const { handler, orchestrator } = makeEnv(snapshotOf('idle'))
+    await handler.handleUpdateMessage({ type: 'update.check', id: 'm1', payload: { force: 'yes' } } as unknown as ClientMessage, TEST_WS)
+    expect(orchestrator.check).toHaveBeenCalledWith(undefined)
+  })
+
   it('update.download 受理即返：accepted 凭据先于下载完成，version 取快照目标', async () => {
     const snap = snapshotOf('available')
     let resolveDownload: () => void = () => {}

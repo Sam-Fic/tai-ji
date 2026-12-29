@@ -29,7 +29,7 @@ import type { PluginInfo } from './plugin'
 import type { RecentWorkspaceRecord } from './workspace'
 import type { LlmRetryConfig } from './llm-retry'
 import type { RuntimeHostInfo, RemoteLinkStatus } from './remote-link'
-import type { UpdateStatusSnapshot, UpdateErrorSnapshot, UpdateProgressFrame, UpdateActionReceipt } from './update-domain'
+import type { UpdateStatusSnapshot, UpdateErrorSnapshot, UpdateProgressFrame, UpdateActionReceipt, UpdateCheckRequestPayload } from './update-domain'
 // 重试规则域（subagent-observability §3.3.12）：形状 SSOT 在 ./retry-rules，本文件仅登记
 // type→payload 映射
 import type { RetryableErrorRule } from './retry-rules'
@@ -1999,7 +1999,7 @@ export interface ClientMessageMap {
   // 127.0.0.1 并踢非回环）；开关权威态仍在 remote-access.json（main 先写文件后发帧）。
   'runtime.remoteAccess': { enabled: boolean }
   'update.status': Record<string, never>
-  'update.check': Record<string, never>
+  'update.check': UpdateCheckRequestPayload
   'update.download': Record<string, never>
   'update.install': Record<string, never>
 }

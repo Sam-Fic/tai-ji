@@ -224,8 +224,8 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     await downloadReleaseAsset(release, () => undefined)
   }
 
-  async function handleCheckRequest(proxyUrl?: string): Promise<{ checkResult: UpdateCheckResult }> {
-    const outcome = await check({ proxyUrl })
+  async function handleCheckRequest(proxyUrl?: string, force?: boolean): Promise<{ checkResult: UpdateCheckResult }> {
+    const outcome = await check({ force, proxyUrl })
     return { checkResult: { rateLimited: outcome.rateLimited, info: outcome.latestRelease } }
   }
 

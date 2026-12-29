@@ -147,12 +147,13 @@ checkEq('ServerMessageType 联合登记两广播帧', countOccurrences(protocolS
 checkEq('CLIENT_MESSAGE_TYPES 清单登记四 RPC 帧', countOccurrences(protocolSource, "  'update.check', 'update.download', 'update.install', 'update.status',\n"), 1)
 for (const m of [
   "  'update.status': Record<string, never>\n",
-  "  'update.check': Record<string, never>\n",
+  "  'update.check': UpdateCheckRequestPayload\n",
   "  'update.download': Record<string, never>\n",
   "  'update.install': Record<string, never>\n",
 ]) {
   checkEq(`ClientMessageMap 登记 ${m.trim()}`, countOccurrences(protocolSource, m), 1)
 }
+check('update.check 请求 payload 形状单源在 update-domain.ts（UpdateCheckRequestPayload 定义在场）', domainSource.includes('export interface UpdateCheckRequestPayload') && domainSource.includes('export function isUpdateCheckRequestPayload'))
 for (const m of [
   "  'update.status': UpdateStatusSnapshot\n",
   "  'update.check': UpdateStatusSnapshot\n",

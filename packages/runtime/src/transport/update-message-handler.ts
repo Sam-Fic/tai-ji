@@ -1,6 +1,6 @@
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, UpdateActionReceipt, UpdateStatusSnapshot } from '@taiji/shared'
-import { applyUpdatePhaseTransition } from '@taiji/shared'
+import { applyUpdatePhaseTransition, isUpdateCheckRequestPayload } from '@taiji/shared'
 import { toErrorMessage } from '../utils/errors.js'
 import type { MessageHandlerContext } from './message-context.js'
 import type { InstallSettlement, UpdateOrchestratorApi } from '../services/update/orchestrator.js'
@@ -58,7 +58,8 @@ export class UpdateMessageHandler {
           return
         }
         try {
-          await this.facility.check()
+          const force = isUpdateCheckRequestPayload(msg.payload) ? msg.payload.force : undefined
+          await this.facility.check(force !== undefined ? { force } : undefined)
           this.ctx.reply(ws, msg.id, 'update.check', this.facility.getSnapshot())
         } catch (err) {
           this.ctx.sendError(ws, errorCodeOf(err), toErrorMessage(err), msg.id)

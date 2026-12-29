@@ -121,6 +121,25 @@ describe('b1-bridge delegate dispatch', () => {
     expect(channel.sent[0]).toMatchObject({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', requestId: 'req-A' })
   })
 
+  it('check 委托请求的 proxyUrl 与 force 独立透传受理方', async () => {
+    const channel = createFakeChannel()
+    const bridge = createB1UpdateBridge({ channel })
+    const calls: Array<{ proxyUrl: string | undefined; force: boolean | undefined }> = []
+    bridge.registerDelegates({
+      handleCheckRequest: async (proxyUrl, force) => {
+        calls.push({ proxyUrl, force })
+        return { checkResult: CHECK_RESULT }
+      },
+      handleDownloadRequest: async () => ({ resultRef: { kind: 'preloaded-json', path: '/tmp/x' } }),
+    })
+    bridge.start()
+    channel.emitMessage({ type: B1_UPDATE_CHECK_REQUEST_TYPE, proxyUrl: 'http://p.test:1', force: true, requestId: 'req-F' })
+    await flushAsync()
+    await flushAsync()
+    expect(calls).toEqual([{ proxyUrl: 'http://p.test:1', force: true }])
+    expect(channel.sent[0]).toMatchObject({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', requestId: 'req-F' })
+  })
+
   it('check 委托失败的失败回执同样回显 requestId', async () => {
     const channel = createFakeChannel()
     const bridge = createB1UpdateBridge({ channel })
