@@ -25,7 +25,8 @@ import { createStartupErrorQueue } from '../startup-error-queue.js'
 
 // ─── error-log mock ──────────────────────────────────────────────
 
-// 隔离路径（appendUpdateError 的 updateDir 参数；TMPDIR 与 os.tmpdir() 在 macOS 同目录）。
+
+// constants 路径函数重定向到 tmpdir（隔离真实数据目录）。延迟求值后 hoisted
 const { TEST_LOG_DIR, TEST_LOG_PATH } = vi.hoisted(() => {
   // 此处不能用已导入的 join/tmpdir（hoisted 工厂执行时 import 绑定尚未初始化），
   // 用全局 process.env 构造等价路径；TMPDIR 与 os.tmpdir() 在 macOS 上指向同一目录

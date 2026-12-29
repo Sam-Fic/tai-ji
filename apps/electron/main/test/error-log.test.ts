@@ -6,8 +6,9 @@
  * 变化检测（首条必写、写失败不推进快照）/ 512KB×2 轮转通道复用不回退 /
  * 写入失败不抛（对齐既有容错语义）。
  *
- * 隔离：各登记函数显式传 updateDir 指向 tmpdir 唯一子目录（目录自建自删，
- * 不触碰真实数据目录；隔离锚 = 实现的 updateDir 参数而非路径模块 mock）。
+ * 隔离：vi.mock constants 将日志路径重定向到 tmpdir 唯一子目录（写法对齐
+ * update/__tests__/update.test.ts 的 W1-error-log-append 组），目录自建自删，
+ * 不触碰真实数据目录。
  *
  * 注意：source-selection 降频快照是模块内状态，同文件用例按定义顺序串行执行，
  * 各用例的输入值已错开（tags 版本号递增）保证「首步必写」断言不依赖隐式顺序。
@@ -26,7 +27,8 @@ import type {
   DownloadSuccessLogInput,
 } from '../update/error-log.js'
 
-// 隔离路径（各登记函数的 updateDir 参数；TMPDIR 与 os.tmpdir() 在 macOS 指向同一目录）。
+
+// constants 路径函数重定向到 tmpdir 唯一目录。hoisted 工厂执行时 import 绑定尚未
 const { TEST_LOG_DIR, TEST_LOG_PATH } = (() => {
   const base = process.env.TMPDIR || '/tmp'
   const dir = `${base}/error-log-diagnostics-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
