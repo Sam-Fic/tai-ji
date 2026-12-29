@@ -105,6 +105,24 @@ export async function restartRuntimeOntoCachedPi(deps: IpcHandlerDeps): Promise<
  * 点全仓已达 4 处），扩 payload 字段漏改任意一处即静默丢字段——三件套统一从本 helper 走。
  * 既有 download/install catch 构造点（errorCode 可选、stage 随错误分类）形状不同，后续跟进。
  */
+export class ReportedUpdateFailure {
+  readonly stage: UpdateStage
+  readonly message: string
+  readonly errorCode: string | undefined
+  readonly suggestion: string | undefined
+
+  constructor(payload: { stage: UpdateStage; message: string; errorCode?: string; suggestion?: string }) {
+    this.stage = payload.stage
+    this.message = payload.message
+    this.errorCode = payload.errorCode
+    this.suggestion = payload.suggestion
+  }
+}
+
+export function isReportedUpdateFailure(value: unknown): value is ReportedUpdateFailure {
+  return value instanceof ReportedUpdateFailure
+}
+
 export function reportUpdateErrorAndThrow(
   deps: IpcHandlerDeps,
   params: { source: string; stage: UpdateStage; errorCode: UpdateErrorCode; message: string; suggestion: string; rawCause: string },
@@ -127,7 +145,7 @@ export function reportUpdateErrorAndThrow(
   if (win && !win.isDestroyed()) {
     win.webContents.send(UPDATE_ERROR, errorPayload)
   }
-  throw { message: errorPayload.message, stage: errorPayload.stage, errorCode: errorPayload.errorCode, suggestion: errorPayload.suggestion }
+  throw new ReportedUpdateFailure(errorPayload)
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { B1UpdateResultRef, LatestReleaseInfo, ReleaseAsset, UpdateCheckResult, UpdateErrorInfo, UpdateProgress, UpdateStatusSnapshot } from '@taiji/shared'
+import type { B1UpdateResultRef, IProxyConfig, LatestReleaseInfo, ReleaseAsset, UpdateCheckResult, UpdateErrorInfo, UpdateProgress, UpdateStatusSnapshot } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import { join } from 'node:path'
 import type { B1UpdateBridge } from './b1-bridge.js'
@@ -15,6 +15,12 @@ import { toErrorMessage } from '../../utils/errors.js'
 
 const REQUESTED_VERSION_RE = /^\d+\.\d+\.\d+(?:\.\d+)?$/
 
+// main 委托链注入的已解密 proxyUrl 复用 downloadAsset 既有 resolveProxyUrl 消费契约直达：
+// manual 形态单字段（httpsProxy）使 resolveProxyUrl 恒返回注入值本身，不触发运行时内部代理配置读取
+function injectedProxyConfig(proxyUrl: string | undefined): IProxyConfig | undefined {
+  return proxyUrl === undefined ? undefined : { mode: 'manual', httpsProxy: proxyUrl }
+}
+
 type OnPiDownloaded = (downloaded: number, total?: number) => void
 
 export class UpdateActionError extends Error { // oe-exempt:20261228:framework:编排拒绝分支错误载体（errorCode 随 error frame 透出，单实现常态）
@@ -25,7 +31,7 @@ export class UpdateActionError extends Error { // oe-exempt:20261228:framework:�
 }
 
 export interface UpdateCheckerPort { // oe-exempt:20261228:framework:check 域消费端口（ReleaseChecker 结构子集，测试假对象同形）
-  checkForLatestRelease(currentVersion: string, opts?: { force?: boolean }): Promise<LatestReleaseInfo | null>
+  checkForLatestRelease(currentVersion: string, opts?: { force?: boolean; proxyUrl?: string }): Promise<LatestReleaseInfo | null>
   getRateLimitedUntil(): number
 }
 
@@ -42,7 +48,7 @@ export interface UpdateOrchestratorDeps { // oe-exempt:20261228:framework:编排
   bridge: B1UpdateBridge
   checker: UpdateCheckerPort
   updateDir?: string
-  downloadFile?: (release: LatestReleaseInfo, onAppPercent: (percent: number) => void) => Promise<string>
+  downloadFile?: (release: LatestReleaseInfo, onAppPercent: (percent: number) => void, proxyUrl?: string) => Promise<string>
   readPreloadedFile?: (release: LatestReleaseInfo) => Promise<string | null>
   writePreloadedFile?: (release: LatestReleaseInfo, filePath: string) => void
   ensurePi?: (release: LatestReleaseInfo, onPiProgress?: OnPiDownloaded) => Promise<void>
@@ -76,16 +82,16 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     return { message: toErrorMessage(err), errorCode: code }
   }
 
-  async function checkOutcome(opts?: { force?: boolean }): Promise<CheckOutcome> {
+  async function checkOutcome(opts?: { force?: boolean; proxyUrl?: string }): Promise<CheckOutcome> {
     try {
-      const latestRelease = await checker.checkForLatestRelease(currentVersion, { force: opts?.force })
+      const latestRelease = await checker.checkForLatestRelease(currentVersion, { force: opts?.force, proxyUrl: opts?.proxyUrl })
       return { latestRelease, rateLimited: !latestRelease && checker.getRateLimitedUntil() > Date.now() }
     } catch (err) {
       throw new UpdateActionError('UPDATE_CHECK_FAILED', `update check failed: ${toErrorMessage(err)}`)
     }
   }
 
-  async function check(opts?: { force?: boolean }): Promise<CheckOutcome> {
+  async function check(opts?: { force?: boolean; proxyUrl?: string }): Promise<CheckOutcome> {
     if (!state.beginCheck()) {
       throw new UpdateActionError('UPDATE_CHECK_BUSY', `update check not allowed from phase ${state.getSnapshot().phase}`)
     }
@@ -99,7 +105,7 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     }
   }
 
-  async function resolveTargetRelease(version?: string): Promise<LatestReleaseInfo> {
+  async function resolveTargetRelease(version: string | undefined, proxyUrl?: string): Promise<LatestReleaseInfo> {
     if (version === undefined) {
       const pending = state.getSnapshot().latestRelease
       if (!pending) throw new UpdateActionError('UPDATE_CHECK_REQUIRED', 'no checked release available, run update check first')
@@ -108,9 +114,9 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     if (!REQUESTED_VERSION_RE.test(version)) {
       throw new UpdateActionError('UPDATE_INVALID_VERSION', `invalid requested version format: ${version}`)
     }
-    const cached = await checker.checkForLatestRelease(currentVersion)
+    const cached = await checker.checkForLatestRelease(currentVersion, { proxyUrl })
     if (cached && cached.version === version) return cached
-    const latest = await checker.checkForLatestRelease(currentVersion, { force: true })
+    const latest = await checker.checkForLatestRelease(currentVersion, { force: true, proxyUrl })
     if (!latest) throw new UpdateActionError('UPDATE_NETWORK_FAILED', 'latest release check failed (network)')
     if (latest.version !== version) {
       throw new UpdateActionError('UPDATE_STALE_RELEASE', `requested version ${version} is stale (latest is ${latest.version})`)
@@ -126,25 +132,25 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     return asset
   }
 
-  async function defaultDownloadFile(release: LatestReleaseInfo, onAppPercent: (percent: number) => void): Promise<string> {
+  async function defaultDownloadFile(release: LatestReleaseInfo, onAppPercent: (percent: number) => void, proxyUrl?: string): Promise<string> {
     const asset = requirePlatformAsset(release)
-    const { filePath } = await downloadAsset(asset, onAppPercent, readProxyConfig(), updateDir)
+    const { filePath } = await downloadAsset(asset, onAppPercent, injectedProxyConfig(proxyUrl) ?? readProxyConfig(), updateDir)
     return filePath
   }
 
-  async function downloadReleaseAsset(release: LatestReleaseInfo, onProgress: (progress: UpdateProgress) => void): Promise<void> {
+  async function downloadReleaseAsset(release: LatestReleaseInfo, onProgress: (progress: UpdateProgress) => void, proxyUrl?: string): Promise<void> {
     const piVersion = release.compat?.piVersion
     const piTracking = piVersion !== undefined && !piInstalled(piVersion)
     const progress = createUpgradeProgress((percent) => onProgress({ percent }), piTracking)
     const piPrefetch = ensurePi(release, progress.onPi)
     void piPrefetch.catch(() => undefined)
-    const filePath = await downloadFile(release, progress.onApp)
+    const filePath = await downloadFile(release, progress.onApp, proxyUrl)
     writePreloadedFile(release, filePath)
     await piPrefetch
   }
 
-  async function download(opts?: { version?: string; reportToMain?: boolean }): Promise<void> {
-    const release = await resolveTargetRelease(opts?.version)
+  async function download(opts?: { version?: string; reportToMain?: boolean; proxyUrl?: string }): Promise<void> {
+    const release = await resolveTargetRelease(opts?.version, opts?.proxyUrl)
     requirePlatformAsset(release)
     const pushProgress = (progress: UpdateProgress): void => {
       state.reportProgress('downloading', progress)
@@ -166,7 +172,7 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     }
     pushProgress({ percent: 0 })
     try {
-      await downloadReleaseAsset(release, pushProgress)
+      await downloadReleaseAsset(release, pushProgress, opts?.proxyUrl)
     } catch (err) {
       const errorInfo = toErrorInfo(err, 'UPDATE_PI_DOWNLOAD_FAILED')
       state.finishDownload(false, errorInfo)
@@ -181,13 +187,13 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     await downloadReleaseAsset(release, () => undefined)
   }
 
-  async function handleCheckRequest(): Promise<{ checkResult: UpdateCheckResult }> {
-    const outcome = await check()
+  async function handleCheckRequest(proxyUrl?: string): Promise<{ checkResult: UpdateCheckResult }> {
+    const outcome = await check({ proxyUrl })
     return { checkResult: { rateLimited: outcome.rateLimited, info: outcome.latestRelease } }
   }
 
-  async function handleDownloadRequest(version: string): Promise<{ resultRef: B1UpdateResultRef }> {
-    await download({ version, reportToMain: true })
+  async function handleDownloadRequest(version: string, proxyUrl?: string): Promise<{ resultRef: B1UpdateResultRef }> {
+    await download({ version, reportToMain: true, proxyUrl })
     return { resultRef: { kind: 'preloaded-json', path: join(resolveUpdateDir(updateDir), 'preloaded-update.json') } }
   }
 

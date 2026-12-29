@@ -8,11 +8,16 @@
     "runtime": [
       "packages/runtime/src/services/update/**",
       "packages/runtime/src/transport/update-message-handler.ts"
+    ],
+    "electron": [
+      "apps/electron/main/gateway/update-handlers.ts",
+      "apps/electron/main/update/**"
     ]
   },
   "tests": [
     "packages/runtime/src/services/update/__tests__/**",
-    "packages/runtime/src/transport/__tests__/update-message-handler.test.ts"
+    "packages/runtime/src/transport/__tests__/update-message-handler.test.ts",
+    "apps/electron/main/test/update-b1-handlers.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

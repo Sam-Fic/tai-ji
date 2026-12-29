@@ -199,7 +199,7 @@ export class ReleaseChecker {
    */
   async checkForLatestRelease(
     currentVersion: string,
-    opts?: { force?: boolean },
+    opts?: { force?: boolean; proxyUrl?: string },
   ): Promise<LatestReleaseInfo | null> {
     // 1. 缓存命中检查（force 可绕过；正/负缓存的命中均零联网）
     const cached = this.getCachedResultIfFresh(opts)
@@ -258,7 +258,7 @@ export class ReleaseChecker {
       }
 
       // 首个判定有新版的源为胜出候选 → 组装 + manifest 填充（§4.2⑤）
-      const filled = await this.fillManifestForWinner(source, release)
+      const filled = await this.fillManifestForWinner(source, release, opts?.proxyUrl)
       if (!filled) {
         // GitCode 路径 manifest 是 sha256/size 唯一来源：URL 缺失/fetch 失败/解析失败/
         // 目标资产缺失均计「该源失败」→ 回循环试次源（D2；GitHub 路径失败在此前已不阻塞返回）
@@ -397,6 +397,7 @@ export class ReleaseChecker {
   private async fillManifestForWinner(
     source: UpdateSource,
     release: SourceRelease,
+    injectedProxyUrl?: string,
   ): Promise<LatestReleaseInfo | null> {
     const info = buildLatestReleaseInfo(source, release)
 
@@ -413,7 +414,7 @@ export class ReleaseChecker {
       return source === 'gitcode' && targetAssets.some((asset) => asset.sha256 === undefined) ? null : info
     }
 
-    const manifest = await this.fetchManifest(source, manifestUrl)
+    const manifest = await this.fetchManifest(source, manifestUrl, injectedProxyUrl)
 
     if (source === 'gitcode') {
       // GitCode 的 sha256/size 仍只信任 manifest；digest 已齐全时 manifest 失败不阻断，
@@ -442,16 +443,18 @@ export class ReleaseChecker {
    * 通道编排与 latest 同策略：代理优先 + 失败降级直连（引擎降级内嵌 upgradeFetch）。
    *
    * @param manifestUrl manifest 直链（胜出源 assets 的 browser_download_url）
+   * @param injectedProxyUrl B1 委托链注入的 main 侧已解密代理 URL（在场时覆盖内部读取——
+   *        safeStorage 加密凭据 runtime 进程不可解，跨进程解决通道 = B1 请求帧自带字段）
    * @returns 解析后的资产表与 compat；不可用时返回 null
    */
   private async fetchManifest(
     source: UpdateSource,
     manifestUrl: string,
+    injectedProxyUrl?: string,
   ): Promise<ParsedManifest | null> {
 
-    // 读代理配置（与适配层 fetchSourceRelease 同源策略）
-    const proxyConfig = readProxyConfig()
-    const proxyUrl = resolveProxyUrl(proxyConfig)
+    // 读代理配置（与适配层 fetchSourceRelease 同源策略）；委托注入在场时覆盖内部读取
+    const proxyUrl = injectedProxyUrl ?? resolveProxyUrl(readProxyConfig())
     const useProxy = proxyUrl !== undefined
 
     try {

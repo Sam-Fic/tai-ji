@@ -10,7 +10,7 @@
  * 运行：cd apps/electron && npx vitest run main/update/__tests__/update.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -21,7 +21,6 @@ import {
 } from '../net-errors.js'
 import { UpdateError, UPDATE_ERROR_MESSAGES } from '../types.js'
 import type { UpdateErrorPayload, UpdateStage } from '@taiji/shared'
-import { downloadAsset } from '../download-asset.js'
 import { createStartupErrorQueue } from '../startup-error-queue.js'
 
 // ─── error-log mock ──────────────────────────────────────────────
@@ -596,62 +595,6 @@ describe('B1-disk-error-classification', () => {
     const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
     const err = new Error('fetch failed', { cause })
     expect(classifyNetError(err, 'downloading').errorCode).toBe('UPDATE_NETWORK_FAILED')
-  })
-})
-
-// ─── B4-downloadPart-no-double-wrap ────────────────────────────
-
-describe('B4-downloadPart-no-double-wrap', () => {
-  // ≥ MIN_MULTI_PART_SIZE(10MB)，确保走 multipart 路径（186MB 产物的默认路径）
-  const TOTAL_BYTES = 21 * 1024 * 1024
-
-  beforeEach(() => {
-    rmSync(TEST_LOG_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    mkdirSync(TEST_LOG_DIR, { recursive: true })
-  })
-
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    rmSync(TEST_LOG_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  })
-
-  it('B4 pre-built part UpdateError passes through downloadPart verbatim (not double-wrapped by fallback)', async () => {
-    // 探针实证场景复现：probe（GET Range 0-0，多源改造后不再走 HEAD）返回 206 放行
-    // 多段，随后各段 Range 请求统一回 HTTP 500。downloadPart 内先构造
-    // `part N download failed: HTTP 500`，再进自己的 catch——
-    // 修复前被 classifyNetError 兜底二次包装成
-    // 「download failed: part N download failed: HTTP 500」双重前缀
-    const fetchMock = vi.fn(async (_url: unknown, init?: { headers?: Record<string, string> }) => {
-      // probe 探测请求（GET Range: bytes=0-0）→ 206 + Content-Range total 达标放行多段
-      if (init?.headers?.Range === 'bytes=0-0') {
-        return new Response(new Uint8Array([0]), {
-          status: 206,
-          headers: { 'content-length': '1', 'content-range': `bytes 0-0/${TOTAL_BYTES}` },
-        })
-      }
-      return new Response(null, { status: 500 })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    let caught: unknown
-    try {
-      await downloadAsset({
-        name: 'b4-double-wrap-test.zip',
-        downloadUrl: 'https://example.invalid/b4-double-wrap-test.zip',
-        size: TOTAL_BYTES,
-      })
-    } catch (err) {
-      caught = err
-    }
-
-    // 结构断言：仍是 UpdateError 且 errorCode 不变、message 无双重前缀；
-    // 正则不用固定 index：Promise.all 下哪个段先 reject 是非确定性的
-    expect(caught).toBeInstanceOf(UpdateError)
-    const updateErr = caught as UpdateError
-    expect(updateErr.message).toMatch(/^part \d+ download failed: HTTP 500$/)
-    expect(updateErr.errorCode).toBe('UPDATE_NETWORK_FAILED')
-    // 确实走了 multipart 路径：probe + 至少一个段请求都经过全局 fetch
-    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 })
 

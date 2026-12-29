@@ -229,7 +229,7 @@ describe('W2-download-classify download-asset 单段 fetch 分类', () => {
 
   // 区分力：download-asset.ts 必须 import classifyNetError（w2 集成点，父 commit 无此 import）
   it('W2-download-classify download-asset.ts import classifyNetError from net-errors', () => {
-    const src = readSource('apps/electron/main/update/download-asset.ts')
+    const src = readSource('packages/runtime/src/services/update/download/download-asset.ts')
     expect(src).toMatch(/import\s*\{[^}]*classifyNetError[^}]*\}\s*from\s*[\x27\x22]\.\/net-errors\.js[\x27\x22]/)
   })
 })
@@ -255,7 +255,7 @@ describe('W2-downloadPart-classify downloadPart 分类', () => {
 
   // 区分力：download-asset.ts downloadPart 函数体必须调用 classifyNetError（父 commit 无此调用）
   it('W2-downloadPart-classify downloadPart 函数体调用 classifyNetError', () => {
-    const src = readSource('apps/electron/main/update/download-asset.ts')
+    const src = readSource('packages/runtime/src/services/update/download/download-asset.ts')
     const fnMatch = src.match(/async function downloadPart[\s\S]*?^}/m)
     expect(fnMatch).not.toBeNull()
     expect(fnMatch![0]).toContain('classifyNetError')
