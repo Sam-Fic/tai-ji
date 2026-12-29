@@ -335,7 +335,7 @@ async onMessage(msg, ctx) {
 
 ## 6. 完整迁移示例：任务列表 extension 改造
 
-用通用原语 `list-tree` + `card` 组合表达任务列表，不依赖专属组件类型（示意组合；pi-todo 实装用 `tab-bar` + `sections`，见协议权威文档 §4.3）。
+用通用原语 `list-tree` + `card` 组合表达任务列表，不依赖专属组件类型（示意组合；`@zhushanwen/pi-goal` todo 子域实装用 `tab-bar` + `sections`，见协议权威文档 §4.3）。
 
 ### 改造前（TUI-only）
 

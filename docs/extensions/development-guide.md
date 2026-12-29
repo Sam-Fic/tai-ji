@@ -1860,4 +1860,4 @@ src/
 | `pi-skills` | ★★ | Skill 定义示例 |
 | `oh-pi/packages/subagents` | ★★★★★ | pi-subagents 的企业 fork（@ifi scope） |
 
-> 本指南亦基于对 Pi 生态社区 15+ 扩展（pi-mono SDK、pi-mcp-adapter、pi-subagents、pi-web-access、pi-context-prune、pi-ask-user、pi-powerline-footer、pi-model-switch、pi-hashline-edit、pi-rtk、pi-interactive-shell、pi-design-deck、pi-coordination、pi-askuserquestion 等）及 taiji-pi-extensions 项目自身实践的逆向分析总结。
+> 本指南亦基于对 Pi 生态社区 15+ 扩展（pi-mono SDK、pi-mcp-adapter、pi-subagents、pi-web-access、pi-context-prune、pi-ask-user（Pi 生态社区扩展，与本项目已并入 pi-permission 的同名旧包无关）、pi-powerline-footer、pi-model-switch、pi-hashline-edit、pi-rtk、pi-interactive-shell、pi-design-deck、pi-coordination、pi-askuserquestion 等）及 taiji-pi-extensions 项目自身实践的逆向分析总结。

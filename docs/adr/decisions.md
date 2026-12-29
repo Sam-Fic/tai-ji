@@ -1099,7 +1099,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 ### ADR-0163 retryable 增强 extension 与可配置重试规则：message_end 改写触发 pi 原生重试 + 三层规则来源（2026-10-24 设计落地，subagent-observability §3.3.12）
 
-**决策**：新增 pi extension `@zhushanwen/pi-retry-rules`（`extensions/universal/retry-rules/`，mandatory-extensions.json 登 infrastructure 组——恒载进孙进程白名单）：`message_end` 钩子改写已定稿消息触发 pi 原生重试循环（探针双组对照实证可行——改写组 auto_retry 全链路触发、对照组直接终局；monkey-patch pi-ai 路径已证死：getter-only 访问器 + ESM live binding 结构性无注入点）。可重试错误（限流等）不再被判死，「别死」（本条）与「死了记对」（[ADR-0158]）互补成完整闭环。
+**决策**：新增 pi extension `@zhushanwen/pi-retry-rules`（`extensions/universal/retry-rules/`，mandatory-extensions.json 登 infrastructure 组——恒载进孙进程白名单）：`message_end` 钩子改写已定稿消息触发 pi 原生重试循环（探针双组对照实证可行——改写组 auto_retry 全链路触发、对照组直接终局；monkey-patch pi-ai 路径已证死：getter-only 访问器 + ESM live binding 结构性无注入点）。可重试错误（限流等）不再被判死，「别死」（本条）与「死了记对」（[ADR-0158]）互补成完整闭环。→ 已并入 `@zhushanwen/pi-provider`（retryRules 子开关），见 [ADR-0223]。
 
 四个组成：
 
@@ -1750,6 +1750,8 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 | `@zhushanwen/pi-notify`（universal） | pi-pending-notifications + pi-delivery-port | —（基础设施恒开） |
 | `@zhushanwen/pi-host-bridge`（taiji） | pi-host-internals / pi-system-prompt / pi-system-prompt-trace / pi-artifact | trace / artifact |
 | `@zhushanwen/pi-canvas` / `@zhushanwen/pi-smart-context` / `@zhushanwen/pi-subagent-workflow`（不吸收，保持独立） | — | — |
+
+`pi-cache-probe` 不经别名表：非扩展化迁移至 `scripts/perf-probes/cache-probe`（npm 包退役，见 `094f3950be`）。
 
 **包名退役 ≠ 契约退役**：customType 字面量 / 槽键 / 工具名 / 斜杠命令全部冻结（merge-parity 测试族锁定）；旧 npm 包名经别名表归一到新包键，无迁移脚本。合包后消亡的装配缝：`GOAL_INIT_SLOT_KEY` 跨扩展 slot（→ 同包直调）、structured-output 交付门禁的跨包任务表槽（→ 包内直 import `task-store`）；跨扩展反向调用统一收敛到 Host Bridge 协议（`@zhushanwen/extension-protocol/host-bridge`）。
 
