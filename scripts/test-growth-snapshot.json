@@ -113,6 +113,21 @@
         "keys": [
           "extensions/taiji/artifact"
         ]
+      },
+      {
+        "date": "2026-12-29",
+        "reason": "阶段 10 落幕统一登记（用户 standing policy 2026-12-22 + simplify-packages R-PKG-2 口径）。首见 6 键 = 合包新目录：ext-kit（W1/阶段 3）、notify（W2/阶段 3）、host-bridge（W4/阶段 5）、session（W5/阶段 6）、provider（W6/阶段 7）、base-tools（W7/阶段 7），耗时正面收敛已确认（1.8-10.3s，合包搬迁无新增浪费，阶段 3-9 检查逐包全绿）。既有 3 键 = 合包并入的机械增长：goal 26→59 files / 8.74→22.17s（W3 plan/todo/scheduler 三包测试并入 + 阶段 9 对齐扩展，R-PKG-2『并入包基线之和』口径）；permission 25→35 files（W7 ask-user 并入，CPU 未超阈仅 files 超阈）；session-core 3→10 files（阶段 1-2 R2/R3 facet 测试新增，cpu 0.99→1.40s）",
+        "keys": [
+          "extensions/shared/ext-kit",
+          "extensions/taiji/host-bridge",
+          "extensions/universal/base-tools",
+          "extensions/universal/goal",
+          "extensions/universal/notify",
+          "extensions/universal/permission",
+          "extensions/universal/provider",
+          "extensions/universal/session",
+          "packages/session-core"
+        ]
       }
     ]
   },
@@ -134,20 +149,20 @@
       "measuredAt": "2026-12-08T01:23:32.225Z"
     },
     "extensions/universal/goal": {
-      "files": 26,
+      "files": 59,
       "cpuSeconds": {
-        "median": 8.745,
-        "range": 0.7
+        "median": 22.46,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:24:49.695Z"
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     },
     "extensions/universal/permission": {
-      "files": 25,
+      "files": 35,
       "cpuSeconds": {
-        "median": 8.8,
-        "range": 0.28
+        "median": 8.83,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:25:30.360Z"
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     },
     "extensions/universal/smart-context": {
       "files": 14,
@@ -230,12 +245,12 @@
       "measuredAt": "2026-12-10T16:17:09.558Z"
     },
     "packages/session-core": {
-      "files": 3,
+      "files": 10,
       "cpuSeconds": {
-        "median": 0.99,
-        "range": 0.09
+        "median": 1.41,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:36:45.526Z"
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     },
     "packages/session-delivery": {
       "files": 25,
@@ -308,6 +323,54 @@
         "range": 0
       },
       "measuredAt": "2026-12-09T02:18:27.200Z"
+    },
+    "extensions/shared/ext-kit": {
+      "files": 9,
+      "cpuSeconds": {
+        "median": 1.82,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/taiji/host-bridge": {
+      "files": 10,
+      "cpuSeconds": {
+        "median": 4.21,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/base-tools": {
+      "files": 20,
+      "cpuSeconds": {
+        "median": 6.65,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/notify": {
+      "files": 10,
+      "cpuSeconds": {
+        "median": 3.99,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/provider": {
+      "files": 21,
+      "cpuSeconds": {
+        "median": 7.27,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/session": {
+      "files": 28,
+      "cpuSeconds": {
+        "median": 10.49,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     }
   }
 }
