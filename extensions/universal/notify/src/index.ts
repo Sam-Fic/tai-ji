@@ -374,13 +374,13 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			return { content: [{ type: "text" as const, text: formatCollectDetails(details) }], details };
 		}
 
-		// 槽缺席降级（base-tool-enhance session_start 装配缺失的异常窗口，生产不可达常态；
+		// 槽缺席降级（pi-notify session_start 装配缺失的异常窗口，生产不可达常态；
 		// STANDARDS §11.1 通知类接入点降级非静默吞）：warn 留痕 + 正常返回（不抛错，
 		// 错误文本指向恢复动作 = 下次 session_start 重试装配后重试）。
 		const port = getDeliveryPort();
 		if (!port) {
 			logger.warn(
-				"[pending-notifications] collect_results: delivery port not bound — collect unavailable (base-tool-enhance session_start 装配缺失)",
+				"[pending-notifications] collect_results: delivery port not bound — collect unavailable (pi-notify session_start 装配缺失)",
 				{ waitKeys },
 			);
 			return {

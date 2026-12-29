@@ -17,7 +17,7 @@
  * 切回入口同时补挂三域对账（subagent 域 = completion-signal-delivery V4b 入口③，A5 缺陷
  * 修复；session-manager / subagent-workflow 两域 = D8② 三入口同构的切回边沿）：
  * subagent 域的 session_start / agent_settled 两入口在服务内自挂，切回是唯一需要扩展侧
- * 补挂的边沿——经进程单例 SubagentService.runNotifyReconcileMaintenance 转发
+ * 补挂的边沿——subagent 域经自身订阅（subagent-workflow lifecycle "subagent-core" 键）承接
  * （reason="resume"；单例缺席 = 对账不挂，缺席语义非错误）；session-manager /
  * subagent-workflow 两域与 base-tool-enhance 无依赖边（跨扩展依赖通道不存在），
  * 经 pi-delivery-port 进程级注册槽 dispatchResumeReconcile 派发（两域 extension
@@ -41,7 +41,6 @@ import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-brid
 import { dispatchResumeReconcile, getDeliveryPort, onDeliveryPortReady } from "@zhushanwen/pi-notify/delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
-import { getSubagentService } from "@zhushanwen/subagent-core";
 
 import { createBashOutputToolDefinition } from "./bash-output-tool.ts";
 import { createBashKillToolDefinition } from "./bash-kill-tool.ts";
@@ -279,7 +278,8 @@ async function runReconcileMaintenance(
  * 注册槽派发（D8②）；③ bash 域维护链收尾。三步顺序与单入口时代逐字一致。
  */
 async function runResumeReconcile(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
-	getSubagentService()?.runNotifyReconcileMaintenance("resume");
+	// subagent 域的切回对账由其自身扩展订阅本通道承接（A4 收口：base-tools 只发事件，
+	// 不经进程单例直触他域——subagent-workflow lifecycle 订阅 "subagent-core" 键转发）。
 	for (const failure of dispatchResumeReconcile(ctx)) {
 		logger.warn("resume reconcile listener failed; that domain retried at next reconcile edge", {
 			detail: { domain: failure.domain, err: toErrorMessage(failure.error) },

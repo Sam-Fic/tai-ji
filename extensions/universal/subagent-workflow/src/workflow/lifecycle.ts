@@ -148,6 +148,12 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
   subscribeResumeReconcile("subagent-workflow-next", () => {
     void reconcileNotifies();
   });
+  // subagent-core 执行域的切回补强（入口③）：SubagentService 自挂 session_start /
+  // agent_settled 两入口，切回边沿原由 base-tools 直连转发（A4 违规）——改由本域
+  // 扩展订阅共享通道后转发进程单例（域自订阅，base-tools 只发事件不触他域）。
+  subscribeResumeReconcile("subagent-core", () => {
+    getSubagentService()?.runNotifyReconcileMaintenance("resume");
+  });
 }
 
 /** session_start 绑定 mainSessionId（写侧目录归属锚；ctx 取 id 失败不反噬启动）。 */

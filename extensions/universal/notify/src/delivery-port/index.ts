@@ -3,8 +3,8 @@
 // @zhushanwen/pi-notify/delivery-port 公共出口：统一消息投递服务的 pi 半区投递端口
 // （custom 投递路径唯一执行者；设计 .tmp/tech-design/unified-delivery.md §3.7）。
 //
-// 装配形态（§3.7）：共享库（非 pi extension）+ 装配点 = @zhushanwen/pi-base-tool-
-// enhance 的 session_start（infrastructure 档必载）。消费方（notifier / session-
+// 装配形态（§3.7）：共享库（非 pi extension）+ 装配点 = @zhushanwen/pi-notify 的
+// session_start（W2 归位，infrastructure 档必载）。消费方（notifier / session-
 // extension-dependencies.json 登记）；packages 层 subagent-core 受 D9 闭包红线
 // 禁 import，经宿主壳注入槽访问器（notify-ports 转写类型）。
 
