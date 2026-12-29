@@ -16,11 +16,11 @@
 
 7. 子开关依赖不可表达（provider）：routes 关则 quotaWatch 随子工厂缺席，但 `ExtensionFeatureDeclaration` 无 `requires` 维度，UI 派生视图仍显示 quotaWatch enabled。位置：`packages/shared/src/extension-features.ts` + mandatory-extensions.json。建议：增 `requires?: string[]`，`extensionFeaturesOf` 派生纳入依赖，quotaWatch 声明 `requires:["routes"]`，validate 脚本同批更新。优先级：中（涉及声明契约面，需设计）。
 
-8. 【已修 766e740c8】zcode family 端口键与 SessionRef 契约矛盾：family 路由 fileName 已改为契约形态锇 dbPath（SessionRef.file zcode 语义），树构建 root sessionFile 改执行时现查（MF-1 行为保持）；`dispatchPortAction` 只调 `port.read` 不调 `resolve` 的「契约超前于实现」部分维持登记（resolve() 仍无生产消费方）。
+8. 【已修 766e740c8】zcode family 端口键与 SessionRef 契约矛盾：family 路由 fileName 已改为契约形态锚 dbPath（SessionRef.file zcode 语义），树构建 root sessionFile 改执行时现查（MF-1 行为保持）；`dispatchPortAction` 只调 `port.read` 不调 `resolve` 的「契约超前于实现」部分维持登记（resolve() 仍无生产消费方）。
 
 9. 【注释侧已修 0ad2fdaa7，行为缺口维持登记】Host Bridge 客户端复用判定：注释已改为现状语义（只判 version + READY，processInstanceId 相等性判定未做）；行为缺口本体（重发 bootstrap 带新票据被 READY 复用吞掉、runtime bridgeReady 永挂）仍登记，待设计后再补判定。优先级：低。
 
-10. 【已修 2d9c7a7d4】`runId: params.subagentId` 失真：EngineRunContext/SpawnRunParams 增 additive `runId` 字段（wire EngineRunParams.runId 由 server 帧入口注入），spawn-runner 7b bootstrap 改传真 runId，ctx.runId 缺失 fail-fast；grant runId 与锚解耦有测试锁定。
+10. 【已修 2d9c7a7d4 + 门控测试补齐 f870c512e】`runId: params.subagentId` 失真：EngineRunContext/SpawnRunParams 增 additive `runId` 字段（wire EngineRunParams.runId 由 server 帧入口注入），spawn-runner 7b bootstrap 改传真 runId，ctx.runId 缺失 fail-fast；grant runId 与锚解耦有测试锁定。教训：`pi-engine-bundle.test.ts` 在 fs 集成池（默认档不收集），首版漏补该文件两处局部 ctx 字面量的 runId 致门控档 2 红——fs 池文件必须门控档定点实跑验证，默认档绿不等于门控档绿。
 
 11. 测试期 fs 噪声（session 门控档）：stdout 多条 `[subagents] sessions-index write failed`（fs-guard 拦截非 tmp 写入），1026 例仍全绿。建议：该写点测试期注入 tmp 路径。优先级：低。
 
