@@ -174,7 +174,7 @@
         {
           "package": "@zhushanwen/pi-subagent-workflow",
           "type": "runtime",
-          "reason": "代码层零 import——reviewer 派发的运行时载体：canvas_review(run) 经 getSubagentService() 官方访问器读 globalThis service 槽（槽内 SubagentService 由 subagent-workflow 组合根 configureCore 装配）调 executeAndAwait 派 reviewer；缺失时槽缺位，canvas_review(run) 返回结构化错误（review_dispatch_unavailable），其余五工具不受影响"
+          "reason": "代码层零 import——reviewer 派发的运行时载体（阶段 9 dispatch 反转后）：subagent-workflow 装配 SubagentService 后经协议槽 CANVAS_REVIEWER_DISPATCH_SLOT_KEY 注入端口，canvas 经 resolveReviewerDispatcher() 读槽（ReviewDispatchPort 结构最小面）；槽缺位/形态漂移时 canvas_review(run) 返回结构化错误（review_dispatch_unavailable，附恢复指引），其余五工具不受影响"
         }
       ]
     },

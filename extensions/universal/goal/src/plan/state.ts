@@ -62,7 +62,8 @@ export interface PlanState {
    * 生命周期状态（领域机五值 + idle 哨兵，8→5 收窄）：每次转移落盘，写唯一通道 =
    * applyPlanEvent（transition 纯函数，机器实体 plan/machine.ts）；登记例外 =
    * resetPlanState 的终态直写。`idle` 为「无实例」哨兵（不落盘）；旧 entry 的
-   * revising/dispatching 在 readLifecycleState codec 单点收窄。
+   * revising/dispatching 在 applyPlanStateEntry 领域边界收窄（wire 层 readLifecycleState
+   * 保留 8 值透传，MF-1 修后口径）。
    */
   state: PlanStorageState;
   /**

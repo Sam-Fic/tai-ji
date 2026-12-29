@@ -378,9 +378,9 @@ export function handleResume(
 
 /**
  * cancel 业务逻辑（agent 侧开放，Goal.status 机 active/paused/blocked → cancelled 边）：
- * 终态持久保留（finalizeAndPersist 写 history + 落盘终态）。cancel reason 落盘依赖
- * link.reasons.cancelReason 结构（MVP §3.4），该结构随 Plan 修订机制落地，本版不接
- * reason 参数（已登记模型对齐遗留项）。
+ * 终态持久保留（finalizeAndPersist 写 history + 落盘终态）。cancel reason 提供即落盘
+ * （扁平可选 cancelReason 字段，模型 4.18「可选 reason 落盘」；不等 link.reasons 嵌套
+ * 结构——该结构随 Plan 修订机制落地，MF-3 修后口径）。
  */
 export function handleCancel(
 	params: GoalControlParamsT,

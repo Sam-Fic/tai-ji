@@ -21,7 +21,6 @@ import { PLAN_LIFECYCLE_STATES } from './state-machine'
 import type { PlanDocMeta } from '../../core/types'
 
 /**
- * 收窄后的读出值域（8→5 领域收窄的 codec 出口）：`revising` → planning、`dispatching` →
  * wire 视图值域 = 完整 8 值冻结词表（MF-1 修后口径）：本函数是 wire 层读侧，`revising`
  * / `dispatching` 原样透传（renderer 修订中 UI 语义 / 旧会话升级不丢状态）；8→5 领域收窄
  * 只发生在 pi-goal `applyPlanStateEntry` 的领域边界（wire→领域映射点仅在写侧域内，
