@@ -260,8 +260,8 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 
 1. `origin.subagent` 只含 `kind:'subagent'`、无 `subagentId`；会话与子代理身份关联固定为 `Subagent.sessionId → Session.id` 单向引用，改 `sessionId` 不需同步改 `origin`
 2. 唯一物理权威 = `<sessionFile>.meta.json` 的 `origin` 键（`{version:1, origin}` 封套）：一旦落盘，旧字段（header.parentSession / `.handoff.json` / `.agent.json` / surface）一律不再判型
-3. `meta.json.origin` 存在但非法 → 显式写端点（create/restore/fork）与 `ensureSessionOrigin` 抛 `InvalidSessionOriginMetaError`（fail-visible，不 fallback 猜测、不覆写）；**扫描读路径（`buildScannedMeta`）降级**——非法 origin 或回填写盘失败 → warn + 保留会话（origin 用 `deriveLegacyOrigin` 推导、`originSource='fallback'`），不抛 scanFail 丢会话；fallback 服务存量缺键并产出惰性回填计划（写盘由调用方执行，codec 侧 `applyOriginBackfill`）
-4. 未知 schema 版本（`origin.version` 非 1）→ 前向兼容降级：`readSessionOrigin` 按 legacy facts 读（`source='fallback'`、`backfill=null` 不回写，绝不覆写未知版本封套）
+3. `meta.json.origin` 存在但非法（corrupt，`classifySessionOriginEnvelope === 'corrupt'`）→ 显式写端点（create/restore/fork/new-turn）与 `ensureSessionOrigin` 抛 `InvalidSessionOriginMetaError`（fail-visible，不 fallback 猜测、不覆写；消息携 `<path>.meta.json` 与恢复动作）；**扫描读路径（`buildScannedMeta`）降级**——corrupt origin 或回填写盘失败 → warn + 保留会话（origin 用 `deriveLegacyOrigin` 推导、`originSource='fallback'`），不抛 scanFail 丢会话；fallback 服务存量缺键并产出惰性回填计划（写盘由调用方执行，codec 侧 `applyOriginBackfill`）
+4. 未知 schema 版本（`origin.version` 非 1，opaque 封套）→ 前向兼容降级：`readSessionOrigin` 按 legacy facts 读（`source='fallback'`、`backfill=null` 不回写，绝不覆写未知版本封套）；**写端点（create/restore/fork/new-turn）对 opaque 封套不校验不覆写（仅 corrupt fail-visible）**——读写两侧同用 `classifySessionOriginEnvelope` 单判据，写端点遇 opaque 放行不抛
 
 ## session 读端口 harness 能力声明（W5，阶段 6 登记落盘 2026-12-29）
 
