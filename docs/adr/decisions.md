@@ -1733,3 +1733,24 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **恢复动作**（fail-visible 归人，ADR-0122 ⑧）：引擎包与宿主同仓同版本演进；出现该组合时把对应 `@zhushanwen/pi-subagent-cli` 升级/重装到与宿主同批版本（重载引擎后恢复），不自动探测、不自动降级。
 
 **依据**：SDK `protocol/reverse-channels.ts` 头注「演进政策（通道域）」——B 型机制替换同批合法，前置条件 = 对端同仓 + ADR 登记（本条目即该登记）；分岔机制与同形碰撞根因见 [docs/todo/subagent-ask-user-silent-hang.md](../todo/subagent-ask-user-silent-hang.md)。
+
+### ADR-0223 扩展包拓扑 24→10 合并：包 = 部署与开关容器 ≠ 限界上下文（2026-12 用户裁决，refactor-domain-model 领域模型落地）
+
+**裁决**：pi extension 面从 24 包收敛为 10 包——`extensions/taiji/{canvas,host-bridge}` + `extensions/universal/{goal,notify,permission,provider,session,smart-context,subagent-workflow,base-tools}`——外加共享库 `extensions/shared/ext-kit`（库非扩展，不进扩展清单）。被吸收域在新包内各自保持独立子目录聚合（跨子域 import 禁止），子开关（`isFeatureEnabled`，ext-kit/config 读侧）承载合并前的整包启停等价面；`package.json` 的 `taiji.role` 字段必须与所在分组一致（`scripts/check-extension-dependencies.mjs` 机器校验）。tier=infrastructure 组（host-bridge / notify / session / provider / base-tools，SSOT = `packages/shared/src/mandatory-extensions.json`）绝对强加载不可排除；feature 组可禁不可卸。
+
+**归宿登记**（19 条别名表 SSOT = `packages/shared/src/extension-aliases.ts`——用户 settings 禁用键与预设 allow/deny 名单的迁移兼容层，按目标包在场 gating，禁用键 `npm:<pkg>#<feature>` 子键与整包键正交）：
+
+| 新包（role） | 吸收的旧包 | 子开关 |
+|---|---|---|
+| `@zhushanwen/pi-goal`（universal） | pi-goal + pi-plan / pi-todo / pi-scheduler（exec-skills 收编为包内 `src/plan/exec-skills`） | plan / todo / scheduler |
+| `@zhushanwen/pi-permission`（universal） | pi-permission + pi-ask-user | askUser |
+| `@zhushanwen/pi-session`（universal） | pi-session-reader / pi-session-manager / pi-rename-session | manage / rename / autoTitle |
+| `@zhushanwen/pi-provider`（universal） | pi-provider-aggregation / pi-provider-live-sync / pi-network-proxy / pi-retry-rules | routes / quotaWatch / networkProxy / retryRules |
+| `@zhushanwen/pi-base-tools`（universal） | pi-base-tool-enhance + pi-structured-output | bashEnhance / structuredOutputDaily |
+| `@zhushanwen/pi-notify`（universal） | pi-pending-notifications + pi-delivery-port | —（基础设施恒开） |
+| `@zhushanwen/pi-host-bridge`（taiji） | pi-host-internals / pi-system-prompt / pi-system-prompt-trace / pi-artifact | trace / artifact |
+| `@zhushanwen/pi-canvas` / `@zhushanwen/pi-smart-context` / `@zhushanwen/pi-subagent-workflow`（不吸收，保持独立） | — | — |
+
+**包名退役 ≠ 契约退役**：customType 字面量 / 槽键 / 工具名 / 斜杠命令全部冻结（merge-parity 测试族锁定）；旧 npm 包名经别名表归一到新包键，无迁移脚本。合包后消亡的装配缝：`GOAL_INIT_SLOT_KEY` 跨扩展 slot（→ 同包直调）、structured-output 交付门禁的跨包任务表槽（→ 包内直 import `task-store`）；跨扩展反向调用统一收敛到 Host Bridge 协议（`@zhushanwen/extension-protocol/host-bridge`）。
+
+**依据**：包边界造成的假依赖面（跨包 slot / 跨包直 import / 依赖声明清单维护）随合并消除；独立 pi 用户的安装粒度损失（如「只装 todo 不装 goal」）被 mandatory 全装形态抵消，taiji 内置用户无感知。组织原则与机器登记（别名表 / manifest / role 校验 / extension-dependencies.json）即代码单源，本 ADR 记裁决与归宿表。

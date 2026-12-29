@@ -193,10 +193,10 @@ Renderer 层是三处里**最成熟也最不平衡**的：容器机制（挂载�
 | # | marker | 生产者 | 分发处理 | 可降级 |
 |---|---|---|---|---|
 | P21 | `GUI_WIDGET_MARKER` | 各扩展 `setWidget` | widget 结构化 | `已达` |
-| P22 | `ASK_USER_MARKER` | `pi-ask-user` | 提问表单 | `已达` |
-| P23 | `UI_FORM_MARKER` | ask-user / scheduler / plan | 统一表单 | `已达` |
-| P24 | `SCHEDULE_CREATE_MARKER` | `pi-scheduler` | 定时表单 | `已达` |
-| P25 | `PLAN_REVIEW_MARKER` | `pi-plan` | 审阅条 | `已达` |
+| P22 | `ASK_USER_MARKER` | `@zhushanwen/pi-permission`（askUser 子开关） | 提问表单 | `已达` |
+| P23 | `UI_FORM_MARKER` | permission（askUser）/ goal（scheduler / plan） | 统一表单 | `已达` |
+| P24 | `SCHEDULE_CREATE_MARKER` | `@zhushanwen/pi-goal`（scheduler 子域） | 定时表单 | `已达` |
+| P25 | `PLAN_REVIEW_MARKER` | `@zhushanwen/pi-goal`（plan 子域） | 审阅条 | `已达` |
 | P26 | `SESSION_MANAGER_MARKER` | `@zhushanwen/pi-session` | runtime 内部消费 | `缺失` 无降级 |
 | P27 | `CANVAS_MARKER` | `pi-canvas` | runtime 画布服务 | `缺失` 无降级 |
 | P28 | `SUBAGENT_INFLIGHT_MARKER` | `pi-subagent-workflow` | 镜像 + ack，不广播 | `缺失` |
