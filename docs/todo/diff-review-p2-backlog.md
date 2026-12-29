@@ -16,11 +16,11 @@
 
 7. 子开关依赖不可表达（provider）：routes 关则 quotaWatch 随子工厂缺席，但 `ExtensionFeatureDeclaration` 无 `requires` 维度，UI 派生视图仍显示 quotaWatch enabled。位置：`packages/shared/src/extension-features.ts` + mandatory-extensions.json。建议：增 `requires?: string[]`，`extensionFeaturesOf` 派生纳入依赖，quotaWatch 声明 `requires:["routes"]`，validate 脚本同批更新。优先级：中（涉及声明契约面，需设计）。
 
-8. zcode family 端口键与 SessionRef 契约矛盾 + `resolve()` 生产零调用：family 路由返回 `{harness:'zcode', sessionId, file:<pi .jsonl>}` 与 `session-core/src/port.ts:100-106` SessionRef.file（zcode = sqlite 库）矛盾；`dispatchPortAction` 只调 `port.read` 不调 `resolve`，一旦接线必 invalid_input。位置：`session/reader/tool-handler.ts:384-402`。建议：family ref 按契约带 sqlite 库路径，或 resolve() 接线前登记「契约超前于实现」。优先级：中。
+8. 【已修 766e740c8】zcode family 端口键与 SessionRef 契约矛盾：family 路由 fileName 已改为契约形态锇 dbPath（SessionRef.file zcode 语义），树构建 root sessionFile 改执行时现查（MF-1 行为保持）；`dispatchPortAction` 只调 `port.read` 不调 `resolve` 的「契约超前于实现」部分维持登记（resolve() 仍无生产消费方）。
 
-9. Host Bridge 客户端复用判定与注释不符：`host-bridge/src/bridge/client.ts:447-457` 注释「同 processInstanceId → 复用」，代码只查 `state==='ready'`；将来重发 bootstrap 带新票据会被静默忽略、runtime `bridgeReady` 永挂。建议：补 processInstanceId 相等判定。优先级：低。
+9. 【注释侧已修 0ad2fdaa7，行为缺口维持登记】Host Bridge 客户端复用判定：注释已改为现状语义（只判 version + READY，processInstanceId 相等性判定未做）；行为缺口本体（重发 bootstrap 带新票据被 READY 复用吞掉、runtime bridgeReady 永挂）仍登记，待设计后再补判定。优先级：低。
 
-10. `runId: params.subagentId` 失真：spawn-runner 7b 以 subagentId 充 Host Bridge 主体 runId（`wiring.ts:78,115` 仅透传非空校验）；按 runId 做归属时会错。建议：改名或拆 actor/runId 两字段（wire 契约变更，需设计）。优先级：低。
+10. 【已修 2d9c7a7d4】`runId: params.subagentId` 失真：EngineRunContext/SpawnRunParams 增 additive `runId` 字段（wire EngineRunParams.runId 由 server 帧入口注入），spawn-runner 7b bootstrap 改传真 runId，ctx.runId 缺失 fail-fast；grant runId 与锚解耦有测试锁定。
 
 11. 测试期 fs 噪声（session 门控档）：stdout 多条 `[subagents] sessions-index write failed`（fs-guard 拦截非 tmp 写入），1026 例仍全绿。建议：该写点测试期注入 tmp 路径。优先级：低。
 
@@ -28,7 +28,7 @@
 
 13. test-budgets 5 新包未登记键位：`scripts/test-budgets.json` 49→24 条，`host-bridge` / `notify` / `provider` / `session` / `base-tools` 无键位（pending-calibration 不判定）；与 `docs/design/high-time-consume-tasks-optimization-and-guardrails.md` P2-5「终态仅 5 键」口径不一。建议：跑一轮校准补登记，或 design 稿改口径。优先级：低。
 
-14. goal logger 名与 customType 前缀旧包名：`goal/src/plan/*` `getLogger("pi-plan")`、scheduler `DISPATCH_CUSTOM_TYPE_PREFIX='pi-scheduler:'`。customType 是磁盘契约禁改；logger 名可改 `goal/plan` / `goal/scheduler` 便于按包 grep（涉及日志消费约定，改名前核对 logging-conventions）。优先级：低。
+14. 【plan 侧已修 5efa49dc5，其余维持】goal logger 名与 customType 前缀旧包名：plan 域 logger 已改 `goal/plan`（4 文件 + 测试 spy + SKILL.md + 日志契约登记表 pi-plan:log → goal/plan:log）；scheduler 的 `DISPATCH_CUSTOM_TYPE_PREFIX='pi-scheduler:'` 是磁盘契约冻结维持；scheduler/todo 现有裸名 logger（'scheduler'/'todo'）与 exec-skills（'pi-exec-skills'）未改，按包 grep 需求再议。
 
 15. `file-lock-unification-and-reaper-sink.md` 16 处现状提法指向已删包：`@zhushanwen/pi-file-lock` / `extensions/shared/file-lock` / `pi-ext-guards` 现状提法（非 S/T 情境叙述）。建议：按终态模式重写该文档现状段（file-lock 已入 ext-kit）。优先级：低。
 
@@ -41,3 +41,14 @@
 19. ExtensionFeatureDeclaration 之外的 canvas mutate 广播序断言（provider 评审建议固化）：「连续两次 mutate 广播序保持」建议在 runtime canvas transport 补显式断言。优先级：低。
 
 20. bte 独立安装形态与 goal/scheduler 等其他包的 README 依赖声明：base-tools 已补「需与 pi-notify 同装」（本批随手修），其余吸收包的独立安装形态声明未盘点。建议：README 面一次性盘点。优先级：低。
+
+## 第二轮 diff 评审新增（2026-12-29 返工批）
+
+21. 【已修 723ea4653】goal 边表无 `paused→complete`（第二轮 P2-F，用户裁决「都修复」）：用户 pause 后 agent 判定目标已达成时可直接 complete（终态化≠恢复推进），边表补 `[active, paused] --complete--> complete`；blocked 不加边（先 resume 或 cancel）。测试锁定：5×5 穷举基线 9 条合法边 + adapter「pause 后 complete 成功且 history/appendState 落盘」。
+22. 【已修 af5081452】E3 revising 恢复口径不统一（第二轮 P2-C，用户裁决「都修复」）：revising 分支恢复改为先落盘收窄值（revising→planning）再 steer，与 dispatching 分支同口径（恢复只消费一次，S16 无重复打扰）；测试锁定首次落盘 + 二次 session_start 零 steer 零落盘。
+23. 【已修 e508e7e5b】zcode 真库 schema 版本门拒绝（第二轮 N-1，环境事实非分支引入）：`KNOWN_ZCODE_SCHEMA_VERSIONS` 扩至 ['0.16.5','0.17.3','0.18.4']——真库探针逐项核验后准入（宿主 0.18.4 全链 307 候选/1387 行/4554 parts 零坏行/role 直方图正常；隔离 0.17.3 open+版本读+空库不抛）；版本门超出已知集仍 fail-visible。provider F3 no-candidate 提醒（第二轮 P2-2c）已裁决维持代码现状，登记在 `docs/todo/phase10-pending-rulings.md` 第 2 条（d2d5a6659）。
+24. 【已修 e0cce227b】子开关 label 英文未本地化（第二轮 P1①）：15 键约定键方案（`extensionFeatureLabelKey` 单源 + ui locale zh/en 各 15 键 + renderer te 回落 manifest label），locale 全量锁测试防回潮；restartHint 同批补「子开关」措辞（backlog #18 的 restartHint 部分完成）。
+25. 【已修 be53744e3】rename manual=false × mode=agent-tool 静默无能力组合（第二轮 N-4）：load 期 warn 一次（工具未注册 + handler 跳过的组合说明 + 恢复动作），显式全关不提示。
+26. Host Bridge 断连撤销子孙 binding 但不 drop 子孙连接（第二轮 N-2，P3）：孙进程在自然退出前仍可持 stale binding 发起 allow:'any'/'subagent' 方法；`host.issue_child_bootstrap` 因 parent binding 已删而 not_authorized（安全）。修法一行：`dropConnection` 内对 revoke 返回的 doomed 列表逐个 dropConnection。优先级：低。
+27. subagent 重连后失权（第二轮 N-3，P3 零触发路径）：同 processInstanceId 新 hello 替换旧连接时旧 binding 已被 revoke，`issueChild` 必 not_authorized；`client.ts` 无重连逻辑当前不可达，将来加 pi 侧重连须把 revoke 限定在非替换断连。优先级：低。
+28. marker 表可补注 SESSION_MANAGER_MARKER 共生产者（第二轮 surface P3-③）：`docs/plugins/architecture.md` / `extension-points.md` 的 marker 生产者表可加一句注记——`subagent-workflow/src/interface/tool/message-manage-tool.ts` 经 callMarkerRpc 也发 SESSION_MANAGER_MARKER 帧（main 既有，非分支引入）。优先级：低。
