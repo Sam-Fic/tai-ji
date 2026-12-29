@@ -224,9 +224,6 @@ importers:
       '@zhushanwen/pi-notify':
         specifier: workspace:*
         version: link:../notify
-      '@zhushanwen/subagent-core':
-        specifier: workspace:*
-        version: link:../../../packages/subagent-core
       ajv:
         specifier: ^8.17.0
         version: 8.20.0

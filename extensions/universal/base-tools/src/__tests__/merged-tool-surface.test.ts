@@ -42,10 +42,6 @@ vi.mock("@zhushanwen/pi-notify/delivery-port", () => ({
 	dispatchResumeReconcile: () => [],
 }));
 
-vi.mock("@zhushanwen/subagent-core", () => ({
-	getSubagentService: () => null,
-}));
-
 import piBaseToolsExtension, { PI_BASE_TOOLS_PACKAGE_NAME } from "../../index.ts";
 
 interface CapturedTool {

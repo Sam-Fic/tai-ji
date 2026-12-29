@@ -46,7 +46,6 @@
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/pi-ext-kit": "workspace:*",
     "@zhushanwen/pi-notify": "workspace:*",
-    "@zhushanwen/subagent-core": "workspace:*",
     "ajv": "^8.17.0"
   },
   "devDependencies": {

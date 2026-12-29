@@ -269,11 +269,6 @@
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import readOutputTail/getProcessStartTimeSec/killProcessTree/pidStartMatchesRegistered/trimTerminalEntries/isPidAlive 等（src/enhance/background/output-tail.ts、src/enhance/background/spawn-background.ts、src/enhance/background/task-store.ts、src/enhance/background/pending-reconcile.ts top-level import，后台任务原语复用 extension-protocol background-task 出口），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/subagent-core",
-          "type": "package",
-          "reason": "A5 切回补投接线：__taiji_bg_reconcile__ handler 经 getSubagentService() 单例静态 import 消费 SubagentService.runNotifyReconcileMaintenance（subagent 域对账转发），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     }
