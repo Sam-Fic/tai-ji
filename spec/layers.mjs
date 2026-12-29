@@ -194,6 +194,7 @@ export const layers = [
         ".githooks/check-test-extremes.mjs",
         "eslint.config.mjs",
         "spec.json",
+        "apps/electron/main/utils/read-regular-file.ts",
         "scripts/compat/probe/compat-ingest-build-info.mjs",
         "scripts/compat/probe/compat-ingest-lazy.mjs",
         "packages/dom-core/tsconfig.json",
@@ -245,6 +246,7 @@ export const layers = [
       goal: "承接 l3-use-app-update-rewire：桌面升级 UI（UpdatePage remote 模式双版本双按钮——客户端版本对本机 IPC 面、服务端版本对 WS 域，语义区分「升级本机 app」vs「升级所连服务端」；UpdateCheckCard 9 态适配 WS 域数据源与确认 Dialog、UpdateButton 侧栏入口；i18n zh-CN/en-US 双侧文案同批）",
       writes: [
         "packages/renderer/src/components/settings/update/**",
+        "packages/renderer/src/components/settings/UpdateCheckCard.vue",
         "packages/renderer/src/components/sidebar/UpdateButton.vue",
         "packages/renderer/src/i18n/locales/**",
         "packages/renderer/src/__tests__/components/**",
@@ -338,6 +340,7 @@ export const taskRoots = [ // oe-exempt:20261228:framework:tree-plant 规格导�
   "apps/electron/main/release-checker.ts",
   "apps/electron/main/test/",
   "apps/electron/main/main.ts",
+  "apps/electron/main/utils/read-regular-file.ts",
   "docs/",
   "AGENTS.md",
   "scripts/shared-module-registry.json",
