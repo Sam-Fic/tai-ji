@@ -1,9 +1,9 @@
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, UpdateStatusSnapshot } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, UpdateActionReceipt, UpdateStatusSnapshot } from '@taiji/shared'
 import { applyUpdatePhaseTransition } from '@taiji/shared'
 import { toErrorMessage } from '../utils/errors.js'
 import type { MessageHandlerContext } from './message-context.js'
-import type { UpdateOrchestratorApi } from '../services/update/orchestrator.js'
+import type { InstallSettlement, UpdateOrchestratorApi } from '../services/update/orchestrator.js'
 
 const UPDATE_UNWIRED_CODE = 'UPDATE_UNWIRED'
 
@@ -24,13 +24,27 @@ function requireActionTarget(snapshot: UpdateStatusSnapshot): { ok: true; versio
 
 export class UpdateMessageHandler {
   private facility: UpdateOrchestratorApi | null = null
+  private broadcastReceipt: ((payload: UpdateActionReceipt) => void) | null = null
 
   constructor(private ctx: MessageHandlerContext) {}
 
   readonly handles: ClientMessageType[] = ['update.status', 'update.check', 'update.download', 'update.install']
 
-  attachOrchestrator(api: UpdateOrchestratorApi): void {
+  /**
+   * orchestrator 绑定 + install 收终回执广播出口（server 侧 broker 封装）：install RPC
+   * 受理即回 accepted（长任务不占往返），piOnly 等收终信号经收终时点的广播回执补达
+   * —— renderer 据此收敛（pi-only → idle；否则 restarting）。
+   */
+  attachOrchestrator(api: UpdateOrchestratorApi, broadcastReceipt?: (payload: UpdateActionReceipt) => void): void {
     this.facility = api
+    this.broadcastReceipt = broadcastReceipt ?? null
+  }
+
+  private broadcastInstallReceipt(settlement: InstallSettlement, version: string): void {
+    if (!this.broadcastReceipt) return
+    if (settlement.kind !== 'receipt' || settlement.outcome !== 'success') return
+    const payload: UpdateActionReceipt = { accepted: true, version, ...(settlement.piOnly === true ? { piOnly: true } : {}) }
+    this.broadcastReceipt(payload)
   }
 
   async handleUpdateMessage(msg: ClientMessage, ws: WsType): Promise<void> {
@@ -97,6 +111,12 @@ export class UpdateMessageHandler {
         pending.catch((err: unknown) => {
           this.ctx.sendError(ws, errorCodeOf(err), toErrorMessage(err), msg.id)
         })
+        void pending.then(
+          (settlement) => {
+            this.broadcastInstallReceipt(settlement, target.version)
+          },
+          () => undefined,
+        )
         this.ctx.reply(ws, msg.id, 'update.install', { accepted: true, version: target.version })
         return
       }

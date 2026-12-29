@@ -104,6 +104,52 @@ describe('b1-bridge delegate dispatch', () => {
     }
   })
 
+  it('check 委托请求的 requestId 原样回显到回执帧（乱序配对锚）', async () => {
+    const channel = createFakeChannel()
+    const bridge = createB1UpdateBridge({ channel })
+    bridge.registerDelegates({
+      handleCheckRequest: async () => ({ checkResult: CHECK_RESULT }),
+      handleDownloadRequest: async () => {
+        throw new Error('not expected')
+      },
+    })
+    bridge.start()
+    channel.emitMessage({ type: B1_UPDATE_CHECK_REQUEST_TYPE, requestId: 'req-A' })
+    await flushAsync()
+    await flushAsync()
+    expect(channel.sent).toHaveLength(1)
+    expect(channel.sent[0]).toMatchObject({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', requestId: 'req-A' })
+  })
+
+  it('check 委托失败的失败回执同样回显 requestId', async () => {
+    const channel = createFakeChannel()
+    const bridge = createB1UpdateBridge({ channel })
+    bridge.registerDelegates({
+      handleCheckRequest: async () => {
+        throw Object.assign(new Error('update check not allowed from phase downloading'), { errorCode: 'UPDATE_CHECK_BUSY' })
+      },
+      handleDownloadRequest: async () => ({ resultRef: { kind: 'preloaded-json', path: '/tmp/x' } }),
+    })
+    bridge.start()
+    channel.emitMessage({ type: B1_UPDATE_CHECK_REQUEST_TYPE, requestId: 'req-B' })
+    await flushAsync()
+    await flushAsync()
+    expect(channel.sent).toHaveLength(1)
+    expect(channel.sent[0]).toMatchObject({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'failure', requestId: 'req-B' })
+    const frame = channel.sent[0] as B1UpdateResultFrame
+    if (frame.outcome === 'failure') expect(frame.error).toMatchObject({ message: 'update check not allowed from phase downloading', errorCode: 'UPDATE_CHECK_BUSY' })
+  })
+
+  it('代理提示帧分发 onProxyHint 监听者', () => {
+    const channel = createFakeChannel()
+    const bridge = createB1UpdateBridge({ channel })
+    const hints: unknown[] = []
+    bridge.onProxyHint((hint) => hints.push(hint))
+    bridge.start()
+    channel.emitMessage({ type: 'b1.update.proxy', proxyUrl: 'http://proxy.test:8080' })
+    expect(hints).toEqual([{ type: 'b1.update.proxy', proxyUrl: 'http://proxy.test:8080' }])
+  })
+
   it('download 委托透传 version 并回推 success result frame（resultRef 透传）', async () => {
     const channel = createFakeChannel()
     const bridge = createB1UpdateBridge({ channel })
@@ -245,17 +291,15 @@ describe('b1-bridge install-side listeners', () => {
 })
 
 describe('b1-bridge outbound and channel states', () => {
-  it('sendInstallRequest/sendProgressFrame/sendResultFrame 经通道发出且用 SSOT 常量', () => {
+  it('sendInstallRequest/sendProgressFrame 经通道发出且用 SSOT 常量', () => {
     const channel = createFakeChannel()
     const bridge = createB1UpdateBridge({ channel })
     bridge.start()
     bridge.sendInstallRequest()
     bridge.sendProgressFrame('downloading', { percent: 42 })
-    bridge.sendResultFrame(resultFrame('check', 'success'))
-    expect(channel.sent).toHaveLength(3)
+    expect(channel.sent).toHaveLength(2)
     expect(channel.sent[0]).toEqual({ type: B1_UPDATE_INSTALL_REQUEST_TYPE })
     expect(channel.sent[1]).toEqual({ type: B1_UPDATE_PROGRESS_TYPE, phase: 'downloading', progress: { percent: 42 } })
-    expect(channel.sent[2]).toEqual(resultFrame('check', 'success'))
   })
 
   it('channel.send 抛错不外溢，后续帧继续发送', () => {

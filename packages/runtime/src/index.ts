@@ -182,6 +182,7 @@ import { createUpdateOrchestrator } from './services/update/orchestrator.js'
 import { createUpdateState } from './services/update/state/update-state.js'
 import { createUpdateAutoCheck } from './services/update/state/autocheck.js'
 import { resolveUpdateDir } from './services/update/download/update-paths.js'
+import { setProxyHint } from './services/update/download/proxy-config.js'
 import { FsExecutor } from './infra/fs-executor.js'
 import { RecentWorkspacesStore } from './services/workspace/recent-workspaces-store.js'
 import { ProjectStore } from './services/project/project-store.js'
@@ -2245,6 +2246,7 @@ async function main(): Promise<void> {
     check: () => updateOrchestrator.checkOutcome(),
     silentDownload: (release) => updateOrchestrator.silentDownload(release),
   })
+  updateBridge.onProxyHint((hint) => setProxyHint({ proxyUrl: hint.proxyUrl }))
   updateBridge.start()
   updateAutoCheck.start()
   server.attachUpdateOrchestrator({ orchestrator: updateOrchestrator, state: updateState })

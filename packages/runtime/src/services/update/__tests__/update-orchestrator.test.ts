@@ -328,6 +328,37 @@ describe('update orchestrator silentDownload', () => {
     expect(calls.downloadFile).toBe(0)
     expect(calls.writePreloaded).toBe(0)
   })
+
+  it('并发双流（silentDownload ∥ download）同版本只执行一次 downloadAsset（恰好一条）', async () => {
+    const { orchestrator, calls } = makeFixture({ checker: makeChecker({ checkForLatestRelease: async () => makeRelease('9.9.9') }) })
+    await Promise.all([
+      orchestrator.silentDownload(makeRelease('9.9.9')),
+      orchestrator.download({ version: '9.9.9' }),
+    ])
+    expect(calls.downloadFile).toBe(1)
+    expect(calls.writePreloaded).toBe(1)
+    expect(orchestrator.getSnapshot().phase).toBe('downloaded')
+  })
+
+  it('并发双流后到者共享同一在途下载（不产生第二份下载）', async () => {
+    let releaseDownload: (() => void) | null = null
+    let downloadCount = 0
+    const { orchestrator } = makeFixture({
+      checker: makeChecker({ checkForLatestRelease: async () => makeRelease('9.9.9') }),
+      downloadFile: (release) => new Promise<string>((resolve) => {
+        downloadCount++
+        releaseDownload = () => resolve(`/tmp/fixture/${release.version}-asset.dmg`)
+      }),
+    })
+    const progress: number[] = []
+    const silent = orchestrator.silentDownload(makeRelease('9.9.9'))
+    const explicit = orchestrator.download({ version: '9.9.9' })
+    await flushAsync()
+    await flushAsync()
+    releaseDownload?.()
+    await Promise.all([silent, explicit])
+    expect(downloadCount).toBe(1)
+  })
 })
 
 describe('update orchestrator install three-way settlement', () => {
@@ -361,9 +392,36 @@ describe('update orchestrator install three-way settlement', () => {
     expect(state.getSnapshot().phase).toBe('replacing')
     const resultRef = { kind: 'preloaded-json' as const, path: '/tmp/fixture/preloaded-update.json' }
     channel.emitMessage(installSuccessFrame(resultRef))
-    expect(await pending).toEqual({ kind: 'receipt', outcome: 'success', resultRef })
+    expect(await pending).toEqual({ kind: 'receipt', outcome: 'success', resultRef, piOnly: true })
     expect(state.getSnapshot().phase).toBe('idle')
     expect(channel.connectedNow).toBe(true)
+  })
+
+  it('三态①回执 success 非 pi-only：installReplaced → restarting + restarting 进度帧（全量安装支）', async () => {
+    const progress: Array<{ phase: string; progress: { percent: number } }> = []
+    const { orchestrator, channel, state } = makeFixture()
+    state.onProgress((frame) => progress.push(frame))
+    primeDownloaded(state)
+    const pending = orchestrator.install()
+    await flushAsync()
+    channel.emitMessage(acceptedFrame(false))
+    channel.emitMessage(installSuccessFrame({ kind: 'update-result-json', path: '/tmp/fixture/update-result.json' }))
+    expect(await pending).toEqual({ kind: 'receipt', outcome: 'success', resultRef: { kind: 'update-result-json', path: '/tmp/fixture/update-result.json' } })
+    expect(state.getSnapshot().phase).toBe('restarting')
+    expect(progress.map((frame) => frame.phase)).toEqual(['replacing', 'restarting'])
+  })
+
+  it('install 受理即推 replacing 进度帧（WS 双端可见）', async () => {
+    const progress: Array<{ phase: string; progress: { percent: number } }> = []
+    const { orchestrator, channel, state } = makeFixture()
+    state.onProgress((frame) => progress.push(frame))
+    primeDownloaded(state)
+    const pending = orchestrator.install()
+    await flushAsync()
+    expect(state.getSnapshot().phase).toBe('replacing')
+    expect(progress).toEqual([{ phase: 'replacing', progress: { percent: 0 } }])
+    channel.emitDisconnect()
+    await pending
   })
 
   it('三态①回执 failure：error 态 + settlement 透传错误', async () => {
@@ -423,7 +481,7 @@ describe('update orchestrator install three-way settlement', () => {
     expect(state.getSnapshot().phase).toBe('error')
   })
 
-  it('settle 幂等：回执先收终后断连不再改写状态', async () => {
+  it('settle 幂等：回执先收终（restarting）后断连不再改写状态', async () => {
     const { orchestrator, channel, state } = makeFixture()
     primeDownloaded(state)
     const pending = orchestrator.install()
@@ -431,10 +489,10 @@ describe('update orchestrator install three-way settlement', () => {
     channel.emitMessage(installSuccessFrame({ kind: 'update-result-json', path: '/tmp/fixture/update-result.json' }))
     const settlement = await pending
     expect(settlement.kind).toBe('receipt')
-    expect(state.getSnapshot().phase).toBe('idle')
+    expect(state.getSnapshot().phase).toBe('restarting')
     channel.emitDisconnect()
     await flushAsync()
-    expect(state.getSnapshot().phase).toBe('idle')
+    expect(state.getSnapshot().phase).toBe('restarting')
   })
 })
 

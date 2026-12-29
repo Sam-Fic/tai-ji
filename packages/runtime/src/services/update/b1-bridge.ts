@@ -1,4 +1,4 @@
-import type { B1UpdateInstallAccepted, B1UpdateResultFrame, B1UpdateResultRef, UpdateCheckResult, UpdateErrorInfo, UpdateProgress, UpdateStage } from '@taiji/shared'
+import type { B1UpdateInstallAccepted, B1UpdateProxyHint, B1UpdateResultFrame, B1UpdateResultRef, UpdateCheckResult, UpdateErrorInfo, UpdateProgress, UpdateStage } from '@taiji/shared'
 import {
   B1_UPDATE_DOWNLOAD_REQUEST_TYPE,
   B1_UPDATE_INSTALL_REQUEST_TYPE,
@@ -8,6 +8,7 @@ import {
   isB1UpdateDownloadRequest,
   isB1UpdateInstallAccepted,
   isB1UpdateMessage,
+  isB1UpdateProxyHint,
   isB1UpdateResultFrame,
   isPlainRecord,
 } from '@taiji/shared'
@@ -35,10 +36,10 @@ export interface B1UpdateBridge { // oe-exempt:20261228:framework:B1 runtime 侧
   isConnected(): boolean
   sendInstallRequest(): void
   sendProgressFrame(phase: UpdateStage, progress: UpdateProgress): void
-  sendResultFrame(frame: B1UpdateResultFrame): void
   registerDelegates(delegates: B1UpdateDelegates): void
   onInstallAccepted(listener: (accepted: B1UpdateInstallAccepted) => void): () => void
   onInstallResult(listener: (frame: B1UpdateResultFrame & { action: 'install' }) => void): () => void
+  onProxyHint(listener: (hint: B1UpdateProxyHint) => void): () => void
   onDisconnected(listener: () => void): () => void
 }
 
@@ -62,6 +63,7 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
 
   const acceptedListeners = new Set<(accepted: B1UpdateInstallAccepted) => void>()
   const installResultListeners = new Set<(frame: B1UpdateResultFrame & { action: 'install' }) => void>()
+  const proxyHintListeners = new Set<(hint: B1UpdateProxyHint) => void>()
   const disconnectListeners = new Set<() => void>()
   let delegates: B1UpdateDelegates | null = null
   let started = false
@@ -75,44 +77,35 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
     }
   }
 
-  function sendFailureResult(action: 'check' | 'download', message: string, errorCode?: string): void {
-    safeSend({
-      type: B1_UPDATE_RESULT_TYPE,
-      action,
-      outcome: 'failure',
-      checkResult: null,
-      resultRef: null,
-      error: { message, ...(errorCode ? { errorCode } : {}) } satisfies UpdateErrorInfo,
-    })
-  }
-
-  async function runCheckDelegate(pending: Promise<{ checkResult: UpdateCheckResult }> | undefined): Promise<void> {
+  async function runCheckDelegate(requestId: string | undefined, pending: Promise<{ checkResult: UpdateCheckResult }> | undefined): Promise<void> {
     try {
       if (!pending) throw new Error('update delegates not registered')
       const { checkResult } = await pending
-      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult, resultRef: null, error: null })
+      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult, resultRef: null, error: null, ...(requestId !== undefined ? { requestId } : {}) })
     } catch (err) {
-      sendFailureResult('check', toErrorMessage(err), errorCodeOf(err))
+      const errorCode = errorCodeOf(err)
+      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'failure', checkResult: null, resultRef: null, error: { message: toErrorMessage(err), ...(errorCode ? { errorCode } : {}) } satisfies UpdateErrorInfo, ...(requestId !== undefined ? { requestId } : {}) })
     }
   }
 
-  async function runDownloadDelegate(pending: Promise<{ resultRef: B1UpdateResultRef }> | undefined): Promise<void> {
+  async function runDownloadDelegate(requestId: string | undefined, pending: Promise<{ resultRef: B1UpdateResultRef }> | undefined): Promise<void> {
     try {
       if (!pending) throw new Error('update delegates not registered')
       const { resultRef } = await pending
-      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'success', checkResult: null, resultRef, error: null })
+      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'success', checkResult: null, resultRef, error: null, ...(requestId !== undefined ? { requestId } : {}) })
     } catch (err) {
-      sendFailureResult('download', toErrorMessage(err), errorCodeOf(err))
+      const errorCode = errorCodeOf(err)
+      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'failure', checkResult: null, resultRef: null, error: { message: toErrorMessage(err), ...(errorCode ? { errorCode } : {}) } satisfies UpdateErrorInfo, ...(requestId !== undefined ? { requestId } : {}) })
     }
   }
 
   function handleFrame(frame: unknown): void {
     if (isB1UpdateCheckRequest(frame)) {
-      void runCheckDelegate(delegates?.handleCheckRequest(frame.proxyUrl))
+      void runCheckDelegate(frame.requestId, delegates?.handleCheckRequest(frame.proxyUrl))
       return
     }
     if (isB1UpdateDownloadRequest(frame)) {
-      void runDownloadDelegate(delegates?.handleDownloadRequest(frame.version, frame.proxyUrl))
+      void runDownloadDelegate(frame.requestId, delegates?.handleDownloadRequest(frame.version, frame.proxyUrl))
       return
     }
     if (isB1UpdateInstallAccepted(frame)) {
@@ -127,12 +120,17 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
       console.warn(`[b1-bridge] direction-drift result frame (action=${frame.action}) from main, dropped`)
       return
     }
+    if (isB1UpdateProxyHint(frame)) {
+      for (const listener of [...proxyHintListeners]) listener(frame)
+      return
+    }
     if (isB1UpdateMessage(frame)) {
       console.warn(`[b1-bridge] direction-drift ${frame.type} frame from main, dropped`)
       return
     }
     if (isPlainRecord(frame) && frame.type === B1_UPDATE_DOWNLOAD_REQUEST_TYPE) {
-      sendFailureResult('download', 'malformed b1.update.download request (version missing)')
+      const badRequestId = typeof frame.requestId === 'string' && frame.requestId.length > 0 ? frame.requestId : undefined
+      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'malformed b1.update.download request (version missing)' } satisfies UpdateErrorInfo, ...(badRequestId !== undefined ? { requestId: badRequestId } : {}) })
       return
     }
     console.warn('[b1-bridge] non-B1 frame from main, dropped')
@@ -154,9 +152,6 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
     sendProgressFrame: (phase, progress) => {
       safeSend({ type: B1_UPDATE_PROGRESS_TYPE, phase, progress })
     },
-    sendResultFrame: (frame) => {
-      safeSend(frame)
-    },
     registerDelegates(next) {
       delegates = next
     },
@@ -167,6 +162,10 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
     onInstallResult(listener) {
       installResultListeners.add(listener)
       return () => installResultListeners.delete(listener)
+    },
+    onProxyHint(listener) {
+      proxyHintListeners.add(listener)
+      return () => proxyHintListeners.delete(listener)
     },
     onDisconnected(listener) {
       disconnectListeners.add(listener)

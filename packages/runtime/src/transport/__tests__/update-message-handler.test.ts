@@ -170,6 +170,32 @@ describe('UpdateMessageHandler 分发（统一升级域 l2 RPC 门面）', () =>
     expect(replies).toEqual([{ type: 'update.install', id: 'm1', payload: { accepted: true, version: '2.0.0' } }])
   })
 
+  it('update.install 收终回执广播：receipt success 附 piOnly，受理 reply 不变', async () => {
+    const snap = snapshotOf('downloaded')
+    const { replies, orchestrator } = makeEnv(snap)
+    const broadcasts: unknown[] = []
+    ;(orchestrator as unknown as { install: unknown }).install = vi.fn(async () => ({ kind: 'receipt', outcome: 'success', resultRef: null, piOnly: true }))
+    const handler = new UpdateMessageHandler({ send: vi.fn(), sendError: vi.fn(), reply: (_ws: unknown, id: string | undefined, type: never, payload: unknown) => { replies.push({ type, id, payload } as never) } } as never)
+    handler.attachOrchestrator(orchestrator as UpdateOrchestratorApi, (payload) => broadcasts.push(payload))
+    await handler.handleUpdateMessage(msgOf('update.install'), TEST_WS)
+    expect(replies).toEqual([{ type: 'update.install', id: 'm1', payload: { accepted: true, version: '2.0.0' } }])
+    await new Promise((r) => setTimeout(r, 0))
+    expect(broadcasts).toEqual([{ accepted: true, version: '2.0.0', piOnly: true }])
+  })
+
+  it('update.install 收终 failure / disconnected：不广播 install 回执（error 帧走 update.error）', async () => {
+    const snap = snapshotOf('downloaded')
+    const { orchestrator } = makeEnv(snap, {
+      install: vi.fn(async () => ({ kind: 'receipt', outcome: 'failure', error: { message: 'swap failed' } })),
+    })
+    const broadcasts: unknown[] = []
+    const handler = new UpdateMessageHandler({ send: vi.fn(), sendError: vi.fn(), reply: vi.fn() } as never)
+    handler.attachOrchestrator(orchestrator as UpdateOrchestratorApi, (payload) => broadcasts.push(payload))
+    await handler.handleUpdateMessage(msgOf('update.install'), TEST_WS)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(broadcasts).toHaveLength(0)
+  })
+
   it('update.install 忙态（idle）：UPDATE_INSTALL_BUSY envelope，零凭据零调用', async () => {
     const snap = snapshotOf('idle')
     const { handler, replies, errors, orchestrator } = makeEnv(snap)

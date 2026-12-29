@@ -21,6 +21,15 @@ function injectedProxyConfig(proxyUrl: string | undefined): IProxyConfig | undef
   return proxyUrl === undefined ? undefined : { mode: 'manual', httpsProxy: proxyUrl }
 }
 
+// 下载互斥（同内容并发写恰好一条）：silentDownload 与显式 download/B1 委托同落
+// downloadAsset，其 temp 名与 resume-state.json 是单例——同 release 的并发双流会写同一
+// .downloading 互踩（rename ENOENT / 字节撕裂）。入路收敛在 downloadReleaseAsset 后按
+// release.version 去重（后来者订阅在途进度并共享同一 promise）；跨版本下载经
+// downloadQueueTail 串行（resume-state.json 单文件只允许单一写流）。
+type InFlightDownload = { promise: Promise<void>; subscribe(cb: (progress: UpdateProgress) => void): () => void }
+const inFlightDownloads = new Map<string, InFlightDownload>()
+let downloadQueueTail: Promise<void> = Promise.resolve()
+
 type OnPiDownloaded = (downloaded: number, total?: number) => void
 
 export class UpdateActionError extends Error { // oe-exempt:20261228:framework:编排拒绝分支错误载体（errorCode 随 error frame 透出，单实现常态）
@@ -36,7 +45,7 @@ export interface UpdateCheckerPort { // oe-exempt:20261228:framework:check 域�
 }
 
 export type InstallSettlement =
-  | { kind: 'receipt'; outcome: 'success'; resultRef: B1UpdateResultRef | null }
+  | { kind: 'receipt'; outcome: 'success'; resultRef: B1UpdateResultRef | null; piOnly?: boolean }
   | { kind: 'receipt'; outcome: 'failure'; error: UpdateErrorInfo }
   | { kind: 'disconnected'; outcome: 'restarting'; error: null }
   | { kind: 'disconnected'; outcome: 'failed'; error: UpdateErrorInfo }
@@ -76,6 +85,17 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
   const ensurePi = deps.ensurePi ?? ((release, onPiProgress) => ensureReleasePi(release, onPiProgress))
   const piInstalled = deps.piInstalled ?? ((piVersion) => hasInstalledPi(getDataDir(), piVersion))
   const readDiskResult = deps.readDiskResult ?? (() => readUpdateResult(updateDir))
+
+  async function runDownloadReleaseAsset(release: LatestReleaseInfo, onProgress: (progress: UpdateProgress) => void, proxyUrl?: string): Promise<void> {
+    const piVersion = release.compat?.piVersion
+    const piTracking = piVersion !== undefined && !piInstalled(piVersion)
+    const progress = createUpgradeProgress((percent) => onProgress({ percent }), piTracking)
+    const piPrefetch = ensurePi(release, progress.onPi)
+    void piPrefetch.catch(() => undefined)
+    const filePath = await downloadFile(release, progress.onApp, proxyUrl)
+    writePreloadedFile(release, filePath)
+    await piPrefetch
+  }
 
   function toErrorInfo(err: unknown, fallbackCode: string): UpdateErrorInfo {
     const code = err instanceof UpdateActionError ? err.errorCode : fallbackCode
@@ -139,14 +159,36 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
   }
 
   async function downloadReleaseAsset(release: LatestReleaseInfo, onProgress: (progress: UpdateProgress) => void, proxyUrl?: string): Promise<void> {
-    const piVersion = release.compat?.piVersion
-    const piTracking = piVersion !== undefined && !piInstalled(piVersion)
-    const progress = createUpgradeProgress((percent) => onProgress({ percent }), piTracking)
-    const piPrefetch = ensurePi(release, progress.onPi)
-    void piPrefetch.catch(() => undefined)
-    const filePath = await downloadFile(release, progress.onApp, proxyUrl)
-    writePreloadedFile(release, filePath)
-    await piPrefetch
+    const inFlight = inFlightDownloads.get(release.version)
+    if (inFlight) {
+      const unsub = inFlight.subscribe(onProgress)
+      try {
+        await inFlight.promise
+      } finally {
+        unsub()
+      }
+      return
+    }
+    const subscribers = new Set<(progress: UpdateProgress) => void>()
+    const entry: InFlightDownload = {
+      promise: null as unknown as Promise<void>,
+      subscribe(cb) {
+        subscribers.add(cb)
+        return () => subscribers.delete(cb)
+      },
+    }
+    entry.promise = downloadQueueTail.then(() => runDownloadReleaseAsset(release, (progress) => {
+      for (const cb of [...subscribers]) cb(progress)
+    }, proxyUrl))
+    inFlightDownloads.set(release.version, entry)
+    downloadQueueTail = entry.promise.then(() => undefined, () => undefined)
+    subscribers.add(onProgress)
+    try {
+      await entry.promise
+    } finally {
+      subscribers.delete(onProgress)
+      if (inFlightDownloads.get(release.version) === entry) inFlightDownloads.delete(release.version)
+    }
   }
 
   async function download(opts?: { version?: string; reportToMain?: boolean; proxyUrl?: string }): Promise<void> {
@@ -215,8 +257,10 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
     if (!state.transition('installStart')) {
       throw new UpdateActionError('UPDATE_INSTALL_BUSY', `install not allowed from phase ${state.getSnapshot().phase}`)
     }
+    state.reportProgress('replacing', { percent: 0 })
     return new Promise<InstallSettlement>((resolve) => {
       let settled = false
+      let installPiOnly = false
       const unsubs: Array<() => void> = []
       const settle = (settlement: InstallSettlement): void => {
         if (settled) return
@@ -224,29 +268,38 @@ export function createUpdateOrchestrator(deps: UpdateOrchestratorDeps): UpdateOr
         for (const unsub of unsubs) unsub()
         resolve(settlement)
       }
+      const finishInstallPhase = (event: 'installDone' | 'installReplaced' | 'installFailed'): void => {
+        if (!state.transition(event)) {
+          console.warn(`[update-orchestrator] install transition ${event} rejected from phase ${state.getSnapshot().phase} — settlement already recorded`)
+          return
+        }
+        if (event === 'installReplaced') state.reportProgress('restarting', { percent: 100 })
+      }
       unsubs.push(bridge.onInstallAccepted((accepted) => {
+        installPiOnly = accepted.piOnly === true
         console.log(`[update-orchestrator] install accepted by main (piOnly=${String(accepted.piOnly)}, version=${accepted.version})`)
       }))
       unsubs.push(bridge.onInstallResult((frame) => {
+        if (frame.piOnly === true) installPiOnly = true
         if (frame.outcome === 'success') {
-          settle({ kind: 'receipt', outcome: 'success', resultRef: frame.resultRef })
-          state.transition('installDone')
+          settle({ kind: 'receipt', outcome: 'success', resultRef: frame.resultRef, ...(installPiOnly ? { piOnly: true } : {}) })
+          finishInstallPhase(installPiOnly ? 'installDone' : 'installReplaced')
           return
         }
         settle({ kind: 'receipt', outcome: 'failure', error: frame.error })
-        state.transition('installFailed')
+        finishInstallPhase('installFailed')
         state.setError(frame.error)
       }))
       unsubs.push(bridge.onDisconnected(() => {
         const diskFailure = readDiskFailureAfterDisconnect()
         if (diskFailure) {
           settle({ kind: 'disconnected', outcome: 'failed', error: diskFailure })
-          state.transition('installFailed')
+          finishInstallPhase('installFailed')
           state.setError(diskFailure)
           return
         }
         settle({ kind: 'disconnected', outcome: 'restarting', error: null })
-        state.transition('installReplaced')
+        finishInstallPhase('installReplaced')
       }))
       unsubs.push(state.onError((errorInfo) => {
         settle({ kind: 'disk', error: errorInfo })

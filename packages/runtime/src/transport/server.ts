@@ -12,7 +12,7 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, PendingUiTerminationReason, ServerMessage, ServerMessageType, SkillCacheScope } from '@taiji/shared'
-import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PENDING_UI_TERMINATION_REASONS, isSubagentVirtualId, VID_RPC_REJECTED_CODE, UPDATE_PROGRESS_FRAME_TYPE, UPDATE_ERROR_FRAME_TYPE, isUpdateErrorSnapshot } from '@taiji/shared'
+import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PENDING_UI_TERMINATION_REASONS, isSubagentVirtualId, VID_RPC_REJECTED_CODE, UPDATE_PROGRESS_FRAME_TYPE, UPDATE_ERROR_FRAME_TYPE, UPDATE_INSTALL_FRAME_TYPE, isUpdateErrorSnapshot } from '@taiji/shared'
 import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/extension-protocol'
 import type { ISessionService, IConfigService, IModelService, IMessageBroker, IExtensionService, IPluginService, IAuthService, SubagentModelSwitchGateway } from '../interfaces.js'
 
@@ -699,7 +699,10 @@ export class RuntimeServer implements IMessageBroker {
     if (!this.updateHandler) {
       throw new Error('[server] update handler not assembled (setServices must run before attachUpdateOrchestrator)')
     }
-    this.updateHandler.attachOrchestrator(facility.orchestrator)
+    this.updateHandler.attachOrchestrator(facility.orchestrator, (payload) => {
+      const msg: ServerMessage = { type: UPDATE_INSTALL_FRAME_TYPE, id: this.broker.nextPushId(), payload }
+      this.broker.broadcast(msg)
+    })
     facility.state.onProgress((frame) => {
       const msg: ServerMessage = { type: UPDATE_PROGRESS_FRAME_TYPE, id: this.broker.nextPushId(), payload: frame }
       this.broker.broadcast(msg)
