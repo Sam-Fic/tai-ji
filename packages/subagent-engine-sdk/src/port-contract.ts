@@ -76,6 +76,12 @@ export const SHARED_POOL_KEY = "shared";
 /** run 的运行期上下文（core EngineRunContext 结构等价镜像；resume? = 会话形态参数，缺省一次性任务）。 */
 export interface EngineRunContext {
   subagentId: string;
+  /**
+   * 本次 run 的协议 runId（wire EngineRunParams.runId，由引擎 server 帧入口注入）。
+   * Host Bridge 主体 runId 权威源；缺省（直调引擎）undefined，pi 引擎侧 fail-fast。
+   * additive：旧宿主不上 wire，zcode 等引擎忽略。（core port.ts 同形字段镜像。）
+   */
+  runId?: string;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
   ctxModel?: EngineCtxModel;

@@ -124,8 +124,14 @@ export interface SpawnRunCallbacks {
 
 /** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
 export interface SpawnRunParams {
-  /** 子代理锚（= run.params.runId）。 */
+  /** 子代理锚（首回合 = runId，续聊回合 = ctx.resume.subagentId；childSpawned/
+   * childStateChanged/运行日志的关联键）。 */
   subagentId: string;
+  /**
+   * 本次 run 的协议 runId（EngineRunParams.runId 直传；Host Bridge 主体 runId
+   * 权威源。此前以子代理锚充数：续聊回合锚 ≠ 当前 runId，binding.runId 归属失真）。
+   */
+  runId: string;
   /** 完整 task 文本（含 schema 指令——协议 task.prompt）。 */
   task: string;
   /** agent 名（slug 派生 + prompt 临时文件名）。 */
@@ -1016,7 +1022,7 @@ export async function runSpawnOnce(
       const bootstrap = await bootstrapChildHostBridge({
         child,
         subagentId: params.subagentId,
-        runId: params.subagentId,
+        runId: params.runId,
         childPid,
         callbacks: {
           ...(callbacks.openHostBridge !== undefined ? { openHostBridge: callbacks.openHostBridge } : {}),

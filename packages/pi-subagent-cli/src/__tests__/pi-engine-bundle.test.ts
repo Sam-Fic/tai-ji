@@ -148,7 +148,7 @@ describe("pi-engine", () => {
   /** 测试宿主注入的权威 sessionDir（ctx.sessionDir 缺失即 fail-fast，直构 ctx 必带）。 */
   const HOST_SESSION_DIR = "/host/agent-dir/subagents/test-proj/sessions";
 
-  const baseCtx: EngineRunContext = { subagentId: "run-e1", sessionDir: HOST_SESSION_DIR };
+  const baseCtx: EngineRunContext = { subagentId: "run-e1", runId: "wire-run-e1", sessionDir: HOST_SESSION_DIR };
 
   /** 驱动 fake executor 的标准回调序列并 resolve（askUser 可选触发）。 */
   async function settleRun(cap: Captured, result: SpawnRunResult, opts: { askUser?: boolean } = {}): Promise<void> {
@@ -235,6 +235,7 @@ describe("pi-engine", () => {
         },
         {
           subagentId: "run-full",
+          runId: "wire-run-full",
           sessionDir: HOST_SESSION_DIR,
           signal,
           ctxModel: { id: "m1", provider: "prov" },
@@ -249,6 +250,8 @@ describe("pi-engine", () => {
       const cap = captured[0]!;
       expect(cap.params).toMatchObject({
         subagentId: "run-full",
+        // 协议 runId 与子代理锚解耦透传（Host Bridge 主体 runId 权威源）
+        runId: "wire-run-full",
         task: "full fields",
         agent: "desc-agent",
         model: "prov/m1",
@@ -433,6 +436,16 @@ describe("pi-engine", () => {
         code: "engine_not_found",
       });
       await expect(engine.run(baseTask, ctx)).rejects.toThrow(/ctx\.sessionDir/);
+      expect(captured).toHaveLength(0);
+    });
+
+    it("ctx.runId 缺失 → engine_not_found fail-fast（附 server 帧入口恢复指引），不进 spawn", async () => {
+      const { engine, captured } = makeEngine();
+      const ctx: EngineRunContext = { subagentId: "run-id-missing", sessionDir: HOST_SESSION_DIR };
+      await expect(engine.run(baseTask, ctx)).rejects.toMatchObject({
+        code: "engine_not_found",
+      });
+      await expect(engine.run(baseTask, ctx)).rejects.toThrow(/ctx\.runId/);
       expect(captured).toHaveLength(0);
     });
 
@@ -2242,6 +2255,13 @@ describe("MF-3 buildRunContext hostBridgeRequired 还原（wire → ctx 链防�
       undefined,
     );
     expect(withFlag.hostBridgeRequired).toBe(true);
+    // wire 顶层 runId → ctx.runId 注入（Host Bridge 主体 runId 权威源，与锚解耦）
+    const withRunId = build(
+      { runId: "wire-r-9", task: { prompt: "t" }, ctx: { mainSessionId: "m-1", sessionFile: "/tmp/s.jsonl" } },
+      controller,
+      undefined,
+    ) as { runId?: string };
+    expect(withRunId.runId).toBe("wire-r-9");
     const without = build(
       { runId: "r-2", task: { prompt: "t" }, ctx: { mainSessionId: "m-1", sessionFile: "/tmp/s.jsonl" } },
       controller,

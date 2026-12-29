@@ -142,6 +142,7 @@ describe("task-pi-env-shape", () => {
   function baseParams(overrides: Partial<SpawnRunParams> = {}): SpawnRunParams {
     return {
       subagentId: "sa-task-pi",
+      runId: "wire-sa-task-pi",
       task: "do the thing",
       agent: "impl-worker",
       model: "prov/model-1",

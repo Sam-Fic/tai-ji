@@ -306,6 +306,10 @@ export class EngineProtocolServer {
 
     return {
       subagentId: runId,
+      // 本次 run 的协议 runId 透传（wire EngineRunParams.runId → ctx.runId；Host
+      // Bridge 主体 runId 权威源，spawn-runner bootstrap 消费。wire 顶层恒有值，
+      // 不走 undefined 不挂键形态）。
+      runId,
       signal: controller.signal,
       onEvent: (event: AgentEvent) => this.emitEvent(runId, event),
       ...(ctxModel !== undefined ? { ctxModel } : {}),

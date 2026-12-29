@@ -108,6 +108,7 @@ function callbacksOf(h: Harness): SpawnRunCallbacks {
 function baseParams(): SpawnRunParams {
   return {
     subagentId: "rec-warn-e2e",
+    runId: "wire-rec-warn-e2e",
     task: "session file 全 miss 形态的任务 prompt",
     agent: "warn-agent",
     model: "prov/model-1",

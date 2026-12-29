@@ -339,6 +339,17 @@ function missingSessionDirError(): EngineSdkError {
   );
 }
 
+/** ctx.runId 缺失的具名错误（同 missingSessionDirError 先例：fail-fast 不静默兑底
+ * ——以子代理锚充 runId 会把 Host Bridge binding.runId 归属到续聊回合锚上失真）。 */
+function missingRunIdError(): EngineSdkError {
+  return new EngineSdkError(
+    "engine_not_found",
+    "pi-subagent-cli run requires ctx.runId (the protocol run id injected by the engine server frame entry), but it is missing on this run's ctx",
+    "The engine server frame entry (buildRunContext) must inject the wire runId into EngineRunContext on every run; "
+      + "direct engine invocation without the protocol frame is not supported for pi-subagent-cli runs. Fix the server wiring, then re-dispatch the run.",
+  );
+}
+
 /** resume 锚点提取：ctx.resume.resume.sessionRef.sessionFile → spawn-args `--session`
  * 续写原文件（首回合无锚点 = 新建）。string 之外的类型经 refString guard 丢弃。 */
 function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): string | undefined {
@@ -348,15 +359,18 @@ function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): str
 }
 
 /** 身份域：子代理锚（续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
- * 首回合 = runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
+ * 首回合 = runId）+ 本次 run 协议 runId（Host Bridge 主体 runId 权威源，与子代理锚
+ * 解耦——续聊回合锚 ≠ 当前 runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
  * （续聊回合 chat-agent / 首回合 workflow-agent）。 */
 function buildRunIdentityParams(
   task: AgentCallOpts,
   ctx: EngineRunContext,
   hasResume: boolean,
-): Pick<SpawnRunParams, "subagentId" | "agent" | "model"> {
+): Pick<SpawnRunParams, "subagentId" | "runId" | "agent" | "model"> {
+  if (ctx.runId === undefined || ctx.runId === "") throw missingRunIdError();
   return {
     subagentId: ctx.resume?.subagentId ?? ctx.subagentId,
+    runId: ctx.runId,
     agent: task.description ?? task.agent ?? (hasResume ? "chat-agent" : "workflow-agent"),
     model: ctx.ctxModel !== undefined
       ? `${(ctx.ctxModel as EngineCtxModel).provider}/${(ctx.ctxModel as EngineCtxModel).id}`

@@ -116,6 +116,34 @@ describe("bootstrapChildHostBridge", () => {
     expect(bootstrapLine).toContain(`/${HOST_BRIDGE_BOOTSTRAP_COMMAND} `);
   });
 
+  it("passes openHostBridge runId and subagentId independently (grant runId decoupled from anchor)", async () => {
+    const fake = makeFakeChild();
+    const listeners = listenerRegistry();
+    const openRequests: Array<{ subagentId: string; runId: string }> = [];
+    const pending = bootstrapChildHostBridge({
+      child: fake.child,
+      // 锚与协议 runId 解耦注入：ctx.runId = X（wire 帧），子代理锚 = Y（续聊回合锚）
+      subagentId: "sa-anchor-y",
+      runId: "wire-run-x",
+      childPid: 100,
+      callbacks: {
+        openHostBridge: async (p) => {
+          openRequests.push({ subagentId: p.subagentId, runId: p.runId });
+          return { ...grant, subagentId: "sa-anchor-y", runId: "wire-run-x" };
+        },
+        bridgeReady: async () => ({ ready: true }),
+      },
+      addResponseListener: listeners.add,
+      required: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    listeners.answer({ commands: [{ name: HOST_BRIDGE_BOOTSTRAP_COMMAND }] });
+    const result = await pending;
+    expect(result).toEqual({ ok: true, bridged: true });
+    expect(openRequests).toEqual([{ subagentId: "sa-anchor-y", runId: "wire-run-x" }]);
+  });
+
   it("fails fast without writing bootstrap when the command is not registered", async () => {
     const fake = makeFakeChild();
     const listeners = listenerRegistry();

@@ -66,6 +66,12 @@ import type {
 export interface EngineRunContext {
   /** = record.id（`sa-<uuid>`，生产源 subagent-access.ts 的 sa-${crypto.randomUUID()}）——运行日志文件名。 */
   subagentId: string;
+  /**
+   * 本次 run 的协议 runId（wire EngineRunParams.runId，由引擎 server 帧入口注入）。
+   * Host Bridge 主体 runId 权威源；缺省（直调引擎）undefined，pi 引擎侧 fail-fast。
+   * additive：旧宿主不上 wire，zcode 等引擎忽略。
+   */
+  runId?: string;
   /** abort 分级入口（D1：引擎原生中断 → 公共杀链兜底）。 */
   signal?: AbortSignal;
   /** 事件流出口（host 消费后统一落运行日志，D6 第②级）。 */
