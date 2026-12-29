@@ -128,13 +128,13 @@ describe('宿主门（非 taiji GUI 宿主在 select 之前前置拒绝）', () 
     setHostEnv(PREV_ENV)
   })
 
-  it('env 缺失：四个工具全部抛宿主错误，select 未被调用', async () => {
+  it('env 缺失：四个工具全部抛宿主错误（unsupported_capability 显式错误码），select 未被调用', async () => {
     setHostEnv(undefined)
     const harness = mountArtifact()
     for (const name of EXPECTED_TOOL_NAMES) {
       await expect(
         toolOf(harness, name).execute('t1', {}, undefined, undefined, harness.ctx),
-      ).rejects.toThrow('requires the taiji GUI host')
+      ).rejects.toThrow(`[unsupported_capability] ${name} requires the taiji GUI host`)
     }
     expect(harness.selectMock).not.toHaveBeenCalled()
   })
@@ -146,7 +146,7 @@ describe('宿主门（非 taiji GUI 宿主在 select 之前前置拒绝）', () 
         ...harness.ctx,
         mode: 'tui',
       }),
-    ).rejects.toThrow('requires the taiji GUI host')
+    ).rejects.toThrow('[unsupported_capability] artifact_comments_list requires the taiji GUI host')
     expect(harness.selectMock).not.toHaveBeenCalled()
   })
 })

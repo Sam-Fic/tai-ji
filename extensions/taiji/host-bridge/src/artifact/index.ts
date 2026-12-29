@@ -233,7 +233,13 @@ export default function artifactExtension(pi: ExtensionAPI): void {
       promptGuidelines: [...def.promptGuidelines],
       parameters: def.parameters,
       async execute(_id: string, params: Static<typeof def.parameters>, _signal, _onUpdate, ctx: ExtensionContext) {
-        if (!isTaijiGuiHost(ctx)) throw new Error(`${def.name} requires the taiji GUI host (runtime marker channel unavailable)`)
+        // 非 GUI 宿主显式 unsupported_capability（判据 9：与 session-core 端口错误同构形态
+        // `[code] scope message 👉 recover`；工具报错通道只有 message，code 以文案前缀承载）
+        if (!isTaijiGuiHost(ctx)) {
+          throw new Error(
+            `[unsupported_capability] ${def.name} requires the taiji GUI host (runtime marker channel unavailable) 👉 open this session in the taiji GUI app to use artifact tools`,
+          )
+        }
         const reply = await callArtifact(ctx, def.action, params)
         return toolReply(reply)
       },
