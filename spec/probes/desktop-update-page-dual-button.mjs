@@ -99,7 +99,7 @@ async function compileVue(filePath) {
   const id = `probe${compiledSeq++}`
   const script = compileScript(descriptor, { id, inlineTemplate: true })
   let code = script.content
-  const depMatches = [...code.matchAll(/from '([\w@.][^']*)'/g)]
+  const depMatches = [...code.matchAll(/from \x27([\w@.][^\x27]*)\x27/g)]
   const rewrites = new Map()
   for (const match of depMatches) {
     const spec = match[1]
@@ -130,7 +130,7 @@ async function compileVue(filePath) {
       if (!rewrites.has(spec)) throw new Error(`unresolved alias import in ${filePath}: ${spec}`)
     }
   }
-  code = code.replace(/from '([\w@.][^']*)'/g, (full, spec) => (rewrites.has(spec) ? `from '${rewrites.get(spec)}'` : full))
+  code = code.replace(/from \x27([\w@.][^\x27]*)\x27/g, (full, spec) => (rewrites.has(spec) ? `from \x27${rewrites.get(spec)}'` : full))
   const out = await esbuildTransform(code, { loader: 'ts', format: 'esm', target: 'es2022' })
   const outPath = path.join(outDir, `${path.basename(filePath, '.vue')}-${compiledSeq++}.mjs`)
   fs.writeFileSync(outPath, out.code)
