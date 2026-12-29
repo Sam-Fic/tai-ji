@@ -307,7 +307,7 @@
 
 ### 7.11 bash 前台 idle 转后台包装层 win 不可用（os-capability）
 
-- **差异**：`extensions/universal/base-tool-enhance` 的前台空闲转后台包装脚本（`bin/taiji-fg-wrap`，
+- **差异**：`extensions/universal/base-tools/src/enhance` 的前台空闲转后台包装脚本（`bin/taiji-fg-wrap`，
   POSIX shell 实装）不支持 Windows——win32 前台命令直接回落官方原生无超时执行，无 idle 兜底。
   显式 `background:true` 与白名单强转不经包装脚本，三平台同语义（spawn 链 `shellForPlatform` 跨平台）。
 - **根因**：包装脚本依赖 POSIX 进程组 / 管道抄送语义，Windows 无等价原语；wrapping 层前置例外

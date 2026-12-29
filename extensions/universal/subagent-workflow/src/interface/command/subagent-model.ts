@@ -28,8 +28,8 @@ import {
   writeAtomicFileSync,
 } from "@zhushanwen/subagent-core";
 import type { ModelSwitchTarget, SetModelReply } from "@zhushanwen/subagent-core";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 const logger = getLogger("subagents");
 
@@ -93,6 +93,15 @@ function parsePayload(argsStr: string): ParsedPayload {
     return { ok: false, requestIdMissing: true };
   }
   if (typeof raw !== "object" || raw === null) return { ok: false, requestIdMissing: true };
+  return parsePayloadObject(raw);
+}
+
+/**
+ * 已解析对象的载荷解析（命令路与桥接路共用的同一字段抽取/校验面）：桥接 params
+ * 本就是对象（runtime 直传解码后原文，无单行 JSON 环节），经本函数与命令路共享
+ * requestId 白名单 + 必填字段校验 + recordId 兼容读。
+ */
+export function parsePayloadObject(raw: unknown): ParsedPayload {
   const obj = raw as Record<string, unknown>;
   const requestId = nonEmptyString(obj.requestId);
   if (requestId === undefined || !REQUEST_ID_PATTERN.test(requestId)) {
@@ -149,6 +158,64 @@ function errorCodeOf(err: unknown): string | undefined {
   return typeof code === "string" && code !== "" ? code : undefined;
 }
 
+/** invalid_payload envelope 的恢复文案（命令路结果文件与桥接路直返共用同一份）。 */
+export const INVALID_PAYLOAD_RECOVERY = "修正 subagent.setModel 载荷后重试（runtime 协议范围问题，正常使用不可达）";
+
+/** 域内失败 envelope 的恢复文案（§7.5 通道行：生效状态未知不虚构）。 */
+const SWITCH_FAILED_RECOVERY = "重试切换（覆盖替换幂等）；当前生效状态以面板与记录链为准";
+
+/** 错误 envelope 构造（命令路与桥接路的唯一分型出口）。 */
+export function errorEnvelope(code: string, message: string, recovery: string): SubagentModelEnvelope {
+  return { scope: "error", error: { code, message, recovery } };
+}
+
+/**
+ * 执行内核（/subagent-model 命令与 Host Bridge `subagent.model_set` 延迟方法共用
+ * ——禁止第二套逻辑）：payload 校验 → 宿主 setModel 编排 → 结构化结果（core
+ * SetModelReply 或错误 envelope，与命令路结果文件内容同形）。**全程不抛**——一切
+ * 异常 catch 后落错误 envelope；校验失败同落 envelope（invalid_payload 分型）。
+ * 回执承载形态分家在调用方：命令路写结果文件（runtime 写后读），桥接路直接返回
+ * 本对象（runtime 跳过结果文件读取路径）。
+ */
+export async function runSubagentModelSwitch(
+  deps: Pick<SubagentModelCommandDeps, "getService">,
+  payload: SubagentModelPayload,
+): Promise<SetModelReply | SubagentModelEnvelope> {
+  const validationMessage = validatePayload(payload);
+  if (validationMessage !== undefined) {
+    return errorEnvelope("invalid_payload", validationMessage, INVALID_PAYLOAD_RECOVERY);
+  }
+
+  try {
+    const service = deps.getService();
+    if (!service) {
+      return errorEnvelope(
+        "subagent_runtime_not_ready",
+        "subagent 执行运行时未就绪（session 未启动或已 dispose）",
+        "先在该会话派发一条消息启动 subagent 运行时，再重试切换",
+      );
+    }
+
+    // 目标组装：subagentId → chat 域（getRecordForAction 同 message/close 的统一入口——
+    // 含归属校验与冷查）；workflow run 级切换归 workflow_control setModel。
+    const target: ModelSwitchTarget = {
+      domain: "chat",
+      record: service.chatActions.getRecordForAction(payload.subagentId as string),
+    };
+
+    const thinkingLevel = payload.thinkingLevel as string | undefined;
+    return await service.setModel(
+      target,
+      { provider: payload.provider as string, modelId: payload.modelId as string },
+      thinkingLevel,
+    );
+  } catch (err) {
+    // §7.5 通道行同族语义：域内失败如实落 envelope（生效状态未知不虚构——消息携带
+    // 宿主编排错误原文，恢复动作照通道行）。
+    return errorEnvelope(errorCodeOf(err) ?? "subagent_model_switch_failed", toErrorMessage(err), SWITCH_FAILED_RECOVERY);
+  }
+}
+
 /**
  * RPC 执行体（§7.1.1 要素 2）：payload 校验 → 宿主 setModel → 结果文件。
  * **全程不抛**——一切异常 catch 后落错误 envelope；校验失败同落 envelope。
@@ -174,14 +241,7 @@ export async function runSubagentModelRpc(
     );
     writeResultFile(
       invalidFile,
-      JSON.stringify({
-        scope: "error",
-        error: {
-          code: "invalid_payload",
-          message: parsed.validationMessage,
-          recovery: "修正 subagent.setModel 载荷后重试（runtime 协议范围问题，正常使用不可达）",
-        },
-      } satisfies SubagentModelEnvelope),
+      JSON.stringify(errorEnvelope("invalid_payload", parsed.validationMessage, INVALID_PAYLOAD_RECOVERY)),
     );
     return;
   }
@@ -191,53 +251,10 @@ export async function runSubagentModelRpc(
     `${requestId}.json`,
   );
 
-  try {
-    const service = deps.getService();
-    if (!service) {
-      writeResultFile(
-        resultsFile,
-        JSON.stringify({
-          scope: "error",
-          error: {
-            code: "subagent_runtime_not_ready",
-            message: "subagent 执行运行时未就绪（session 未启动或已 dispose）",
-            recovery: "先在该会话派发一条消息启动 subagent 运行时，再重试切换",
-          },
-        } satisfies SubagentModelEnvelope),
-      );
-      return;
-    }
-
-    // 目标组装：subagentId → chat 域（getRecordForAction 同 message/close 的统一入口——
-    // 含归属校验与冷查）；workflow run 级切换归 workflow_control setModel。
-    const target: ModelSwitchTarget = {
-      domain: "chat",
-      record: service.chatActions.getRecordForAction(payload.subagentId as string),
-    };
-
-    const thinkingLevel = payload.thinkingLevel as string | undefined;
-    const reply: SetModelReply = await service.setModel(
-      target,
-      { provider: payload.provider as string, modelId: payload.modelId as string },
-      thinkingLevel,
-    );
-    // 应答三 scope 原样落文件（scope 判别由 runtime 适配器消费——core 形状是唯一权威）。
-    writeResultFile(resultsFile, JSON.stringify(reply));
-  } catch (err) {
-    // §7.5 通道行同族语义：handler 域内失败如实落 envelope（生效状态未知不虚构——
-    // 消息携带宿主编排错误原文，恢复动作照通道行）。
-    writeResultFile(
-      resultsFile,
-      JSON.stringify({
-        scope: "error",
-        error: {
-          code: errorCodeOf(err) ?? "subagent_model_switch_failed",
-          message: toErrorMessage(err),
-          recovery: "重试切换（覆盖替换幂等）；当前生效状态以面板与记录链为准",
-        },
-      } satisfies SubagentModelEnvelope),
-    );
-  }
+  // 执行内核（与 Host Bridge subagent.model_set 延迟方法同一执行体）：一切结果
+  //（SetModelReply / 错误 envelope）原样落文件，runtime 适配器写后读。
+  const result = await runSubagentModelSwitch(deps, payload);
+  writeResultFile(resultsFile, JSON.stringify(result));
 }
 
 // 注册面唯一在 workflow/commands.ts（classifySubagentModelPayload 分流 + /workflows

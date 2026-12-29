@@ -9,11 +9,13 @@
  * 职责与边界：
  * - mutate 唯一入口：actor 权限矩阵校验（契约 isActionAllowed，表外组合 fail-fast）+
  *   归属校验（非 owner → forbidden）+ 领域应用（canvas-domain.ts 同步纯函数）——
- *   「校验 + 内存应用」在同一同步段内完成（零 await），落盘与广播后置；批量 grow 的
- *   原子事务由 domain 副本应用承载。
+ *   同一画布的 mutate 经 per-canvas Promise 串行链顺序执行（事件驱动、零时间窗）：
+ *   export 的产物发布 await 也在链内，后续同画布 mutate 排队等其提交点后再基于最新
+ *   状态应用，避免过期 state 写回内存/快照；批量 grow 的原子事务由 domain 副本应用承载。
  * - 落盘：<root>/<ownerSessionId>/canvases/<canvasId>/ 下 events.jsonl（唯一持久权威，
  *   append-only 领域事件流，内容与格式不随布局反转变化只挪位置）+ canvas.json（加速
- *   快照，atomicWrite）+ exports/（导出产物）。写入顺序 = 先 append 事件、后写快照——
+ *   快照，atomicWrite）。导出产物经 ArtifactRepository 发布到会话 artifacts 树
+ *   `artifacts/canvas/<canvasId>/<name>.md`（统一产物基础层，不再写私有 exports/）。写入顺序 = 先 append 事件、后写快照——
  *   快照允许滞后、永不超前（锚点 eventId ≤ 流末 eventId）；快照时机 = 每 N 条事件后
  *   （N = SNAPSHOT_INTERVAL，初值 50，纯落盘策略参数）。
  * - 重建：启动扫描 session 树全量加载（owner 从树内目录名推导——路径即归属）；单画布 =
@@ -31,7 +33,7 @@
  *   同源同值——同一事件回执），payload 携带归属 sessionId。回推派发（client.prompt）
  *   不在本单元（U3 transport）。
  */
-import { existsSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, appendFileSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseJsonl } from '../../utils/jsonl.js'
 import {
@@ -41,7 +43,6 @@ import {
   type CanvasActor,
   type CanvasCreateParams,
   type CanvasEventType,
-  type CanvasExportParams,
   type CanvasListEntry,
   type CanvasListReply,
   type CanvasMutateReply,
@@ -49,6 +50,7 @@ import {
   type CanvasState,
   type CanvasReadReply,
 } from '@zhushanwen/extension-protocol'
+import type { ArtifactManifest, ArtifactRef } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionCanvasesDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
@@ -111,6 +113,116 @@ export interface CanvasUpdatedBroadcast { // oe-exempt:20261015:framework:画布
   summary: string
 }
 
+/**
+ * 导出产物发布窄端口（由组合根注入 ArtifactRepository 的 publishArtifact；导出先发布
+ * 成功才 persistEvents）。缺省（未装配）→ export 返回结构化错误。
+ */
+export type CanvasExportPublisher = (input: {
+  sessionId: string
+  entry: string
+  content: string
+  manifest: ArtifactManifest
+}) => Promise<{ ok: true; ref: ArtifactRef } | { ok: false; error: { code: string; message: string; recover: string } }>
+
+/** mutateTransform 前置解析的实例侧依赖（内存镜像索引与守卫方法的最小面；模块级函数不挂
+ * prototype——API 面快照守卫锁定类方法清单，拆分助手不得进类）。 */
+interface TransformTargetPorts {
+  owners: Map<string, string>
+  states: Map<string, CanvasState>
+  assertOwnership(canvasId: string, sessionId: string): void
+  loadCanvas(canvasId: string): CanvasState | undefined
+}
+
+/** 变换前置解析（领域拒绝 → reply 失败腿，mutate 纪律见文件头）：id 格式 → 存在性 → 归属 →
+ * 内容源。判定次序 = 存在性（owners 索引）先行、归属校验后行：未知 id 对任何会话一律
+ * canvas_not_found（跨会话探测不泄漏存在性），已知 id 非 owner 才 forbidden。
+ * 画布集合 = loadAll 启动扫描建立的索引，运行期无懒加载——新布局下单画布定位
+ * 必须经 owner 路径分区，索引 miss = 不在树内。 */
+function resolveTransformTarget(
+  ports: TransformTargetPorts,
+  canvasId: string,
+  sessionId: string,
+): { ok: true; prev: CanvasState; owner: string } | { ok: false; error: ReturnType<typeof canvasError> } {
+  // 领域拒绝 → reply 失败腿（mutate 纪律，文件头）：格式不合法的 id 不触落盘寻址。
+  if (!CANVAS_ID_PATTERN.test(canvasId)) {
+    return { ok: false, error: canvasError('invalid_params', `canvasId「${canvasId}」格式非法（合法形态 cvs-<id>）：使用 canvas_list / canvas.list 返回的 canvasId`) }
+  }
+  if (!ports.owners.has(canvasId)) {
+    return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
+  }
+  try {
+    ports.assertOwnership(canvasId, sessionId)
+  } catch (e: unknown) {
+    if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
+    throw e
+  }
+  const owner = ports.owners.get(canvasId) as string
+  // owner 在册：内存镜像优先，miss（loadAll 损败 / 磁盘被外部清理）经 loadCanvas 以
+  // 事件流为准重建（重建失败抛错上抛——基础设施失败语义不变）。
+  const prev = ports.states.get(canvasId) ?? ports.loadCanvas(canvasId)
+  if (!prev) {
+    return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
+  }
+  return { ok: true, prev, owner }
+}
+
+/** 域规则应用（applyMutation 的领域错误折叠腿）：isCanvasDomainError → reply 失败腿，其余原样上抛。 */
+function applyTransformOrError(
+  prev: CanvasState,
+  request: CanvasTransformRequest,
+  actor: CanvasActor,
+  at: string,
+  idGen: IdGenerator,
+): { ok: true; applied: ReturnType<typeof applyMutation> } | { ok: false; error: ReturnType<typeof canvasError> } {
+  try {
+    return { ok: true, applied: applyMutation(prev, request, actor, at, idGen) }
+  } catch (e: unknown) {
+    if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
+    throw e
+  }
+}
+
+/** export 产物发布（副作用先行：先 publish 成功再 persistEvents——失败则事件未落、内存未提交；
+ * 发布走 ArtifactRepository 唯一写口，落 artifacts/canvas/<canvasId>/ 确定性 entry）。
+ * summary 返回后缀（主流程拼接 applied.summary）。 */
+async function publishExportArtifact(
+  publishArtifact: CanvasExportPublisher | undefined,
+  request: Extract<CanvasTransformRequest, { action: 'export' }>,
+  canvasId: string,
+  owner: string,
+  state: CanvasDomainState,
+  at: string,
+): Promise<{ ok: true; artifact: ArtifactRef; summarySuffix: string } | { ok: false; error: ReturnType<typeof canvasError> }> {
+  const target = request.params.target
+  const fileName = target.target === 'planning-doc' ? 'planning-doc.md' : `requirement-card-${target.leafId}.md`
+  const entry = `canvas/${canvasId}/${fileName}`
+  const content = target.target === 'planning-doc'
+    ? renderPlanningDoc(state, at)
+    : renderRequirementCard(state, target.leafId, at)
+  const manifest: ArtifactManifest = {
+    schemaVersion: 1,
+    kind: 'markdown',
+    format: 'markdown',
+    entry,
+    origin: { kind: 'canvas', refId: canvasId },
+    supportingFiles: [],
+  }
+  if (publishArtifact === undefined) {
+    return {
+      ok: false,
+      error: canvasError('artifact_publish_failed', '导出发布通道未装配：无法写入会话 artifacts 树（检查 runtime 组合根是否注入 ArtifactRepository）'),
+    }
+  }
+  const published = await publishArtifact({ sessionId: owner, entry, content, manifest })
+  if (!published.ok) {
+    return {
+      ok: false,
+      error: canvasError('artifact_publish_failed', `导出产物发布失败 [${published.error.code}]：${published.error.message}（${published.error.recover}）`),
+    }
+  }
+  return { ok: true, artifact: published.ref, summarySuffix: `（产物：${entry}）` }
+}
+
 export interface CanvasServiceDeps { // oe-exempt:20261015:framework:画布域类型契约（数据形状/端口/测试 harness，非抽象接口单实现）
   /**
    * 数据根目录（ext-sessions 树由 getSessionCanvasesDir(owner, dataDir) 推导——
@@ -122,12 +234,15 @@ export interface CanvasServiceDeps { // oe-exempt:20261015:framework:画布域�
   onUpdated?: (update: CanvasUpdatedBroadcast) => void
   /** 领域 id 生成（canvasId / rootNodeId / commentId）。测试注入确定性序列；缺省 randomUuid。 */
   generateId?: () => string
+  /** 导出发布端口（ArtifactRepository 唯一写口；组合根注入共享实例）。 */
+  publishArtifact?: CanvasExportPublisher
 }
 
 export class CanvasService {
   private readonly dataDir: string
   private readonly onUpdated: ((update: CanvasUpdatedBroadcast) => void) | undefined
   private readonly newId: () => string
+  private readonly publishArtifact: CanvasExportPublisher | undefined
   /** 内存态权威镜像（canvasId → 状态）；重建源 = events.jsonl。 */
   private readonly states = new Map<string, CanvasState>()
   /** 归属反查索引（canvasId → ownerSessionId）：owner 权威在落盘路径（树内一级分区），
@@ -135,11 +250,14 @@ export class CanvasService {
   private readonly owners = new Map<string, string>()
   /** per-canvas 事件流末序号（append 编号基準）。 */
   private readonly lastSeq = new Map<string, number>()
+  /** per-canvas mutate 串行链（Promise 链，事件驱动零时间窗；键 = canvasId）。 */
+  private readonly mutateChains = new Map<string, Promise<unknown>>()
 
   constructor(deps: CanvasServiceDeps = {}) {
     this.dataDir = deps.dataDir ?? getDataDir()
     this.onUpdated = deps.onUpdated
     this.newId = deps.generateId ?? ((): string => randomUuid())
+    this.publishArtifact = deps.publishArtifact
     // 模块级解绑分发登记（B5 clearRemovedSessionData 同款形态——session-lifecycle 与本
     // 服务互不构造依赖，组合根 wiring 不在本单元领地）。dispose 摘除（测试多实例）。
     activeServices.add(this)
@@ -178,13 +296,14 @@ export class CanvasService {
   }
 
   /**
-   * 聚合根唯一写入入口。同步方法（同步段纪律：矩阵校验 + 归属校验 + 领域应用 + 落盘 +
-   * 广播全在同步段内，零 await——「单进程串行化」由单线程同步执行构造性保证）。
+   * 聚合根唯一写入入口（async）。同一画布的 mutate 经 per-canvas Promise 串行链执行
+   * （键 = canvasId；链上前序完成才进入下一段，export 的 publish await 在链内——
+   * 后续 mutate 不会跨过它，恢复后读到的总是最新 state）；create 生成新 id 无需串行。
    * sessionId = 请求会话（归属写面：create 落 owner、transform 校验归属）。
    * 领域拒绝（不变量 / 状态机 / 矩阵 / 寻址 / 归属）→ reply 失败腿；基础设施失败
    * （磁盘 IO）→ throw。
    */
-  mutate(request: CanvasMutateRequest, actor: CanvasActor, sessionId: string): CanvasMutateResult {
+  async mutate(request: CanvasMutateRequest, actor: CanvasActor, sessionId: string): Promise<CanvasMutateResult> {
     if (request.action === 'read' || request.action === 'list') {
       return {
         ok: false,
@@ -201,7 +320,19 @@ export class CanvasService {
       return this.mutateCreate(request.params, actor, sessionId)
     }
     // TS 判别联合收窄：排除 read / list / create 后 = CanvasTransformRequest（13 个 action）。
-    return this.mutateTransform(request, actor, sessionId)
+    const canvasId = request.params.canvasId
+    const prev = this.mutateChains.get(canvasId) ?? Promise.resolve()
+    const run = prev.catch(() => undefined).then(() => this.mutateTransform(request, actor, sessionId))
+    this.mutateChains.set(canvasId, run)
+    void run.then(
+      () => this.releaseMutateChain(canvasId, run),
+      () => this.releaseMutateChain(canvasId, run),
+    )
+    return run
+  }
+
+  private releaseMutateChain(canvasId: string, run: Promise<unknown>): void {
+    if (this.mutateChains.get(canvasId) === run) this.mutateChains.delete(canvasId)
   }
 
   private mutateCreate(params: CanvasCreateParams, actor: CanvasActor, ownerSessionId: string): CanvasMutateResult {
@@ -229,52 +360,44 @@ export class CanvasService {
     return { ok: true, eventId: persisted.mainEventId, evType: applied.evType, summary: applied.summary, canvasId }
   }
 
-  private mutateTransform(request: CanvasTransformRequest, actor: CanvasActor, sessionId: string): CanvasMutateResult {
+  private async mutateTransform(request: CanvasTransformRequest, actor: CanvasActor, sessionId: string): Promise<CanvasMutateResult> {
     const canvasId = request.params.canvasId
-    // 领域拒绝 → reply 失败腿（mutate 纪律，文件头）：格式不合法的 id 不触落盘寻址。
-    if (!CANVAS_ID_PATTERN.test(canvasId)) {
-      return { ok: false, error: canvasError('invalid_params', `canvasId「${canvasId}」格式非法（合法形态 cvs-<id>）：使用 canvas_list / canvas.list 返回的 canvasId`) }
-    }
-    // 判定次序 = 存在性（owners 索引）先行、归属校验后行：未知 id 对任何会话一律
-    // canvas_not_found（跨会话探测不泄漏存在性），已知 id 非 owner 才 forbidden。
-    // 画布集合 = loadAll 启动扫描建立的索引，运行期无懒加载——新布局下单画布定位
-    // 必须经 owner 路径分区，索引 miss = 不在树内。
-    if (!this.owners.has(canvasId)) {
-      return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
-    }
-    try {
-      this.assertOwnership(canvasId, sessionId)
-    } catch (e: unknown) {
-      if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
-      throw e
-    }
-    const owner = this.owners.get(canvasId) as string
-    // owner 在册：内存镜像优先，miss（loadAll 损败 / 磁盘被外部清理）经 loadCanvas 以
-    // 事件流为准重建（重建失败抛错上抛——基础设施失败语义不变）。
-    const prev = this.states.get(canvasId) ?? this.loadCanvas(canvasId)
-    if (!prev) {
-      return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
-    }
+    const resolved = resolveTransformTarget(
+      {
+        owners: this.owners,
+        states: this.states,
+        assertOwnership: (cid, sid) => this.assertOwnership(cid, sid),
+        loadCanvas: (cid) => this.loadCanvas(cid),
+      },
+      canvasId,
+      sessionId,
+    )
+    if (!resolved.ok) return { ok: false, error: resolved.error }
     const at = new Date().toISOString()
-    let applied
-    try {
-      applied = applyMutation(prev, request, actor, at, { next: (): string => this.newId() })
-    } catch (e: unknown) {
-      if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
-      throw e
-    }
-    // 导出产物落盘（副作用先行：失败即整体失败，事件未落、内存未提交——无部分写入）。
-    let exportPath: string | undefined
+    const result = applyTransformOrError(resolved.prev, request, actor, at, { next: (): string => this.newId() })
+    if (!result.ok) return { ok: false, error: result.error }
+    const applied = result.applied
+    let artifact: ArtifactRef | undefined
+    let summary = applied.summary
     if (request.action === 'export') {
-      exportPath = this.writeExport(owner, applied.state, request.params, at)
+      const published = await publishExportArtifact(this.publishArtifact, request, canvasId, resolved.owner, applied.state, at)
+      if (!published.ok) return { ok: false, error: published.error }
+      artifact = published.artifact
+      summary = `${applied.summary}${published.summarySuffix}`
     }
     const startSeq = this.lastSeq.get(canvasId) ?? 0
-    const persisted = this.persistEvents(owner, canvasId, this.withOwner(applied.state, owner), applied.events, startSeq)
+    const persisted = this.persistEvents(resolved.owner, canvasId, this.withOwner(applied.state, resolved.owner), applied.events, startSeq)
     this.states.set(canvasId, persisted.state)
     this.lastSeq.set(canvasId, persisted.seqEnd)
-    const summary = exportPath ? `${applied.summary}（产物：${exportPath}）` : applied.summary
-    this.broadcast(canvasId, owner, applied.evType, persisted.mainEventId, summary)
-    return { ok: true, eventId: persisted.mainEventId, evType: applied.evType, summary, canvasId }
+    this.broadcast(canvasId, resolved.owner, applied.evType, persisted.mainEventId, summary)
+    return {
+      ok: true,
+      eventId: persisted.mainEventId,
+      evType: applied.evType,
+      summary,
+      canvasId,
+      ...(artifact !== undefined ? { artifact } : {}),
+    }
   }
 
   // ── 查询（read / list：不产事件、不在对账范围）───────────────
@@ -329,6 +452,7 @@ export class CanvasService {
         converged: s.converged,
         openMustFix: (s.review?.entries ?? []).filter((e) => e.severity === 'must-fix' && !e.resolution).length,
         reviewStatus: s.review?.status ?? null,
+        openComments: s.comments.filter((c) => c.status === 'pending').length,
       })
     }
     return { canvases }
@@ -548,20 +672,6 @@ export class CanvasService {
       const id = `cvs-${this.newId().slice(0, CANVAS_ID_SUFFIX_LEN)}`
       if (!existsSync(this.canvasDir(ownerSessionId, id))) return id
     }
-  }
-
-  private writeExport(ownerSessionId: string, state: CanvasDomainState, params: CanvasExportParams, at: string): string {
-    const exportsDir = join(this.canvasDir(ownerSessionId, state.canvasId), 'exports')
-    ensureDir(exportsDir)
-    const stamp = at.replace(/[:.]/g, '-')
-    const fileName = params.target.target === 'planning-doc'
-      ? `planning-doc-${stamp}.md`
-      : `requirement-card-${params.target.leafId}-${stamp}.md`
-    const content = params.target.target === 'planning-doc'
-      ? renderPlanningDoc(state, at)
-      : renderRequirementCard(state, params.target.leafId, at)
-    writeFileSync(join(exportsDir, fileName), content, 'utf-8')
-    return `exports/${fileName}`
   }
 
   private broadcast(canvasId: string, ownerSessionId: string, evType: CanvasEventType, eventId: string, summary: string): void {

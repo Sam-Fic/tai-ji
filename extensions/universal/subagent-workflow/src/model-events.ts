@@ -14,7 +14,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { getModelConfigService } from "@zhushanwen/subagent-core";
 
 // 模块级 logger（与 index.ts 同 component 名；setPiHandle 注入后自动走 appendEntry）

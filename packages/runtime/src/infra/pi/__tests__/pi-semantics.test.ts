@@ -592,7 +592,7 @@ describe.skipIf(SKIP_REASON_m2_m2_m2_m2 !== '')(
       const messageSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'shared', 'src', 'message.ts'), 'utf-8')
       const coreSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'core', 'src', 'domain', 'chat', 'apply-entry-convert.ts'), 'utf-8')
       const rtSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'runtime', 'src', 'infra', 'pi', 'entry-tree-builder.ts'), 'utf-8')
-      const extSrc = readFileSync(join(REPO_ROOT as string, 'extensions', 'taiji', 'host-internals', 'src', 'marker-context-filter.ts'), 'utf-8')
+      const extSrc = readFileSync(join(REPO_ROOT as string, 'extensions', 'taiji', 'host-bridge', 'src', 'internals', 'marker-context-filter.ts'), 'utf-8')
       const segmentDef = /export const MESSAGE_ID_UUID_SEGMENT = '(.+?)'/.exec(identitySrc)
       expect(segmentDef, 'shared MESSAGE_ID_UUID_SEGMENT 字面量提取失败——复核 packages/shared/src/message-identity.ts').not.toBeNull()
       // [MF-1-11] uuid 模式段手写体全仓单点：message-identity.ts 恰 1 处；message.ts /
@@ -1129,7 +1129,7 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
       expect(win, 'PS-102 漂移：getRetrySettings 方法消失/改名——复核 PS-102 锚点 dist/core/settings-manager.js:659-666').not.toBe('')
       expect(
         win.includes('maxRetries: this.settings.retry?.maxRetries ?? SETTINGS_DEFAULTS.retry.maxRetries,'),
-        'PS-102 漂移：maxRetries 缺省值读取形态变化——taiji DEFAULT_MAX_RETRIES=3 影子副本与实际预算分裂（「链内失败计数 ≥ 预算 → burnt → failover」阈值偏移，用户侧 failover 时机静默变化），复核 PS-102 并同步 extensions/universal/provider-aggregation/src/index.ts',
+        'PS-102 漂移：maxRetries 缺省值读取形态变化——taiji DEFAULT_MAX_RETRIES=3 影子副本与实际预算分裂（「链内失败计数 ≥ 预算 → burnt → failover」阈值偏移，用户侧 failover 时机静默变化），复核 PS-102 并同步 extensions/universal/provider/src/aggregation/index.ts',
       ).toBe(true)
       const defaultsSrc2 = readDist(PI_DIST_m2!, 'core/settings-defaults.js')
       expect(
@@ -1144,7 +1144,7 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
     })
 
     it('taiji 影子副本对拍：DEFAULT_MAX_RETRIES 与 dist 缺省值一致，readMaxRetries 的 enabled===false→0 在场', () => {
-      const extSrc = readFileSync(join(REPO_ROOT_ps102 as string, 'extensions', 'universal', 'provider-aggregation', 'src', 'index.ts'), 'utf-8')
+      const extSrc = readFileSync(join(REPO_ROOT_ps102 as string, 'extensions', 'universal', 'provider', 'src', 'aggregation', 'index.ts'), 'utf-8')
       // 1.8.0：缺省值实体在 settings-defaults.js，从那里取真值对拍 taiji 的影子常量
       const distDefault = /retry:\s*\{[^}]*maxRetries:\s*(\d+)/.exec(
         readDist(PI_DIST_m2!, 'core/settings-defaults.js'),
@@ -1154,7 +1154,7 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
       expect(shadow, 'PS-102 漂移：provider-aggregation index.ts 的 DEFAULT_MAX_RETRIES 常量消失/改名——taiji 侧影子副本锚点丢失，复核 PS-102').not.toBeNull()
       expect(
         Number(shadow![1]),
-        'PS-102 漂移：taiji DEFAULT_MAX_RETRIES 与 pi 缺省值分裂——「超过 pi 的重试次数即 failover」阈值偏移，复核 PS-102 并同步 extensions/universal/provider-aggregation/src/index.ts',
+        'PS-102 漂移：taiji DEFAULT_MAX_RETRIES 与 pi 缺省值分裂——「超过 pi 的重试次数即 failover」阈值偏移，复核 PS-102 并同步 extensions/universal/provider/src/aggregation/index.ts',
       ).toBe(Number(distDefault![1]))
       // 停用形态：enabled=false = 零次重试（预算读 0）——与 pi 缺省 true 互补的 taiji 侧判据
       expect(

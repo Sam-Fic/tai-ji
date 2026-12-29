@@ -28,7 +28,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 vi.mock("@earendil-works/pi-coding-agent", () => ({
   getAgentDir: () => process.env.PI_CODING_AGENT_DIR ?? "/mock/agent-dir",
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 

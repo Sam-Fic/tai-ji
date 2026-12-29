@@ -386,11 +386,11 @@ function checkDirectInsertSources() {
 // ── ⑥ 会话事实唯一持久化落点（G2；prune B6-1 机检段） ────────────────────────
 // 断言：会话事实的唯一持久化落点 = pi 会话文件；runtime 任务根内零「事实正文」（entry /
 // 消息正文全文）的第二持久化写点。扫描范围 = 任务根内 runtime 域生产源码
-// （packages/runtime/src + extensions/taiji/host-internals/src，测试与探针不在判定面）；
+// （packages/runtime/src + extensions/taiji/host-bridge/src/internals，测试与探针不在判定面）；
 // 命中 fs 写调用（写意向）的文件必须在 SINGLE_SINK_ROSTER 登记非事实理由——新写点出现
 // 即红，先登记再写代码。会话域（services/session + infra/pi）另断言零 append 模式写点：
 // 对既有文件追加 = 第二日志本体（C-data-12 的姊妹约束）。
-const SINGLE_SINK_SCAN_ROOTS = ['packages/runtime/src', 'extensions/taiji/host-internals/src']
+const SINGLE_SINK_SCAN_ROOTS = ['packages/runtime/src', 'extensions/taiji/host-bridge/src/internals']
 const SINGLE_SINK_SESSION_DOMAIN = ['packages/runtime/src/services/session', 'packages/runtime/src/infra/pi']
 
 /** 非事实 sink 底册（任务根相对路径 → 非事实理由）：落盘内容均非 entry / 消息正文。 */
@@ -403,6 +403,7 @@ const SINGLE_SINK_ROSTER = new Map([
   ['packages/runtime/src/infra/subagent-control/late-stdout-spill.ts', '迟到引擎帧无损外置溢出文件（会话树 logs/ 域诊断副本，帧 params 不进主日志）'],
   ['packages/runtime/src/infra/single-instance-guard.ts', '单实例锁记录'],
   ['packages/runtime/src/infra/pi/spawn-markers.ts', 'pi spawn 标记文件'],
+  ['packages/runtime/src/infra/pi/extension-features-file.ts', 'extension-features.json spawn 期派生快照（子开关生效表，非会话事实）'],
   // pi 会话文件本体产物（fork / 导入 / 迁移 / 归档恢复的产物即新会话文件，非第二副本）
   ['packages/runtime/src/services/session/session-fork.ts', 'fork 产物 = 新 pi 会话文件本体'],
   ['packages/runtime/src/services/session/import-source-zcode.ts', '导入产物 = 新 pi 会话文件本体'],

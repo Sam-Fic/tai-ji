@@ -17,6 +17,7 @@ import type { IProviderCredentialResolver } from '../../services/ports/provider-
 import type { SkillRegistry } from '../../services/skill-registry.js'
 import type { SessionSummaryPublisher } from '../../services/session/session-summary-publisher.js'
 import { ExtensionTimeoutManager } from '../../services/extension-timeout-manager.js'
+import { createHostDialogBundle } from '../../services/host-dialog-queue.js'
 import { ExtensionMessageHandler } from '../extension-message-handler.js'
 import { RuntimeServer } from '../server.js'
 import { subagentVirtualId, VID_RPC_REJECTED_CODE, type ClientMessage } from '@taiji/shared'
@@ -204,6 +205,7 @@ function makeNotifyServer(publisher: SessionSummaryPublisher, rpcClient: { sendE
   const bus = { publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), unsubscribeAll: vi.fn(), clearSession: vi.fn(), forgetSession: vi.fn() }
   server.setMessageBus(bus as unknown as IMessageBus)
   server.setServices(sessionService, configService, modelService, {
+    hostDialog: createHostDialogBundle(),
     skillRegistry: {} as SkillRegistry,
     providerCredentialResolver: {} as IProviderCredentialResolver,
     connectionTester: {} as IModelConnectionTester,
@@ -265,6 +267,7 @@ function makeExtensionHandler(server: RuntimeServer, sessionService: ISessionSer
     extensionService: undefined,
     extensionTimeoutMgr: new ExtensionTimeoutManager(),
     clearExtensionTimeout: (requestId) => server.clearExtensionTimeout(requestId),
+    takePendingUiRequest: (requestId) => server.takePendingUiRequest(requestId),
     publishUiRequestsResolved: (sessionId, requestIds, reason) => server.publishUiRequestsResolved(sessionId, requestIds, reason),
   })
   return { handler, sendError }
@@ -609,6 +612,7 @@ function makeInvalidationServer(client: { sendExtensionUiResponse: (id: string, 
   const server = new RuntimeServer(0, '/mock-project-root', 'token')
   server.setMessageBus(bus as unknown as IMessageBus)
   server.setServices(sessionService, configService, modelService, {
+    hostDialog: createHostDialogBundle(),
     skillRegistry: {} as SkillRegistry,
     providerCredentialResolver: {} as IProviderCredentialResolver,
     connectionTester: {} as IModelConnectionTester,
@@ -624,10 +628,12 @@ describe('invalidatePendingUiRequests — 失效信令闭环（pi 侧回投 canc
   it('失效即向宿主 pi 回投 cancelled 应答（信令闭环主断言：head 僵尸根修）', () => {
     const sendExtensionUiResponse = vi.fn(() => true)
     const { server } = makeInvalidationServer({ sendExtensionUiResponse })
+    // MF-10 互斥后同 root 登记串行（pi L2 head 转发本就串行：前一 respond 后才转发下一请求）：
+    // 登记 → 失效 → 登记 → 失效；同 root 连续登记第二条会被挂起（互斥语义，另测）。
     server.registerExtensionTimeout('s1', 'req-form-1', 'select', { dialogKind: 'select', form: true })
-    server.registerExtensionTimeout('s1', 'req-form-2', 'select', { dialogKind: 'select', form: true })
-
     const invalidated = server.invalidatePendingUiRequests('s1', 'turn-aborted')
+    server.registerExtensionTimeout('s1', 'req-form-2', 'select', { dialogKind: 'select', form: true })
+    invalidated.push(...server.invalidatePendingUiRequests('s1', 'turn-aborted'))
 
     expect(invalidated.map((r) => r.requestId)).toEqual(['req-form-1', 'req-form-2'])
     // 逐条回投：response=null → buildExtensionUiResponsePayload 折 {type:'extension_ui_response', id, cancelled:true}
@@ -639,11 +645,14 @@ describe('invalidatePendingUiRequests — 失效信令闭环（pi 侧回投 canc
   it('dialog 全族覆盖：select/confirm/input/editor 逐条回投（同构漏口核查锚）', () => {
     const sendExtensionUiResponse = vi.fn(() => true)
     const { server } = makeInvalidationServer({ sendExtensionUiResponse })
+    // MF-10 互斥后同 root 登记串行（pi L2 head 本就串行）：逐族登记 → 失效 → 下一族。
     server.registerExtensionTimeout('s1', 'req-select', 'select', { dialogKind: 'select' })
+    server.invalidatePendingUiRequests('s1', 'plan-aborted')
     server.registerExtensionTimeout('s1', 'req-confirm', 'confirm', { dialogKind: 'confirm' })
+    server.invalidatePendingUiRequests('s1', 'plan-aborted')
     server.registerExtensionTimeout('s1', 'req-input', 'input', { dialogKind: 'input' })
+    server.invalidatePendingUiRequests('s1', 'plan-aborted')
     server.registerExtensionTimeout('s1', 'req-editor', 'editor', { dialogKind: 'editor' })
-
     server.invalidatePendingUiRequests('s1', 'plan-aborted')
 
     expect(sendExtensionUiResponse).toHaveBeenCalledTimes(4)
@@ -823,5 +832,80 @@ describe('server.handleMessage — vid 兜底守卫（runtime 侧防线）', () 
     expect(frames[0].type).toBe('error')
     expect(frames[0].payload.code).toBe('unknown_type')
     expect(frames[0].payload.message).toContain('session.unknown')
+  })
+})
+
+// ── MF-10 双向互斥（旧链登记口挂起/补投）──
+
+describe('MF-10 双向互斥：bridge busy 时旧链 dialog 挂起，root 空闲边沿补投', () => {
+  function busyBridgeRoot(server: RuntimeServer, sessionId: string): { resolve: (v: unknown) => void; done: Promise<unknown> } {
+    // server 内部 dialogQueue（生产由 host-bridge-methods handler 入队；测试直接占 current）
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
+    let resolve!: (v: unknown) => void
+    const done = queue.enqueue({
+      requestId: 'hb-current-1',
+      rootSessionId: sessionId,
+      originProcessInstanceId: 'main',
+      actor: { kind: 'main' },
+      method: 'ui.select',
+      payload: {},
+      signal: new AbortController().signal,
+      present: () => new Promise((res) => { resolve = res }),
+    })
+    return { resolve, done }
+  }
+
+  it('bridge current 在场 → registerExtensionTimeout 挂起（返回 true；不登记不广播）；空闲后补投登记+帧', async () => {
+    const publisher = makePublisher()
+    const { server, bus } = makeNotifyServer(publisher, undefined)
+    const { resolve, done } = busyBridgeRoot(server, 's1')
+
+    const deferred = server.registerExtensionTimeout('s1', 'req-legacy-1', 'select', { sessionId: 's1', requestId: 'req-legacy-1', dialogKind: 'select' })
+    expect(deferred).toBe(true)
+    expect(server.getPendingUiRequests('s1')).toHaveLength(0) // 挂起项不进挂起表（防互等死锁）
+    expect(bus.publish).not.toHaveBeenCalled()
+
+    resolve('answered')
+    await done
+    // current 让位 → onRootFree 边沿 → 补投：登记挂起表 + extension.dialog 帧（占位释放前重占）
+    await Promise.resolve()
+    expect(server.getPendingUiRequests('s1')).toHaveLength(1)
+    const dialogFrames = bus.publish.mock.calls.filter((c) => (c[1] as { type?: string }).type === 'extension.dialog')
+    expect(dialogFrames).toHaveLength(1)
+    expect((dialogFrames[0]?.[1] as { payload?: { requestId?: string } }).payload?.requestId).toBe('req-legacy-1')
+
+    // 补投项的占位存在（防 bridge pump 抢弹）；摘除口释放
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
+    expect(queue.externalCountOf('s1')).toBe(1)
+    expect(server.takePendingUiRequest('req-legacy-1')).toBeDefined()
+    expect(queue.externalCountOf('s1')).toBe(0)
+  })
+
+  it('legacy 展示期占位挡 bridge pump；respond 摘除释放后 bridge 才 present', async () => {
+    const publisher = makePublisher()
+    const { server } = makeNotifyServer(publisher, undefined)
+    server.registerExtensionTimeout('s1', 'req-legacy-1', 'select', { dialogKind: 'select' })
+
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
+    const shown: string[] = []
+    const bridgeCall = queue.enqueue({
+      requestId: 'hb-1',
+      rootSessionId: 's1',
+      originProcessInstanceId: 'main',
+      actor: { kind: 'main' },
+      method: 'ui.form',
+      payload: {},
+      signal: new AbortController().signal,
+      present: async () => {
+        shown.push('hb-1')
+        return 'ok'
+      },
+    })
+    await Promise.resolve()
+    expect(shown).toEqual([]) // 占位挡住 pump
+
+    server.clearExtensionTimeout('req-legacy-1') // 旧链 respond 摘除 → 占位释放
+    await expect(bridgeCall).resolves.toBe('ok')
+    expect(shown).toEqual(['hb-1'])
   })
 })

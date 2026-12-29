@@ -37,6 +37,8 @@
 | **幂等键** | 目标产物的 `header.id`。同一源会话二次导入 → `import_already_imported` 拒绝。编排层用它对 `scanPiSessions()` 全量扫描集判重 |
 | **文件名不变量** | **session 文件名剥 `.jsonl` 后，最后一个 `_` 之后的尾段 === header.id**。全仓 4 处消费点依赖它（image-cache 孤儿判定/删除级联、session-reader 文件名提取、parent-session 兜底匹配、短名展示，均先剥扩展名再 `lastIndexOf('_')`）。**源 id 含 `_` 时必须先归一化**（见 §5-I2） |
 
+> 与本文件的 SessionImportSource SPI 分职：SPI 是「把外部 harness 会话一次性导入成 pi session」（写侧，产物是 pi session）；跨 harness「读/检索活会话（+ pi 侧改名）」的端口契约在 `packages/session-core/src/port.ts`（`@zhushanwen/session-core/port`，W5：pi JSONL / zcode sqlite 只读适配器在 `@zhushanwen/pi-session` 的 `src/harness/`）。两者共用 `@zhushanwen/zcode-session-source` 底座，接口不合并。
+
 ## 3. SessionImportSource SPI 契约
 
 定义位置：`packages/runtime/src/services/session/import-source.ts`。

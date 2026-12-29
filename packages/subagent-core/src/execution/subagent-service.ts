@@ -22,6 +22,8 @@ import {
   setHostUiRequestEndpoint,
   syncHostUiRequestEndpoint,
 } from "./engine/host/host-ui-endpoint.ts";
+import { setHostBridgeEndpoint } from "./engine/host/host-bridge-endpoint.ts";
+import { awaitChildBridgeReady, getHostBridgeChannel } from "@zhushanwen/extension-protocol/host-bridge";
 import { disposeWorkflowWindowEngineState } from "./engine/routing.ts";
 // [W6 宿主侧下沉 → W3 纯镜像] killAll / killRecord / register 三函数经
 // spawnedChildren 状态镜像公共部分（engine/host/spawned-children.ts）——子进程活在
@@ -63,7 +65,7 @@ import type { SubagentClosedReason } from "./domain/subagent-types.ts";
 import type { SubagentState } from "./domain/subagent-model.ts";
 import type { AgentEvent, CloseSubagentResult, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentView } from "./assembly/types.ts";
 // [subagent-model-switch §7.2] setModel 编排（目标 5 壳接线——本体纯函数 + deps 装配）。
-import type { ModelRef } from "@zhushanwen/subagent-engine-sdk";
+import type { HostOpenHostBridgeResult, ModelRef } from "@zhushanwen/subagent-engine-sdk";
 import { SET_MODEL_NOT_ACTIVE_CODE } from "@zhushanwen/subagent-engine-sdk";
 import { setModel } from "./service/model-switch.ts";
 import type { ModelSwitchTarget, SetModelReply } from "./service/model-switch.ts";
@@ -320,6 +322,24 @@ export class SubagentService {
     // 单源（init.uiRequestHandler === null → 缺失态 headless，构造期直构 headless 不当
     // GUI 接线缺口告警）。
     syncHostUiRequestEndpoint(init.uiRequestHandler);
+    // Host Bridge 孙 bootstrap 应答端（Host Bridge 全量迁移 §8）：壳进程（主 pi）内
+    // 引擎反向请求 host/openHostBridge / host/bridgeReady → 本进程 Host Bridge 通道
+    // → runtime（host.issue_child_bootstrap / child.ready 事件）。通道未 READY 或
+    // 未协商 child-bootstrap → {unsupported:true}（引擎走 legacy 降级）。
+    setHostBridgeEndpoint({
+      openChildBridge: async (params) => {
+        const channel = getHostBridgeChannel();
+        if (channel === undefined || channel.state !== "ready" || !channel.features().includes("child-bootstrap")) {
+          return { unsupported: true };
+        }
+        return (await channel.call("host.issue_child_bootstrap", params)) as HostOpenHostBridgeResult;
+      },
+      awaitChildReady: async (params) => {
+        const settlement = await awaitChildBridgeReady(params.processInstanceId);
+        if (settlement.state === "failed") throw new Error(settlement.reason);
+        return { ready: true };
+      },
+    });
     // 用户裁决：子代理并发不限制（maxConcurrent 配置参数已删除）——池恒立即放行。
     this.pool = new UnlimitedConcurrencyPool();
     this.worktreeManager = new WorktreeManager(this.modelService.getAgentDir());
@@ -476,8 +496,8 @@ export class SubagentService {
         this.runOrchestration.taskSpecWithModel(opts, model, thinkingLevel),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotTurn: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotTurn(record, result, aborted),
+      settleOneShotTurn: (record, result, aborted, expectation, pendingBashTaskIds) =>
+        this.runOrchestration.settleOneShotTurn(record, result, aborted, expectation, pendingBashTaskIds),
       writeBindingForRecord: (record) => this.runOrchestration.writeBindingForRecord(record),
       effectiveMaxConcurrentFor: (record) =>
         this.runOrchestration.effectiveMaxConcurrentFor(record),
@@ -514,8 +534,8 @@ export class SubagentService {
         this.runOrchestration.acquirePoolOrFinalize(record, signal, priority),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotTurn: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotTurn(record, result, aborted),
+      settleOneShotTurn: (record, result, aborted, expectation, pendingBashTaskIds) =>
+        this.runOrchestration.settleOneShotTurn(record, result, aborted, expectation, pendingBashTaskIds),
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       finalizeAborted: (record) => this.recordLifecycle.finalizeAborted(record),
       releaseTurnResources: (record, holdSlot, stream) =>
@@ -1063,6 +1083,7 @@ export class SubagentService {
     // [W6 R3 MF-A] dispose 后壳侧应答端同步换 stub（trailing host/askUser 干净降级为
     // cancelled，与 inproc inproc UI 请求队列（已删） 的 trailing 语义同构）。
     setHostUiRequestEndpoint(disposedUiRequestStub);
+    setHostBridgeEndpoint(undefined);
     // [R0/C1 孤儿进程修复] 先 abort running controllers + kill spawned children，再 dispose 资源。
     // abortRunningControllers 需要在 disposeAllRecords archive 之前执行（archive 后 store 找不到子代理）。
     this.store.abortRunningControllers();

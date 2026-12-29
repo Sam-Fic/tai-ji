@@ -792,7 +792,7 @@ export default [
   },
   // [HISTORICAL] extensions 源码禁裸 console（2026-08 日志清理 U4/D6，与迁移同批落地）：
   // raw stderr 在 TUI alternate-screen 下越过渲染层污染输入区（logging-conventions SSOT
-  // 关键约束 1）。诊断日志统一走 @zhushanwen/pi-extension-logger（warn/error → appendEntry，
+  // 关键约束 1）。诊断日志统一走 @zhushanwen/pi-ext-kit/logger（warn/error → appendEntry，
   // debug → TAIJI_AGENT_DEBUG=1 文件日志）。范围限 src 源码：测试文件的 spyOn/monkey-patch
   // 与 teardown 兜底属测试基建，不在检查目标内（worker-script-builder 的 console.* 在生成
   // 脚本字符串字面量内，AST 不命中，无需豁免）。

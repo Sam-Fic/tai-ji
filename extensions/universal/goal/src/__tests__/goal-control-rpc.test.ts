@@ -8,7 +8,7 @@
  * - 非 RPC 模式（tui/json/print）→ details 同样无 __gui__，content 文本正常
  *
  * 范式参考 ask-user/src/__tests__/index.test.ts R-1~R-7（handler 级：注册 → 捕获 → 直接调 execute）。
- * 不 mock handleCreate：走真实 createGoal 让 session.state 含完整字段（slug/objective/budget），
+ * 不 mock handleCreate：走真实 createGoal 让 session.state 含完整字段（slug/objective/successCriteria），
  * 避免 hand-rolled state 与生产路径不一致。pi/ctx 用最小 fake（对齐 index.test.ts makeFactoryFixture）。
  */
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -20,7 +20,7 @@ import { createGoalSession } from "../session";
 // ── mock：logger + updateWidget（UI 通道降级用例断言范围；其余用例下两者为 no-op，
 //    与真实路径行为等价——fixture 的 setWidget/notify 本就是 no-op）──
 const loggerWarnSpy = vi.hoisted(() => vi.fn());
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => ({ warn: loggerWarnSpy, debug: vi.fn(), error: vi.fn() }),
 }));
 vi.mock("../projection/widget", () => ({ updateWidget: vi.fn() }));
@@ -107,12 +107,12 @@ function captureTool(pi: ExtensionAPI): CapturedTool {
 	return captured;
 }
 
-/** 调一次 create 让 session 持有带 budget 的 active state（走真实路径，state 字段完整）。 */
+/** 调一次 create 让 session 持有 active state（走真实路径，state 字段完整）。 */
 function createViaHandler(
 	tool: CapturedTool,
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
-	params: { slug: string; objective: string; tokenBudget?: number },
+	params: { slug: string; objective: string },
 ): Promise<ExecuteResult> {
 	return tool.execute(
 		"call-1",
@@ -138,13 +138,12 @@ describe("goal_control SDK 契约 — exposure 注册终态（C-ext-05）", () =
 });
 
 describe("goal_control execute — RPC 模式 tool result 无 __gui__", () => {
-	it("RPC + 有 budget 的 create → details 无 __gui__ 字段（content 仍正常）", async () => {
+	it("RPC + create → details 无 __gui__ 字段（content 仍正常）", async () => {
 		const { pi, ctx } = makeFixture("rpc");
 		const tool = captureTool(pi);
 		const result = await createViaHandler(tool, pi, ctx, {
 			slug: "rpc-card",
 			objective: "rpc card goal",
-			tokenBudget: 10000,
 		});
 		expect("__gui__" in result.details).toBe(false);
 		expect(result.details.action).toBe("create");
@@ -152,7 +151,7 @@ describe("goal_control execute — RPC 模式 tool result 无 __gui__", () => {
 		expect(result.content[0].text).toContain("Goal created");
 	});
 
-	it("RPC + 无 budget 的 create → details 无 __gui__ 字段", async () => {
+	it("RPC + 第二次（终态覆盖路径无关，保持双用例形态）→ details 无 __gui__ 字段", async () => {
 		const { pi, ctx } = makeFixture("rpc");
 		const tool = captureTool(pi);
 		const result = await createViaHandler(tool, pi, ctx, {
@@ -233,7 +232,6 @@ describe("goal_control execute — 非 RPC 模式无 __gui__", () => {
 		const result = await createViaHandler(tool, pi, ctx, {
 			slug: `${mode}-mode`,
 			objective: `${mode} goal`,
-			tokenBudget: 1000,
 		});
 		expect("__gui__" in result.details).toBe(false);
 		expect(result.content[0].text).toContain("Goal created");

@@ -524,7 +524,7 @@ export type BackgroundBashEndReason = 'natural' | 'timeout'
 /**
  * background-bash 完成通知的结构化 details（D1 schema）。
  *
- * 生产端：extensions/universal/base-tool-enhance/src/background/notify.ts（后台任务退出
+ * 生产端：extensions/universal/base-tools/src/enhance/background/notify.ts（后台任务退出
  * 事件检测终态 → pi.sendMessage(customType:"background-bash") 时附 details）。content 模板字符串
  * 保持原文（triggerTurn:true 的载荷给 LLM 接力），结构化字段只服务渲染。
  */
@@ -750,7 +750,7 @@ export interface QuotaWatchFinishedNotify {
 /**
  * 防御性解析 customType:"quota-watch:finished" 的 details → 完成通知三态。
  *
- * 生产端：extensions/universal/provider-aggregation/src/quota-watch/deliver.ts
+ * 生产端：extensions/universal/provider/src/quota-watch/deliver.ts
  * buildWatchDetails（details = {sessionId, providerId, reason, untilMs, expectedResetAt,
  * fiveHour}，契约 = contracts/quota-watch__finished）。
  *

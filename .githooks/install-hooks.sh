@@ -1089,7 +1089,7 @@ fi
 #     不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-if echo "$STAGED_FILES" | grep -qE "^packages/zcode-session-source/|^extensions/universal/session-reader/|^scripts/check-pbundle\.mjs$"; then
+if echo "$STAGED_FILES" | grep -qE "^packages/zcode-session-source/|^extensions/universal/session/|^scripts/check-pbundle\.mjs$"; then
     print_section "[P-bundle 门（staged 驱动 spec 运行期解析形态）]"
 
     if ! node scripts/check-pbundle.mjs --rebuild; then
@@ -2208,7 +2208,7 @@ fi
 # 与 thinking 档位检查同型（读双侧源文件字面量对拍），触发范围：检查脚本自身 /
 # system-prompt 源 / 渲染净化源（文件被删除也必须触发，脚本对文件缺失自带 fail 分支）。
 # 不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-capability-allowlist-sync\.mjs$|^extensions/taiji/system-prompt/src/index\.ts$|^packages/ui/src/features/chat/markdown-sanitize\.ts$"; then
+if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-capability-allowlist-sync\.mjs$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/ui/src/features/chat/markdown-sanitize\.ts$"; then
     echo -e "${BLUE}[INFO] capability 清单/渲染白名单文件有变更，运行清单对拍检查...${NC}"
     if [ ! -f "scripts/check-capability-allowlist-sync.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-capability-allowlist-sync.mjs（D1 对拍机器检查交付物缺失）${NC}"
@@ -2238,7 +2238,7 @@ fi
 # remote-retry-rules 写侧 / pi-subagent-cli 引擎读侧 / llm-shared config /
 # retry-rules package.json）——对拍源文件被删除也必须触发，脚本对文件缺失自带
 # fail 分支。不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/system-prompt/src/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tool-enhance/src/background/registry\.ts$|^extensions/universal/session-reader/src/tool-handler\.ts$|^extensions/universal/session-reader/src/discovery/roots\.ts$|^extensions/universal/session-reader/src/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^packages/pi-subagent-cli/src/retry-rules-classification\.ts$|^extensions/shared/llm-shared/src/config\.ts$|^extensions/universal/retry-rules/package\.json$"; then
+if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tools/src/enhance/background/registry\.ts$|^extensions/universal/session/src/reader/tool-handler\.ts$|^extensions/universal/session/src/reader/discovery/roots\.ts$|^extensions/universal/session/src/reader/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^packages/pi-subagent-cli/src/retry-rules-classification\.ts$|^extensions/shared/ext-kit/src/config/config\.ts$|^extensions/universal/provider/package\.json$"; then
     echo -e "${BLUE}[INFO] 产物目录公式文件有变更，运行公式对拍检查...${NC}"
     if [ ! -f "scripts/check-artifact-dir-formula-sync.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-artifact-dir-formula-sync.mjs（D7 对拍机器检查交付物缺失）${NC}"
@@ -2339,8 +2339,8 @@ fi
 # subagent-core 依赖闭包检查（D9-① + 检查点 5，subagent-core 包抽离 u1-guards）
 #   packages/subagent-core/** 变更时触发：scripts/check-subagent-core-closure.mjs
 #   校验 C 的 dependencies/peerDependencies/optionalDependencies/源码 import 闭包不含
-#   pi SDK 与宿主专属依赖（@earendil-works/*、pi-extension-logger、pi-pending-notifications、
-#   session-delivery、pi-file-lock），附版本双源一致性断言（src/index.ts
+#   pi SDK 与宿主专属依赖（@earendil-works/*、pi-ext-kit、pi-pending-notifications、
+#   session-delivery），附版本双源一致性断言（src/index.ts
 #   CORE_PACKAGE_VERSION ≡ package.json version）与检查点 5 断言（worker 入口子图零
 #   host-services/notify-ports——worker 内零宿主服务）。检查脚本自身变更同样触发。
 #   dist 回归门（D9-②：build + require CJS dist + golden 回放）不进 pre-commit
@@ -2463,8 +2463,8 @@ fi
 #   （C-ext-04 依赖分层约束免 import，副本由对拍锁）。不设独立 SKIP_* 开关（总开关兜底）。
 # ============================================================================
 
-LOG_LEVEL_SSOT_STAGED=$(git diff --cached --name-only -- packages/subagent-engine-sdk/src/logger.ts packages/subagent-engine-sdk/src/protocol/reverse-channels.ts packages/subagent-core/src/core/logger.ts extensions/shared/extension-logger/src/index.ts scripts/check-log-level-ssot.mjs)
-if echo "$LOG_LEVEL_SSOT_STAGED" | grep -qE "^packages/subagent-engine-sdk/src/logger\.ts$|^packages/subagent-engine-sdk/src/protocol/reverse-channels\.ts$|^packages/subagent-core/src/core/logger\.ts$|^extensions/shared/extension-logger/src/index\.ts$|^scripts/check-log-level-ssot\.mjs$"; then
+LOG_LEVEL_SSOT_STAGED=$(git diff --cached --name-only -- packages/subagent-engine-sdk/src/logger.ts packages/subagent-engine-sdk/src/protocol/reverse-channels.ts packages/subagent-core/src/core/logger.ts extensions/shared/ext-kit/src/logger/index.ts scripts/check-log-level-ssot.mjs)
+if echo "$LOG_LEVEL_SSOT_STAGED" | grep -qE "^packages/subagent-engine-sdk/src/logger\.ts$|^packages/subagent-engine-sdk/src/protocol/reverse-channels\.ts$|^packages/subagent-core/src/core/logger\.ts$|^extensions/shared/ext-kit/src/logger/index\.ts$|^scripts/check-log-level-ssot\.mjs$"; then
     print_section "[日志级别词表 SSOT 对拍检查]"
     if [ ! -f "scripts/check-log-level-ssot.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-log-level-ssot.mjs（日志级别词表对拍检查缺失）${NC}"
@@ -2560,8 +2560,8 @@ fi
 #   判定，不依赖 staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关
 #   （R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
 # ============================================================================
-RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
-if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
+RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session/src/reader/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
+if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
     print_section "[改名冻结白名单检查]"
     if [ ! -f "scripts/check-rename-freeze.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-rename-freeze.mjs（B0 检查交付物缺失）${NC}"
@@ -3437,9 +3437,9 @@ fi
 #   staged 命中任一登记定义文件或检查脚本自身时触发：
 #   scripts/check-cross-process-literals.mjs —— 断言六组跨进程契约串的全部
 #   生产定义点同串：'<!--taiji:msg:'（shared message-identity 单源 ×
-#   host-internals 扩展 marker-context-filter 与 provider-aggregation quota-watch
+#   host-bridge internals 扩展 marker-context-filter 与 provider-aggregation quota-watch
 #   command 两处窄镜像）与 'taiji:revoked' /
-#   'taiji:edited'（revoke-orchestrator 或 shared/protocol.ts × host-internals 扩展的
+#   'taiji:edited'（revoke-orchestrator 或 shared/protocol.ts × host-bridge internals 扩展的
 #   host-commands 模块）；
 #   'taiji' / 'in-flight' / 'reverted-to:'（remote-access /health 自报 app 标识
 #   与换绑 ack detail 机器标记）值已收 shared/remote-link.ts 常量，按定义点
@@ -3454,9 +3454,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts extensions/taiji/host-internals/src/marker-context-filter.ts extensions/universal/provider-aggregation/src/quota-watch/command.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-bridge/src/internals/host-commands.ts extensions/taiji/host-bridge/src/internals/marker-context-filter.ts extensions/universal/provider/src/quota-watch/command.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^extensions/taiji/host-internals/src/marker-context-filter\.ts$|^extensions/universal/provider-aggregation/src/quota-watch/command\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-bridge/src/internals/host-commands\.ts$|^extensions/taiji/host-bridge/src/internals/marker-context-filter\.ts$|^extensions/universal/provider/src/quota-watch/command\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"

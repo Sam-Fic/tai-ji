@@ -15,7 +15,7 @@
  * - docs 空 / 无 plan 状态 → 空态不渲染主体（D10 联动；isActive=false 且 docs 空同场景——
  *   isActive=false 但 docs 非空仍渲染，D5 终态矩阵「产物 tab 与 isActive 解耦」定死）
  * - 划选评论草稿（quote 捕获后经 Popover emit → 草稿新增 / 删除；浮条细节归 plan-comment-popover.test.ts）
- * - 修订刷新（G3）：version bump / state 离开 revising → 重新 file.read
+ * - 修订刷新（G3）：version bump / 生命周期状态变化 → 重新 file.read
  * - 草稿回看消费（§3.5，u-review-source-ui）：审批条计数点击 → plan-store 回看请求 →
  *   本面板滚动到草稿列表（挂载补消费 + 已挂载 watch 消费 + consumed 防重滚 + 空草稿 no-op）
  * - D13 合规断言（视觉/文案合规包，S13 降级兑现——本文件锁①③④⑤⑩⑪的面板/浮层侧）：
@@ -43,9 +43,17 @@ vi.mock('@taiji/core/transport/api', () => transportApiCommandModule())
 
 // file.read mock（照 command-doc-panel.test.ts：捕获调用参数，返回预设 content）
 const readMock = vi.hoisted(() => vi.fn())
+const readBinaryMock = vi.hoisted(() => vi.fn())
 vi.mock('@taiji/core/transport/api/domains/file', () => ({
   read: vi.fn((path: string, sessionId?: string) => readMock(path, sessionId)),
+  readBinary: vi.fn((sessionId: string, path: string) => readBinaryMock(sessionId, path)),
 }))
+
+// 已发布产物快照读依赖 dataDir（artifactEntryAbsPath 拼产物树绝对路径）
+vi.mock('@/lib/ipc', async (importActual) => {
+  const actual = await importActual<Record<string, unknown>>()
+  return { ...actual, getDataDir: vi.fn(async () => '/data') }
+})
 
 // chat store mock（isGenerating per-session 派生信号——设计 §3.2 态矩阵 #1/#2 判据）。
 // useChatStore 返回窄接口照 panel-container-drawer-mode.test.ts 惯例；ref 内建照
@@ -155,9 +163,9 @@ describe('PlanDocsPanel L2 文档 tab 渲染', () => {
     expect(wrapper.find('[data-testid="plan-docs-meta-skill"]').exists()).toBe(false)
   })
 
-  it('meta 行（F24）：来源 chip accent + 绝对路径截断（title 全路径）+ 修订中 chip warn + 复制路径钮 28px；切 tab 重渲染 meta', async () => {
+  it('meta 行（F24）：来源 chip accent + 绝对路径截断（title 全路径）+ 复制路径钮 28px；切 tab 重渲染 meta', async () => {
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
-    const wrapper = await mountPanel(viewOf({ state: 'revising' }))
+    const wrapper = await mountPanel(viewOf({}))
     const meta = wrapper.find('[data-testid="plan-docs-meta"]')
     expect(meta.exists()).toBe(true)
     const skill = wrapper.find('[data-testid="plan-docs-meta-skill"]')
@@ -167,9 +175,6 @@ describe('PlanDocsPanel L2 文档 tab 渲染', () => {
     expect(pathEl.text()).toBe(DOCS[0]!.absPath)
     expect(pathEl.attributes('title')).toBe(DOCS[0]!.absPath)
     expect(pathEl.classes()).toEqual(expect.arrayContaining(['truncate', 'font-mono']))
-    expect(wrapper.find('[data-testid="plan-docs-meta-revising"]').classes()).toEqual(
-      expect.arrayContaining(['bg-warn-soft', 'text-warn']),
-    )
     const copyBtn = wrapper.find('[data-testid="plan-docs-meta-copy-path"]')
     expect(copyBtn.classes()).toEqual(expect.arrayContaining(['h-[var(--ctl-h-sm)]', 'w-[var(--ctl-h-sm)]']))
     await copyBtn.trigger('click')
@@ -319,6 +324,24 @@ describe('PlanDocsPanel 旧 schema 降级（D4，§3.2 矩阵 #3：!isActive 门
 })
 
 describe('PlanDocsPanel 正文加载（file.read 带 sessionId）', () => {
+  it('有 artifactId 的文档走 file.readBinary 读产物树快照（不走 file.read）', async () => {
+    const docs: PlanDocMeta[] = [
+      {
+        fileName: 'design.md',
+        absPath: '/data/A/.tmp/plans/auth/design.md',
+        sourceSkill: 'tech-design',
+        version: 1,
+        artifactId: `${SID}/plan/auth/design.md`,
+      },
+    ]
+    readBinaryMock.mockResolvedValue({ ok: true, path: '', sha256: 'x', size: 20, base64: btoa('# artifact-snapshot') })
+    const wrapper = await mountPanel(viewOf({ docs }))
+    await flushAsync()
+    expect(readMock).not.toHaveBeenCalled()
+    expect(readBinaryMock).toHaveBeenCalledWith(SID, `/data/ext-sessions/${SID}/artifacts/plan/auth/design.md`)
+    expect(wrapper.find('.md-stub').text()).toContain('# artifact-snapshot')
+  })
+
   it('选中首 tab 正文 = file.read(absPath, sessionId) + markdown 渲染', async () => {
     readMock.mockResolvedValue({ content: '# 设计文档正文', truncated: false })
     const wrapper = await mountPanel(viewOf())
@@ -416,21 +439,20 @@ describe('PlanDocsPanel 修订刷新（G3）', () => {
     expect(readMock).toHaveBeenLastCalledWith('/data/A/.tmp/plans/auth/design.md', SID)
   })
 
-  it('真形态（View 携带 state）：state=revising 驱动修订中视觉 + 评论禁用；state 离开 → 重新 file.read', async () => {
-    // 回归契约（真实链路形态）：归一点产出的 View 恒携带 state（批次 3 条目 1 后旧字段已退出契约）
+  it('真形态（View 携带 state）：revising 分支已删（无修订中视觉、评论不禁用）；state 变化 → 重新 file.read', async () => {
+    // 回归契约（真实链路形态）：归一点产出的 View 恒携带 state（批次 3 条目 1 后旧字段已退出契约）；
+    // 旧 wire 值 revising 不再驱动任何专属 UI（8→5 领域收窄，修订回环归 planning 相位）
     const wrapper = await mountPanel(viewOf({ state: 'revising' }), { stubCommentPopover: false })
     expect(readMock).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="plan-docs-tab-revising"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="plan-docs-meta-revising"]').exists()).toBe(true)
-    // 修订中禁评（PlanCommentPopover disabled 同一判定源）
-    expect(wrapper.findComponent({ name: 'PlanCommentPopover' }).props('disabled')).toBe(true)
+    expect(wrapper.find('[data-testid="plan-docs-tab-revising"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="plan-docs-meta-revising"]').exists()).toBe(false)
+    // 评论不再随 revising 禁用（disabled 绑定与 prop 已删）
+    expect(wrapper.findComponent({ name: 'PlanCommentPopover' }).props('disabled')).toBeUndefined()
     usePlanStore().applyFrame(SID, viewOf({ state: 'reviewing' }))
     await flushAsync()
 
-    // 刷新键第三段随解析 state 变化 → 重新 file.read（修订收尾刷新）
+    // 刷新键第三段随解析 state 变化 → 重新 file.read
     expect(readMock).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('[data-testid="plan-docs-meta-revising"]').exists()).toBe(false)
-    expect(wrapper.findComponent({ name: 'PlanCommentPopover' }).props('disabled')).toBe(false)
   })
 })
 

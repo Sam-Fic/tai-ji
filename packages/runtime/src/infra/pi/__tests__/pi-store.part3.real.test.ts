@@ -65,6 +65,7 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
   }
 })
 
+
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
   const actualHomedir = actual.homedir
@@ -73,6 +74,20 @@ vi.mock('node:os', async (importOriginal) => {
     homedir: (() => (__p3mode.value === 'g' ? '/mock/home' : actualHomedir())) as typeof actualHomedir,
   }
 })
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// part3 'g' 模式 数据目录是 /mock/home 假路径，真写 mkdir 即 ENOENT，被 spawn 失败转译层误报成
+// 「pi 未安装」（part5/pi-rpc 同族修复）。快照文件语义有专属覆盖（extension-features-file.test.ts
+// 真实现 + tmp 注入），本文件只锁 pi 存储门禁装配面——__p3mode.value === 'g' 置 no-op；其余模式保持真实现
+// （数据目录由 global-setup 落 tmp 白名单）。
+vi.mock('../extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      __p3mode.value === 'g' ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
+})
+
 
 vi.mock('../pi-paths.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../pi-paths.js')>()

@@ -60,12 +60,11 @@ const PKG_FILE = join(CORE_DIR, 'package.json')
 // D9-① 禁用依赖：pi SDK（前缀通配）+ 宿主专属包（精确匹配）
 const BANNED_PREFIXES = ['@earendil-works/']
 const BANNED_EXACT = new Set([
-  '@zhushanwen/pi-extension-logger',
-  '@zhushanwen/pi-pending-notifications',
+  '@zhushanwen/pi-ext-kit',
+  '@zhushanwen/pi-notify',
   '@zhushanwen/session-delivery',
-  '@zhushanwen/pi-file-lock',
 ])
-// 精确项双口径：裸名精确相等 或 子路径 import（如 ".../pi-extension-logger/sub"）。
+// 精确项双口径：裸名精确相等 或 子路径 import（如 ".../pi-ext-kit/logger"）。
 // 只匹配裸名时，子路径说明符绕过精确匹配——包根被 ban 则其任意子路径导出同 ban。
 const isBanned = (spec) =>
   BANNED_PREFIXES.some((p) => spec.startsWith(p)) ||

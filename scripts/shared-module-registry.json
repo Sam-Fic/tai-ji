@@ -38,6 +38,14 @@
       "purpose": "Extension 领域 DTO（runtime ↔ renderer 流转的扩展相关 payload：ExtensionInfo / UI 交互 / 安装流 / 状态推送 + 内置/必装判定纯函数）。"
     },
     {
+      "file": "extension-features.ts",
+      "purpose": "扩展子开关契约（W0）：features 声明形状 / 子键 codec `npm:<pkg>#<featureId>` / 声明结构校验 / 生效派生（default ∧ 未被禁用键关闭）。"
+    },
+    {
+      "file": "extension-aliases.ts",
+      "purpose": "旧扩展包名 → 合包目标（包 + 可选子开关）别名归一表（19 条，按目标包在场 gating）；disabled 键迁移与预设名单归一纯函数。"
+    },
+    {
       "file": "file-binary.ts",
       "purpose": "file.readBinary / file.readBinaryIfChanged 领域 DTO（remote-host-parity F18/F19/E14）：runtime ↔ core/renderer 共享的二进制字节读 reply 契约（sha256 内容哈希 + base64 载荷 + IfChanged 短路形态），图片族与产物拉取共用字节通道的类型 SSOT。"
     },

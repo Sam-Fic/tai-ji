@@ -52,6 +52,7 @@
 //   改 import 消费）。
 
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
+import { canCallHostBridge } from "@zhushanwen/extension-protocol/host-bridge";
 // [model-tiers B-2 前移] chat 域档位名展开（引擎分支之前，pi / 非 pi 共用一次）：
 // 溯源行格式单源在 extension-protocol（与 workflow 成员级同源），合成单源在
 // assembly/tier-resolution（壳 expandTierOrFail 同一份）。
@@ -107,6 +108,7 @@ import { DEFAULT_AGENT_NAME } from "../domain/subagent-model.ts";
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 import type { SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
+import type { SubagentTurnExpectation, SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 
 const logger = getLogger("subagents");
 
@@ -732,6 +734,11 @@ export class RunOrchestration {
     stream?: AgentStreamSink,
   ): Promise<SubagentResult> {
     const pooled = true; // [Batch B-4] 原 record.mode === "background" 恒真（唯一形态），常量化。
+    // [R3 写点 CAS] 派发期捕获回合期望元组（与结算透传同一元组）。
+    const turnExpectation: SubagentTurnExpectation = {
+      reopenGeneration: record.reopenGeneration ?? 0,
+      turn: record.turnIndex ?? 0,
+    };
     let acquired = false;
     if (pooled) {
       const acquireFailure = await this.acquirePoolOrFinalize(record, signal, priority);
@@ -752,6 +759,8 @@ export class RunOrchestration {
     const engine = this.resolveChatEnginePort(record.id);
 
     let result: SubagentResult;
+    // [R3 A10] 引擎回报的本次回合 pending ids（旧引擎无该事实 = undefined → store 回退读盘）。
+    let enginePendingBashTaskIds: readonly string[] | undefined;
     try {
       const runCtx: EngineRunContext = {
         subagentId: record.id,
@@ -760,6 +769,9 @@ export class RunOrchestration {
         // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
         // env 缺失 = 谓词 fail-open 不拦截）。
         ...(isNoAskActive() ? { noAsk: true } : {}),
+        // [Host Bridge 全量迁移] required 模式：主 pi 通道 READY 且协商 child-bootstrap
+        // → 孙 pi 必须 READY 后才发任务 prompt（旧宿主/未协商不置位 = legacy 降级）。
+        ...(canCallHostBridge("child-bootstrap") ? { hostBridgeRequired: true } : {}),
         signal,
         ctxModel: identity.resolved.model,
         ...(onEvent !== undefined ? { onEvent } : {}),
@@ -779,6 +791,7 @@ export class RunOrchestration {
         sessionRef: handle.data.sessionRef,
       };
       result = this.outcomeToAgentResult(record, outcome);
+      enginePendingBashTaskIds = outcome.bashPendingTaskIds;
     } catch (err) {
       // [D3-A4] 失败路径同样收窗口：run 前 reject（含 WindowScopeEngineError 等）时
       // 窗口实例可能已由解析单点 get-or-create 建出，不收即孤儿。
@@ -794,7 +807,7 @@ export class RunOrchestration {
     }
 
     // v4 B-1: status 恒为 closed。cancelled 折入 closed（closedReason='cancelled'）。
-    await this.settleOneShotTurn(record, result, signal?.aborted === true);
+    await this.settleOneShotTurn(record, result, signal?.aborted === true, turnExpectation, enginePendingBashTaskIds);
     // [D3-A4] one-shot 窗口收尾（record.id 键）：executeAndAwait 语义 = 单次执行等
     // 结果、无续聊对端（结果直接返回调用方，不经 chat kick-off）——子代理终态后窗口
     // 引擎无消费方，与 ChatTurns 的「round idle dispose」同款（续聊经窗口解析单点
@@ -835,6 +848,8 @@ export class RunOrchestration {
     record: SubagentState,
     result: SubagentResult,
     aborted: boolean,
+    expectation?: SubagentTurnExpectation,
+    pendingBashTaskIds?: readonly string[],
   ): Promise<void> {
     // [H2 W2 / D7 例外族维持现状（§1.4 out-of-scope）] workflow origin 成功 = 立即
     // 终态化（closed/"gc"）；aborted/失败 = closed+cancelled/gc——workflow agent 结果
@@ -860,29 +875,37 @@ export class RunOrchestration {
       this.deps.getStore().settleSession(record, "interrupted");
       return;
     }
+    // [R3 A10] 调用方传入本次回合 ids 为权威（引擎回报值）；缺省不传 → store 回退读盘。
+    const writeGate: SubagentTurnWriteGate = {
+      ...(expectation !== undefined ? { expect: expectation } : {}),
+      ...(pendingBashTaskIds !== undefined ? { pendingBashTaskIds } : {}),
+    };
+    let settled = false;
     if (result.success) {
       // [SP-5] one-shot 成功完成 → 落 idle 等待 message 触发升级
       //（[two-state-convergence U4/D3] 翻边后 idle 即 resumable，SP-5 寻址/升级链不查 status）。
       // [U2b] 回合结束记录①-⑪归属 store.settleTurn（`.alive` 跨回合保留；[W4 发射点②]
       // pending 注销已随 store 簿记⑧统一发射；⑩⑪ A-lite stopReason 展示位 +
       // `.state` 落定/binding 快照——正常回合结束后宿主崩溃 revive 水合不归零）。
-      this.deps.getStore().settleTurn(record.id, {
+      settled = this.deps.getStore().settleTurn(record.id, {
         kind: "success",
         content: result.text,
         // [§3.3.3] 引擎停因原值随回合落定落盘（正常收尾派生判据的事实输入）。
         ...turnReceiptCommonFields(result),
-      });
+      }, writeGate);
     } else {
       // [U5] 失败回合 settle（不终态化——旧一次性销毁退役，失败回合同样可续聊）。
       // [§3.3.3] 失败分类与引擎停因原值随回合落定落盘（判定链事实不再止步于 reason
       // 串——list lastTurn.failure / 通知文案点拼消费方的数据源）。
-      this.deps.getStore().settleTurn(record.id, {
+      settled = this.deps.getStore().settleTurn(record.id, {
         kind: "failed",
         reason: result.error ?? "round failed",
         ...(result.failure !== undefined ? { failure: result.failure } : {}),
         ...turnReceiptCommonFields(result),
-      });
+      }, writeGate);
     }
+    // [R3 MF-3] 未落定（CAS 拒绝 / held 挂起）不发完成通知。
+    if (!settled) return;
     // [subagent-observability §3.3.7② one-shot 通道放行] 非 workflow origin 的一次性
     // 成员（executeAndAwait 域——G9 核实的现役调用点 canvas reviewer 等）回合结束后发
     // 回合应答（UC-4：正常回合收单条回合应答；该域无 run，runSettledEffects 的 wf-done 不

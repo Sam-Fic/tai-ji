@@ -73,7 +73,7 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../
 import { fileURLToPath } from 'node:url'
 
 /** 真 host-internals 扩展源码路径（R3 的 managed 目标：__taiji_nav__ 命令注册方）。 */
-const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-internals', import.meta.url))
+const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-bridge/src/internals/index.ts', import.meta.url))
 
 /** 单步等待上限（faux 回合 + 进程重启余量；与 send-queue-e2e 同量级） */
 const STEP_TIMEOUT_MS = 120_000
@@ -811,6 +811,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const childEnv = buildChildEnv(
           {
             subagentId: 'sa-d7',
+            runId: 'run-d7',
             agent: 'explore',
             task: fullTask,
             model: undefined,

@@ -117,6 +117,8 @@ const SCRIPTS_GUARD_FILES = [
   // 日志级别词表 SSOT 对拍检查单测（branch-review G5：四处比对面各自漂移红 + 缺声明红 +
   // 集合顺序无关绿；--root fixture；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/check-log-level-ssot.test.mjs',
+  'scripts/__tests__/check-extension-features.test.mjs',
+  'scripts/__tests__/cache-probe.test.mjs',
 ]
 
 /**

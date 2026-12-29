@@ -22,8 +22,8 @@
  */
 
 import { isNoAskActive, matchNoAskGitDeny } from "@zhushanwen/extension-protocol";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { lastMatchWins, matchRules, resolvePattern } from "./rules/matcher.js";
 import { wildcardToRegExp } from "./rules/wildcard.js";
 import type {

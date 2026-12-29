@@ -37,7 +37,7 @@ import type {
   SessionEntry,
   SessionHeader,
 } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { SUBAGENT_FORK_NOTICE_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 

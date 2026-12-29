@@ -1004,6 +1004,8 @@ describe('RT-3#1: 坏 header（缺 id/cwd）不毒死会话列表', () => {
       outcome: null,
       lastModified: 1_700_000_000_000,
       size: 10,
+      origin: { kind: 'direct' },
+      originSource: 'meta',
     } as unknown as ScannedSessionMeta
     const store = {
       ...makeSessionStore(),

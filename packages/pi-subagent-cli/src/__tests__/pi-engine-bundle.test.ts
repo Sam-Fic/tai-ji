@@ -148,7 +148,7 @@ describe("pi-engine", () => {
   /** 测试宿主注入的权威 sessionDir（ctx.sessionDir 缺失即 fail-fast，直构 ctx 必带）。 */
   const HOST_SESSION_DIR = "/host/agent-dir/subagents/test-proj/sessions";
 
-  const baseCtx: EngineRunContext = { subagentId: "run-e1", sessionDir: HOST_SESSION_DIR };
+  const baseCtx: EngineRunContext = { subagentId: "run-e1", runId: "wire-run-e1", sessionDir: HOST_SESSION_DIR };
 
   /** 驱动 fake executor 的标准回调序列并 resolve（askUser 可选触发）。 */
   async function settleRun(cap: Captured, result: SpawnRunResult, opts: { askUser?: boolean } = {}): Promise<void> {
@@ -235,6 +235,7 @@ describe("pi-engine", () => {
         },
         {
           subagentId: "run-full",
+          runId: "wire-run-full",
           sessionDir: HOST_SESSION_DIR,
           signal,
           ctxModel: { id: "m1", provider: "prov" },
@@ -249,6 +250,8 @@ describe("pi-engine", () => {
       const cap = captured[0]!;
       expect(cap.params).toMatchObject({
         subagentId: "run-full",
+        // 协议 runId 与子代理锚解耦透传（Host Bridge 主体 runId 权威源）
+        runId: "wire-run-full",
         task: "full fields",
         agent: "desc-agent",
         model: "prov/m1",
@@ -378,7 +381,8 @@ describe("pi-engine", () => {
       const hostAuthoritative = "/host/agent-dir/subagents/--Users-x-proj--/sessions";
       const runP = engine.run(
         { prompt: "sessionDir priority" },
-        { subagentId: "run-sd-priority", sessionDir: hostAuthoritative },
+        // runId：wire runId 注入为本批必填门禁（buildRunIdentityParams fail-fast）
+        { subagentId: "run-sd-priority", runId: "wire-run-sd-priority", sessionDir: hostAuthoritative },
       );
       // ctx.sessionDir 原样直通（引擎无自推导 fallback——推导目录落宿主扫描根外，
       // 缺失即 fail-fast，见下方缺失用例）
@@ -436,6 +440,16 @@ describe("pi-engine", () => {
       expect(captured).toHaveLength(0);
     });
 
+    it("ctx.runId 缺失 → engine_not_found fail-fast（附 server 帧入口恢复指引），不进 spawn", async () => {
+      const { engine, captured } = makeEngine();
+      const ctx: EngineRunContext = { subagentId: "run-id-missing", sessionDir: HOST_SESSION_DIR };
+      await expect(engine.run(baseTask, ctx)).rejects.toMatchObject({
+        code: "engine_not_found",
+      });
+      await expect(engine.run(baseTask, ctx)).rejects.toThrow(/ctx\.runId/);
+      expect(captured).toHaveLength(0);
+    });
+
     it("bindAskUser 注入后 run 回调 askUser 转发 host handler", async () => {
       const { engine, captured } = makeEngine();
       const asked: string[] = [];
@@ -459,6 +473,7 @@ describe("pi-engine", () => {
         { prompt: "chat turn" },
         {
           subagentId: "run-chat-1",
+          runId: "wire-run-chat-1",
           sessionDir: HOST_SESSION_DIR,
           mainSessionId: "root-sess-f6",
           resume: {
@@ -569,9 +584,9 @@ describe("pi-engine", () => {
 describe("schema-arming", () => {
   const SCHEMA = { type: "object", properties: { answer: { type: "number" } } } as const;
 
-  const STRUCTURED_OUTPUT_DIR = "/x/node_modules/@zhushanwen/pi-structured-output";
+  const STRUCTURED_OUTPUT_DIR = "/x/node_modules/@zhushanwen/pi-base-tools";
 
-  const STRUCTURED_OUTPUT_ENTRY = "/x/node_modules/@zhushanwen/pi-structured-output/index.js";
+  const STRUCTURED_OUTPUT_ENTRY = "/x/node_modules/@zhushanwen/pi-base-tools/index.js";
 
   /** 全武装基线：native + schema + env 已派生 + --extension 含 structured-output。 */
   function armedInput(overrides: Partial<SchemaArmingInput> = {}): SchemaArmingInput {
@@ -615,7 +630,7 @@ describe("schema-arming", () => {
       // taiji 宿主形态 → extension-service 诊断
       expect(msg).toContain("extension-service");
       // 独立形态 → 安装 peerDependency 或改用无 schema workflow（D2 行为变更声明文案）
-      expect(msg).toContain("install @zhushanwen/pi-structured-output (peerDependency)");
+      expect(msg).toContain("install @zhushanwen/pi-base-tools (peerDependency)");
       expect(msg).toContain("schema-less workflow");
       expect(msg).toContain("[schema-arming]");
     });
@@ -629,17 +644,17 @@ describe("schema-arming", () => {
     it("断言②：路径段前缀相似（pi-structured-output-lookalike）不误判为在场", () => {
       expect(() =>
         assertSchemaEnforcementArmed(
-          armedInput({ spawnArgs: ["--extension", "/x/@zhushanwen/pi-structured-output-lookalike"] }),
+          armedInput({ spawnArgs: ["--extension", "/x/@zhushanwen/pi-base-tools-lookalike"] }),
         ),
       ).toThrow(/\[schema-arming\]/);
     });
 
-    it("断言②：dev 源码布局（extensions/universal/structured-output，目录与入口文件形态）命中", () => {
+    it("断言②：dev 源码布局（extensions/universal/base-tools，目录与入口文件形态）命中", () => {
       // L4 A1 根因回归锁：dev 下 taiji 宿主注入的 ctx.extensionPaths 是源码目录
       // （无 @zhushanwen scope 段）——断言②须同判据识别 dev 布局别名段。
       expect(() =>
         assertSchemaEnforcementArmed(
-          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/structured-output"] }),
+          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/base-tools"] }),
         ),
       ).not.toThrow();
       expect(() =>
@@ -647,7 +662,7 @@ describe("schema-arming", () => {
           armedInput({
             spawnArgs: [
               "--extension", "/repo/extensions/universal/subagent-workflow",
-              "--extension", "/repo/extensions/universal/structured-output/index.js",
+              "--extension", "/repo/extensions/universal/base-tools/index.js",
             ],
           }),
         ),
@@ -657,7 +672,7 @@ describe("schema-arming", () => {
     it("断言②：dev 布局尾段同名前缀目录不误判为在场（两段连续匹配防误伤）", () => {
       expect(() =>
         assertSchemaEnforcementArmed(
-          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/structured-output-lookalike"] }),
+          armedInput({ spawnArgs: ["--extension", "/repo/extensions/universal/base-tools-lookalike"] }),
         ),
       ).toThrow(/\[schema-arming\]/);
     });
@@ -2212,5 +2227,139 @@ describe("cleanupTempPrompt", () => {
   it("不存在的目录不抛错（best-effort）", async () => {
     const fake = { dir: "/nonexistent/path/foo", filePath: "/nonexistent/path/foo/p.md" };
     await expect(cleanupTempPrompt(fake)).resolves.not.toThrow();
+  });
+});
+
+describe("MF-3 buildRunContext hostBridgeRequired 还原（wire → ctx 链防回归）", () => {
+  function makeMinServer(): { server: EngineProtocolServer } {
+    const engine = {
+      id: "pi",
+      capabilities: () => ({}) as never,
+      dispose: async () => undefined,
+      bindAskUser: () => undefined,
+      bindHostBridge: () => undefined,
+    } as never;
+    const server = new EngineProtocolServer({ write: (_frame: unknown) => undefined, engine } as never);
+    return { server };
+  }
+
+  it("ctx.hostBridgeRequired=true → EngineRunContext 携该键；缺席 → 不挂键", () => {
+    const { server } = makeMinServer();
+    const build = (
+      server as unknown as {
+        buildRunContext: (p: unknown, c: AbortController, r: string | undefined) => { hostBridgeRequired?: boolean };
+      }
+    ).buildRunContext.bind(server);
+    const controller = new AbortController();
+    const withFlag = build(
+      { runId: "r-1", task: { prompt: "t" }, ctx: { hostBridgeRequired: true, mainSessionId: "m-1", sessionFile: "/tmp/s.jsonl" } },
+      controller,
+      undefined,
+    );
+    expect(withFlag.hostBridgeRequired).toBe(true);
+    // wire 顶层 runId → ctx.runId 注入（Host Bridge 主体 runId 权威源，与锚解耦）
+    const withRunId = build(
+      { runId: "wire-r-9", task: { prompt: "t" }, ctx: { mainSessionId: "m-1", sessionFile: "/tmp/s.jsonl" } },
+      controller,
+      undefined,
+    ) as { runId?: string };
+    expect(withRunId.runId).toBe("wire-r-9");
+    const without = build(
+      { runId: "r-2", task: { prompt: "t" }, ctx: { mainSessionId: "m-1", sessionFile: "/tmp/s.jsonl" } },
+      controller,
+      undefined,
+    );
+    expect(without.hostBridgeRequired).toBeUndefined();
+  });
+});
+
+
+// ======== server bindHostBridge 接线面（file-gate 补测：foldBridgeFailure + per-run 绑定/解绑） ========
+describe("server bindHostBridge wiring", () => {
+  type WireFrame = { id?: number | string; method?: string; result?: unknown; error?: unknown };
+
+  function makeTraceSink() {
+    const frames: WireFrame[] = [];
+    return {
+      frames,
+      write: (frame: unknown): void => {
+        frames.push(frame as WireFrame);
+      },
+      async waitFor(pred: (f: WireFrame) => boolean, what: string, timeoutMs = 2_000): Promise<WireFrame> {
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const hit = frames.find(pred);
+          if (hit !== undefined) return hit;
+          if (Date.now() > deadline) {
+            throw new Error(`frame not observed within ${timeoutMs}ms: ${what}; frames=${JSON.stringify(frames)}`);
+          }
+          await new Promise((r) => setTimeout(r, 2));
+        }
+      },
+    };
+  }
+
+  /** 最小 fake 引擎：run 即返、绑定面记录（供 server 装配断言）。 */
+  function makeFakeEngine() {
+    const bound: Array<Record<string, unknown> | undefined> = [];
+    const fake = {
+      id: "pi",
+      capabilities: () => ({ maxTurns: false, conversation: "unsupported", setModel: "unsupported", steer: "unsupported" }),
+      bindAskUser: () => {},
+      bindHostBridge: (handler: Record<string, unknown> | undefined) => {
+        bound.push(handler);
+      },
+      run: async () => ({
+        handle: { data: { engineId: "pi", sessionRef: { subagentId: "s-1" } } },
+        outcome: { content: "done" },
+      }),
+    };
+    return { fake: fake as unknown as EnginePort & { bindHostBridge(h: unknown): void }, bound };
+  }
+
+  it("run 期间 openHostBridge 反向请求上抛（runId/subagentId 载荷）→ grant 应答原样透传", async () => {
+    const { fake, bound } = makeFakeEngine();
+    const sink = makeTraceSink();
+    const server = new EngineProtocolServer({ write: sink.write, engine: fake });
+    server.handleFrame({ id: 1, method: "initialize", params: { protocolVersion: ENGINE_PROTOCOL_VERSION, hostInfo: { name: "t" } } });
+    server.handleFrame({ id: 2, method: "run", params: { runId: "run-hb-1", task: { prompt: "hi" }, ctx: {} } });
+    await sink.waitFor((f) => f.id === 2 && f.result !== undefined, "run result");
+    // run 终态帧写点与 finally 解绑是相邻微任务——等一拍让解绑落位再断言绑定序列
+    await new Promise((r) => setTimeout(r, 10));
+    expect(bound).toHaveLength(2);
+    expect(bound[1]).toBeUndefined();
+    const handler = bound[0] as { openHostBridge: (p: unknown) => Promise<unknown> };
+    const grantPromise = handler.openHostBridge({ subagentId: "s-1", runId: "run-hb-1", childPid: 42 });
+    const req = await sink.waitFor((f) => f.method === "host/openHostBridge", "openHostBridge reverse request");
+    expect((req.params as { runId?: string }).runId).toBe("run-hb-1");
+    expect((req.params as { childPid?: number }).childPid).toBe(42);
+    server.handleFrame({ id: req.id, result: { address: "sock", runtimeEpoch: "e", processInstanceId: "p", ticket: "t", rootSessionId: "r", subagentId: "s-1", runId: "run-hb-1", depth: 2 } });
+    const grant = (await grantPromise) as Record<string, unknown>;
+    expect(grant.ticket).toBe("t");
+    expect(grant.depth).toBe(2);
+  });
+
+  it("宿主失败回显 {ok:false, reason} → foldBridgeFailure 折叠为 reject（bootstrap catch 结算失败面）", async () => {
+    const { fake, bound } = makeFakeEngine();
+    const sink = makeTraceSink();
+    const server = new EngineProtocolServer({ write: sink.write, engine: fake });
+    server.handleFrame({ id: 1, method: "initialize", params: { protocolVersion: ENGINE_PROTOCOL_VERSION, hostInfo: { name: "t" } } });
+    server.handleFrame({ id: 2, method: "run", params: { runId: "run-hb-2", task: { prompt: "hi" }, ctx: {} } });
+    await sink.waitFor((f) => f.id === 2 && f.result !== undefined, "run result");
+    const handler = bound[0] as { openHostBridge: (p: unknown) => Promise<unknown> };
+    const grantPromise = handler.openHostBridge({ subagentId: "s-1", runId: "run-hb-2" });
+    const req = await sink.waitFor((f) => f.method === "host/openHostBridge", "openHostBridge reverse request");
+    server.handleFrame({ id: req.id, result: { ok: false, reason: "bridge socket unavailable" } });
+    await expect(grantPromise).rejects.toThrow("bridge socket unavailable");
+  });
+
+  it("run 结束解绑：bindHostBridge(undefined) 收敛 per-run 绑定（防跨 run 串扰）", async () => {
+    const { fake, bound } = makeFakeEngine();
+    const sink = makeTraceSink();
+    const server = new EngineProtocolServer({ write: sink.write, engine: fake });
+    server.handleFrame({ id: 1, method: "initialize", params: { protocolVersion: ENGINE_PROTOCOL_VERSION, hostInfo: { name: "t" } } });
+    server.handleFrame({ id: 2, method: "run", params: { runId: "run-hb-3", task: { prompt: "hi" }, ctx: {} } });
+    await sink.waitFor((f) => f.id === 2 && f.result !== undefined, "run result");
+    expect(bound.at(-1)).toBeUndefined();
   });
 });

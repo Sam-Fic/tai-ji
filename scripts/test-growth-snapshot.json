@@ -4,9 +4,7 @@
     "note": "增长快照基线（schema v3，进程树 CPU 口径）：由 node scripts/test-growth-gate.mjs --calibrate 在标定机逐包连测生成，CPU 负载无关无安静窗；schema 语义见 scripts/test-growth-gate.mjs 头注释。",
     "machineClass": "Mac16,10",
     "rounds": 10,
-    "skipPkgs": [
-      "extensions/shared/extension-logger"
-    ],
+    "skipPkgs": [],
     "calibratedAt": "2026-12-08",
     "updates": [
       {
@@ -122,6 +120,21 @@
         "keys": [
           "packages/ui"
         ]
+      },
+      {
+        "date": "2026-12-29",
+        "reason": "阶段 10 落幕统一登记（用户 standing policy 2026-12-22 + simplify-packages R-PKG-2 口径）。首见 6 键 = 合包新目录：ext-kit（W1/阶段 3）、notify（W2/阶段 3）、host-bridge（W4/阶段 5）、session（W5/阶段 6）、provider（W6/阶段 7）、base-tools（W7/阶段 7），耗时正面收敛已确认（1.8-10.3s，合包搬迁无新增浪费，阶段 3-9 检查逐包全绿）。既有 3 键 = 合包并入的机械增长：goal 26→59 files / 8.74→22.17s（W3 plan/todo/scheduler 三包测试并入 + 阶段 9 对齐扩展，R-PKG-2『并入包基线之和』口径）；permission 25→35 files（W7 ask-user 并入，CPU 未超阈仅 files 超阈）；session-core 3→10 files（阶段 1-2 R2/R3 facet 测试新增，cpu 0.99→1.40s）",
+        "keys": [
+          "extensions/shared/ext-kit",
+          "extensions/taiji/host-bridge",
+          "extensions/universal/base-tools",
+          "extensions/universal/goal",
+          "extensions/universal/notify",
+          "extensions/universal/permission",
+          "extensions/universal/provider",
+          "extensions/universal/session",
+          "packages/session-core"
+        ]
       }
     ]
   },
@@ -134,54 +147,6 @@
       },
       "measuredAt": "2026-12-10T16:19:30.790Z"
     },
-    "extensions/shared/delivery-port": {
-      "files": 5,
-      "cpuSeconds": {
-        "median": 1.76,
-        "range": 0.21
-      },
-      "measuredAt": "2026-12-08T01:22:33.217Z"
-    },
-    "extensions/shared/exec-skills": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.78,
-        "range": 0.08
-      },
-      "measuredAt": "2026-12-08T01:22:39.605Z"
-    },
-    "extensions/shared/ext-guards": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 1.095,
-        "range": 0.09
-      },
-      "measuredAt": "2026-12-08T01:22:46.129Z"
-    },
-    "extensions/shared/file-lock": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.83,
-        "range": 0.04
-      },
-      "measuredAt": "2026-12-08T01:22:57.935Z"
-    },
-    "extensions/shared/llm-shared": {
-      "files": 3,
-      "cpuSeconds": {
-        "median": 1.43,
-        "range": 0.13
-      },
-      "measuredAt": "2026-12-08T01:23:07.659Z"
-    },
-    "extensions/shared/session-path": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.78,
-        "range": 0.09
-      },
-      "measuredAt": "2026-12-08T01:23:14.051Z"
-    },
     "extensions/taiji/canvas": {
       "files": 7,
       "cpuSeconds": {
@@ -190,149 +155,21 @@
       },
       "measuredAt": "2026-12-08T01:23:32.225Z"
     },
-    "extensions/taiji/host-internals": {
-      "files": 3,
+    "extensions/universal/goal": {
+      "files": 59,
       "cpuSeconds": {
-        "median": 1.53,
-        "range": 0.11
-      },
-      "measuredAt": "2026-12-08T01:23:41.951Z"
-    },
-    "extensions/taiji/system-prompt": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.815,
-        "range": 0.02
-      },
-      "measuredAt": "2026-12-08T01:23:48.355Z"
-    },
-    "extensions/taiji/system-prompt-trace": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 1.16,
-        "range": 0.06
-      },
-      "measuredAt": "2026-12-08T01:23:57.426Z"
-    },
-    "extensions/universal/ask-user": {
-      "files": 17,
-      "cpuSeconds": {
-        "median": 5.685,
-        "range": 0.28
-      },
-      "measuredAt": "2026-12-08T01:24:10.373Z"
-    },
-    "extensions/universal/base-tool-enhance": {
-      "files": 8,
-      "cpuSeconds": {
-        "median": 3.84,
+        "median": 22.46,
         "range": 0
       },
-      "measuredAt": "2026-12-10T16:19:30.790Z"
-    },
-    "extensions/universal/cache-probe": {
-      "files": 2,
-      "cpuSeconds": {
-        "median": 0.88,
-        "range": 0.02
-      },
-      "measuredAt": "2026-12-08T01:24:32.542Z"
-    },
-    "extensions/universal/goal": {
-      "files": 26,
-      "cpuSeconds": {
-        "median": 8.745,
-        "range": 0.7
-      },
-      "measuredAt": "2026-12-08T01:24:49.695Z"
-    },
-    "extensions/universal/network-proxy": {
-      "files": 9,
-      "cpuSeconds": {
-        "median": 4.115,
-        "range": 0.3
-      },
-      "measuredAt": "2026-12-08T01:25:02.207Z"
-    },
-    "extensions/universal/pending-notifications": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 2.945,
-        "range": 0.34
-      },
-      "measuredAt": "2026-12-08T01:25:13.636Z"
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     },
     "extensions/universal/permission": {
-      "files": 25,
+      "files": 35,
       "cpuSeconds": {
-        "median": 8.8,
-        "range": 0.28
+        "median": 8.83,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:25:30.360Z"
-    },
-    "extensions/universal/plan": {
-      "files": 12,
-      "cpuSeconds": {
-        "median": 8.775,
-        "range": 0.69
-      },
-      "measuredAt": "2026-12-08T01:25:48.256Z"
-    },
-    "extensions/universal/provider-aggregation": {
-      "files": 3,
-      "cpuSeconds": {
-        "median": 1.71,
-        "range": 0.17
-      },
-      "measuredAt": "2026-12-08T01:25:59.071Z"
-    },
-    "extensions/universal/provider-live-sync": {
-      "files": 3,
-      "cpuSeconds": {
-        "median": 1.93,
-        "range": 0.21
-      },
-      "measuredAt": "2026-12-08T01:26:08.823Z"
-    },
-    "extensions/universal/rename-session": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 2.64,
-        "range": 0.25
-      },
-      "measuredAt": "2026-12-08T01:26:23.151Z"
-    },
-    "extensions/universal/retry-rules": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 2.09,
-        "range": 0.24
-      },
-      "measuredAt": "2026-12-08T01:26:33.555Z"
-    },
-    "extensions/universal/scheduler": {
-      "files": 16,
-      "cpuSeconds": {
-        "median": 7.03,
-        "range": 0.22
-      },
-      "measuredAt": "2026-12-08T01:26:48.660Z"
-    },
-    "extensions/universal/session-manager": {
-      "files": 14,
-      "cpuSeconds": {
-        "median": 8.87,
-        "range": 0.9
-      },
-      "measuredAt": "2026-12-08T01:27:06.668Z"
-    },
-    "extensions/universal/session-reader": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 1.47,
-        "range": 0.13
-      },
-      "measuredAt": "2026-12-08T01:27:15.970Z"
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     },
     "extensions/universal/smart-context": {
       "files": 14,
@@ -342,14 +179,6 @@
       },
       "measuredAt": "2026-12-08T01:27:32.981Z"
     },
-    "extensions/universal/structured-output": {
-      "files": 10,
-      "cpuSeconds": {
-        "median": 2.72,
-        "range": 0.2
-      },
-      "measuredAt": "2026-12-08T01:27:42.225Z"
-    },
     "extensions/universal/subagent-workflow": {
       "files": 37,
       "cpuSeconds": {
@@ -357,14 +186,6 @@
         "range": 0.91
       },
       "measuredAt": "2026-12-08T01:28:24.303Z"
-    },
-    "extensions/universal/todo": {
-      "files": 12,
-      "cpuSeconds": {
-        "median": 4.665,
-        "range": 0.36
-      },
-      "measuredAt": "2026-12-08T01:28:36.644Z"
     },
     "packages/core": {
       "files": 129,
@@ -431,12 +252,12 @@
       "measuredAt": "2026-12-10T16:17:09.558Z"
     },
     "packages/session-core": {
-      "files": 3,
+      "files": 10,
       "cpuSeconds": {
-        "median": 0.99,
-        "range": 0.09
+        "median": 1.41,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:36:45.526Z"
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     },
     "packages/session-delivery": {
       "files": 25,
@@ -510,13 +331,53 @@
       },
       "measuredAt": "2026-12-09T02:18:27.200Z"
     },
-    "extensions/taiji/artifact": {
-      "files": 1,
+    "extensions/shared/ext-kit": {
+      "files": 9,
       "cpuSeconds": {
-        "median": 1.13,
+        "median": 1.82,
         "range": 0
       },
-      "measuredAt": "2026-12-26T06:48:11.835Z"
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/taiji/host-bridge": {
+      "files": 10,
+      "cpuSeconds": {
+        "median": 4.21,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/base-tools": {
+      "files": 20,
+      "cpuSeconds": {
+        "median": 6.65,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/notify": {
+      "files": 10,
+      "cpuSeconds": {
+        "median": 3.99,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/provider": {
+      "files": 21,
+      "cpuSeconds": {
+        "median": 7.27,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
+    },
+    "extensions/universal/session": {
+      "files": 28,
+      "cpuSeconds": {
+        "median": 10.49,
+        "range": 0
+      },
+      "measuredAt": "2026-12-29T00:47:27.178Z"
     }
   }
 }

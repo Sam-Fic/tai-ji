@@ -80,6 +80,20 @@ export interface EngineProtocolServerOptions {
   /** 引擎实例（缺省 createDefaultPiEngine——测试注入 fake/DI 实例）。 */
   engine?: EnginePort & {
     bindAskUser?(handler: ((req: UiRequest) => Promise<UiResponse>) | undefined): void;
+    bindHostBridge?(
+      handler:
+        | {
+            openHostBridge: (params: {
+              subagentId: string;
+              runId: string;
+              rootSessionId?: string;
+              callerSessionId?: string;
+              childPid?: number;
+            }) => Promise<unknown>;
+            bridgeReady: (params: { processInstanceId: string }) => Promise<unknown>;
+          }
+        | undefined,
+    ): void;
   };
   /**
    * pi agent 目录（引擎查询范围 listModels/validateModel 的数据目录；缺省 =
@@ -221,6 +235,24 @@ export class EngineProtocolServer {
     this.engine.bindAskUser?.((request: UiRequest) =>
       this.reverseRequestInternal("host/askUser", { runId, request }) as Promise<UiResponse>,
     );
+    // Host Bridge 孙 bootstrap 通道（engine → 主 pi 反向请求）：openHostBridge 申请
+    // 独立票据，bridgeReady 长等待（事件驱动，无超时）。宿主失败回显式判别联合
+    // {ok:false, reason}（MF-3b）——转为 reject，bootstrap 的 catch 才能结算失败；
+    // 伪 result（{error}）会被整体 resolve 击穿 required 门禁。
+    const foldBridgeFailure = (result: unknown): unknown => {
+      if (
+        typeof result === "object" && result !== null &&
+        (result as { ok?: unknown }).ok === false &&
+        typeof (result as { reason?: unknown }).reason === "string"
+      ) {
+        throw new Error((result as { reason: string }).reason);
+      }
+      return result;
+    };
+    this.engine.bindHostBridge?.({
+      openHostBridge: async (params) => foldBridgeFailure(await this.reverseRequestInternal("host/openHostBridge", params)),
+      bridgeReady: async (params) => foldBridgeFailure(await this.reverseRequestInternal("host/bridgeReady", params)),
+    });
 
     // task 子集 + ctx 还原 = 本地全量 AgentCallOpts（RemoteEngine.toSdkTaskSubset 镜像）。
     // cwd 有值才还原（wire additive 语义）——worktree 隔离路径的子进程 spawn cwd 载体。
@@ -235,6 +267,7 @@ export class EngineProtocolServer {
     } finally {
       this.activeRuns.delete(runId);
       this.engine.bindAskUser?.(undefined);
+      this.engine.bindHostBridge?.(undefined);
     }
   }
 
@@ -273,6 +306,10 @@ export class EngineProtocolServer {
 
     return {
       subagentId: runId,
+      // 本次 run 的协议 runId 透传（wire EngineRunParams.runId → ctx.runId；Host
+      // Bridge 主体 runId 权威源，spawn-runner bootstrap 消费。wire 顶层恒有值，
+      // 不走 undefined 不挂键形态）。
+      runId,
       signal: controller.signal,
       onEvent: (event: AgentEvent) => this.emitEvent(runId, event),
       ...(ctxModel !== undefined ? { ctxModel } : {}),
@@ -292,6 +329,9 @@ export class EngineProtocolServer {
       ...(ctx.identity !== undefined ? { identity: ctx.identity } : {}),
       // [no-ask 孙进程快照] 还原（引擎写任务子进程 env；undefined 不挂键，协议 additive）
       ...(ctx.noAsk !== undefined ? { noAsk: ctx.noAsk } : {}),
+      // [Host Bridge MF-3a] required 门禁还原：宿主声明 child-bootstrap 能力时置位——
+      // 孙 pi 未 READY 不发任务 prompt。漏传令 required 恒 false（检查报告 MF-3）。
+      ...(ctx.hostBridgeRequired === true ? { hostBridgeRequired: true } : {}),
       ...(params.resume !== undefined ? { resume: params.resume } : {}),
       onChildSpawned: (child) => {
         if (child.pid === undefined) return;

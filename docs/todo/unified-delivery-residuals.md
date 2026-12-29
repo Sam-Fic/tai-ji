@@ -10,7 +10,7 @@
 
 - `packages/session-delivery/src/delivery.ts`：queue-hold 投递路径整体删除——busy gate（isIdle + 在途内查双条件）、合批窗口（merge timer 三函数 + send 的 useMerge 判定）、出站模式分支；受理即出站为唯一出站形态。与模式无关的共用机制保留：settled 边沿订阅与 flush（retain 留守条目的重投触发）、in-flight 防重、doSend 积累队列成批、判重三级链、dispose 语义。
 - `packages/session-delivery/src/types.ts`：`dispatchMode` / `mergeWindowMs` / `mergeHoldActive` 配置位与 `DeliveryHandle.send` 的 `merge` 选项删除（无消费方的配置项不留存）；`DeliveryPort.isIdle` 保留（port 契约与诊断用成员，内核不读）。
-- 生产装配显式传参同步删：`extensions/shared/delivery-port/src/delivery-port.ts`（kernelConfig）与 `packages/runtime/src/services/session/session-delivery-registry.ts`（createDelivery config）。
+- 生产装配显式传参同步删：`extensions/universal/notify/src/delivery-port/delivery-port.ts`（kernelConfig）与 `packages/runtime/src/services/session/session-delivery-registry.ts`（createDelivery config）。
 - 测试改造（登记原文「`tests/` 23 个显式传参文件」与实测不符——实际仅 delivery-dispatch-mode.test.ts 显式传 `dispatchMode`，改造面实为消费缺省 queue-hold 行为的测试）：测 busy 排队 / settled 边沿忙闲复核 / 合批窗口语义本体的用例删除（各文件带 [已不可达用例删除登记] 注记）；借道用例改以受理即出站下的等价构造保留（in-flight 防重挂起 / deferred 设计内等待 / retain 失败留守）。`delivery-merge.test.ts` 删除（depth 诊断用例迁入 ownership-view 套件）；`delivery-dispatch-mode.test.ts` 更名 `delivery-dispatch.test.ts`。
 
 ### 原登记背景
@@ -19,7 +19,7 @@ v3 把投递缺省从 queue-hold（busy gate 排队 + settled 边沿 flush + 合
 
 ## 2. port 缺省 genId 的毫秒精度理论残余
 
-- 位置：`extensions/shared/delivery-port/src/delivery-port.ts:570-577`（genId 混入 `Date.now().toString(36)` 时间戳段）。
+- 位置：`extensions/universal/notify/src/delivery-port/delivery-port.ts:570-577`（genId 混入 `Date.now().toString(36)` 时间戳段）。
 - 性质：同毫秒内新旧实例各自生成同序号 id（如 dp-T-1）仍可能撞——fork/resume 复制历史终局 id 的主场景已消除（时间差远大于 1ms）并被测试锁定（delivery-port.test.ts:238）。
 - 触达面：**当前为零**——四条提交链全部显式传 id（bash notify.ts:169 / session-manager notify-delivery.ts:50 / workflow workflow-notify.ts:292 / notifier notifier.ts:396-405），缺省 genId 路径无生产调用方。
 - 处置倾向：不修（理论窗口需同毫秒 session_start 重绑叠加缺省提交，不可触达）；若未来出现缺省 id 的生产调用方，改用单调序列源。

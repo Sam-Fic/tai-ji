@@ -4,7 +4,7 @@
  * scheduleCreateInteract() 已随统一提问表单协议迁移退役（ui-presentation-protocol
  * D3/u6，直接退役不保留 deprecated 别名）：scheduler 的创建确认改走
  * uiFormInteract() + UI_FORM_MARKER（ScheduleQuestion 形态，initial 预填草稿），
- * 交互入口在 extensions/universal/scheduler/src/tool.ts。
+ * 交互入口在 extensions/universal/goal/src/scheduler/tool.ts。
  *
  * 本模块保留三类跨端共享资产：
  * - isScheduleDraft / isScheduleFormResult 形状检查：前者供 runtime event-adapter

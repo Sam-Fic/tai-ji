@@ -90,7 +90,7 @@
     </span>
     <!-- 退出（D5：确认后 emit session.abortPlan WS 命令，E10：
          挂起 select 期退出联动在 extension 侧）。§3.5 退出确认 Popover：确认前置 + 分情境
-         警示（revising = agent 侧修订将中止 / 有评论草稿 = 将丢弃，按序取首个命中）；
+         警示（有评论草稿 = 将丢弃）；
          2026-09-21 精简后本按钮是退出唯一入口（degraded 态不再另设右区退出）。
          D13⑥ 自定义 padding 收敛进按钮尺寸体系（size=dense，删 px-[7px] py-[3px] 任意值） -->
     <Popover :open="exitConfirmOpen" @update:open="exitConfirmOpen = $event">
@@ -111,17 +111,10 @@
           <p class="text-[length:var(--text-xs)] font-medium text-neutral-fg">
             {{ t('plan.modeBar.exitConfirmTitle') }}
           </p>
-          <!-- 警示行（分情境，可共存时按优先级取首个）：revising 优先（与审批条分支
-               竞态安全序一致——revising 态 GUI 草稿已在 revise 提交时清空，两警示语义互斥） -->
+          <!-- 警示行（分情境）：有未提交评论草稿时警示丢弃（revising 专属警示已随 8→5
+               领域收窄删除——revise 提交时 GUI 草稿已清，无第二情境） -->
           <p
-            v-if="isRevising"
-            data-testid="plan-mode-bar-exit-warn-revising"
-            class="text-[length:var(--text-2xs)] leading-relaxed text-warn"
-          >
-            {{ t('plan.modeBar.exitWarnRevising') }}
-          </p>
-          <p
-            v-else-if="drafts.length > 0"
+            v-if="drafts.length > 0"
             data-testid="plan-mode-bar-exit-warn-drafts"
             class="text-[length:var(--text-2xs)] leading-relaxed text-warn"
           >
@@ -149,7 +142,7 @@
         </div>
       </PopoverContent>
     </Popover>
-    <!-- 右区（情境）：PlanReviewBar 子组件（四分支 ready/revising/degraded/隐藏逻辑原样
+    <!-- 右区（情境）：PlanReviewBar 子组件（三分支 ready/degraded/隐藏逻辑原样
          复用；isActive 门由本行根 v-if 保证，mode=null 时右区仅剩左区占位）。
          2026-09-21 精简：原 degraded 右区退出按钮删除（与左区退出两键同屏，问题 5 去重），
          退出唯一入口 = 左区退出按钮（常驻），exit 事件链随之拆除 -->
@@ -195,8 +188,7 @@
  * watch immediate → syncFocus 承接（新宿主 Panel.vue；use-plan-drawer-sync 依赖该
  * 注入，见其头注释）。多实例同值注入无互覆（设计已核实，恒单 Panel 下安全）。
  *
- * 退出链路（§3.5）：左区退出按钮 = 确认 Popover 触发器（分情境警示：revising 中警示
- * agent 侧修订将中止 / 有评论草稿警示将丢弃，按序取首个命中），确认后清焦点分区草稿 +
+ * 退出链路（§3.5）：左区退出按钮 = 确认 Popover 触发器（有评论草稿警示将丢弃），确认后清焦点分区草稿 +
  * command('session.abortPlan') → runtime ensureActive + client.prompt('/plan abort')；
  * 退出唯一入口 = 本按钮（原 degraded 右区退出按钮已删，问题 5 去重）。
  * reply 失败 = promise reject → E9 恢复指引就近呈现、状态带保持原状；成功后 isActive=false
@@ -210,7 +202,7 @@ import { command } from '@taiji/core/transport/api'
 import { toErrorMessage } from '@taiji/core'
 import { usePlanState } from '@/composables/use-plan-sync'
 import { useExtensionUI, planReviewFilter } from '@/composables/useExtensionUI'
-import { resolvePlanLifecycleState, type PlanStage } from '@/stores/plan-store'
+import type { PlanStage } from '@/stores/plan-store'
 import PlanReviewBar from '@/components/panel/plan/PlanReviewBar.vue'
 
 const props = defineProps<{
@@ -270,12 +262,6 @@ const exiting = ref(false)
 const exitError = ref<string | null>(null)
 /** 退出确认 Popover 开合（受控） */
 const exitConfirmOpen = ref(false)
-
-/**
- * revising 判定（归一 View 的 state 直读解析，与 PlanDocsPanel 同型）。退出确认警示语境
- * （agent 侧修订将中止）。
- */
-const isRevising = computed(() => resolvePlanLifecycleState(view.value) === 'revising')
 
 /**
  * 确认退出（§3.5）：关确认层 → 发 abortPlan → 命令成功后才清焦点分区评论草稿

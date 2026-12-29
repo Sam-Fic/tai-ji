@@ -59,9 +59,9 @@ session-manager extension 与 taiji runtime 之间的长挂应答事件通道（
 
 ### pending type 'session'
 
-`pending_notifications` 查询范围的注册类型之一：managed session 债权在挂期间以三键 `{id: notifyId, type: 'session', name}` 注册（P4 既有 emit 契约零改动；lifetime 同类——每子会话 1 条 register，随终局死亡 unregister，写侧每 session 共 2 行 entry）。词表真身 = `extensions/universal/pending-notifications/src/state.ts`（`PendingType` 扩值 + `normalizePendingType` 放行，否则写侧归一成 'workflow' 展示错标）；`reconcile-sweep` 按 raw type 分流时对 `session` 跳过（不入 workflow run-state 判据，防误销活跃 claim）；注销 reason 经 `mapReasonToStatus` 族映射（stopped→aborted、exited/deleted/orphaned→cancelled），**不扩共享词表**——精确状态由通知正文与 `get_session_status` 承载。消费方 `countActiveFromEntries()` 不传 type 过滤，managed session 计入活跃集 = 有意为之（goal continuation 检查在子会话未收尾时不误判「已干完」）。
+`pending_notifications` 查询范围的注册类型之一：managed session 债权在挂期间以三键 `{id: notifyId, type: 'session', name}` 注册（P4 既有 emit 契约零改动；lifetime 同类——每子会话 1 条 register，随终局死亡 unregister，写侧每 session 共 2 行 entry）。词表真身 = `extensions/universal/notify/src/state.ts`（`PendingType` 扩值 + `normalizePendingType` 放行，否则写侧归一成 'workflow' 展示错标）；`reconcile-sweep` 按 raw type 分流时对 `session` 跳过（不入 workflow run-state 判据，防误销活跃 claim）；注销 reason 经 `mapReasonToStatus` 族映射（stopped→aborted、exited/deleted/orphaned→cancelled），**不扩共享词表**——精确状态由通知正文与 `get_session_status` 承载。消费方 `countActiveFromEntries()` 不传 type 过滤，managed session 计入活跃集 = 有意为之（goal continuation 检查在子会话未收尾时不误判「已干完」）。
 
-**代码映射**: `extensions/universal/pending-notifications/src/state.ts`（词表）；`packages/extension-protocol/src/pending-entries.ts`（族映射）；`packages/subagent-core/src/execution/round-supervisor/reconcile-sweep.ts`（skip 分支）。
+**代码映射**: `extensions/universal/notify/src/state.ts`（词表）；`packages/extension-protocol/src/pending-entries.ts`（族映射）；`packages/subagent-core/src/execution/round-supervisor/reconcile-sweep.ts`（skip 分支）。
 
 ### Session 切入链
 用户在侧栏点选一个 session 后，前端按固定顺序执行的 13 步动作序列：`cancelActiveFlow → switchSession RPC → setActiveId → clearUnread → ensureStreamSubscription → touchRecency → syncSessionToPanel → navigation.push → getHistory（hydrate/reconcile）→ preloadFileTree → touchRecency(panel 绑定 session) → evictLru → refreshLiveState`。其中步 9 的 getHistory 已不串行等待：selectSession 在步 2 switchSession **之前并行发出**（索引窗口读取不依赖 pi 执行进程——turn-boundary-index 终态，session-history 按 `history-index/turns.json` 索引直接读窗、索引缺失时本次请求完成首次边界扫描后返回，无后台补齐与第二次精化；session-cold-switch-perf §3.3-4 最小切口的并行发出结构保留），链内步 9 仅 await 同一 promise——两种到达顺序收敛到同一终态；switchSession 失败时后续步骤全部短路（现状失败语义），并行发出的 getHistory 不受短路影响、reply 独立写入 store。
@@ -78,7 +78,7 @@ session 导入统一入口的多 coding-agent 抽象：一个导入源负责「�
 撤回 = 把一条已发出的 user 消息（连同其引发的回复与派生）从模型上下文移出，原文回草稿。机制 = pi `navigateTree` **树内回退**（被撤内容移出活跃路径，非删除——session 文件保留完整历史），LabelEntry（label `taiji:revoked`）落文件尾 = 持久化锚（重启/空闲回收后回退不复活）。**派生侧口径二分准则**：未来状态随树回退（plan/todo/goal/scheduler/模型绑定——经 session_tree 重建或失效信号重建），已发生事实照实保留（subagent/workflow run 记录、usage 消耗）。撤回 ≠ 抹除：tee 日志、provider 侧已收请求、工具副作用均如实保留，UI 按此表述。机制裁决与重审触发：[decisions.md ADR-0076](adr/decisions.md)。
 
 ### 会话读取基座（session-core / zcode-session-source）
-session「发现 → 读取 → 归一化 → 序列化」的零依赖共享实现，两层：`packages/session-core/`（canonical 原语——`NormalizedSession` 归一化模型 `{header, entries, degradations}`、JSONL parse/serialize、首行读取、session/zcode sa-id 工具）与 `packages/zcode-session-source/`（zcode 宿主 SQLite 库只读访问层——sqlite 驱动双形态适配、**四级恢复阶梯**（L1 直开 → L2 immutable 逃逸 → L3 快照 → L4 SqliteUnreadableError）、transcript 转换）。两个消费方：session-reader 扩展（通知链 `session_read` 的 zcode 读链）与 runtime zcode 导入源——同一套实现，禁止各自复制副本。`degradations` 承载无法保真的内容（显式登记，禁止伪造）；sa-id → zcode 会话的路由经 manifest/entry 锚双键（`engine: 'zcode'` + sessionRef）判别，db 路径白名单闸放行。
+session「发现 → 读取 → 归一化 → 序列化」的零依赖共享实现，两层：`packages/session-core/`（canonical 原语——`NormalizedSession` 归一化模型 `{header, entries, degradations}`、JSONL parse/serialize、首行读取、session/zcode sa-id 工具）与 `packages/zcode-session-source/`（zcode 宿主 SQLite 库只读访问层——sqlite 驱动双形态适配、**四级恢复阶梯**（L1 直开 → L2 immutable 逃逸 → L3 快照 → L4 SqliteUnreadableError）、transcript 转换）。两个消费方：`@zhushanwen/pi-session`（session_read 的 zcode 读链，经 `@zhushanwen/session-core/port` 端口）与 runtime zcode 导入源——同一套实现，禁止各自复制副本。`degradations` 承载无法保真的内容（显式登记，禁止伪造）；sa-id → zcode 会话的路由经 manifest/entry 锚双键（`engine: 'zcode'` + sessionRef）判别，db 路径白名单闸放行。
 
 ### Agent Runtime
 taiji 的后端服务进程（Node.js）。职责：托管 pi 子进程的生命周期、协议翻译（pi stdin/stdout JSON RPC ↔ WebSocket）、session CRUD、配置持久化（provider/skill/agent）、model 查询。是 taiji 唯一的后端，所有业务逻辑和数据持久化都在这里。前端不直接和 pi 通信，前端不做业务决策。
@@ -324,10 +324,10 @@ taiji 自有全部 session 维度衍生数据的统一落点：`<dataDir>/ext-se
 ### 归档（archive）
 session 的可恢复中间存储态：把闲置 session 的主文件与旁挂、附件三目录整体搬入归档目录并做 zstd 压缩（实测省 70%-94%），名称与摘要明文存[簿记文件](#簿记文件archivejson)供免解压查看，恢复时解压回原路径、project 归属随旁挂自动还原——补齐「在场 ↔ 销毁」之间缺的「退场但可回」一档。归档是**文件位置派生态**：文件移出 sessions/ 扫描根即从侧边栏构造性消失，不进 SessionStatus 词表（不产生列表条目的枚举死值）；一等载体是簿记 status 字段与 ArchiveSummary。用户入口 = 侧边栏悬停归档钮（两段确认，Archive 归档箱图标——归档域同族四处：侧栏入口钮 / 悬停归档钮 / 归档列表与主区空态；与「标记完成」的对勾系 CircleCheck 图标是两个语义：做完了 vs 收起来，图标区分文案不共用）；agent 入口 = session-manager 扩展 `archive_session` 工具主动归档任意顶层会话（侧栏会话）（仅 archive，恢复 / 彻底删除归用户）+ session_read 命中归档 session 只见摘要且显式标注「已归档」。语义边界：与 [Compaction](#compaction) 互补——compaction 压的是 LLM 上下文、JSONL 文件只增不减，归档压的是文件本身。机制与决策登记 [ADR-0153](adr/decisions.md)；领域登记见 [domain-model.md](domain-model.md) session 存储归档域。
 
-**代码映射**: runtime `packages/runtime/src/services/archive/`（ArchiveService 三操作 archive/unarchive/purgeArchive + 自愈 + 状态机）；RPC 挂 session 域（`session.archive` / `session.unarchive` / `session.purgeArchive`）+ session-manager select 通道 `archive` action（agent 工具 `archive_session`，`packages/runtime/src/transport/session-manager-handler.ts` handleArchive → 同一 ArchiveService，仅开放 archive 一操作）；renderer `packages/renderer/src/components/archive/`（主区摘要视图宿主 + 摘要视图）+ `packages/renderer/src/components/sidebar/ArchiveListView.vue`（归档列表视图）+ sidebar 归档入口；session-reader `extensions/universal/session-reader/` 第五扫描根（簿记收集器）。
+**代码映射**: runtime `packages/runtime/src/services/archive/`（ArchiveService 三操作 archive/unarchive/purgeArchive + 自愈 + 状态机）；RPC 挂 session 域（`session.archive` / `session.unarchive` / `session.purgeArchive`）+ session-manager select 通道 `archive` action（agent 工具 `archive_session`，`packages/runtime/src/transport/session-manager-handler.ts` handleArchive → 同一 ArchiveService，仅开放 archive 一操作）；renderer `packages/renderer/src/components/archive/`（主区摘要视图宿主 + 摘要视图）+ `packages/renderer/src/components/sidebar/ArchiveListView.vue`（归档列表视图）+ sidebar 归档入口；`@zhushanwen/pi-session`（reader 子上下文，`extensions/universal/session/src/reader/`）第五扫描根（簿记收集器）。
 
 ### 归档单元（ArchiveEntry）
-一个已归档 session 的全部归档物构成的聚合：主文件压缩体（staging 期为明文）+ 六类旁挂文件（原样明文随迁）+ 附件三目录（`assets/<sessionId>/{attachments,artifacts,image-cache}`，源 = session 存储树三域，显式映射搬入）+ [簿记文件](#簿记文件archivejson)。聚合根 = 簿记文件——簿记在即归档单元在（列表条目存在、purge 可重试），簿记消失即单元消亡（恢复或彻底删除完成）。物理落位镜像 sessions 布局：`<agentDir>/archive/<encodeCwd>/<原主文件名>…`。聚合自带显式状态机（staging / archived / restoring 三态 + compress_done / unarchive / restore_done / 双回滚 / purge 六事件，`@zhushanwen/state-machine` 声明），状态判定唯一权威 = 读磁盘（无簿记 = 无单元；status 字段 = staging/archived；`.restoring` 后缀 = restoring）；不变量四条（互斥存在 / 压缩体消费前校验 / 列表派生 / 扫描范围互斥）登记见 [domain-model.md](domain-model.md)。
+一个已归档 session 的全部归档物构成的聚合：主文件压缩体（staging 期为明文）+ 六类旁挂文件（原样明文随迁）+ 附件三目录（`assets/<sessionId>/{attachments,artifacts,image-cache}`，源 = session 存储树三域，显式映射搬入）+ [簿记文件](#簿记文件archivejson)。聚合根 = 簿记文件——簿记在即归档单元在（列表条目存在、purge 可重试），簿记消失即单元消亡（恢复或彻底删除完成）。物理落位镜像 sessions 布局：`<agentDir>/archive/<encodeCwd>/<原主文件名>…`。聚合自带显式状态机（staging / archived / restoring 三态 + compress_done / unarchive / restore_done / 双回滚 / purge 六事件，`@zhushanwen/state-machine` 声明），状态判定唯一权威 = 读磁盘（无簿记 = 无单元；status 字段 = staging/archived；`.restoring` 后缀 = restoring）；不变量五条（互斥存在 / 压缩体消费前校验 / 列表派生 / 扫描范围互斥 / held 不得当空闲归档）登记见 [domain-model.md](domain-model.md)。
 
 **代码映射**: 状态机声明 `packages/runtime/src/services/archive/archive-entry-machine.ts`；路径派生与簿记扫描 `archive-paths.ts`；共享契约 `packages/shared/src/archive.ts`。
 
@@ -341,7 +341,7 @@ session 的可恢复中间存储态：把闲置 session 的主文件与旁挂、
 
 ### Marker RPC（select+marker 通道原语，2026-09-14）
 
-extension 与 taiji runtime 之间的请求-回包通道原语（`packages/extension-protocol/src/core/select-rpc.ts` 的 `callMarkerRpc`）：extension 侧以 `ctx.ui.select(MARKER, [payload])` 发起（payload 为已序列化字符串），runtime 侧对应 handler 响应同一 marker。回包是判别联合 `MarkerRpcResult`——`{ok:true, value}`（value 恒 raw string，JSON 合法性由原语检测但 parse 消费留调用方）或 `{ok:false, reason}` 四态失败（`cancelled` / `timeout` / `channel-error` / `non-json`，由 `signal.aborted` 反推区分）。mode 门控（裸 TUI 下不发）留在调用方。现役消费方：session-manager / subagent-workflow inflight-reporter / ui-form（统一表单协议，见下节）；错误回包形状单源为 `ChannelErrorResult`。
+extension 与 taiji runtime 之间的请求-回包通道原语（`packages/extension-protocol/src/core/select-rpc.ts` 的 `callMarkerRpc`）：extension 侧以 `ctx.ui.select(MARKER, [payload])` 发起（payload 为已序列化字符串），runtime 侧对应 handler 响应同一 marker。回包是判别联合 `MarkerRpcResult`——`{ok:true, value}`（value 恒 raw string，JSON 合法性由原语检测但 parse 消费留调用方）或 `{ok:false, reason}` 四态失败（`cancelled` / `timeout` / `channel-error` / `non-json`，由 `signal.aborted` 反推区分）。mode 门控（裸 TUI 下不发）留在调用方。现役消费方：`@zhushanwen/pi-session`（manager 子上下文）/ subagent-workflow inflight-reporter / ui-form（统一表单协议，见下节）；错误回包形状单源为 `ChannelErrorResult`。
 
 ### 统一表单协议（ui-form，2026-09-19）
 
@@ -370,9 +370,9 @@ form / planReview 类 ui-request 请求的双壳消费通道：C4 富交互放�
 
 ### 计划模式（Plan Mode）
 
-pi-plan extension 提供的只读规划态：用户输入 `/plan <需求> [--skills a,b]` 或 `/plan <需求> --template <path>` 进入，agent 限只读工具集（read/bash/grep/find/ls/plan/ask_user，D10——ask_user 供探索期结构化提问），按挂载技能（AI 自行 read 技能 SKILL.md）或模板流程产出计划文档——模板三源发现（内置 5 + 用户级 `~/.agents/plans/` + 项目级 `.agents/plans/`，同名项目 > 用户 > 内置 last-writer-wins），进入计划态时清单以 `<available-plans>` 段随提示词一次性注入（name + location，模型自选，无查询 action），`select-template` 返回 content 携带胜者文件全文、错名报错自带可用清单；`--template` 直传任意外部 md（与 `--skills` 互斥 fail-fast）时提示词内嵌该文件全文且不注入清单段。文档就绪后 `submit-review`（必带 selfReview 自审结论，见词条「selfReview（自审结论）」）挂审阅，用户三键裁决（approve 确认执行 / revise 提交评论并要求修订 / dismiss 搁置——非破坏协议级决策，见词条「dismiss（搁置）」；选择框被解散非批准），approve/abort 退出并恢复工具集；approve 后调 `complete` 时弹出执行方式选择（统一表单协议单 choice 问题；**无 plan-exec 技能时不弹表单，直通 execute**，D7②）：≤2 个检测到的 plan-exec skill 档（`Execute via skill: <name>`，`plan-exec: true` frontmatter 四根扫描检测，同构 pi loadSkillsFromDir，root 序前 2 个）+ Execute 档（goal 跟踪已整合：可用时先建 goal 跟踪，再按复杂度派发 subagent / 本会话直执）+ 暂不执行（Not now，留在 plan mode）。修订后重写文档须重调 `register-doc`（version+1）。taiji 形态的挂载信号 = `TAIJI_AGENT_EXT_LOG=1`（runtime 对托管 pi 恒注入；marker 交互另需 `ctx.mode === 'rpc'`，env 泄漏到 TUI 等非 rpc 形态回落文本软门）。
+pi-goal 合并包 plan 子扩展提供的只读规划态：用户输入 `/plan <需求> [--skills a,b]` 或 `/plan <需求> --template <path>` 进入，agent 限只读工具集（read/bash/grep/find/ls/plan/ask_user，D10——ask_user 供探索期结构化提问），按挂载技能（AI 自行 read 技能 SKILL.md）或模板流程产出计划文档——模板三源发现（内置 5 + 用户级 `~/.agents/plans/` + 项目级 `.agents/plans/`，同名项目 > 用户 > 内置 last-writer-wins），进入计划态时清单以 `<available-plans>` 段随提示词一次性注入（name + location，模型自选，无查询 action），`select-template` 返回 content 携带胜者文件全文、错名报错自带可用清单；`--template` 直传任意外部 md（与 `--skills` 互斥 fail-fast）时提示词内嵌该文件全文且不注入清单段。文档就绪后 `submit-review`（必带 selfReview 自审结论，见词条「selfReview（自审结论）」）挂审阅，用户三键裁决（approve 确认执行 / revise 提交评论并要求修订 / dismiss 搁置——非破坏协议级决策，见词条「dismiss（搁置）」；选择框被解散非批准），approve/abort 退出并恢复工具集；approve 后调 `complete` 时弹出执行方式选择（统一表单协议单 choice 问题；**无 plan-exec 技能时不弹表单，直通 execute**，D7②）：≤2 个检测到的 plan-exec skill 档（`Execute via skill: <name>`，`plan-exec: true` frontmatter 四根扫描检测，同构 pi loadSkillsFromDir，root 序前 2 个）+ Execute 档（goal 跟踪已整合：可用时先建 goal 跟踪，再按复杂度派发 subagent / 本会话直执）+ 暂不执行（Not now，留在 plan mode）。修订后重写文档须重调 `register-doc`（version+1）。taiji 形态的挂载信号 = `TAIJI_AGENT_EXT_LOG=1`（runtime 对托管 pi 恒注入；marker 交互另需 `ctx.mode === 'rpc'`，env 泄漏到 TUI 等非 rpc 形态回落文本软门）。
 
-**代码映射**: `extensions/universal/plan/src/`（command.ts 命令与 --skills/--template 解析 / tool.ts 六 action（enter / select-template / register-doc / submit-review / complete / abort）/ state.ts 状态 / prompts.ts 提示词五段（产物纪律 / Phase C.5 自审清单 / 只读纪律 / 模板流程含三源清单注入与直传全文内嵌）/ index.ts hooks）。
+**代码映射**: `extensions/universal/goal/src/plan/`（command.ts 命令与 --skills/--template 解析 / tool.ts 六 action（enter / select-template / register-doc / submit-review / complete / abort）/ state.ts 状态 / prompts.ts 提示词五段（产物纪律 / Phase C.5 自审清单 / 只读纪律 / 模板流程含三源清单注入与直传全文内嵌）/ index.ts hooks）。
 
 ### plan-state entry
 
@@ -380,7 +380,7 @@ pi-plan extension 提供的只读规划态：用户输入 `/plan <需求> [--ski
 计划模式在 session JSONL 中的持久化状态条目（customType 字面量 `"plan-state"`，session 内取最后一条为当前态）。字段 = 现状四字段 `isActive` / `planFilePath` / `requirement` / `templateName` + 旧 entry 可缺省字段 `templateProvidedPath`（`--template` 直传标记：直传进入时为展开后模板绝对路径，select-template 防御判据；模板流程缺失）/ `skills`（挂载技能名）/ `docs`（产物清单 `PlanDocMeta[]`：fileName + absPath + sourceSkill + version）/ `state`（生命周期八值，D1/D2 取代式——每次转移落盘，见词条「计划生命周期状态机」）/ `selfReview`（上次 submit-review 的自审结论，≤4KB 写侧截断：E3 重挂回传源 + 防照抄比较基线，见词条「selfReview（自审结论）」）/ `resumeHint`（降级等待原因 `resubmit`：会话重启待重提交，仅描述当前降级等待、submit-review 重挂起点清空，不跨回合残留）/ `lastSubmitReviewDocsFingerprint`（submit-review 重提交指纹快照）。旧键 `reviewState` / `reviewStateSource` **已停写**（取代式演进），仅作重建映射输入（reviewState：awaiting→reviewing / revising→revising / 无→planning|idle 按 isActive；reviewStateSource:'resubmit'→resumeHint:'resubmit'）。旧 entry（无新字段）逐字段降级读 + 映射读。runtime 派生视图链按同字面量派生扫描，前端消费与冷启动首次拉取共用同一份派生代码。
 
 
-**代码映射**: `extensions/universal/plan/src/state.ts`（schema + 重建/落盘唯一入口）；`packages/extension-protocol/src/core/types.ts` 的 `PlanDocMeta`（产物元数据契约）。
+**代码映射**: `extensions/universal/goal/src/plan/state.ts`（schema + 重建/落盘唯一入口）；`packages/extension-protocol/src/core/types.ts` 的 `PlanDocMeta`（产物元数据契约）。
 
 ### 计划生命周期状态机（Plan Lifecycle State Machine）
 
@@ -408,7 +408,7 @@ plan 审批的第三键裁决（D3）：`PlanReviewResponse` 判别联合 `{ dec
 
 ### PLAN_REVIEW_MARKER
 
-plan 审阅请求的 select title marker（`\x00TAIJI_PLAN_REVIEW:`，与 `UI_FORM_MARKER` / `GUI_WIDGET_MARKER` 同族 select 通道 marker）：pi-plan 的 `submit-review` 挂审批时以此 marker 为 title 发 `ctx.ui.select`（options[0] = `PlanReviewRequest` JSON：`{ docs, selfReview }`），runtime event-adapter 按 marker 检测后广播 `extension_ui_request`（planReview 标记，与 form 消息同构分流），前端审批条渲染三键审批（提交修订/确认执行/搁置）而非原始 dialog——marker 控制符 title 落入通用 dialog 会渲染成乱码。回传 `PlanReviewResponse` 判别联合（approve 无评论 / revise 必带 `{ quote, comment }[]` / dismiss 无评论）。
+plan 审阅请求的 select title marker（`\x00TAIJI_PLAN_REVIEW:`，与 `UI_FORM_MARKER` / `GUI_WIDGET_MARKER` 同族 select 通道 marker）：pi-goal（plan 子扩展）的 `submit-review` 挂审批时以此 marker 为 title 发 `ctx.ui.select`（options[0] = `PlanReviewRequest` JSON：`{ docs, selfReview }`），runtime event-adapter 按 marker 检测后广播 `extension_ui_request`（planReview 标记，与 form 消息同构分流），前端审批条渲染三键审批（提交修订/确认执行/搁置）而非原始 dialog——marker 控制符 title 落入通用 dialog 会渲染成乱码。回传 `PlanReviewResponse` 判别联合（approve 无评论 / revise 必带 `{ quote, comment }[]` / dismiss 无评论）。
 
 **代码映射**: `packages/extension-protocol/src/core/markers.ts`（常量）+ `core/types.ts`（payload/decision/comment 契约 SSOT）。
 
@@ -440,7 +440,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 ### 统一投递（unified delivery，v3）
 
-全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（出站通道原语：lane / 受理出站 / 送达凭据申报 / 失败留队，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：submit 受理 + outbox 两态持久 + 撤销/编辑编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/shared/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 送达凭据 + 启动差集重放）。文本消息域持久态 = **outbox 两态**（未送达 pending / 已 delivered 无副本，见「outbox 单槽」词条）；通知域持久态 = 投递日志 session entry。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
+全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（出站通道原语：lane / 受理出站 / 送达凭据申报 / 失败留队，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：submit 受理 + outbox 两态持久 + 撤销/编辑编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/universal/notify/src/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 送达凭据 + 启动差集重放）。文本消息域持久态 = **outbox 两态**（未送达 pending / 已 delivered 无副本，见「outbox 单槽」词条）；通知域持久态 = 投递日志 session entry。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
 
 **投递方式判定（lane，runtime 单点）**：每条消息的投递路径判定 = runtime `laneOf`（session-delivery-registry.ts），判定源 = occupancy 派生——「回合进行中」（turn ∈ `ACTIVE_TURN_PHASES` = dispatching / generating / settling，shared 单点常量）→ steer；持有期 → queued（持有结束后自动投出），其中压缩窗口（occupancy.compacting）与交接在途（occupancy.handingOff）来自 occupancy 派生，撤回编排走 registry 私有 revoking 标志（session-delivery-registry.ts `currentHold`，不进 occupancy 派生视图通道）、同归 queued 非 occupancy 派生；其余空闲 → direct（立即成为对话流气泡）。settling（收尾中）纳入「回合进行中」由探针 P1 实测背书（pi settling 窗口 steer 受理正确）——回合结束瞬间的追问与生成中的行为一致，进队列区。
 
@@ -450,7 +450,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 **实际注入时机（actualTiming）**：与 timing 对偶的实际发生形态——immediate（立即注入/入队）/ at-boundary（回合边界出队）/ at-run-end（运行结束出队），唯一例外 compaction-wait（压缩窗 pi 硬拒绝期间的提交侧等待，compaction_end 边沿重发同 id）。
 
-**条目状态（wire 四态派生）**：内核持久两态（outbox 有记录 = 未送达 / 无记录且 pi 文件有 = delivered）+ attempted / lastError 字段派生 wire 四态——queued（未交通道）/ delivering（已交通道）/ delivered（送达回执命中）/ failed（lastError 在，首败留队上报面）。`session.delivery` 状态广播是派生视图（`frameStateOfEntry` 唯一状态源）：pending 全量 + delivered 最近 50 条，撤销不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。
+**条目状态（wire 四态派生）**：内核持久两态（outbox 有记录 = 未送达 / 无记录且 pi 文件有 = delivered）+ attempted / lastError 字段派生 wire 四态——queued（未交通道）/ delivering（已交通道）/ delivered（送达回执命中）/ failed（lastError 在，首败留队上报面）。唯一状态源 = `@zhushanwen/session-core` facet 的 `projectDeliveryState` + `factsFrom*` 转移（主会话 outbox 与子代理 chat 承诺队列共用同一台机；`session.delivery` 状态广播是派生视图，`toFrameEntry` 单点调用共享投影）：pending 全量 + delivered 最近 50 条，撤销不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。attempted 一经 true 单调不回退（收回重投也不清）。
 
 **message_end 即 delivered**：送达判定 = `message_end(user)` 文本尾 marker 提取命中 outbox pending 记录 → removePending + lastDelivered 单槽换槽，即转 delivered（零 get_entries 逐条确认，用户裁决 2026-12-20）；通知路径 = `message_end` 命中 `details.deliveryId`。受理 = submit reply（runtime 签发 messageId + 初始 lane/state），受理 ≠ 送达——未送达事实由 outbox pending 承载，崩溃恢复归启动单槽校验。
 
@@ -464,7 +464,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 **启动单槽校验（verifyOutboxOnStartup）**：文本投递路径唯一恢复通道——读 outbox（pending + lastDelivered 单槽）按 messageId 查 pi entries / 会话文件：命中 → 删记录 / 清槽；缺失 → 重发同 id；查不到定论（pi 存活且忙）→ 推迟到下一 agent_settled 边沿重查（无时间窗，ADR-0190）。运行中残余不一致的边沿通道 = compaction_end（deferred 条目重发）与 agent_settled（deferred 校验重查），事件驱动非定时器。
 
-**差集重放（replay，通知域）**：重启后按投递日志差集把未送达通知重新注入的恢复机制（通知域专有；文本路径恢复 = 启动单槽校验）——DeliveryPort 的 session_start 差集扫描（投递日志未终局条目重放）+ notify-reconcile 单遍驱动器（意图 entry 由扩展在 handleRespond 写、写序 = 意图→注销；`port.recover()` 差集补投，事件驱动非定时器）。切回边沿的跨域转发 = `extensions/shared/delivery-port/src/reconcile-edge.ts`（共同依赖包内进程级注册槽）。
+**差集重放（replay，通知域）**：重启后按投递日志差集把未送达通知重新注入的恢复机制（通知域专有；文本路径恢复 = 启动单槽校验）——DeliveryPort 的 session_start 差集扫描（投递日志未终局条目重放）+ notify-reconcile 单遍驱动器（意图 entry 由扩展在 handleRespond 写、写序 = 意图→注销；`port.recover()` 差集补投，事件驱动非定时器）。切回边沿的跨域转发 = `extensions/universal/notify/src/delivery-port/reconcile-edge.ts`（共同依赖包内进程级注册槽）。
 
 **投递日志（delivery log）**：通知投递路径耐久侧 = 待投记录 / 已投回执两列 session entry（port 经 appendEntry 写，schema v2 + v1 记录集存量兼容读）；持久化承诺先于投递尝试（受理前落盘）。
 
@@ -564,7 +564,7 @@ pi session 文件（JSONL）中通过 `parentId` 构建的逻辑树结构。同�
 
 ### resume 世代（resumed 申报键；[Batch C-6] 原申报键 reviveEpoch，磁盘旧键读侧回落一代）
 
-pending:register entry 的可选布尔申报键（ADR-0202）：写侧自述「本条是该 id 的**复活登记**」——终态翻活续跑（subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / run resume）复用同一 id 重新进入运行态时的第二次及以后登记。差集判据据此分两档：申报条目按世代抵消（世号 = 该 id 第 n 条 register；注销上界 = 注销落盘时点已登记世数；覆盖 = 上界 ≥ 世号），未申报条目保持历史全局抵消逐字兼容。为什么需要：注册表早年按「id 全局唯一 ⇒ register 只出现一次」建设，复活登记被去重门吞掉 + 早先注销全局抵消 ⇒ 差集漏计运行中实体，goal 的 agent_end 防线据此放行 continuation（「有空闲就催、催了停不下来」死循环）。规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（落盘契约 + 世代判据）；写侧申报点 = `packages/subagent-core`（回合开始 startRound / workflow 成员复用 / run resume；close 与 model-switch 冷查**不申报**——不跑回合无配对注销）；listener 落盘透传 + 「id 仍活跃时申报视为同世重复广播」守卫 = `extensions/universal/pending-notifications/src/index.ts`。
+pending:register entry 的可选布尔申报键（ADR-0202）：写侧自述「本条是该 id 的**复活登记**」——终态翻活续跑（subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / run resume）复用同一 id 重新进入运行态时的第二次及以后登记。差集判据据此分两档：申报条目按世代抵消（世号 = 该 id 第 n 条 register；注销上界 = 注销落盘时点已登记世数；覆盖 = 上界 ≥ 世号），未申报条目保持历史全局抵消逐字兼容。为什么需要：注册表早年按「id 全局唯一 ⇒ register 只出现一次」建设，复活登记被去重门吞掉 + 早先注销全局抵消 ⇒ 差集漏计运行中实体，goal 的 agent_end 防线据此放行 continuation（「有空闲就催、催了停不下来」死循环）。规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（落盘契约 + 世代判据）；写侧申报点 = `packages/subagent-core`（回合开始 startRound / workflow 成员复用 / run resume；close 与 model-switch 冷查**不申报**——不跑回合无配对注销）；listener 落盘透传 + 「id 仍活跃时申报视为同世重复广播」守卫 = `extensions/universal/notify/src/index.ts`。
 
 ### 待回答条（pending form bar）
 聊天输入区上方的待办入口条（remote-use-mobile-v2 §6.5/§7.1 输入区固定顺序之一）：form/planReview/dialog 三型请求任一在场时呈现（黄色提示色），点击打开 FormSheet 作答；ask-user 表单在场时 Composer 隐藏（互斥面仅 ask-user，planReview/dialog 与 Composer 并存）。数据源与「进行中」页聚合区、底部导航计数消费同一份待办状态（sessions-runtime 待回答覆盖读口 + companion-bridge 分区，同源构造性一致）；作答回传通道与桌面一致（extension.ui_response / dialog queue 双源路由）。
@@ -652,7 +652,11 @@ record 的执行单位：一次「派发 → 回收」= 一回合。`subagent-tu
 
 ### 回合落定（lastTurn）
 
-一回合结束后留下的执行事实快照（`Subagent.lastTurn`，wire 载荷形状 `SubagentLastTurn`，`packages/shared/src/subagent.ts`；写点 = `subagent-store-turns.ts` settleTurn 经 `subagent-turn-ended` 事件承载）：`engineStopReason`（引擎停因原值 stop/error/aborted）+ `failure`（失败分类，成功回合/被接管回合不写）+ `result`（结果正文，空串 = 无文本输出非异常）+ `turns` / `usage`（最终尝试值，失败尝试不计入——经 `retryAttempts` 计数与 auto_retry 事件可查）+ `promptDisposition`（被接管标注）+ `observations`（观察性事实数组，如「结构化输出未调用」）。回合落定**只存事实，推断词只派生不存储**（[ADR-0158](adr/decisions.md)）：查询入口（`subagent_manage list`）、回合应答通知、renderer 失败红点判据（红 = `lastTurn.failure` 非空且非 `user.cancelled`，SSOT `packages/renderer/src/lib/subagent-bucket.ts`）全部读回合落定事实字段；占用判据 = `running && stopReason === undefined`（回合落定已写 = 本回合不在途的等价信号）。运行时行为断言先验证红线：任何「回合落定会写 X」的声称以 `subagent-store-turns.ts` 实装为准。
+一回合结束后留下的执行事实快照（`Subagent.lastTurn`，wire 载荷形状 `SubagentLastTurn`，`packages/shared/src/subagent.ts`；写点 = `subagent-store-turns.ts` settleTurn 经 `subagent-turn-ended` 事件承载）：`engineStopReason`（引擎停因原值 stop/error/aborted）+ `failure`（失败分类，成功回合/被接管回合不写）+ `result`（结果摘要锚，≤200 字；空串 = 无文本输出非异常——轮终展示摘要通道，全文只经 `Subagent.result` 的 v2 终态条目）+ `turns` / `usage`（最终尝试值，失败尝试不计入——经 `retryAttempts` 计数与 auto_retry 事件可查）+ `promptDisposition`（被接管标注）+ `observations`（观察性事实数组，如「结构化输出未调用」）。回合落定**只存事实，推断词只派生不存储**（[ADR-0158](adr/decisions.md)）：查询入口（`subagent_manage list`）、回合应答通知、renderer 失败红点判据（红 = `lastTurn.failure` 非空且非 `user.cancelled`，SSOT `packages/renderer/src/lib/subagent-bucket.ts`）全部读回合落定事实字段；占用判据 = `running && stopReason === undefined`（回合落定已写 = 本回合不在途的等价信号）。运行时行为断言先验证红线：任何「回合落定会写 X」的声称以 `subagent-store-turns.ts` 实装为准。
+
+### 结果（Subagent.result）
+
+子代理会话的最终结果全文（`Subagent.result`，wire 字段）：唯一来源 = v2 终态条目 `result`（**末 user 后窗口**规则，与 `session_read {action:"result"}` 及冷重建 `reconstructFromFile` 同源——`@zhushanwen/session-core` facet `readResultWindow(foldTranscript(entries))` 是唯一实现）。轮终 200 字 `resultSummary` **不冒充** `result`（轮终未 settled 时 `result` 为 undefined，摘要只经 `Subagent.lastTurn.result`）。多轮续聊只含末轮正文；无 user 时窗口起点 0（取全部 assistant）。
 
 ### 失败分类（FailureCause）
 

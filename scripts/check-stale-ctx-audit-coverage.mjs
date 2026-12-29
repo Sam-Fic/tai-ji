@@ -3,7 +3,7 @@
  * check-stale-ctx-audit-coverage.mjs —— stale-ctx 普查清单完备性检查（O1-2 审计覆盖机器检查，B 方案）。
  *
  * 背景（docs/architecture/crash-forensics-and-watchdog.md §3.3 D9 O1-2）：crash-resilience（设计文档已删，git 可追溯）u1-ext-guard
- * 交付的 stale-ctx 全仓普查（extensions/shared/ext-guards/docs/stale-ctx-audit.md §3）是一次性人工动作，
+ * 交付的 stale-ctx 全仓普查（extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md §3）是一次性人工动作，
  * 此后新增 extension 包不会自动进入普查——「新包绕过 stale 静默语义判定」的漏洞无人把守。
  * 采用 B 方案（清单完备性检查）而非 AST lint（A 方案不采用：回调形态发散，过匹配/漏匹配不可靠）：
  * 清单完备性是可机器判定的强不变量，语义判定交回人（普查表）+ 行为兜底交回检查（guardStaleCtx）。
@@ -22,7 +22,7 @@
  *      （如「smart-context 其余模块」）归一化后不等于任何包目录名，不参与命中也无害。
  *
  * 用法：node scripts/check-stale-ctx-audit-coverage.mjs [--root <dir>]
- *   --root 指向一个含 extensions/shared/ext-guards/docs/stale-ctx-audit.md 与
+ *   --root 指向一个含 extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md 与
  *   extensions/{taiji,universal,shared}/ 的目录（默认仓库根；fixture 自测用）。
  *
  * 零第三方依赖（node:fs/node:path/node:url）。退出码：0 = 全部实际包已登记；1 = 有缺失或结构漂移。
@@ -35,7 +35,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_ROOT = join(__dirname, '..')
 
 const GROUPS = ['taiji', 'universal', 'shared']
-const AUDIT_REL = 'extensions/shared/ext-guards/docs/stale-ctx-audit.md'
+const AUDIT_REL = 'extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md'
 
 // ── --root 参数解析（fixture 自测入口，对齐 check-pi-semantics.mjs 惯例）──────
 let ROOT = DEFAULT_ROOT
@@ -129,7 +129,7 @@ if (missing.length > 0) {
     console.error(`  - ${p.name}（extensions/${p.group}/${p.name}）`)
   }
   console.error('')
-  console.error('修复：编辑 extensions/shared/ext-guards/docs/stale-ctx-audit.md 的 §3「全仓普查清单」表格，')
+  console.error('修复：编辑 extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md 的 §3「全仓普查清单」表格，')
   console.error('  为上述每个包补一行登记（列：包 / 命中点 / 判定 / 理由；同组多包可并入斜杠分隔的合并行），')
   console.error('  判定为「接入」的包还需在 §4「stale 静默语义」判定表补对应场景行。')
   console.error('设计依据：docs/architecture/crash-forensics-and-watchdog.md §3.3 D9 O1-2（B 方案：清单完备性检查）。')

@@ -52,7 +52,9 @@ const mainConfig = defineConfig({
   // 闭包内）。其 npm dist 对齐 extension-protocol 先例仅 ESM（exports 无 require
   // 条目）——不登记则档 1 CJS dist 把它 external 化为 require 链上的 ESM-only 依赖
   //（真实 require 断链形态，与 protocol 条目同为生效边界）。
-  noExternal: ['@zhushanwen/extension-protocol', '@zhushanwen/state-machine'],
+  // @zhushanwen/session-core [domain-model r4]：投递四态投影唯一状态机（chat 承诺队列
+  // 写侧 import）——同为 ESM-only dist，同批 noExternal 防止 CJS 档 require 断链。
+  noExternal: ['@zhushanwen/extension-protocol', '@zhushanwen/state-machine', '@zhushanwen/session-core'],
 })
 
 // ── 档 2：自包含 CJS bundle（host-surface D2） ──────────────────

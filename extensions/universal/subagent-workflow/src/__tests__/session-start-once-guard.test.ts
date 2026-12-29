@@ -28,7 +28,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-guards";
+import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-kit/guards";
 
 // ── mock modules（在 import 前声明；对齐 index-session-start.test.ts 内联 vi.mock 模式） ──
 

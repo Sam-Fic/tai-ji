@@ -407,7 +407,7 @@ describe("record id 透传（conformance MF-6）", () => {
     const h = makeDispatchPendingHarness();
     const result = await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-mf6-ok");
     expect(result.subagentId).toBe(h.record.id);
-    expect(h.deps.settleOneShotTurn).toHaveBeenCalledWith(h.record, expect.anything(), false);
+    expect(h.deps.settleOneShotTurn).toHaveBeenCalledWith(h.record, expect.anything(), false, { reopenGeneration: 0, turn: 0 }, undefined);
   });
 
   it("池获取失败早退：失败结果同样携带 record.id，引擎零 spawn", async () => {

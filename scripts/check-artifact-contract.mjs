@@ -126,7 +126,7 @@ function checkSecurityAndDecoupling() {
 }
 
 function checkToolNames() {
-  const src = read('extensions/taiji/artifact/index.ts')
+  const src = read('extensions/taiji/host-bridge/src/artifact/index.ts')
   const names = [...src.matchAll(/name:\s*['"]([a-z0-9_]+)['"]/g)].map((m) => m[1])
   const expected = ['artifact_register', 'artifact_present', 'artifact_comments_list', 'artifact_comment_respond']
   for (const n of expected) check(`tool name snake_case ${n}`, names.includes(n))
@@ -143,7 +143,7 @@ function checkNewDirsClean() {
     'packages/runtime/src/services/artifact',
     'packages/runtime/src/services/comment',
     'packages/ui/src/features/artifact',
-    'extensions/taiji/artifact',
+    'extensions/taiji/host-bridge/src/artifact',
     'packages/extension-protocol/src/extensions/artifact/__fixtures__',
   ]
   for (const dir of dirs) {

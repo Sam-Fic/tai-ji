@@ -43,7 +43,7 @@ import type { ProviderExtrasReader } from '../migration/provider-extras-migratio
 import {
   buildVirtualModelDefinitions,
   resolveContextWindowFromDirectory,
-} from '../../../../../extensions/universal/provider-aggregation/src/virtual-model-definitions.ts'
+} from '../../../../../extensions/universal/provider/src/aggregation/virtual-model-definitions.ts'
 
 // ======================================================================
 // ← src/services/__tests__/aggregation-catalog-consistency.test.ts

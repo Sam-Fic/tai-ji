@@ -32,8 +32,8 @@
 - 同一进程可能有多个 session。模块级 `let` 变量会被所有 session 共享，必须用闭包或 `session_start` 重建
 - 扩展不能依赖 fs 之外的 Node.js 原生模块（网络、child_process 等由 Pi 核心控制）。已知例外：
   - `@zhushanwen/pi-subagent-workflow` 走单执行链——SubprocessAgentRunner 委托 SubagentService.executeAndAwait（`executeAndAwait` → `runSpawn` → `spawn("pi", ["--mode","json"])` 子进程，进程隔离），`session-runner.runSpawn` 是**唯一**的 Pi 子进程 spawn 点（ADR-030 决策 2）
-  - `@zhushanwen/pi-base-tool-enhance` 的 bash 后台任务 spawn：`detached: true` 子进程 + per-session registry 目录 + 模块级轮询器单例判活（任务生命周期绑定 pi 进程而非 session——D7/D17 裁决见包内源码注释，原设计文档 base-tool-enhance.md 已删除，git 可追溯）
-  - `@zhushanwen/pi-provider-aggregation` 的守望 CLI spawn：`detached: true` 子进程执行扩展自带的 quota-watch CLI 产物，`stdio: ['pipe', logFd, logFd]`（stdout/stderr 落 watch.log、stdin 开管道作宿主死亡判据），child 与 stdin 句柄均 `unref`（宿主退得干净、管道保持打开）。等待循环全在子进程内，扩展进程零定时器（ADR-0190）；宿主死亡后由 stdin 流结束触发子进程无宿主收尾，结果经会话启动对账补送。watch.log 为追加型日志，扩展在每次起守望追加打开前按尺寸上限轮转：超过 2 MiB（`WATCH_LOG_MAX_BYTES`，extensions/universal/provider-aggregation `src/quota-watch/quota-watch-constants.ts`）即 rename 为 `watch.log.old`（覆盖上一份，单文件保留最近历史）——跨多次守望的累计日志有界（watch.log + .old ≤ 2×上限 + 单次守望追加量）
+  - `@zhushanwen/pi-base-tools`（enhance 子域）的 bash 后台任务 spawn：`detached: true` 子进程 + per-session registry 目录 + 模块级轮询器单例判活（任务生命周期绑定 pi 进程而非 session——D7/D17 裁决见包内源码注释，原设计文档 base-tool-enhance.md 已删除，git 可追溯）
+  - `@zhushanwen/pi-provider`（quota-watch 子域）的守望 CLI spawn：`detached: true` 子进程执行扩展自带的 quota-watch CLI 产物，`stdio: ['pipe', logFd, logFd]`（stdout/stderr 落 watch.log、stdin 开管道作宿主死亡判据），child 与 stdin 句柄均 `unref`（宿主退得干净、管道保持打开）。等待循环全在子进程内，扩展进程零定时器（ADR-0190）；宿主死亡后由 stdin 流结束触发子进程无宿主收尾，结果经会话启动对账补送。watch.log 为追加型日志，扩展在每次起守望追加打开前按尺寸上限轮转：超过 2 MiB（`WATCH_LOG_MAX_BYTES`，extensions/universal/provider `src/quota-watch/quota-watch-constants.ts`）即 rename 为 `watch.log.old`（覆盖上一份，单文件保留最近历史）——跨多次守望的累计日志有界（watch.log + .old ≤ 2×上限 + 单次守望追加量）
   - `execFileSync("git", ...)` 等只读子进程调用可使用 child_process
   - 引擎抽象（subagent-engine-abstraction.md，2026-08-25；已删除，git 可追溯）曾新增使用点：zcode launcher 的引擎 CLI `spawn`、引擎/执行器探针的 `execFile`、zcode reader 的 `node:sqlite` 动态 import。注意 ADR-030「唯一 spawn 点」字面只约束 **Pi 子进程**（subagent 执行链）的 spawn，非 pi 引擎的进程调用与原生模块使用不在该决策约束范围内。（终态更新：zcode 引擎已迁独立包 `packages/zcode-subagent-cli`，只走 app-server RPC 常驻子进程、不走 CLI spawn；zcode reader 的 `node:sqlite` 直读已随读链外移迁入引擎进程）
 - 旧包 `pi-workflow`/`pi-subagents` 的双 spawn 路径已废弃（见 [pi-ext-030](./adr/pi-ext-030-subagents-workflow-merge.md)）；旧包 `pi-subagents` 曾用的进程内 `createAgentSession()` 路径已回退为 spawn（进程隔离优先，见 pi-ext-030 决策记录）
@@ -84,7 +84,7 @@
 
 参数用 typebox `Type.Object()` + `StringEnum()` 定义 schema。
 
-**多 action tool 标准范式**（参考 `extensions/universal/scheduler/src/tool.ts` 的 `ScheduleControlParams`）：
+**多 action tool 标准范式**（参考 `extensions/universal/goal/src/scheduler/tool.ts` 的 `ScheduleControlParams`）：
 
 1. **运行时 schema**：扁平 `Type.Object`，`action` 字段用 `Type.Union([Type.Literal(...)])`（字段级，等价 enum，序列化为嵌套 anyOf 合规），各分支字段全部 `Type.Optional`；
 2. **类型层**：用 `Static<typeof Schema>` 派生扁平类型（单一来源，禁止手工另写 discriminated union——会导致类型与 schema 两处同步漂移，且双形陷阱检测需跨分支访问字段，严格 union 下编译报错）；
@@ -173,7 +173,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 `"nextTurn"`（队列到下一个用户 prompt）只属于 `pi.sendMessage()` 的 `deliverAs`，`sendUserMessage` 不支持。
 
-**`nextTurn` 只允许承载「已发生、不会因后续状态变化而失真」的一次性事实**[MANDATORY]——队列要等用户下一条 prompt 才 drain，中间可能隔着压缩、模型切换、上下文回退，触发时成立的判断到投递时可能已经是假话（2026-11-29 实测：23:10 触发的「已越阈值」在 04:25 才送达，而期间的手动压缩早已把用量从 613.5K 降到 235.9K）。常驻状态类内容（「到阈值了」「当前模型不可用」「已越过窗口触线」这类）的正确形态是**触发时只记 pending、在 `before_agent_start` 投递点用实时事实复核，不成立即丢弃**（`pi.on('before_agent_start', () => ({ message: {...} }))` 返回的 message 挂本轮 prompt，display:false 不进对话流；同款先例 = @zhushanwen/pi-todo 的 todo-context）。给**用户**看的状态播报则必须触发即达（`{triggerTurn:false}` 无 deliverAs），不得进任何队列。判据与登记处见 [system-notices 登记表](../../packages/extension-protocol/src/system-notices/registry.ts) 文件头（`scripts/check-system-notice-contract.mjs` 在 pre-commit 拦违规）。
+**`nextTurn` 只允许承载「已发生、不会因后续状态变化而失真」的一次性事实**[MANDATORY]——队列要等用户下一条 prompt 才 drain，中间可能隔着压缩、模型切换、上下文回退，触发时成立的判断到投递时可能已经是假话（2026-11-29 实测：23:10 触发的「已越阈值」在 04:25 才送达，而期间的手动压缩早已把用量从 613.5K 降到 235.9K）。常驻状态类内容（「到阈值了」「当前模型不可用」「已越过窗口触线」这类）的正确形态是**触发时只记 pending、在 `before_agent_start` 投递点用实时事实复核，不成立即丢弃**（`pi.on('before_agent_start', () => ({ message: {...} }))` 返回的 message 挂本轮 prompt，display:false 不进对话流；同款先例 = @zhushanwen/pi-goal（todo 子扩展）的 todo-context）。给**用户**看的状态播报则必须触发即达（`{triggerTurn:false}` 无 deliverAs），不得进任何队列。判据与登记处见 [system-notices 登记表](../../packages/extension-protocol/src/system-notices/registry.ts) 文件头（`scripts/check-system-notice-contract.mjs` 在 pre-commit 拦违规）。
 
 **静默注入（注入但不唤醒）**：`pi.sendMessage({ customType, content, display: false }, { triggerTurn: false })` —— agent 空闲时只 append 到会话态（进下一轮 LLM 上下文）而**不触发新 turn**；`display:false` 使其不进对话流（`custom_message` entry 由前端 display 过滤隐藏）。适用「信息应进上下文但不该打断、也不该自己产生一轮 LLM 请求」的场景。注意 `sendUserMessage` **恒触发一轮**（pi 语义：Always triggers a turn）——挂在 `agent_settled`（agent 已空闲）上的提醒类注入若用它，等于用户收工后还被强行唤醒烧一整轮全量上下文（先例事故：@zhushanwen/pi-smart-context 越档提醒，2026-09-19 修复改用本形态）。
 
@@ -183,7 +183,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 **可靠性分级（结果语义 vs 交互注入）[MANDATORY]**：event handler 里发消息必须先分清两类语义——
 
-- **结果语义通知**（subagent 完成、scheduler 触发、未来 webhook 等终态/结果类）：**必须走确认式送达**——经 `extensions/shared/delivery-port` 的 `port.deliver`（受理前投递日志落 session entry + 幂等键 + details-id 送达凭据 + session_start 差集重放，at-least-once；文本投递路径经 session-delivery 内核）；**禁止**依赖 steer/nextTurn/followUp 内存队列的 at-most-once 投递（消费窗极窄，基线事故十余次完成仅送达 1 次）。约束登记 [docs/constraints.json](../constraints.json) C-ext-19，机器检查 `check_subagent_channels.py`（pre-commit + CI）。
+- **结果语义通知**（subagent 完成、scheduler 触发、未来 webhook 等终态/结果类）：**必须走确认式送达**——经 `extensions/universal/notify/src/delivery-port` 的 `port.deliver`（受理前投递日志落 session entry + 幂等键 + details-id 送达凭据 + session_start 差集重放，at-least-once；文本投递路径经 session-delivery 内核）；**禁止**依赖 steer/nextTurn/followUp 内存队列的 at-most-once 投递（消费窗极窄，基线事故十余次完成仅送达 1 次）。约束登记 [docs/constraints.json](../constraints.json) C-ext-19，机器检查 `check_subagent_channels.py`（pre-commit + CI）。
 - **交互式注入**（非结果语义：实时 steer 用户意图、followUp 续推）：上表 deliverAs 两模式照常适用，不在禁令内——禁令对象是「结果语义的一次性通知」，不是交互式 steer。
 
 ## 模型引用解析 [MANDATORY]
@@ -206,7 +206,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 ## 命令/技能获取 [MANDATORY]
 
-扩展域内任何「发现可执行 skill / 校验技能可用」一律走共享包 `@zhushanwen/pi-exec-skills`（`extensions/shared/exec-skills/`）：`detectExecSkills` 自研扫描直读磁盘 = **发现**（表单列出可用技能，技能热装即时可见，无 reload 滞后）；`resolveSkills` = **执行门禁**（pi 注册表 `pi.getCommands()` 过滤 `source === "skill"` 确认 pi 实际认得，注入前把关）——扫描与门禁两段消费语义闭环，**禁止各扩展自扫 skill 目录或直用 pi 注册表快照形成第二实现**。
+扩展域内任何「发现可执行 skill / 校验技能可用」一律走 `exec-skills`（W3 起收编为 `extensions/universal/goal/src/plan/exec-skills/`，原 `@zhushanwen/pi-exec-skills` 共享包）：`detectExecSkills` 自研扫描直读磁盘 = **发现**（表单列出可用技能，技能热装即时可见，无 reload 滞后）；`resolveSkills` = **执行门禁**（pi 注册表 `pi.getCommands()` 过滤 `source === "skill"` 确认 pi 实际认得，注入前把关）——扫描与门禁两段消费语义闭环，**禁止各扩展自扫 skill 目录或直用 pi 注册表快照形成第二实现**。
 
 - **原因**：`pi.getCommands()` 返回 resource loader 的启动加载集（reload 才刷新的滞后快照）——发现范围用它会让新装技能不可见；执行侧它才是权威（快照滞后只造成「刚装技能本 turn 门禁拒绝」，重试即过）
 - **检查**：依赖登记方向经 `check-extension-dependencies.mjs` 双向校验——包 package.json dependencies/peerDependencies 声明的 `@zhushanwen/*` / `@taiji/*` 包未登记进 extension-dependencies.json 该条目 dependsOn 即红（漏登记，含 shared 库条目存在性），dependsOn 引用的 workspace 内包无法解析同样即红（悬空引用）；pi bump 的目录/overrides 语义漂移由共享包对拍测试兜住（[docs/pi-semantics.json](../pi-semantics.json) PS-67 探针）
@@ -266,7 +266,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 - **命名 = `<extension简名>-ext-config.json`**（从 extension 名直接推导）：`permission-ext-config.json` / `scheduler-ext-config.json` / `rename-session-ext-config.json`
   - 后缀 `-ext-config` 与 config skill 名 `<简名>-ext-config` 对齐：skill（SKILL.md 指导文档）与它指导的配置文件（.json 数据）同名配对，agent 按 skill 名即可定位到配置文件，反之亦然
-  - 禁止语义名（`model-policy.json`）、无后缀简写（`permission.json`）与 `<名>-config.json`（`permission-config.json`）——统一经 `@zhushanwen/pi-llm-shared` 的 `getConfigPath(pkgName)` 生成路径，调用方不自拼文件名
+  - 禁止语义名（`model-policy.json`）、无后缀简写（`permission.json`）与 `<名>-config.json`（`permission-config.json`）——统一经 `@zhushanwen/pi-ext-kit/config` 的 `getConfigPath(pkgName)` 生成路径，调用方不自拼文件名
 - `<agentDir>` = pi 的 `getAgentDir()`（`PI_CODING_AGENT_DIR` 覆盖，默认 `~/.pi/agent`；taiji 隔离环境 `~/.taiji/agent`）
 - shared 库（如 quota-providers）的领域数据文件（providers.json / secrets.json / quota-cache.json）也放 `config/`，可用领域名（非包名）
 - 目录形态的配置（如 plan-templates/）不在此约定内
@@ -284,7 +284,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 - **过渡性标记 [强制]**：迁移 hook 是为平滑老用户升级而设的**过渡机制，不是永久逻辑**。每个迁移 hook 必须在代码注释里标注：
   - `Added in v<X.Y.Z>`（加入此 hook 的版本）
   - `Remove after v<N>.0.0`（计划去除版本 = 加入版本的下一个个 major release 之后；到达时必须删除迁移 hook——老用户已充分迁移，新用户不存在旧路径）
-- **幂等要求**（迁移逻辑复用 `@zhushanwen/pi-llm-shared` 的 `migrateLegacyConfig` 工具）：
+- **幂等要求**（迁移逻辑复用 `@zhushanwen/pi-ext-kit/config` 的 `migrateLegacyConfig` 工具）：
   - 旧路径不存在 → noop
   - 旧路径存在 + 新路径不存在 → `renameSync`（同盘原子搬移）
   - 旧路径存在 + 新路径已存在 → **删除旧文件**（新的是当前配置，旧的是残留副本；pi 运行时只读新路径，保留旧只制造 warn 噪音）
@@ -300,7 +300,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 | 包 | 旧路径 | 新路径 |
 |---|---|---|
 | `pi-permission` | `<agentDir>/permission-config.json` | `<agentDir>/config/permission-ext-config.json` |
-| `pi-rename-session` | 已合规 | `<agentDir>/config/rename-session-ext-config.json`（llm-shared 派生，无迁移脚本） |
+| `pi-session` | 已合规 | `<agentDir>/config/rename-session-ext-config.json`（ext-kit/config 派生，无迁移脚本） |
 
 #### 启动配置声明 [强制]
 
@@ -333,11 +333,11 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 **校验**：`npx ajv-cli validate -s extension-dependencies.schema.json -d extension-dependencies.json`
 
-### Peer 版本联动：SW 精确依赖 pi-structured-output [强制]
+### Peer 版本联动：SW 精确依赖 pi-base-tools [强制]
 
-`@zhushanwen/pi-subagent-workflow`（SW）对 `@zhushanwen/pi-structured-output`（SO）的 peer 依赖是**精确版本**（开发态 `workspace:*`，`pnpm publish` 时解析为无范围的精确版本号，如 `5.0.2`）——不是 `^` 范围。
+`@zhushanwen/pi-subagent-workflow`（SW）对 `@zhushanwen/pi-base-tools`（structured-output 随 W7 并入的合并包）的 peer 依赖是**精确版本**（开发态 `workspace:*`，`pnpm publish` 时解析为无范围的精确版本号，如 `5.0.2`）——不是 `^` 范围。
 
-**因此 SO 单独 bump 必须同步重发 SW**：npm 7+ 默认自动安装 peerDependencies 并严格解析——SO 发了新版本而 SW 未重发时，用户环境装新 SO + 旧 SW 会因旧 SW 的 peer 声明仍锁旧精确版本而报 ERESOLVE（装不上/需 --legacy-peer-deps 强装）。两包语义上本就同进退：`PI_WORKFLOW_SCHEMA` env 隐式契约 + 256KiB 上限由跨包契约测试锁字节相等（原裁决记录 structured-output-redesign.md §7 补记 C——已删除，git 可追溯），一端演进而另一端不跟即静默断桥。
+**因此 pi-base-tools 单独 bump 必须同步重发 SW**：npm 7+ 默认自动安装 peerDependencies 并严格解析——pi-base-tools 发了新版本而 SW 未重发时，用户环境装新 SO + 旧 SW 会因旧 SW 的 peer 声明仍锁旧精确版本而报 ERESOLVE（装不上/需 --legacy-peer-deps 强装）。两包语义上本就同进退：`PI_WORKFLOW_SCHEMA` env 隐式契约 + 256KiB 上限由跨包契约测试锁字节相等（原裁决记录 structured-output-redesign.md §7 补记 C——已删除，git 可追溯），一端演进而另一端不跟即静默断桥。
 
 **一般化规则**：凡 peerDependencies 引用兄弟 extension 包（而非 `@earendil-works/pi-*` 上游）且发布态为精确版本的，被依赖包任何 bump 都必须同 PR/同批重发依赖包；只 bump 一端时 changeset 必须显式说明另一端为何可以不跟（如确无契约范围变更）。
 

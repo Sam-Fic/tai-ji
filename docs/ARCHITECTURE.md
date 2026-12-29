@@ -119,7 +119,7 @@ pi 子进程事件 → infra/pi/event-adapter(翻译) → ServerMessage(WS)
 
 ## 共享状态机基建（state-machine）
 
-`packages/state-machine`（npm `@zhushanwen/state-machine`，[ADR-0152](adr/decisions.md)）是「领域状态必须显式状态机」裁决的共享实现载体，与 shared 的分工 = shared 承载协议类型（无运行期实现），本包承载运行时机器机制：`defineStateMachine` 声明式工厂（词表 + 行式转移表 + guard + 动作引用 + 每实体错误策略）+ `transition` 纯函数内核 + `runTransition` 事务编排外壳 + `generateTableTests` 穷举单测生成。零运行时依赖；runtime / subagent-core / extension-protocol 经 workspace 依赖，pi 扩展侧（goal 等）经 npm 发布通道依赖（发布位次：基建包先行于依赖它的包进 npm）。存量五域状态机（workflow run / 画布节点 / plan / goal / permanent-session）与归档单元已迁移至本基建（领域登记见 [domain-model.md](domain-model.md)「状态机基建」节），新有状态领域一律声明即用。
+`packages/state-machine`（npm `@zhushanwen/state-machine`，[ADR-0152](adr/decisions.md)）是「领域状态必须显式状态机」裁决的共享实现载体，与 shared 的分工 = shared 承载协议类型（无运行期实现），本包承载运行时机器机制：`defineStateMachine` 声明式工厂（词表 + 行式转移表 + guard + 动作引用 + 每实体错误策略）+ `transition` 纯函数内核 + `runTransition` 事务编排外壳 + `generateTableTests` 穷举单测生成。零运行时依赖；runtime / subagent-core 经 workspace 依赖，pi 扩展侧（goal 等）经 npm 发布通道依赖（发布位次：基建包先行于依赖它的包进 npm）。存量五域状态机（workflow run / 画布节点 / plan / goal / permanent-session）与归档单元已迁移至本基建（领域登记见 [domain-model.md](domain-model.md)「状态机基建」节），新有状态领域一律声明即用。
 
 ## 核心架构约束
 

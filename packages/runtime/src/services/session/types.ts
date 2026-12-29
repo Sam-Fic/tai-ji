@@ -15,6 +15,7 @@
 import type { ServerMessage, PiMessageEntry, PiToolCallEntryForm, SessionSurface } from '@taiji/shared'
 import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/extension-protocol'
 import type { ScannedSessionMeta } from '../ports/session.js'
+import type { SessionOrigin } from '@zhushanwen/session-core'
 
 /**
  * SendMessage hook:消息发送前触发,可阻止发送或改写内容。
@@ -143,6 +144,12 @@ export interface IManagedSessionView {
    * 历史判据 + 用途② 抑制类判别），其余一律禁止。
    */
   surface?: SessionSurface
+  /**
+   * R2：会话身份来源（内存态，唯一权威派生源）。surface / spawnSource 由它派生
+   * （surface = origin.kind==='btw' ? 'btw' : 'sidebar'；spawnSource 仅 origin.kind==='agent'）；
+   * 持久权威 = `<sessionFile>.meta.json` 的 origin 键，本字段只承载 active 路径读投影。
+   */
+  origin?: SessionOrigin
   /**
    * 父 session 血缘键（FR-2 active 路径回传血缘）。fork 出的 session 在 initializeManagedSession
    * 时写入，toSummary 透传到 SessionSummary.parentSession。源 session 未落盘时用源 sessionId 作

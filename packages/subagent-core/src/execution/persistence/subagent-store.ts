@@ -191,7 +191,7 @@ import {
   settleTurnImpl,
   startTurnImpl,
 } from "./subagent-store-turns.ts";
-import type { TurnsCtx } from "./subagent-store-turns.ts";
+import type { TurnsCtx, SubagentTurnWriteGate } from "./subagent-store-turns.ts";
 import { reconstructFromFile } from "./session-reconstructor.ts";
 import type { MemberEdgeKind } from "../domain/group-types.ts";
 import type { IdentityHeaderRecon } from "./session-reconstructor.ts";
@@ -738,8 +738,8 @@ export class SubagentStore {
    *
    * @returns false = id 不在内存（debug 留痕，无副作用）。
    */
-  startTurn(id: string): boolean {
-    const started = startTurnImpl(id, this.turnsCtx);
+  startTurn(id: string, gate?: SubagentTurnWriteGate): boolean {
+    const started = startTurnImpl(id, this.turnsCtx, gate);
     // [组边沿② turn-started] 成员重新在途（续聊翻边——新事实经下一落定边沿进组交付）。
     if (started) {
       const record = this.records.get(id);
@@ -781,8 +781,8 @@ export class SubagentStore {
    * @throws Error 子代理终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
    *         fail-fast，对齐 settleTurnToIdle A3 断言）。
    */
-  settleTurn(id: string, outcome: SubagentTurnSettlementOutcome): boolean {
-    const settled = settleTurnImpl(id, outcome, this.turnsCtx);
+  settleTurn(id: string, outcome: SubagentTurnSettlementOutcome, gate?: SubagentTurnWriteGate): boolean {
+    const settled = settleTurnImpl(id, outcome, this.turnsCtx, gate);
     // [组边沿③ turn-ended] 回合落定（idle ⟺ 无在途回合——组 due 判据的落定位）。
     if (settled) {
       const record = this.records.get(id);

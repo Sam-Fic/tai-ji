@@ -191,7 +191,7 @@ packages/renderer/src/lib/subagent-bucket.ts:40
 
 **判定：可行。** 已有一个跑通的同类样板：todo / goal 在协议 widget 区产 `tab-bar + list-tree`，
 宿主 `TrayWidgetPanel` 只做 head + 递归渲染（148 行，零业务语义）。todo 的生产端：
-`extensions/universal/todo/src/model.ts:163 buildGui` → `:177 guiComponent("tab-bar", {tabs, sections})`
+`extensions/universal/goal/src/todo/model.ts:163 buildGui` → `:177 guiComponent("tab-bar", {tabs, sections})`
 → `:189-196 meta{title,status,progress,icon:'list-checks',badge}`；
 推送端 `todo/src/index.ts:54-56 setWidgetDual(ctx, "todo", {gui: buildGui(...)})`。
 

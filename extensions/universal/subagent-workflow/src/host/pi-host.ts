@@ -4,8 +4,8 @@
 // docs/architecture/subagent-core-package-extraction.md §3.3 D2（含计划期契约细化 3 条）。
 //
 // 本文件属壳侧（shell），不进 core 切面——对 pi SDK 与 pi 宿主协作件
-// （@earendil-works/pi-coding-agent / @zhushanwen/pi-extension-logger /
-// @zhushanwen/pi-pending-notifications / @zhushanwen/pi-delivery-port）的运行时
+// （@earendil-works/pi-coding-agent / @zhushanwen/pi-ext-kit/logger /
+// @zhushanwen/pi-notify / @zhushanwen/pi-notify/delivery-port）的运行时
 // import 收敛在此层，core 闭包（D9 检查对象）不得出现这些包。
 //
 // 端口语义：
@@ -26,7 +26,7 @@
 //   - countActiveFromEntries 适配：pi 侧真函数返回 CountActiveResult 对象，core
 //     端口契约是 number（core 消费方只读 .count，notify-ports.ts 契约注释）——
 //     foundation 单元登记给本单元的适配责任。
-//   - getDeliveryPort 透传：@zhushanwen/pi-delivery-port 的进程级槽访问器本体直传
+//   - getDeliveryPort 透传：@zhushanwen/pi-notify/delivery-port 的进程级槽访问器本体直传
 //     （core 闭包红线禁 import 该包，经 NotifyDomainPorts.getDeliveryPort 端口注入
 //     访问器——notifier 消费点每次即到即读，禁缓存实例引用）。core 侧
 //     DeliveryPortHandle 转写类型与其返回结构逐字段结构兼容——结构兼容由本注入点
@@ -41,14 +41,14 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
-import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { countActiveFromEntries } from "@zhushanwen/pi-notify";
+import { getDeliveryPort } from "@zhushanwen/pi-notify/delivery-port";
 
 import type { DiscoveryRoot, HostServices, ResourceSource } from "@zhushanwen/subagent-core";
 import type { LogLevel } from "@zhushanwen/subagent-core";
 import type { NotifyDomainPorts } from "@zhushanwen/subagent-core";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 // ── taiji 设置页 agent 扫描目录（agent-dir-bridge） ──
 
@@ -380,10 +380,13 @@ export function createPiHostServices(): HostServices {
  * 外挂；白名单把缺省方向反转，外挂止步于主进程，进孙进程必须落在受管集内。
  *
  * 剔除名单（池内收窄，只列「孙进程里必然无用或有害」的受管包）：
- * - 交互决策类（plan / canvas / goal）：需要人类在 GUI 裁决，孙进程无人可问，
- *   加载后只会多出挂起等待的工具入口；
- * - 会话管理类（session-manager）：managed session 是主 agent 专属能力，孙进程不得创建或接管；
- * - 定时调度类（scheduler）：定时任务是会话级能力，孙进程生命周期短且一次性。
+ * - 交互决策类（canvas / pi-goal 合并包）：需要人类在 GUI 裁决，孙进程无人可问，
+ *   加载后只会多出挂起等待的工具入口（pi-goal 合并包同时承载 plan/todo/scheduler，
+ *   W3 合包后整包剔除——原 plan / scheduler 单独段随包消失）；
+ * - 会话管理类（pi-session，W5 合并包：session-reader + session-manager + rename-session）：
+ *   managed session 是主 agent 专属能力，孙进程不得创建或接管；合包后整包剔除（两形态段集
+ *   改指 pi-session / universal/session）——孙进程不再继承 session_read / rename_session
+ *   （锁定终案已核：subagent-core 与 pi-subagent-cli 不把 session_read 当孙进程工具）。
  *
  * 组成唯一登记处（runtime 侧受管集全量下发、本层三根镜像判定 + 名单收窄，无第二份
  * 判据副本——改剔除项只改此处并同步 pi-host.test.ts 用例，以及 spawn-runner.ts
@@ -394,25 +397,22 @@ export function createPiHostServices(): HostServices {
  * 两条装配路径行为不一致。
  */
 const GRANDCHILD_EXCLUDED_PKG_SEGMENTS: readonly (readonly string[])[] = [
-  // plan：计划模式需人在审阅条裁决（submit-review 挂起等用户）
-  ["@zhushanwen", "pi-plan"],
-  ["universal", "plan"],
   // canvas：问题解决画布需人在 overlay 裁决
   ["@zhushanwen", "pi-canvas"],
   ["taiji", "canvas"],
-  // goal：目标循环需用户确认
+  // pi-goal（W3 合并包：goal + plan + todo + scheduler）：目标循环/计划模式需用户确认，
+  // 定时任务属主会话能力，孙进程无生命周期承载——整包剔除（原 plan / scheduler 两组段
+  // 随合包删除，goal 组段已命中整包目录）
   ["@zhushanwen", "pi-goal"],
   ["universal", "goal"],
-  // session-manager：managed session 工具仅限主 agent，孙进程不得继承
-  ["@zhushanwen", "pi-session-manager"],
-  ["universal", "session-manager"],
-  // scheduler：定时任务属主会话能力，孙进程无生命周期承载
-  ["@zhushanwen", "pi-scheduler"],
-  ["universal", "scheduler"],
+  // pi-session（W5 合并包：reader + manager + rename）：managed session 工具仅限主 agent，
+  // 孙进程不得继承；整包剔除同时覆盖 session_read / rename_session（原 session-manager 段集随合包替换）
+  ["@zhushanwen", "pi-session"],
+  ["universal", "session"],
 ];
 
-/** structured-output 包名（包组 peerDep 解析锚点与诊断文案用；匹配判据见排除名单）。 */
-const GRANDCHILD_EXTENSION_NPM_PKG = "@zhushanwen/pi-structured-output";
+/** base-tools 合并包包名（W7：structured-output 并入 @zhushanwen/pi-base-tools；独立 pi 形态 peerDep 解析锚点与诊断文案用）。 */
+const GRANDCHILD_EXTENSION_NPM_PKG = "@zhushanwen/pi-base-tools";
 
 /**
  * 孙进程扩展路径集解析（白名单；argv / peerDep 解析器 / 受管判定基经参数注入，纯函数可测）：
@@ -420,7 +420,8 @@ const GRANDCHILD_EXTENSION_NPM_PKG = "@zhushanwen/pi-structured-output";
  *      （= runtime extension-service 下发的 staged/安装受管集），减去剔除名单。该形态
  *      判据 = argv 有 `--extension`（taiji spawn 恒带）。
  *   2. 独立 pi 形态（npm 安装、无 taiji runtime）：从包自身 optional peerDep 解析
- *      structured-output sibling 路径（安装了即解析、未安装则空）。
+ *      base-tools 包根（W7 合包后 structured-output 在 @zhushanwen/pi-base-tools 内；
+ *      安装了即解析、未安装则空）。
  * e2e 门：resolveE2eFaux 命中（faux-llm-ext.ts 在盘）时追加进结果末尾——见
  * resolveE2eFauxExtensionPath 注释。双源皆空且无 e2e faux = 空数组（不炸；带
  * schema run 的 fail-fast 属 H3 断言，非本通道职责）。
@@ -541,7 +542,7 @@ function resolveStructuredOutputPeer(): string | undefined {
     return dirname(require.resolve(`${GRANDCHILD_EXTENSION_NPM_PKG}/package.json`));
   } catch (err) {
     getLogger("pi-host").debug(
-      "[pi-host] structured-output optional peerDep 未解析（独立形态未安装，孙进程扩展集回退空）",
+      "[pi-host] base-tools optional peerDep 未解析（独立形态未安装，孙进程扩展集回退空）",
       { reason: toErrorMessage(err) },
     );
     return undefined;

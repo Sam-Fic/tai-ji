@@ -44,8 +44,8 @@ describe("handleMessageEnd（D13① role 过滤）", () => {
 		} as unknown as Parameters<typeof handleMessageEnd>[2];
 		await handleMessageEnd(session, ctx(), event);
 
-		// 加权口径同 service.test.ts：100×1 + 20×0.02 + 50×2 = 200.4
-		expect(session.state?.tokensUsed).toBe(200.4);
+		// 加权口径同 service.test.ts：100×1 + 20×0.02 + 50×2 = 200.4（会话内存读数，D50 不持久化）
+		expect(session.usage.cumulative).toBe(200.4);
 	});
 
 	it("user：进入消费路径（applyEvent 被调；token 累加由 service 层 assistant-only 收窄）", async () => {

@@ -5,7 +5,7 @@
  * 契约两端（此前各持一份同构差集实现，对齐手段是注释）：
  *  - extension 侧：@zhushanwen/pi-base-tool-enhance 对账（原 collectUnsettledTaskIds：
  *    session_start 时对「entries 显示活跃但任务已终态」的 bt- 任务补写注销）
- *  - extension 侧：@zhushanwen/pi-pending-notifications 检查判据（原
+ *  - extension 侧：@zhushanwen/pi-notify 检查判据（原
  *    scanPendingEntries + filterActiveRegisters；其 types/currentSessionId/normalize
  *    过滤是 pending 产品语义，留在 pending 侧，不在本模块）
  *
@@ -521,4 +521,25 @@ export function classifyPendingEntryEvent(entry: unknown): PendingEntryEventView
     return { kind: 'register', id: data.id, ...(typeof data.type === 'string' ? { type: data.type } : {}) }
   }
   return { kind: 'unregister', id: data.id }
+}
+
+/**
+ * bash 域 pending 在册投影（R3 / 判据 11 唯一差集入口）：统一 Session 的原始 custom
+ * entries（`pending:register` / `pending:unregister`）→ 活跃 register 中 `data.type === 'bash'`
+ * 的 id 列表（保持 register 顺序）。
+ *
+ * 差集规则单源 = scanPendingEntries + applyPendingDiff（本函数不复制抵消/去重/世代判据）；
+ * 域过滤是消费策略（workflow / session / subagent 债权故意长期在途，不阻塞收割）。
+ * 纯投影、不落盘：`Subagent.pendingBashTaskIds` 每次由条目现算（PR-R3-1）。
+ */
+export function pendingBashTaskIdsOf(entries: readonly unknown[]): string[] {
+  const active = applyPendingDiff(scanPendingEntries(entries))
+  const ids: string[] = []
+  for (const { data } of active) {
+    const id = data.id
+    if (typeof id !== 'string' || id === '') continue
+    if (data.type !== 'bash') continue
+    ids.push(id)
+  }
+  return ids
 }

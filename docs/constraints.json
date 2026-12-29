@@ -190,7 +190,7 @@
       "id": "C-pi-09",
       "summary": "系统提示词替换走 --system-prompt CLI（仅新会话），追加走 extension before_agent_start hook（每轮热生效）；禁 hook 内整段替换",
       "scope": [
-        "extensions/taiji/system-prompt/**",
+        "extensions/taiji/host-bridge/src/system-prompt/**",
         "packages/runtime/src/**"
       ],
       "authority": [
@@ -1735,7 +1735,7 @@
     },
     {
       "id": "C-ext-19",
-      "summary": "结果语义通知必须走确认式送达（extensions/shared/delivery-port 的 port.deliver——受理前投递日志落 session entry + 幂等键 + details-id 送达凭据 + session_start 差集重放，at-least-once），禁止新建依赖 pi 内存队列（steer/nextTurn/followUp）的 at-most-once 通道；交互式注入仅限非结果语义。scheduler 到期触发注入已改判（2026-09-14 用户裁决，权威源 scheduler-steer-direct-dispatch.md 裁决记录）：投递模型被 steer 直投 + 受理即记账重构，scheduler 触发按「提醒语义非结果语义」处置，at-least-once 降级为受理后 at-most-once 属设计已接受代价（busy 打断/abort 丢轮/无合批三代价四要素登记于该设计 §5），pi-boundary-reliability 附录 B 的 scheduler 账本化迁移待办随之逐条处理完毕（2026-09-15）。生效口径：新代码即禁、存量经白名单逐文件定性与 g4-allow 行级豁免；G4（check_subagent_channels.py）按方案 B 实装（port 为唯一合法 custom 注入点）：规则 1 扫描 extensions/ 全部 .ts、deliverAs 词表含 followUp、白名单 11 条逐文件定性（shared/delivery-port 等）；deliverAs 变量传参形态不在检查射程（goal/plan 等经参数传递的注入由端口迁移波次收敛）。scheduler 改判（提醒语义）保持——结果语义义务仅当其未来承载结果语义通知时重新评估",
+      "summary": "结果语义通知必须走确认式送达（extensions/universal/notify/src/delivery-port 的 port.deliver——受理前投递日志落 session entry + 幂等键 + details-id 送达凭据 + session_start 差集重放，at-least-once），禁止新建依赖 pi 内存队列（steer/nextTurn/followUp）的 at-most-once 通道；交互式注入仅限非结果语义。scheduler 到期触发注入已改判（2026-09-14 用户裁决，权威源 scheduler-steer-direct-dispatch.md 裁决记录）：投递模型被 steer 直投 + 受理即记账重构，scheduler 触发按「提醒语义非结果语义」处置，at-least-once 降级为受理后 at-most-once 属设计已接受代价（busy 打断/abort 丢轮/无合批三代价四要素登记于该设计 §5），pi-boundary-reliability 附录 B 的 scheduler 账本化迁移待办随之逐条处理完毕（2026-09-15）。生效口径：新代码即禁、存量经白名单逐文件定性与 g4-allow 行级豁免；G4（check_subagent_channels.py）按方案 B 实装（port 为唯一合法 custom 注入点）：规则 1 扫描 extensions/ 全部 .ts、deliverAs 词表含 followUp、白名单 11 条逐文件定性（shared/delivery-port 等）；deliverAs 变量传参形态不在检查射程（goal/plan 等经参数传递的注入由端口迁移波次收敛）。scheduler 改判（提醒语义）保持——结果语义义务仅当其未来承载结果语义通知时重新评估",
       "scope": [
         "extensions/**",
         "packages/session-delivery/**"
@@ -1935,7 +1935,7 @@
     },
     {
       "id": "C-proc-11",
-      "summary": "npm 发布范围一致性：dist 发布包 files 白名单 ↔ 构建产出双向对齐——files 条目须磁盘存在且非空（幽灵条目拦截，npm pack 对幽灵条目静默跳过）、包内顶层 dist* 产物目录须被 files 覆盖（漏声明方向反向覆盖），由 check-publish-surface.mjs 在发布门（release workflow publish 前）与 CI PR invariants 双点强制（刻意不挂 pre-commit：dist 产物被 gitignore，干净 checkout 必红）；新增产物档须同批挂 workflow 构建步骤 + files 白名单条目 + 检查覆盖（三者缺一不可）；自包含档命名约定 dist.bundle 且须内联全部运行时依赖（静态 require 探针，裸名外部说明符红）；非发布用途构建目录禁用 dist 前缀（否则反向覆盖检查误红，改名即可）；非 workspace 包机制上不经 changeset 发布线（changesets 按 workspace 发现包），防手滑 npm publish 一律 private:true",
+      "summary": "npm 发布范围一致性：dist 发布包 files 白名单 ↔ 构建产出双向对齐——files 条目须磁盘存在且非空（幽灵条目拦截，npm pack 对幽灵条目静默跳过）、包内顶层 dist* 产物目录须被 files 覆盖（漏声明方向反向覆盖），由 check-publish-surface.mjs 在发布门（release workflow publish 前）与 CI PR invariants 双点强制（刻意不挂 pre-commit：dist 产物被 gitignore，干净 checkout 必红）；新增产物档须同批挂 workflow 构建步骤 + files 白名单条目 + 检查覆盖（三者缺一不可）；自包含档命名约定 dist.bundle 且须内联全部运行时依赖（静态 require 探针，裸名外部说明符红）；非发布用途构建目录禁用 dist 前缀（否则反向覆盖检查误红，改名即可）；非 workspace 包机制上不经 changeset 发布线（changesets 按 workspace 发现包），防手滑 npm publish 一律 private:true；publishConfig 指针（main/types/exports）须命中非空产物文件",
       "scope": [
         "packages/**",
         ".github/workflows/release-npm.yml",
@@ -2086,7 +2086,7 @@
         "packages/pi-subagent-cli/src/**",
         "packages/subagent-core/src/execution/**",
         "extensions/universal/goal/src/**",
-        "extensions/universal/pending-notifications/src/**",
+        "extensions/universal/notify/src/**",
         "packages/runtime/src/services/session/message-dispatcher.ts",
         "packages/runtime/src/infra/pi/rpc-client.ts"
       ],
@@ -2209,13 +2209,14 @@
     },
     {
       "id": "C-ext-21",
-      "summary": "rename-session 的 isSubagentSession 靠嗅探 sessionDir 含 <sep>subagents<sep> 段识别 subagent 会话并跳过重命名，与 subagent-core path-encoding.ts getSubagentSessionDir 的布局互为跨包隐式契约——session-store-layout-inversion（ADR-0151）后布局 = <dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/（分区键 mainSessionId，旧 encodeCwd 层消除），嗅探规则「含 <sep>subagents<sep> 段」对新布局同构命中无需形态分支；改任一端路径形态另一端必同步（改 path-encoding 布局须核对 llm.ts 嗅探仍同构命中；改嗅探须核对实际布局）；三模式入口（turn_end / message_end / rename_session 工具）均复用该检查",
+      "summary": "rename-session 的 isSubagentSession 靠嗅探 sessionDir 含 <sep>subagents<sep> 段识别 subagent 会话并跳过重命名，与 shared 单源谓词 isSubagentSessionFilePath（packages/shared/src/session-store-paths.ts，路径含 subagents/sessions 连续段；runtime 扫描侧同调）及 subagent-core path-encoding.ts getSubagentSessionDir 的布局互为跨包隐式契约——session-store-layout-inversion（ADR-0151）后布局 = <dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/（分区键 mainSessionId，旧 encodeCwd 层消除），嗅探规则「含 <sep>subagents<sep> 段」对新布局同构命中无需形态分支；改任一端路径形态另一端必同步（改布局须同步 shared 谓词与 llm.ts 嗅探；改名/改嗅探须核对实际布局）；三模式入口（turn_end / message_end / rename_session 工具）均复用该检查",
       "scope": [
+        "packages/shared/src/session-store-paths.ts",
         "packages/subagent-core/src/execution/assembly/path-encoding.ts",
-        "extensions/universal/rename-session/**"
+        "extensions/universal/session/src/rename/**"
       ],
       "authority": [
-        "../extensions/universal/rename-session/src/llm.ts"
+        "../extensions/universal/session/src/rename/llm.ts"
       ],
       "dimensions": [
         "arch-boundary"
@@ -2385,14 +2386,13 @@
     },
     {
       "id": "C-pi-17",
-      "summary": "extension 异步回调 stale ctx 检查：跨 session 生命周期存活的异步回调（compact 的 onComplete/onError、timer tick、延迟回调）禁止裸调捕获的 pi/ctx——必须经 ext-guards guardStaleCtx 包裹（前置代际检查 isCtxStale 主判 + pi stale 错误文案 'stale after session replacement' 兜底分诊；stale 静默降级走 onStale 观测，非 stale 原样上抛不吞真实 bug）；接入包须在 ext-guards/docs/stale-ctx-audit.md 登记「stale 静默语义」判定（stale 静默意味着什么 + 用户出路）。文案是 pi 语义断言（PS-30），随 pi 版本门禁自动重验，文案变更时检查退化为全部上抛（有痕，门禁报红）；【2026-09-12 恢复登记】原 C-pi-15 被 dev-0.9.17 合并对侧重写顶出（该号现被 mutation reply 约束占用），改登 C-pi-16；【2026-09-13 合并改号】原编号 C-pi-16 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
+      "summary": "extension 异步回调 stale ctx 检查：跨 session 生命周期存活的异步回调（compact 的 onComplete/onError、timer tick、延迟回调）禁止裸调捕获的 pi/ctx——必须经 pi-ext-kit/guards guardStaleCtx 包裹（前置代际检查 isCtxStale 主判 + pi stale 错误文案 'stale after session replacement' 兜底分诊；stale 静默降级走 onStale 观测，非 stale 原样上抛不吞真实 bug）；接入包须在 extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md 登记「stale 静默语义」判定（stale 静默意味着什么 + 用户出路）。文案是 pi 语义断言（PS-30），随 pi 版本门禁自动重验，文案变更时检查退化为全部上抛（有痕，门禁报红）；【2026-09-12 恢复登记】原 C-pi-15 被 dev-0.9.17 合并对侧重写顶出（该号现被 mutation reply 约束占用），改登 C-pi-16；【2026-09-13 合并改号】原编号 C-pi-16 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
       "scope": [
-        "extensions/shared/ext-guards/**",
+        "extensions/shared/ext-kit/src/guards/**",
         "extensions/universal/smart-context/**",
-        "extensions/universal/plan/**",
-        "extensions/universal/provider-live-sync/**",
-        "extensions/universal/scheduler/**",
-        "extensions/universal/structured-output/**",
+        "extensions/universal/goal/**",
+        "extensions/universal/provider/**",
+        "extensions/universal/base-tools/**",
         "extensions/universal/subagent-workflow/**",
         "docs/pi-semantics.json",
         "docs/architecture/crash-forensics-and-watchdog.md"
@@ -2507,9 +2507,9 @@
     },
     {
       "id": "C-build-10",
-      "summary": "thinking 档位词表跟随检查（ext-simplify-17 D5 + ext-simplify-18 D6 扩大范围）：scripts/check-thinking-levels.mjs 在 pre-commit 按路径触发（llm-shared resolve.ts / pi-rpc types.ts / subagent-core model-ref.ts / pnpm-lock.yaml / 脚本自身），从 pi-ai dist types.d.ts 递归展开 ModelThinkingLevel 联合成员与 llm-shared THINKING_LEVELS + pi-rpc THINKING_LEVELS + subagent-core THINKING_ORDER 三副本双向比对，不一致非零退出（pi 版本 bump 引起联合变化时红灯指向副本同步）；subagent-core THINKING_ORDER 为 T3 比对面（ext-simplify-18 D6：成员集合一致性，不判低→高顺序——顺序语义由 subagent-core 自身测试锚定）",
+      "summary": "thinking 档位词表跟随检查（ext-simplify-17 D5 + ext-simplify-18 D6 扩大范围）：scripts/check-thinking-levels.mjs 在 pre-commit 按路径触发（ext-kit llm resolve.ts / pi-rpc types.ts / subagent-core model-ref.ts / pnpm-lock.yaml / 脚本自身），从 pi-ai dist types.d.ts 递归展开 ModelThinkingLevel 联合成员与 ext-kit llm THINKING_LEVELS + pi-rpc THINKING_LEVELS + subagent-core THINKING_ORDER 三副本双向比对，不一致非零退出（pi 版本 bump 引起联合变化时红灯指向副本同步）；subagent-core THINKING_ORDER 为 T3 比对面（ext-simplify-18 D6：成员集合一致性，不判低→高顺序——顺序语义由 subagent-core 自身测试锚定）",
       "scope": [
-        "extensions/shared/llm-shared/src/resolve.ts",
+        "extensions/shared/ext-kit/src/llm/resolve.ts",
         "packages/pi-rpc/src/types.ts",
         "scripts/check-thinking-levels.mjs",
         "packages/subagent-core/src/shared/model-ref.ts"
@@ -3307,7 +3307,7 @@
     },
     {
       "id": "C-ext-30",
-      "summary": "命令/技能获取统一走 @zhushanwen/pi-exec-skills 共享包（extensions/shared/exec-skills/，ADR-0096）：detectExecSkills 自研扫描直读磁盘 = 发现（技能热装即时可见），resolveSkills = 执行门禁（pi.getCommands 过滤 source==='skill' 确认 pi 实际认得）；禁止各扩展自扫 skill 目录或直用 pi 注册表快照（getCommands 启动加载集，reload 才刷新）形成第二实现。机器执行点 = check-extension-dependencies.mjs 依赖登记双向校验——反向：包 package.json dependencies/peerDependencies 声明的 @zhushanwen/* / @taiji/* 包必须登记进 extension-dependencies.json 该条目 dependsOn，漏登记即红（含 extensions/shared/ 库的条目存在性）；正向：dependsOn 引用的 workspace 内包必须可解析，悬空引用即红；pi bump 的目录/overrides 语义漂移由 pi-semantics PS-67 探针族重验兜住",
+      "summary": "命令/技能获取统一走 exec-skills（W3 起收编为 pi-goal 包内子目录 extensions/universal/goal/src/plan/exec-skills/，ADR-0096）：detectExecSkills 自研扫描直读磁盘 = 发现（技能热装即时可见），resolveSkills = 执行门禁（pi.getCommands 过滤 source==='skill' 确认 pi 实际认得）；禁止各扩展自扫 skill 目录或直用 pi 注册表快照（getCommands 启动加载集，reload 才刷新）形成第二实现。机器执行点 = check-extension-dependencies.mjs 依赖登记双向校验——反向：包 package.json dependencies/peerDependencies 声明的 @zhushanwen/* / @taiji/* 包必须登记进 extension-dependencies.json 该条目 dependsOn，漏登记即红（含 extensions/shared/ 库的条目存在性）；正向：dependsOn 引用的 workspace 内包必须可解析，悬空引用即红；pi bump 的目录/overrides 语义漂移由 pi-semantics PS-67 探针族重验兜住",
       "scope": [
         "extensions/**"
       ],
@@ -3378,7 +3378,7 @@
     },
     {
       "id": "C-ext-32",
-      "summary": "注册表注入调用点白名单 = provider-live-sync / provider-aggregation（原「模型可见性投喂单点」语义）：provider-live-sync 的实例桥（src/instances-bridge.ts）是唯一允许写 pi 注册表常驻 provider 条目的执行点，语义 = 把 taiji 的 provider 实例定义（provider-instances.json，凭据 / 实例 id / 模型启停）注册进 pi；provider-aggregation 的 registerVirtualModel 是路由执行入口（aggregation 命名空间），非可见性投喂。新开注入点 = 制造第二写入方，且 pi 的 extension 层是映射替换语义（注入集即最终可见集合），会静默覆盖 models.json 的同名 provider 定义。机器执行点 = check_register_allowlist.py 调用点白名单（包粒度，扫描面 = 本仓 extensions/）。豁免（provider-plugin-access D7，载体 ADR-0164「形态修订（provider-plugin-access D6/D7）」/ ADR-0166 D6-D7）：羊毛 pi 扩展 pi-wool-<family>（独立仓 tai-ji-plugin，不在本仓扫描面 → 该豁免是文档登记、无机器兜底）自行 registerProvider 注册自有 provider（providerId = wool-<family>），数据源 = models.json 条目（上游目录由 taiji 插件经 providers.write 的 models 字段写回）；豁免边界 = 不得注册 wool-<family> 之外的 provider、不得自行写 models.json 或 taiji 目录缓存（写入只经 providers.write 写策略链）。豁免边界（provider-aggregation）：本条豁免只覆盖 aggregation 命名空间的路由虚拟模型——不得注册该命名空间之外的 provider 或物理模型条目，不得写 taiji 目录缓存 / models.json（路由期物理端点只经 ctx.modelRegistry 读，不落盘）。补充（2026-11-21 G-extra）：taiji 附加段内置 provider（快照 taijiExtra 标记，如 opendesign）不在 pi-ai 上游 catalog / pi.dev 远程目录内——远程目录刷新对其跳过（404 否定信号会永久失效 overlay、杀死可见性，2026-11-21 route-3 故障根因）；其执行可见性由 pi 注册表条目承载（runtime 写路径播种 models.json 实例〔pi 原生加载源〕+ 实例桥注册 provider-instances.json 实例），不经远程目录 overlay 投喂。[HISTORICAL] 原语义「taiji 目录缓存 → pi 注册表」的目录投喂通道（src/catalog-bridge.ts）已删除（2026-12-13）：pi 自身的内置 provider 由 withRemoteCatalog 合并 pi.dev 目录（RPC 启动后台刷新 + models-store.json 落盘），注入反而挤掉用户在 models.json 给内置 provider 手写的自定义模型（映射替换语义），且刷新救不回来。",
+      "summary": "注册表注入调用点白名单 = @zhushanwen/pi-provider（extensions/universal/provider/，W6 四合包；原「模型可见性投喂单点」语义）：包内 live-sync 实例桥（src/live-sync/instances-bridge.ts）是唯一允许写 pi 注册表常驻 provider 条目的执行点，语义 = 把 taiji 的 provider 实例定义（provider-instances.json，凭据 / 实例 id / 模型启停）注册进 pi；包内 aggregation 的 registerVirtualModel（src/aggregation/index.ts）是路由执行入口（aggregation 命名空间），非可见性投喂。新开注入点 = 制造第二写入方，且 pi 的 extension 层是映射替换语义（注入集即最终可见集合），会静默覆盖 models.json 的同名 provider 定义。机器执行点 = check_register_allowlist.py 调用点白名单（包粒度，扫描面 = 本仓 extensions/）。豁免（provider-plugin-access D7，载体 ADR-0164「形态修订（provider-plugin-access D6/D7）」/ ADR-0166 D6-D7）：羊毛 pi 扩展 pi-wool-<family>（独立仓 tai-ji-plugin，不在本仓扫描面 → 该豁免是文档登记、无机器兜底）自行 registerProvider 注册自有 provider（providerId = wool-<family>），数据源 = models.json 条目（上游目录由 taiji 插件经 providers.write 的 models 字段写回）；豁免边界 = 不得注册 wool-<family> 之外的 provider、不得自行写 models.json 或 taiji 目录缓存（写入只经 providers.write 写策略链）。豁免边界（provider-aggregation）：本条豁免只覆盖 aggregation 命名空间的路由虚拟模型——不得注册该命名空间之外的 provider 或物理模型条目，不得写 taiji 目录缓存 / models.json（路由期物理端点只经 ctx.modelRegistry 读，不落盘）。补充（2026-11-21 G-extra）：taiji 附加段内置 provider（快照 taijiExtra 标记，如 opendesign）不在 pi-ai 上游 catalog / pi.dev 远程目录内——远程目录刷新对其跳过（404 否定信号会永久失效 overlay、杀死可见性，2026-11-21 route-3 故障根因）；其执行可见性由 pi 注册表条目承载（runtime 写路径播种 models.json 实例〔pi 原生加载源〕+ 实例桥注册 provider-instances.json 实例），不经远程目录 overlay 投喂。[HISTORICAL] 原语义「taiji 目录缓存 → pi 注册表」的目录投喂通道（src/catalog-bridge.ts）已删除（2026-12-13）：pi 自身的内置 provider 由 withRemoteCatalog 合并 pi.dev 目录（RPC 启动后台刷新 + models-store.json 落盘），注入反而挤掉用户在 models.json 给内置 provider 手写的自定义模型（映射替换语义），且刷新救不回来。",
       "scope": [
         "extensions/**"
       ],
@@ -3778,9 +3778,9 @@
     },
     {
       "id": "C-data-30",
-      "summary": "消息身份 = runtime 生成单形态 messageId（裸 UUID，isMessageId 形态门禁）；user entry 文本尾 marker（shared message-identity 单源：markerLiteral / extractMessageId / stripMarkers，legacy u- 形态只读兼容）跨 pi 边界，会话文件谁都不剥；显示剥离（core apply-entry-convert）与 LLM context 过滤（host-internals marker-context-filter 窄镜像常量）统一消费单源；重载按 marker 提取（event-interpreter live key / entry-tree-builder extractMessageId），零全文比对零 custom entry 映射；全仓禁止手写标记正则（quota-watch / skill-notice-publisher 消费共享常量或窄镜像）",
+      "summary": "消息身份 = runtime 生成单形态 messageId（裸 UUID，isMessageId 形态门禁）；user entry 文本尾 marker（shared message-identity 单源：markerLiteral / extractMessageId / stripMarkers，legacy u- 形态只读兼容）跨 pi 边界，会话文件谁都不剥；显示剥离（core apply-entry-convert）与 LLM context 过滤（host-bridge internals marker-context-filter 窄镜像常量）统一消费单源；重载按 marker 提取（event-interpreter live key / entry-tree-builder extractMessageId），零全文比对零 custom entry 映射；全仓禁止手写标记正则（quota-watch / skill-notice-publisher 消费共享常量或窄镜像）",
       "scope": [
-        "extensions/taiji/host-internals/src/**",
+        "extensions/taiji/host-bridge/src/internals/**",
         "packages/runtime/src/services/session/tail-reader.ts",
         "packages/runtime/src/services/session/tail-reader-frame.ts",
         "packages/runtime/src/infra/pi/entry-tree-builder.ts",

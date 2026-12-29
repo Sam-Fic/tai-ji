@@ -1,9 +1,9 @@
 {
   "name": "@zhushanwen/pi-permission",
   "version": "1.7.7",
-  "description": "Pi permission extension — four permission modes (yolo/auto/approve/strict) with three-layer pipeline (AST + rules + AI classifier).",
+  "description": "Pi permission extension — four permission modes (yolo/auto/approve/strict) with three-layer pipeline (AST + rules + AI classifier) plus the inline adaptive ask_user tool",
   "type": "module",
-  "main": "src/index.ts",
+  "main": "index.ts",
   "taiji": {
     "role": "universal",
     "startupConfig": [
@@ -48,9 +48,11 @@
     "directory": "extensions/universal/permission"
   },
   "files": [
+    "index.ts",
     "src/",
+    "docs/",
     "skills/",
-    "index.ts"
+    "README.md"
   ],
   "scripts": {
     "typecheck": "npx tsc --noEmit",
@@ -59,16 +61,15 @@
   },
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/pi-ext-guards": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*",
-    "@zhushanwen/pi-llm-shared": "workspace:*",
+    "@zhushanwen/pi-ext-kit": "workspace:*",
     "tree-sitter-bash": "^0.25.1",
     "web-tree-sitter": "^0.26.11"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "^1.8.0",
     "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0"
+    "@earendil-works/pi-tui": "^1.8.0",
+    "typebox": "1.3.27"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
@@ -79,6 +80,9 @@
     },
     "@earendil-works/pi-tui": {
       "optional": true
+    },
+    "typebox": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -86,6 +90,9 @@
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@earendil-works/pi-tui": "^1.8.0",
     "@vitest/coverage-v8": "^4.1.12",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "@types/node": "^24.0.0",
+    "fast-check": "^4.9.0",
+    "typebox": "1.3.27"
   }
 }

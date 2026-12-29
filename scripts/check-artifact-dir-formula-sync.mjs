@@ -10,7 +10,7 @@
  * 直接 throw）：
  *   ① 权威侧 shared：`packages/shared/src/paths.ts` 的 `getSessionArtifactsDir`
  *      （runtime / main 消费）；
- *   ② 镜像侧 system-prompt 扩展：`extensions/taiji/system-prompt/src/index.ts` 的
+ *   ② 镜像侧 system-prompt 扩展：`extensions/taiji/host-bridge/src/system-prompt/index.ts` 的
  *      `SESSION_STORE_DIR_SEGMENT` + `SESSION_ARTIFACTS_DIR_SEGMENT` +
  *      `resolveSessionArtifactsDir`（每 turn 注入产物目录绝对路径）。
  * 两侧任一漂移（段名改了 / 校验正则松紧不一）= agent 收到的路径与实际目录不符（写偏或
@@ -35,7 +35,7 @@
  * `SESSION_STORE_DIR_SEGMENT` 常量 ↔ 镜像侧同名常量，三方对拍（存储树根段一致性）。
  *
  * 【第五组断言（域 5，已启用）】base-tool-enhance 登记目录公式（换根随 u-ext-tasks-views
- * 同批接线）：`extensions/universal/base-tool-enhance/src/background/registry.ts` 的
+ * 同批接线）：`extensions/universal/base-tools/src/enhance/background/registry.ts` 的
  * `getRegistryPath` 现为新布局 `join(dataDir, SESSION_STORE_DIR_SEGMENT, sessionId,
  * BACKGROUND_TASKS_DIR_SEGMENT, 'registry.json')`（`<dataDir>/ext-sessions/<sid>/
  * background-tasks/`，dataDir = taiji 数据根）。对拍三字面量：树根段常量
@@ -45,7 +45,7 @@
  * BackgroundTaskService 经 shared 函数推导）与 extension 写侧落点错位（收殓读不到、
  * 任务清单空转）。
  *
- * 【第六组断言（域 6）】session-reader 导出文件公式：`extensions/universal/session-reader/
+ * 【第六组断言（域 6）】session-reader 导出文件公式：`extensions/universal/session/src/reader/
  * src/tool-handler.ts` 的 doExport 落盘段自述「零 shared 依赖……公式与 shared
  * getSessionViewPath 同字面镜像」，裸字面量形态（树根段 'ext-sessions' + 导出文件段
  * 'session-view.md' + 内联 sessionId 校验正则，与第一/五组的常量声明形态不同）。对拍三字面量
@@ -81,10 +81,10 @@
  * `packages/runtime/src/services/remote-config/remote-retry-rules.ts` 的
  * `RETRY_RULES_CONFIG_REL`（join 单引号形态）↔ 引擎读侧
  * `packages/pi-subagent-cli/src/retry-rules-classification.ts` 同名常量（path.join
- * 双引号形态）↔ extension 读侧 `extensions/shared/llm-shared/src/config.ts` 的
+ * 双引号形态）↔ extension 读侧 `extensions/shared/ext-kit/src/config/config.ts` 的
  * getConfigPath 泛化公式（`join(getAgentDir(), "config", \`${pkg}-ext-config.json\`)`
  * 模板形态，pkg 实参 = retry-rules extension 的 CONFIG_PKG）↔
- * `extensions/universal/retry-rules/package.json` 的 taiji.startupConfig[0].path
+ * `extensions/universal/provider/package.json` 的 taiji.startupConfig 中 path 含 retry-rules-ext-config.json 的条目（合并包 startupConfig 同时承载 network-proxy 占位，按值定位不按下标）
  * （extension 启动占位写点）。任一漂移 = runtime 写的 ext-config 与两侧读侧落点错位
  * （retry-rules message_end 改写静默空转 + 引擎失败分类静默回落内置层）。
  *
@@ -134,16 +134,16 @@ const SHARED_PATHS_SRC = join(ROOT, 'packages', 'shared', 'src', 'paths.ts')
 /** shared 存储树纯公式模块（SESSION_STORE_DIR_SEGMENT / PI_SESSION_ID_PATTERN 与
  *  存储树函数族 join 域段的提取源——公式本体自 C-ext-31 拆分起在此文件）。 */
 const SHARED_STORE_SRC = join(ROOT, 'packages', 'shared', 'src', 'session-store-paths.ts')
-const SYSTEM_PROMPT_SRC = join(ROOT, 'extensions', 'taiji', 'system-prompt', 'src', 'index.ts')
+const SYSTEM_PROMPT_SRC = join(ROOT, 'extensions', 'taiji', 'host-bridge', 'src', 'system-prompt', 'index.ts')
 const RUNTIME_PI_PATHS_SRC = join(ROOT, 'packages', 'runtime', 'src', 'infra', 'pi', 'pi-paths.ts')
 const BASE_TOOL_ENHANCE_REGISTRY_SRC = join(
-  ROOT, 'extensions', 'universal', 'base-tool-enhance', 'src', 'background', 'registry.ts',
+  ROOT, 'extensions', 'universal', 'base-tools', 'src', 'enhance', 'background', 'registry.ts',
 )
 const SESSION_READER_TOOL_HANDLER_SRC = join(
-  ROOT, 'extensions', 'universal', 'session-reader', 'src', 'tool-handler.ts',
+  ROOT, 'extensions', 'universal', 'session', 'src', 'reader', 'tool-handler.ts',
 )
 const SESSION_READER_ARCHIVE_LEDGER_SRC = join(
-  ROOT, 'extensions', 'universal', 'session-reader', 'src', 'discovery', 'archive-ledger.ts',
+  ROOT, 'extensions', 'universal', 'session', 'src', 'reader', 'discovery', 'archive-ledger.ts',
 )
 const RUNTIME_ARCHIVE_PATHS_SRC = join(
   ROOT, 'packages', 'runtime', 'src', 'services', 'archive', 'archive-paths.ts',
@@ -211,7 +211,7 @@ export const SR_VIEW_FN_ANCHOR = 'async function doExport('
 export const SHARED_SUBAGENTS_FN = 'getSessionSubagentsDir'
 /** 镜像侧源文件（session-reader discovery roots）。 */
 export const SR_DISCOVERY_ROOTS_SRC = join(
-  ROOT, 'extensions', 'universal', 'session-reader', 'src', 'discovery', 'roots.ts',
+  ROOT, 'extensions', 'universal', 'session', 'src', 'reader', 'discovery', 'roots.ts',
 )
 /** 镜像侧树根段常量名（与 shared 同名）。 */
 export const SR_DISCOVERY_STORE_SEGMENT_CONST = 'SESSION_STORE_DIR_SEGMENT'
@@ -230,15 +230,15 @@ export const ENGINE_RETRY_RULES_SRC = join(
   ROOT, 'packages', 'pi-subagent-cli', 'src', 'retry-rules-classification.ts',
 )
 /** extension 读侧泛化公式源文件（llm-shared getConfigPath，<pkg>-ext-config.json 模板）。 */
-export const LLM_SHARED_CONFIG_SRC = join(ROOT, 'extensions', 'shared', 'llm-shared', 'src', 'config.ts')
+export const LLM_SHARED_CONFIG_SRC = join(ROOT, 'extensions', 'shared', 'ext-kit', 'src', 'config', 'config.ts')
 /** retry-rules extension 包清单（taiji.startupConfig 启动占位写点声明）。 */
-export const RETRY_RULES_EXT_PKG_JSON = join(ROOT, 'extensions', 'universal', 'retry-rules', 'package.json')
+export const RETRY_RULES_EXT_PKG_JSON = join(ROOT, 'extensions', 'universal', 'provider', 'package.json')
 /** 写侧 / 引擎读侧同名的 ext-config 相对路径常量名。 */
 export const RETRY_RULES_CONFIG_REL_CONST = 'RETRY_RULES_CONFIG_REL'
 /** 本域 pkg 名（extension 读侧 loadConfig 实参 = 文件名前缀，与包目录名一致）。 */
 export const RETRY_RULES_EXT_PKG_NAME = 'retry-rules'
-/** retry-rules extension 启动占位写点的声明位（JSON 路径，报错文案用）。 */
-export const RETRY_RULES_STARTUP_CONFIG_PATH = 'taiji.startupConfig[0].path'
+/** retry-rules extension 启动占位写点的声明位（报错文案用）。 */
+export const RETRY_RULES_STARTUP_CONFIG_PATH = 'taiji.startupConfig path 含 retry-rules-ext-config.json 的条目'
 
 // ── 第十组对拍（域 11，quota-watch 守望目录公式，dmg-r1-6）符号 ──────────────
 /** 镜像侧源文件（extension-protocol provider-store-paths，守望目录公式 + sessionId 同域校验）。 */
@@ -429,7 +429,7 @@ export function extractConfigRelJoinSegments(text, constName) {
 
 /**
  * 从 getConfigPath 函数块提取泛化公式 `join(getAgentDir(), '<段>', \`${param}<后缀>\`)`
- * （模板字面量形态——llm-shared 读侧按 pkg 参数化）。返回 { configSeg, pkgParam, fileSuffix }。
+ * （模板字面量形态——ext-kit config 读侧按 pkg 参数化）。返回 { configSeg, pkgParam, fileSuffix }。
  */
 export function extractConfigPathTemplateSegments(blockText) {
   const m = blockText.match(/join\(getAgentDir\(\),\s*(['"])([^'"]+)\1,\s*`\$\{(\w+)\}([^`]*)`\)/)
@@ -439,7 +439,7 @@ export function extractConfigPathTemplateSegments(blockText) {
   return { value: { configSeg: m[2], pkgParam: m[3], fileSuffix: m[4] } }
 }
 
-/** 从 extension package.json 文本提取 taiji.startupConfig[0].path（JSON.parse 后取值，形态变化/缺失一律 error）。 */
+/** 从 extension package.json 文本按值提取 retry-rules 启动占位 path（W6 合并包 startupConfig 同时承载 network-proxy 占位，故不按下标：筛 path 含 retry-rules-ext-config.json 的唯一一条，零条/多条各自 error）。 */
 export function extractStartupConfigPath(pkgJsonText) {
   let pkg
   try {
@@ -447,11 +447,20 @@ export function extractStartupConfigPath(pkgJsonText) {
   } catch (e) {
     return { error: `package.json 非法 JSON: ${e instanceof Error ? e.message : String(e)}` }
   }
-  const startupPath = pkg?.taiji?.startupConfig?.[0]?.path
-  if (typeof startupPath !== 'string' || startupPath === '') {
-    return { error: `${RETRY_RULES_STARTUP_CONFIG_PATH} 缺失或非字符串（startupConfig 形态变化？）` }
+  const startupConfig = pkg?.taiji?.startupConfig
+  if (!Array.isArray(startupConfig)) {
+    return { error: `${RETRY_RULES_STARTUP_CONFIG_PATH} 缺失（startupConfig 形态变化？）` }
   }
-  return { value: startupPath }
+  const matches = startupConfig.filter(
+    (entry) => typeof entry?.path === 'string' && entry.path.endsWith('retry-rules-ext-config.json'),
+  )
+  if (matches.length === 0) {
+    return { error: `${RETRY_RULES_STARTUP_CONFIG_PATH} 零条（startupConfig 缺 retry-rules 占位？）` }
+  }
+  if (matches.length > 1) {
+    return { error: `${RETRY_RULES_STARTUP_CONFIG_PATH} 命中 ${matches.length} 条（startupConfig 重复声明 retry-rules 占位？）` }
+  }
+  return { value: matches[0].path }
 }
 
 // ── --self-test：纯函数轻量自检（不触真实仓库文件）────────────────────
@@ -786,8 +795,26 @@ function selfTestRetryRulesConfigFormula(assert) {
   )
   assert(extractConfigPathTemplateSegments('return join(getAgentDir(), "config", file)').error !== undefined, '泛化公式非模板形态报 error')
 
-  const pkgJson = JSON.stringify({ taiji: { startupConfig: [{ path: 'config/retry-rules-ext-config.json' }] } })
+  const pkgJson = JSON.stringify({ taiji: { startupConfig: [{ path: 'config/network-proxy-ext-config.json' }, { path: 'config/retry-rules-ext-config.json' }] } })
   assert(extractStartupConfigPath(pkgJson).value === 'config/retry-rules-ext-config.json', 'startupConfig path 提取')
+  assert(
+    extractStartupConfigPath(
+      JSON.stringify({ taiji: { startupConfig: [{ path: 'config/retry-rules-ext-config.json' }, { path: 'config/network-proxy-ext-config.json' }] } }),
+    ).value === 'config/retry-rules-ext-config.json',
+    'startupConfig 按值定位（顺序无关）',
+  )
+  assert(
+    extractStartupConfigPath(
+      JSON.stringify({ taiji: { startupConfig: [{ path: 'config/network-proxy-ext-config.json' }] } }),
+    ).error !== undefined,
+    'startupConfig 零条命中报 error',
+  )
+  assert(
+    extractStartupConfigPath(
+      JSON.stringify({ taiji: { startupConfig: [{ path: 'config/retry-rules-ext-config.json' }, { path: 'x/retry-rules-ext-config.json' }] } }),
+    ).error !== undefined,
+    'startupConfig 多条命中报 error',
+  )
   assert(extractStartupConfigPath('{}').error !== undefined, 'startupConfig 缺席报 error')
   assert(extractStartupConfigPath('{bad json').error !== undefined, '非法 JSON 报 error')
 }
@@ -1546,7 +1573,7 @@ function main() {
     [RENDERER_ARCHIVE_REFERENCE_SRC, 'renderer 归档预检正文源文件'],
     [RUNTIME_RETRY_RULES_SRC, 'runtime retry-rules 写侧源文件'],
     [ENGINE_RETRY_RULES_SRC, '引擎 retry-rules 读侧源文件'],
-    [LLM_SHARED_CONFIG_SRC, 'llm-shared config 源文件'],
+    [LLM_SHARED_CONFIG_SRC, 'ext-kit config 源文件'],
     [RETRY_RULES_EXT_PKG_JSON, 'retry-rules extension package.json'],
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
     [CORE_SESSION_ARTIFACTS_DIR_SRC, 'subagent-core session-artifacts-dir 源文件'],

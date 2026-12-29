@@ -12,6 +12,7 @@ import { createArtifactHttpHandler } from './infra/artifact-http.js'
 import { ArtifactService } from './services/artifact-service.js'
 import { FileArtifactProvider } from './services/artifact/providers/file-artifact-provider.js'
 import { ArtifactProviderRegistry } from './services/artifact/artifact-provider-registry.js'
+import { ArtifactRepository } from './services/artifact/artifact-repository.js'
 import { CommentService } from './services/comment/comment-service.js'
 import { DesignCommentAdapter } from './services/comment/adapters/design/adapter.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
@@ -37,11 +38,12 @@ import { clearRemovedSessionData } from './services/plugin-service/session-data-
 // 对齐 delete 活跃分支原语（见下方装配注释）。
 import { ArchiveService } from './services/archive/archive-service.js'
 import { userStoppedGate } from './services/session/event-interpreter.js'
-import { reapSessionBackgroundTasks } from './services/session/background-task-reaper.js'
+import { reapSessionBackgroundTasks, getSessionRegistryPath, readRegistryEntriesWithStatus } from './services/session/background-task-reaper.js'
 import { unbindCanvasOnSessionDeleted } from './services/canvas/canvas-service.js'
 import { findPiExecutable } from './infra/pi/find-pi-executable.js'
 import { GenStatsService } from './services/session/gen-stats-service.js'
 import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from './services/session/session-delivery-registry.js'
+import { createHostDialogBundle } from './services/host-dialog-queue.js'
 import { createOutboxStore } from './services/session/outbox-store.js'
 import { createMessageManageService } from './services/session/message-manage-service.js'
 // u4（delivery-ownership-kernel D4②）：compaction 掐断 turn 的续跑判定（新模块，无状态单例）。
@@ -60,6 +62,8 @@ import {
 // notify-once D5：respawn 终态命运（熔断发声 / 恢复静默）——pi-respawn 模块级订阅。
 import { onRespawnFate } from './services/session/pi-respawn.js'
 import type { SessionManagerWatchRespondPayload } from '@zhushanwen/extension-protocol'
+import { isActiveBackgroundTaskState, pendingBashTaskIdsOf } from '@zhushanwen/extension-protocol'
+import { parseJsonl } from './utils/jsonl.js'
 import { fanOutSettled } from './services/session/agent-settled-fanout.js'
 // D4（rename-session-three-modes）：session-renamed 扇出处理体（label 回写 + 整表广播）。
 import { createSessionRenamedHandler } from './services/session/session-rename-fanout.js'
@@ -77,7 +81,7 @@ import type { IProviderCredentialResolver } from './services/ports/provider-cred
 import { PresetService } from './services/preset-service.js'
 import { ModelService } from './services/model-service.js'
 
-import { mandatoryExtensions } from '@taiji/shared'
+import { mandatoryExtensions, validateExtensionFeatureDeclarations } from '@taiji/shared'
 import type { ImportSourceKind } from '@taiji/shared'
 import { getDataDir, getDefaultSessionDir } from '@taiji/shared/paths'
 import { initLogger, closeLogger, logger } from './infra/logger.js'
@@ -94,6 +98,7 @@ import { appendProcessEscapeLog, isContainedStreamError } from './infra/system/u
 import { trash, trashDirectory } from './infra/system/trash.js'
 
 import { ProcessManager } from './infra/pi/process-manager.js'
+import type { RpcClient } from './infra/pi/rpc-client.js'
 import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, initProviderInstancesReader, cleanLeakedPackages, sanitizeInvalidProviders, isModelsStoreCorrupted, readModels } from './infra/pi/pi-provider-store.js'
 // engine-provider-unification u2：pi→zcode provider 启动同步接线（路径拼装 + D7 降级
 // 包装收敛在该模块——组合根 import 即执行 main()，降级分支抽独立模块才可单测，
@@ -217,6 +222,8 @@ import { getEngineRootsSpawnEnv } from './services/session/engine-roots.js'
 // runtime 的承接面（u-m3-control）。env 注入在 process-manager（getControlSpawnEnv，
 // 与 server 激活状态联动）。
 import { initControlServer, deinitControlServer, getActiveControlServer } from './infra/subagent-control/control-server.js'
+import { createHostBridgeRuntime } from './infra/host-bridge/wiring.js'
+import { setHostBridgeRuntime } from './infra/host-bridge/dispatch.js'
 import { toErrorMessage } from './utils/errors.js'
 import { spawnDataDirContractViolation } from './utils/runtime-env.js'
 // W8 宿主接线：runtime 协议客户端的自持引擎实例 dispose 钩子（idle 5min 复用的
@@ -312,6 +319,26 @@ function exitIfMandatoryExtensionTierInvalid(): void {
   if (invalid.length > 0) {
     console.error(
       `[runtime] fatal: mandatory-extensions.json has invalid tier value(s): ${invalid.map((e) => `${e.name}=${String(e.tier)}`).join(', ')} — valid tiers: ${VALID_TIERS.join(', ')}; fix packages/shared/src/mandatory-extensions.json and retry`,
+    )
+    process.exit(1)
+  }
+}
+
+/**
+ * mandatory 扩展清单 features 声明结构校验（boot fail-fast，W0）：声明是发行版事实，
+ * 结构非法（非 camelCase id / 重复 id / 缺 label / default 非布尔 / 未知字段）在启动期
+ * 列出全部违规条目后 exit(1)（与 tier 值域校验同形态；脚本侧 = scripts/lib/extension-features.mjs）。
+ */
+function exitIfMandatoryExtensionFeaturesInvalid(): void {
+  const problems: string[] = []
+  for (const ext of mandatoryExtensions) {
+    for (const problem of validateExtensionFeatureDeclarations(ext.features)) {
+      problems.push(`${ext.name}: ${problem}`)
+    }
+  }
+  if (problems.length > 0) {
+    console.error(
+      `[runtime] fatal: mandatory-extensions.json has invalid features declaration(s):\n  - ${problems.join('\n  - ')}\nfix packages/shared/src/mandatory-extensions.json and retry`,
     )
     process.exit(1)
   }
@@ -476,6 +503,7 @@ async function main(): Promise<void> {
   // mandatory 扩展清单 tier 值域校验（boot fail-fast）：先于一切装配/自动安装链消费
   // mandatoryExtensions——坏清单在启动即拦截，不带病安装。
   exitIfMandatoryExtensionTierInvalid()
+  exitIfMandatoryExtensionFeaturesInvalid()
 
   // perf W29（D8-1）启动耗时分解探针（06 §5 m-7）：listen 前各段打点，
   // 输出进日志文件供 D8 价值评估（基线实测：getPiVersion 1.1-1.3s 主导 listen 延迟）。
@@ -517,7 +545,27 @@ async function main(): Promise<void> {
   const runtimeToken = resolveRuntimeToken()
 
   // Infrastructure
-  const pm = new ProcessManager(effectiveRoot)
+  // Host Bridge（C1）：runtime 侧 IPC 服务端 + 主主体登记/撤销；进程钩子在 pm 构造时注入
+  // （钩子闭包在 spawn 后才求值 hostBridge，声明顺序安全）
+  const pm = new ProcessManager(effectiveRoot, {
+    onClientStarted: (client) => {
+      hostBridge.attachMain(client)
+    },
+    onClientDestroyed: (client) => {
+      hostBridge.detachMain(client)
+    },
+  })
+  const hostBridge = createHostBridgeRuntime({
+    dataDir: getDataDir(),
+    resolveSessionIdOf: (target) => pm.getSessionIdByClient(target as RpcClient),
+    onLog: (msg, detail) => console.warn(`[host-bridge] ${msg}`, detail ?? ''),
+  })
+  setHostBridgeRuntime(hostBridge)
+  // MF-5：桥接断连收尸——连接断开/撤销时取消该来源的对话框（current 经 onCurrentCancelled
+  // 摘挂起表 + respond(null) + 失效帧；queued 直接 reject）。
+  hostBridge.setConnectionClosedHandler((processInstanceId) => {
+    server.cancelBridgeDialogsByOrigin(processInstanceId)
+  })
 
   // Transport layer
   // remote-access U0.1 装配（D1/D2/D3/D9）：host / remoteTokenProvider / mobileStaticHandler
@@ -907,6 +955,7 @@ async function main(): Promise<void> {
   // FileArtifactProvider（artifacts 树）+ provider 注册表 + invalidation → artifact.updated 广播；
   // CommentService（adapter 路由 + per-session mutation 队列）+ DesignCommentAdapter。
   const artifactFileProvider = new FileArtifactProvider({ dataDir: getDataDir() })
+  const artifactRepository = new ArtifactRepository(artifactFileProvider)
   const artifactProviderRegistry = new ArtifactProviderRegistry()
   artifactProviderRegistry.registerProvider(artifactFileProvider)
   artifactProviderRegistry.onInvalidation((inv) => {
@@ -1083,13 +1132,15 @@ async function main(): Promise<void> {
       afterChatTick: () => reader().tick(),
       fileChangeDiff,
       onExtensionUIRequest: (requestId, sid, method, payload) => {
-        server.registerExtensionTimeout(sid, requestId, method, payload)
+        const deferred = server.registerExtensionTimeout(sid, requestId, method, payload)
         // [BU2 / D1 闲置豁免生产通道·置位推送] btw 线的挂起交互请求 →
         // setPendingInteraction(true)（豁免不计闲置）；解除 = 终态派生（respond/expired/失效
         // 清空中转 pending 表 → hasPendingUiRequests 见空即解除）。
         // W4a 判别器 = registry 成员查询（getLine，键 = 线 session id = piSessionId；旧
         // isBtwVirtualId 前缀判别对 piId 形态恒 false，随键切换同批替换，§3.3.6 迁移表）。
         if (btwService.getLine(sid) !== undefined) btwService.setPendingInteraction(sid, true)
+        // MF-10：挂起回执透传给 interpreter（跳过 adapter 帧，帧由 server 补投）。
+        return deferred
       },
       // session-manager 请求路由：fire-and-forget 调 server.handleSessionManagerRequest
       //（由 SessionManagerHandler 异步处理并回写 pi response）。
@@ -1306,6 +1357,8 @@ async function main(): Promise<void> {
   const sessionDelivery = createSessionDeliveryRegistry({
     getSession: (sid) => sessionService.getSession(sid),
     ensureActive: (sid) => sessionService.ensureActive(sid),
+    // Host Bridge 直发（C1 命令式控制）：pm.callPiBridge 缺席（端口未实装）→ {ok:false} 走旧链。
+    callPiBridge: (sid, method, params) => pm.callPiBridge?.(sid, method, params) ?? Promise.resolve({ ok: false as const }),
     subscribeAgentSettled: subscribeAgentSettledIn(agentSettledListeners),
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     // 磁盘投递记录装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
@@ -1639,6 +1692,9 @@ async function main(): Promise<void> {
       getClient: (sessionId) => pm.getClient(sessionId),
       replyIo: createWorkflowNextActionReplyIo(),
       dataDir,
+      // Host Bridge 直发路径（C1 机器 RPC）：通道 READY → workflow.control 反向方法
+      // （pi 侧 handler 直调同一 WorkflowService，无回执文件）；未 READY → 旧 prompt+回执链。
+      callPiBridge: (sessionId, method, params) => pm.callPiBridge(sessionId, method, params),
     })
     setWorkflowNextServices({
       projection: workflowNextProjection,
@@ -1874,8 +1930,34 @@ async function main(): Promise<void> {
   // 原样上抛保持可恢复形态）。getActiveSession 映射 getSession（IManagedSessionView 含
   // cwd/sessionFilePath/occupancy，ArchiveService 消费的最小字段集）。
   // [chat-flow-consistency D1] isGenerating 供给端迁移：isGeneratingTurn(occupancy.turn)。
+  // [domain-model r5 判据 11] held 判定（held 会话不得当空闲归档）：两个既有事实源取或——
+  // ① 后台任务 registry（主源）：只有 running/killing 算活（死会话残留可被收殓归终态，
+  //    不会永久堵住归档）；② session 条目 pending 差集（辅源）：bash 域未清空同样视为 held。
+  // 同步事实读、零缓存零定时；读失败按无 held 处理 + warn（不伪造 held）。
+  const isSessionHeld = (sessionId: string): boolean => {
+    try {
+      const registryPath = getSessionRegistryPath(configService.getPiAgentDir(), sessionId)
+      const { entries } = readRegistryEntriesWithStatus(registryPath)
+      if (entries.some((e) => isActiveBackgroundTaskState(e.state))) return true
+    } catch (e) {
+      console.warn('[archive] held probe: background task registry read failed', sessionId, e)
+    }
+    const sessionFile =
+      sessionService.getSession(sessionId)?.sessionFilePath ??
+      sessionService.findScannedSession(sessionId)?.filePath
+    if (sessionFile === undefined) return false
+    try {
+      if (!fs.existsSync(sessionFile)) return false
+      const entries = parseJsonl(fs.readFileSync(sessionFile, 'utf8'))
+      return pendingBashTaskIdsOf(entries).length > 0
+    } catch (e) {
+      console.warn('[archive] held probe: session entries read failed', sessionId, e)
+      return false
+    }
+  }
   const archiveService = new ArchiveService({
     isGenerating: (sid) => isGeneratingTurn(sessionService.getSession(sid)?.occupancy?.turn),
+    isHeld: isSessionHeld,
     getActiveSession: (sid) => sessionService.getSession(sid),
     findScannedSession: (sid) => sessionService.findScannedSession(sid),
     disposeUserStopped: (sid) => userStoppedGate.disposeForDelete(sid),
@@ -1962,6 +2044,9 @@ async function main(): Promise<void> {
   const subagentModelSwitchGateway = createSubagentModelSwitchGateway({
     getClient: (sessionId) => sessionService.getRpcClient(sessionId),
     scanSessions: (opts) => sessionStore.scanSessions(opts),
+    // Host Bridge 直发（C2 命令式控制）：callPiBridge 缺席（端口未实装）→ {ok:false}
+    // 走旧 prompt + 结果文件链（同 session-service 模式）。
+    callPiBridge: (sessionId, method, params) => pm.callPiBridge(sessionId, method, params),
   })
   // zcode 镜像同步 write-through 触发面实例（ADR-0142 镜像架构）：唯一实例、三触发面共用
   // 同一串行化队列（latest-wins，顺序契约见 createZcodeProviderMirrorSync 头注释）——
@@ -1970,7 +2055,12 @@ async function main(): Promise<void> {
   // runStartupBackgroundInit 注入，S-9：迁移写入的 provider 配置不在启动同步快照内，须
   // 触发镜像重跑）。三依赖 = 上方 zcodeProviderSyncDeps 单点（S-12）。
   const zcodeProviderMirrorSync = createZcodeProviderMirrorSync(zcodeProviderSyncDeps)
+  // C1 对话框域装配（hostDialog）：挂起 UI 单表 + bridge dialog 串行队列成对构造注入
+  // （队列跨队列互斥数据源 = 同一挂起单表；runtime-layering §2：transport 不构造状态ful
+  // services 实例）。
+  const hostDialog = createHostDialogBundle()
   server.setServices(sessionService, configService, modelService, {
+    hostDialog,
     extension: extensionService,
     plugin: pluginService,
     git: gitService,
@@ -1984,6 +2074,7 @@ async function main(): Promise<void> {
     artifact: artifactService,
     artifactRegistry: artifactProviderRegistry,
     fileArtifactProvider: artifactFileProvider,
+    artifactRepository,
     commentService,
     workspace: workspaceService,
     appInfo,
@@ -2048,6 +2139,9 @@ async function main(): Promise<void> {
     workflowNext: workflowNextRpc,
   })
 
+  // Host Bridge 方法登记（C1 分域迁移）：transport handler 接入 runtime MethodRouter。
+  server.registerHostBridgeMethods((method, registration) => hostBridge.router.register(method, registration))
+
   // Graceful shutdown on signals
   let shuttingDown = false
   const shutdown = async (signal: string, exitCode = 0) => {
@@ -2070,6 +2164,7 @@ async function main(): Promise<void> {
       // 同为「watch 资源收尾防阻塞退出」语义；触发器的窗口收尾 timer 随之撤销。
       gitHeadWatcher.dispose()
       gitChangeTrigger?.dispose()
+      await hostBridge.stop().catch(() => {})
       // realtime-file-refresh：关 cwd watcher（递归 fs.watch 句柄，挂载集合随 runtime 进程消失）
       cwdWatcher.dispose()
       // realtime-file-refresh：关输出文件 watcher（订阅句柄；订阅表随 runtime 进程消失）
@@ -2198,6 +2293,12 @@ async function main(): Promise<void> {
   // 全部移入下方后台初始化块（06 §3.3 D8-1）。listen 前仅剩：同步迁移 + 服务构造 +
   // setServices + control server 初始化（后者顺序约束见上方 m-rt-6 注释）。
   const tListen = performance.now()
+  try {
+    await hostBridge.start()
+  } catch (err) {
+    // 监听失败不阻断 runtime（legacy 兼容模式仍可运行），诊断显式留痕
+    console.warn('[host-bridge] listen failed, continuing in legacy mode:', toErrorMessage(err))
+  }
   try {
     await server.start()
   } catch (err) {

@@ -69,14 +69,14 @@ describe('PresetModeSection 扩展访问策略', () => {
 
   it('denylist 模式：同样过滤 builtin，默认全勾选（checked = not denied）', () => {
     mockGetExtensions.mockReturnValue([
-      { name: '@zhushanwen/pi-todo', displayName: 'Todo' },
+      { name: '@zhushanwen/pi-permission', displayName: 'Permission' },
       { name: 'another-ext', displayName: 'Another Ext' },
     ])
 
     const wrapper = mountSection(makePreset('denylist'))
 
     expect(wrapper.text()).toContain('Another Ext')
-    expect(wrapper.text()).not.toContain('Todo')
+    expect(wrapper.text()).not.toContain('Permission')
     expect(wrapper.text()).toContain('settings.preset.denylistHint')
   })
 

@@ -143,7 +143,7 @@
 | 轮头元信息（tokens / 思考数 / 工具数 / 耗时 / 工作态 / 折叠通知计数） | `packages/ui/src/features/chat/TurnMeta.vue` | 持久层派生（usage / thinking / toolCalls / endedAt）+ 状态主题 `occupancy`（工作态） | 可得 | F-T1, F-R1 |
 | 隐藏完成通知折叠行（subagent-bg-notify / workflow-result / managed-session-notify） | `packages/core/src/domain/chat/notify-summary.ts` | 持久层（custom_message entry 确认） | 可得 | F-R1 |
 | 子代理定向气泡（subagent-directive） | `packages/ui/src/features/chat/SystemNotice.vue` | 持久层（custom_message subagent-directive 确认） | 可得 | F-R1 |
-| scheduler 派发通知行与其他 display:true custom_message | `extensions/universal/scheduler/src/runtime.ts` | 持久层（custom_message 确认） | 可得 | F-R1 |
+| scheduler 派发通知行与其他 display:true custom_message | `extensions/universal/goal/src/scheduler/runtime.ts` | 持久层（custom_message 确认） | 可得 | F-R1 |
 | bash 执行块（BashOutputBlock）与 background-bash 结构化行 | `packages/ui/src/features/chat/BashOutputBlock.vue`、`SystemNotice.vue` | 持久层（`type:"message"` 且 `message.role:"bashExecution"` 的行确认 / custom_message 确认） | 可得 | F-R3 |
 | 「正在执行 bash」活动条与「已 Ns」计时 | `packages/renderer/src/components/panel/message-stream/ActivityStrip.vue` | 在途段（执行态 = `bash_start` 记录无终态）；计时 = UI 本地态时钟 | 可得（执行态随快照在途段） | F-R3 |
 | 压缩中 / settling / thinking 活动条与压缩原因文案 | `packages/renderer/src/components/panel/message-stream/ActivityStrip.vue` | 状态主题 `occupancy` + 提示记录 `notice{compacting-reason}` | 可得 | F-R3 |
@@ -163,7 +163,7 @@
 | 「已加载最近 N 轮」截断条 | `packages/ui/src/features/chat/TruncatedHistoryBar.vue` | 快照元数据派生（`truncated / loadedTurns / totalTurnsEstimate`） | 可得（随每张快照） | F-C7 |
 | 「加载更早」失败行 / 渲染失败占位行 / 跳转按钮 / 朗读·复制·编辑·撤回动作 | `packages/renderer/src/components/panel/message-stream/stream-view-items.ts` | UI 本地态 | 不适用 | 不适用（UI 本地态） |
 | turn 展开态 / 思考展开态 / 滚动位置 | `packages/ui/src/features/chat/composables/use-turn-trace.ts` | UI 本地态（key 稳定保证跨快照保持；runtime 重启后 key 退回 entry id 时重置） | 不适用（UI 本地态） | F-I1（key 稳定面） |
-| `pending:*` 等 type 'custom' 数据 entry | `extensions/universal/pending-notifications/src/index.ts` | 持久层（确认，reducer no-op 不显示） | 可得（不显示） | F-R1 |
+| `pending:*` 等 type 'custom' 数据 entry | `extensions/universal/notify/src/index.ts` | 持久层（确认，reducer no-op 不显示） | 可得（不显示） | F-R1 |
 
 对账结论：原运行归类为「记录（进日志）」的全部内容改归「持久层」或「提示记录」两类——有文件 entry 的走确认，无文件 entry 的走 runtime 提示记录；原运行「model_change（`_recordSelection` 路径）live 不可得」与「compaction 后台压缩零记录」两项登记取舍随尾读消失。UI 本地态仍为六类（重试指示、加载更早失败行与动作钮、展开态与滚动位置、fork 分支状态翻转行、bash 计时时钟、发送瞬间的乐观气泡），逐条列名。
 

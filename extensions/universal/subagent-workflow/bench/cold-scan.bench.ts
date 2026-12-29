@@ -43,7 +43,7 @@ import { performance } from "node:perf_hooks";
 import { SubagentStore } from "@zhushanwen/subagent-core";
 import { INDEX_FILENAME } from "@zhushanwen/subagent-core/execution/persistence/sessions-index.ts";
 import type { SubagentView } from "@zhushanwen/subagent-core";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 /** 冷启动预算（设计目标 1：2.7s → ≤300ms）。 */
 const COLD_SCAN_BUDGET_MS = 300;

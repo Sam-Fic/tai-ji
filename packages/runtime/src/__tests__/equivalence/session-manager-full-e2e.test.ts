@@ -6,7 +6,7 @@
  *
  * **faux 层（本文件前半，U9-S1/S2/W1/W2/W3/D1/D2）= marker 通道协议 mock 化单测**
  * （2026-10-22 单测层整治第二波；原形态 spawn 真 pi 进程：--mode rpc + --extension
- * extensions/universal/session-manager + faux LLM 脚本驱动工具调用，双 spawn + 真
+ * extensions/universal/session + faux LLM 脚本驱动工具调用，双 spawn + 真
  * extension jiti 冷编译，满并行 7/7 红、单跑 12s——「代码 + OS 组合行为」没有完成信号
  * 可等，判据三档第三档，登记见 docs/TEST-STRATEGY.md「新写测试判据」节 1.1 节）。
  * 其逻辑本质 = managed session marker 通道全链，全部落在 runtime 侧：
@@ -24,7 +24,7 @@
  *     select 分支 String → value），不再回写真进程 stdin。
  * pi binary 与 LLM 凭证零依赖（原 FAUX_PI_READY 门控随 spawn 一并删除，CI 无 pi
  * 环境亦覆盖这 7 条）。extension 侧「把 respond JSON 原样作为工具 text 返回给 agent」
- * 的剩余一跳由 extension 自身单测覆盖（extensions/universal/session-manager/src/
+ * 的剩余一跳由 extension 自身单测覆盖（extensions/universal/session/src/manager/
  * __tests__/tool-execute.test.ts:94「select result is returned as text content」）。
  * 分层参照 src/__tests__/session-manager-e2e-probe.test.ts（FakePiProcessIo 同款：
  * 只替 IO 两侧与 SessionService 数据层）。
@@ -101,12 +101,12 @@ import type { IManagedSessionView } from '../../services/session/types.js'
 import { REAL_PI_READY, REAL_PI_SKIP_REASON } from './real-pi-gate.js'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate.ts'
 
-/** 真 extension 源码路径（worktree 内 extensions/universal/session-manager，pi 原生 loader 加载 TS 源；仅真 LLM 层 spawn 消费） */
+/** 真 extension 源码路径（worktree 内 extensions/universal/session，pi 原生 loader 加载 TS 源；仅真 LLM 层 spawn 消费） */
 // import.meta.url 仅测试可用（vitest ESM 环境）；禁止复制进 runtime src——CJS bundle 下
 // import.meta.url 失效（架构约定 #12），check_runtime_meta_url.py 只扫 src 不拦测试。
-const EXTENSION_PATH = fileURLToPath(new URL('../../../../../extensions/universal/session-manager', import.meta.url))
+const EXTENSION_PATH = fileURLToPath(new URL('../../../../../extensions/universal/session', import.meta.url))
 /** card-09-2 目标侧内部命令桥扩展（注册 /__taiji_cross_session_send__ + custom_message 落盘） */
-const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-internals', import.meta.url))
+const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-bridge/src/internals/index.ts', import.meta.url))
 /** 单步等待上限（任务护栏：真 LLM 层每步最多 60s） */
 const STEP_TIMEOUT_MS = 60_000
 /** mock 层固定父 session id（无真 pi get_state；归属校验与断言以它为权威源） */
@@ -1042,7 +1042,7 @@ describe.skipIf(!REAL_PI_READY)(`session-manager full e2e real LLM${REAL_PI_READ
 
 // ═══ SFI 真机行（session-free-interconnect trunk）════════════════════════════════════
 // 形态（acceptance.md「case 命令形态说明」，先例 completion-backflow / send-queue-e2e）：
-// 真 `pi --mode rpc` 双 fixture（发起方 + 目标）+ 真 @zhushanwen/pi-session-manager 扩展
+// 真 `pi --mode rpc` 双 fixture（发起方 + 目标）+ 真 @zhushanwen/pi-session 扩展
 // （jiti 加载）+ faux LLM 脚本化工具调用（零网络零 token）+ 真 runtime marker 链
 // （translate → EventInterpreter → SessionManagerHandler → sendExtensionUiResponse 写回
 // 发起方 pi stdin）+ 真 createSessionDeliveryRegistry + ensureActive 垫片。发起方 fixture
@@ -1439,7 +1439,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
     }
   })
 
-  it('SFI-T02 真链路 send_to_session 到用户创建的会话：{queued:true, willNotify:true} 且目标真 pi 落盘 JSONL 出现该 prompt 的 custom_message（details 带来源 sessionId）', { timeout: 55_000 }, async () => {
+  it('SFI-T02 真链路 send_to_session 到用户创建的会话：{queued:true, willNotify:true}（marker 通道契约）且目标真 pi 落盘 JSONL 出现该 prompt 的 custom_message（details 带来源 sessionId）', { timeout: 55_000 }, async () => {
     const probe = `SFI-T2-PROBE-${randomUUID().slice(0, 8)}: please acknowledge with one short sentence`
     const chain = await openSfiChain({
       initiatorTools: ['+send_to_session'],
@@ -1602,7 +1602,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       const turn1 = await runSfiTurn(chain, `Call send_to_session for sessionId='${chain.targetSessionId}' with a short prompt, then get_session_status for the same id. Report both raw results. Do not explore the filesystem.`)
       const sendTr = turn1.find((r) => r.toolName === 'send_to_session')
       expect(sendTr, `turn_end.toolResults 应含 send_to_session：${JSON.stringify(turn1)}`).toBeDefined()
-      expect(JSON.parse(sendTr?.content?.[0]?.text ?? 'null')).toEqual({ queued: true, willNotify: true })
+      const sendReply = JSON.parse(sendTr?.content?.[0]?.text ?? 'null') as { queued?: boolean; willNotify?: boolean }
+      expect(sendReply.queued).toBe(true)
+      expect(sendReply.willNotify).toBe(true)
       const statusBeforeTr = turn1.find((r) => r.toolName === 'get_session_status')
       expect(statusBeforeTr, 'turn_end.toolResults 应含 get_session_status（前值）').toBeDefined()
       expect(JSON.parse(statusBeforeTr?.content?.[0]?.text ?? 'null')).toEqual({ status: 'idle', undeliveredResults: 0 })

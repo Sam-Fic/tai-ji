@@ -285,4 +285,14 @@ export interface IProcessManager {
   destroyAll(): Promise<void>
   /** 探测 pi 二进制版本（首次 execSync，后续读缓存）。失败返回 'unknown'。 */
   getPiVersion(): Promise<string>
+  /**
+   * Host Bridge 反向方法调用（runtime → 主 pi；Host Bridge 全量迁移 C1）。
+   * 通道未 READY（未登记 handlers）返回 { ok:false }（调用方走旧路径）；已发帧后的
+   * 失败原样抛出（明确失败，不回退双发）。
+   */
+  callPiBridge?(
+    sessionId: string,
+    method: string,
+    params?: unknown,
+  ): Promise<{ ok: true; value: unknown } | { ok: false }>
 }

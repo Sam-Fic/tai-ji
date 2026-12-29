@@ -24,8 +24,8 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import {
 	summarizeReasonForLog,
 	type ModelTierTableRead,

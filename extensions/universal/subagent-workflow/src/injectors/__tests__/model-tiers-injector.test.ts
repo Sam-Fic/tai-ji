@@ -4,7 +4,7 @@
 // 测试单源（packages/subagent-core/.../model-tiers.test.ts），本文件只锁壳侧接线面：
 // before_agent_start 现读 → 快照发布（C-P8 会话分键 / E4 同一份读结果）→ 注入三态
 // （有表注入 / 空表省略 / invalid 省略且带摘要日志）/ 异常吞掉不阻断 turn。mock 相
-// 容：单侧 mock @zhushanwen/pi-extension-logger 与 barrel 的 readEffectiveModelTiers /
+// 容：单侧 mock @zhushanwen/pi-ext-kit/logger 与 barrel 的 readEffectiveModelTiers /
 // getModelConfigService 两个 IO/槽符号，formatModelTierList 走真实现（注入段格式即
 // 生产渲染路径）。
 
@@ -22,7 +22,7 @@ const spies = vi.hoisted(() => ({
 	logError: vi.fn<(message: string, data?: unknown) => void>(),
 }));
 
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => ({
 		debug: () => {
 			/* no-op */

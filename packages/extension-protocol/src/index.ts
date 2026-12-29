@@ -111,7 +111,7 @@ export {
   formatRelativeTime,
 } from './extensions/scheduler/format'
 
-// ── ./extensions/scheduler-create：scheduler 创建确认的共享资产（定制交互 helper 已随统一表单协议退役；ScheduleDraft/FormResult 类型 + 形状/时间折叠检查；实现在 extensions/universal/scheduler——交互入口 uiFormInteract，runtime event-adapter 保留 legacy 分支至退役窗口）──
+// ── ./extensions/scheduler-create：scheduler 创建确认的共享资产（定制交互 helper 已随统一表单协议退役；ScheduleDraft/FormResult 类型 + 形状/时间折叠检查；实现在 extensions/universal/goal/src/scheduler——交互入口 uiFormInteract，runtime event-adapter 保留 legacy 分支至退役窗口）──
 export type {
   ScheduleKind,
   ScheduleDraft,
@@ -125,23 +125,24 @@ export {
   onceCronToDate,
 } from './extensions/scheduler-create/helpers'
 
-// ── ./extensions/plan：plan 模式生命周期状态机（D1：states/events/transition/derivePhase）+
+// ── ./extensions/plan：plan 生命周期 wire 契约（枚举/derivePhase）+
 // 审阅回传值域契约（D3①⑤/D9③：值域检查 + error envelope + selfReview 有界截断）+
 // 旧 entry legacy 读取（D-B4-1：lifecycle/resumeHint 映射 + entry customType 常量单源）——
-// 纯数据 + 纯函数零 pi 依赖，pi-plan 扩展（转移接管）/ runtime（派生归一）/ renderer（呈现映射）三层共用；
-// 消费方勾销锚 = src/extensions/plan/consumers.md ──
+// 纯数据 + 纯函数零 pi 依赖，runtime（派生归一）/ renderer（呈现映射）消费；领域机器已迁
+// pi-goal plan/machine.ts（8→5 收窄，单一写者纪律），wire 枚举不收窄（旧会话回放）──
 export type {
   PlanLifecycleState,
-  PlanLifecycleEvent,
-  PlanTransitionResult,
   PlanPhase,
 } from './extensions/plan/state-machine'
 export {
   PLAN_LIFECYCLE_STATES,
-  PLAN_LIFECYCLE_EVENTS,
-  transition,
   derivePhase,
 } from './extensions/plan/state-machine'
+export {
+  CANVAS_REVIEWER_DISPATCH_SLOT_KEY,
+  setCanvasReviewerDispatcher,
+  readCanvasReviewerDispatcher,
+} from './extensions/canvas/reviewer-dispatch-slot'
 export type { PlanReviewResponseEnvelope } from './extensions/plan/review-contract'
 export {
   PLAN_SELF_REVIEW_MAX_BYTES,
@@ -154,6 +155,7 @@ export {
   PLAN_STATE_CUSTOM_TYPE,
   readLifecycleState,
   readResumeHint,
+  readPlanDocMetas,
 } from './extensions/plan/legacy-entries'
 
 // ── ./extensions/ui-form：统一提问表单协议（plan / scheduler / ask-user 三方提问的统一入口：select 通道 + marker + 类型化问题集；设计 ui-presentation-protocol，ask-user / scheduler-create 两定制协议随 u5/u6 迁移退役）──
@@ -173,7 +175,7 @@ export type {
 } from './extensions/ui-form/helpers'
 export { isFormQuestion, isFormAnswers } from './extensions/ui-form/guards'
 
-// ── ./extensions/session-manager：agent-managed session 协议（select 通道 + marker；实现在 extensions/universal/session-manager）──
+// ── ./extensions/session-manager：agent-managed session 协议（select 通道 + marker；实现在 extensions/universal/session/src/manager）──
 export type {
   SessionManagerAction,
   SessionManagerParams,
@@ -462,6 +464,7 @@ export {
   scanPendingFields,
   applyPendingDiff,
   collectActivePendingIds,
+  pendingBashTaskIdsOf,
   mapReasonToStatus,
   MAPPED_PENDING_STATUSES,
   SETTLEMENT_REASONS,

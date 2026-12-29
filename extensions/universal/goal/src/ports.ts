@@ -20,7 +20,8 @@ export interface GoalHistoryEntry {
 	/** widget/history 标题用（fallback objective 截断）。旧 entry 无此字段。 */
 	slug?: string;
 	status: string;
-	elapsedSeconds: number;
+	/** 归档耗时（秒）。D50 预算族退役后新 entry 不再记录；旧 entry 字段保留可显示。 */
+	elapsedSeconds?: number;
 	timestamp: number;
 }
 

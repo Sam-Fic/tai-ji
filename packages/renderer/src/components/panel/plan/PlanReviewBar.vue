@@ -2,10 +2,10 @@
   <!--
     审批条（plan 模式状态机显式化 D3/D4/D8/D9）。
     显示驱动公式（D4 单源，derivePlanReviewBarMode 承载）：ready ⇔ 挂起 planReview 请求
-    （runtime 注册表派生视图，唯一交互权威；presence 语义——ready 恒优先渲染）；revising ⇔
-    state=revising；degraded ⇔ state=reviewing ∧ 无挂起 ∧ 稳定窗放行（组合持续 ≥2s 或
-    冷读路径拉取真值豁免）；「已应答抑制窗」标记压制 degraded/revising；state=dispatching/approved
-    不进审批条（执行方式表单是其唯一交互范围）；其余不渲染。
+    （runtime 注册表派生视图，唯一交互权威；presence 语义——ready 恒优先渲染）；degraded ⇔
+    state=reviewing ∧ 无挂起 ∧ 组合放行；「已应答抑制窗」标记压制 degraded；state=planning
+    （含旧 wire 值 revising——8→5 领域收窄后无专属分支）/dispatching/approved 不进审批条
+    （执行方式表单是其唯一交互范围）；其余不渲染。
     isActive=false 整体不渲染——退出后挂起请求缓存残留（abort 不发撤回帧，已接受代价；
     runtime 失效链 P2-2 起在非 respond 终结点广播失效帧做主清理）由 isActive 门兜住不外显。
     挂载位 = PlanModeBar 行内右区（hairline 由宿主行 border-t 承担，本组件只做行内内容布局）。
@@ -116,18 +116,7 @@
         {{ t('plan.reviewBar.dismiss') }}
       </Button>
     </template>
-    <!-- 分支② 修订中状态条（按钮不可用；评论追加在 revising 态禁用是 v1 设计内简化） -->
-    <div
-      v-else-if="mode === 'revising'"
-      data-testid="plan-review-revising"
-      class="flex items-center gap-2 text-[length:var(--text-xs)] text-warn"
-    >
-      <!-- [perf:animation] 2026-11 脉冲点改静态 warn 点：revising 持续 = agent 重写计划的分钟级
-           全期，原 animate-pulse 在这段无终点。语义由文案 + warn 色承担。 -->
-      <span class="size-1.5 rounded-full bg-warn" aria-hidden="true" />
-      {{ t('plan.reviewBar.revising') }}
-    </div>
-    <!-- 分支③ 降级态（D8 可行动化：一句成因说明 + [重新提交审批] 按钮）：state=reviewing 而
+    <!-- 分支② 降级态（D8 可行动化：一句成因说明 + [重新提交审批] 按钮）：state=reviewing 而
          进程已换（E3 重启/挂起已消亡）——按钮经消息发送通道注入固定文案 user 消息（D8 写侧
          已穷举登记），agent 在提示词纪律下重调 submit-review；文案分源（resumeHint）。
          退出入口收敛到左区常驻退出按钮；耗时显示不做（设计裁决） -->
@@ -217,7 +206,7 @@ const selfReview = computed(() => activeRequest.value?.selfReview)
 
 /**
  * 分支模式（D4 单源公式，plan-store derivePlanReviewBarMode）：
- * ready 恒优先（presence）→ 抑制窗压制 state 分支 → revising → degraded（稳定窗放行）。
+ * ready 恒优先（presence）→ 抑制窗压制 state 分支 → degraded（组合放行）。
  */
 const mode = computed<PlanReviewBarMode | null>(() =>
   derivePlanReviewBarMode({

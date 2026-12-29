@@ -12,6 +12,8 @@ import type { IProcessManager } from '../../services/ports/pi-engine.js'
 import { SETTINGS_CORRUPTED, errorWithCode, toErrorMessage } from '../../utils/errors.js'
 import { isPackaged } from '../../utils/runtime-env.js'
 import { buildOutboundChildEnv } from '../spawn-env.js'
+import { getHostBridgeRuntime } from '../host-bridge/dispatch.js'
+import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 // E-2（subagent-realtime-channel §4.2/§4.4）：findPiExecutable 抽出为共享函数
 // （引擎受托 spawn 真实 pi 复用同一决策链），原调用点行为零变化。
 import { findPiExecutable } from './find-pi-executable.js'
@@ -76,7 +78,15 @@ export class ProcessManager implements IProcessManager {
   private piVersionCache: string | null = null
   private readonly heldResumes = new Map<string, number>()
 
-  constructor(private readonly projectRoot: string) {
+  constructor(
+    private readonly projectRoot: string,
+    private readonly hooks?: {
+      /** pi 进程 spawn 完成、映射落位后回调（Host Bridge 主主体登记 + bootstrap 下发） */
+      onClientStarted?: (client: RpcClient) => void
+      /** 主动销毁（destroySession）回调——exit 回调被抑制，Host Bridge 撤销主体走此口 */
+      onClientDestroyed?: (client: RpcClient) => void
+    },
+  ) {
     // 懒初始化：不在构造函数中执行同步 I/O，避免阻塞事件循环
     // piPath 在首次 createSession 时才解析
     // W9：runtime 自身发现逻辑 env 补齐（幂等；staged 引擎根存在才写）——打包态无
@@ -216,6 +226,13 @@ export class ProcessManager implements IProcessManager {
       console.warn(`[process-manager] session ${currentId} process exited unexpectedly (code: ${code}) (kill_source=exit_converge | who: pi exited on its own (crash / external kill), not an intentional destroy | chain: exit event -> exitCallbacks -> upper onSessionExit convergence (persist stopped + occupancy reset + session.exited))`)
       this.processes.delete(currentId)
       this.clientToId.delete(client)
+      // MF-6：意外退出同样触发撤销钩子（与 destroySession 对齐）——hostBridge.detachMain
+      // 撤销票据/binding，防止死 RpcClient 闭包长期占用 mainTargets 与票据残留可重连。
+      try {
+        this.hooks?.onClientDestroyed?.(client)
+      } catch (e) {
+        console.warn('[process-manager] onClientDestroyed hook failed on unexpected exit:', toErrorMessage(e))
+      }
       // 命名消歧：this.exitCallbacks 是 ProcessManager 的 Set<(sessionId, code, stderr) => void>
       // （上层多播，process-manager.ts:123），与 RpcClient.exitCallbacks（Set<(code, stderr) => void>）
       // 是不同类、不同签名的同名字段
@@ -236,6 +253,12 @@ export class ProcessManager implements IProcessManager {
       cwd,
     })
     this.clientToId.set(client, sessionId)
+    try {
+      this.hooks?.onClientStarted?.(client)
+    } catch (e) {
+      // 桥装配失败不阻断 spawn（legacy 兼容模式仍可运行），诊断留痕后继续
+      console.warn('[process-manager] onClientStarted hook failed:', toErrorMessage(e))
+    }
 
     return client
   }
@@ -355,6 +378,12 @@ export class ProcessManager implements IProcessManager {
     this.processes.delete(sessionId)
     this.clientToId.delete(proc.client)
     try {
+      this.hooks?.onClientDestroyed?.(proc.client)
+    } catch (e) {
+      // 撤销钩子失败不阻断 kill 链（进程清理必须继续），诊断留痕后继续
+      console.warn('[process-manager] onClientDestroyed hook failed:', toErrorMessage(e))
+    }
+    try {
       await proc.client.kill()
     // eslint-disable-next-line taste/no-silent-catch -- kill failure (process still alive) is an environment error: session cleanup must proceed, orphan risk logged below
     } catch (e) {
@@ -370,6 +399,29 @@ export class ProcessManager implements IProcessManager {
   }
 
   /** Get session ID by client instance (O(1) reverse lookup). */
+  async callPiBridge(
+    sessionId: string,
+    method: string,
+    params?: unknown,
+  ): Promise<{ ok: true; value: unknown } | { ok: false }> {
+    const runtime = getHostBridgeRuntime()
+    if (runtime === undefined) return { ok: false }
+    // MF-7：连接不存在 → {ok:false}（pre-send fallback 合法窗口）；连接存在但 handlers
+    // 未 ready（switch_session 空窗）→ waitForHandlersReady 挂起等新代际事件（不超时，
+    // ADR-0190），不再 waitReady:false 旁路——空窗期调用挂起而非静默回退旧命令链。
+    const pid = runtime.mainProcessInstanceIdForSession(sessionId)
+    if (pid === undefined) return { ok: false }
+    try {
+      const value = await runtime.callPiForSession(sessionId, method, params)
+      return { ok: true, value }
+    } catch (e) {
+      // pre-send 失败（连接断/未 ready 被撤销）= 未发帧，安全回退 legacy（{ok:false}）；
+      // 其余（已发帧后失败）原样上抛——明确失败不回退双发。
+      if (e instanceof ChannelRpcError && e.outcome === 'not_sent') return { ok: false }
+      throw e
+    }
+  }
+
   getSessionIdByClient(client: RpcClient): string | undefined {
     return this.clientToId.get(client)
   }

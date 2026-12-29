@@ -68,10 +68,8 @@
   },
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/pi-delivery-port": "workspace:*",
-    "@zhushanwen/pi-ext-guards": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*",
-    "@zhushanwen/pi-llm-shared": "workspace:*",
+    "@zhushanwen/pi-ext-kit": "workspace:*",
+    "@zhushanwen/pi-notify": "workspace:*",
     "@zhushanwen/pi-subagent-cli": "workspace:*",
     "@zhushanwen/session-delivery": "workspace:*",
     "@zhushanwen/subagent-core": "workspace:*",
@@ -81,15 +79,14 @@
     "@earendil-works/pi-ai": "^1.8.0",
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@earendil-works/pi-tui": "^1.8.0",
-    "@zhushanwen/pi-pending-notifications": "workspace:*",
-    "@zhushanwen/pi-structured-output": "workspace:*",
-    "typebox": "1.3.27"
+    "typebox": "1.3.27",
+    "@zhushanwen/pi-base-tools": "workspace:*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {
       "optional": true
     },
-    "@zhushanwen/pi-structured-output": {
+    "@zhushanwen/pi-base-tools": {
       "optional": true
     }
   },

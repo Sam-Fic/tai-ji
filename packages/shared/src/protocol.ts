@@ -330,7 +330,7 @@ export type ClientMessageType =
   | 'extension.install' | 'extension.uninstall'
   | 'extension.installDir' | 'extension.installGit' | 'extension.finishInstall' | 'extension.cancelInstall'
   | 'extension.recommended'
-  | 'extension.upgrade' | 'extension.setAutoUpgrade'
+  | 'extension.upgrade' | 'extension.setAutoUpgrade' | 'extension.toggleFeature'
   | 'extension.getPendingRequests'
   | 'ping'
   // client.ack（chat-log 方案 A，docs/chat-log/api.md「命令」节）：消费方每应用一批记录 /
@@ -597,7 +597,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── extension 域 ──
   'extension.cancelInstall', 'extension.finishInstall', 'extension.getPendingRequests', 'extension.install',
   'extension.installDir', 'extension.installGit', 'extension.list', 'extension.recommended',
-  'extension.setAutoUpgrade', 'extension.toggle', 'extension.ui_response', 'extension.uninstall',
+  'extension.setAutoUpgrade', 'extension.toggle', 'extension.toggleFeature', 'extension.ui_response', 'extension.uninstall',
   'extension.upgrade',
   // ── file 域 ──
   'file.listDir', 'file.read', 'file.readBinary', 'file.readBinaryIfChanged', 'file.search', 'file.search.cwd',
@@ -954,7 +954,7 @@ export type BatchDeleteResult = {
 
 /**
  * rename-session 触发模式（设计 rename-session-three-modes §3.3 D1）。与 extension 侧
- * extensions/universal/rename-session/src/pure.ts 的 RenameMode 值域同构——跨包不 import，
+ * extensions/universal/session/src/rename/pure.ts 的 RenameMode 值域同构——跨包不 import，
  * 本处是协议层声明，供 runtime settings 通路（config.get/setRenameMode）与 renderer
  * 模式 Select 共用；默认 first-stop（三处默认值真相：pure.ts DEFAULT_RENAME_CONFIG /
  * package.json startupConfig.content / runtime rename-session-config.ts 镜像）。
@@ -963,7 +963,7 @@ export type RenameMode = 'first-prompt' | 'first-stop' | 'agent-tool'
 
 /**
  * rename-session 标题提示词风格（设计 rename-prompt-config）。与 extension 侧
- * extensions/universal/rename-session/src/pure.ts 的 RenameStyle 值域同构——跨包不 import，
+ * extensions/universal/session/src/rename/pure.ts 的 RenameStyle 值域同构——跨包不 import，
  * 本处是协议层声明，供 runtime settings 通路（config.get/setRenamePrompt）与 renderer
  * RenameSessionPage 消费。三处默认值真相同批收敛（extension pure.ts DEFAULT /
  * runtime rename-session-config.ts 镜像 / 本协议类型）。
@@ -1620,6 +1620,7 @@ export interface ClientMessageMap {
   'tool.always_allow': { sessionId: string; toolName?: string }
   'extension.ui_response': { sessionId: string; requestId: string; method: string; result: boolean | string | null }
   'extension.toggle': { name: string; enabled: boolean }
+  'extension.toggleFeature': { name: string; featureId: string; enabled: boolean }
   'extension.list': Record<string, never>
   'extension.install': { source: string }
   'extension.uninstall': { name: string }
@@ -2735,7 +2736,7 @@ export interface SessionSetProjectMutationReply {
 /**
  * `__taiji_nav__` internal command 名（消息撤回设计 D1 信令通道）：runtime 编排经
  * sendSystemCommand 直连 `client.prompt('/__taiji_nav__ <entryId>')` 触发 pi
- * navigateTree；注册方 = extensions/taiji/host-internals（mandatory infrastructure，不可禁）。
+ * navigateTree；注册方 = extensions/taiji/host-bridge（internals 子模块）（mandatory infrastructure，不可禁）。
  * `__` 前缀经 internal-command-filter 过滤，不出现在用户 slash 浮层；command 不进模型、
  * 无 turn（P2 前提），故不走用户消息链路（不经 hook / 不经内核）。
  */
@@ -2947,6 +2948,8 @@ export interface PlanDocMeta {
   sourceSkill: string
   /** 修订版本，从 1 起，每次修订重新登记 +1（前端凭 version 变化重新拉取 file.read） */
   version: number
+  /** 发布到会话 artifacts 树后的产物 id（`<sid>/plan/<slugDir>/<fileName>`）；旧 entry 无该字段 */
+  artifactId?: string
 }
 
 /**
@@ -3627,7 +3630,7 @@ export interface ServerMessageMapBase {
   // session 归档域三 RPC reply（与 request 同名，payload 消费型）：unarchive 返回恢复后的
   // SessionSummary（前端原项目组顶部高亮置顶）；purgeArchive 在 keep-all 保守分支触发时
   // 携带 keptSubagentsDir（失败显式上报，D5 步骤 7）。领域错误走统一 error envelope
-  //（code 见 ./archive ARCHIVE_ERROR_CODES 六值词表）。
+  //（code 见 ./archive ARCHIVE_ERROR_CODES 七值词表）。
   'session.archive': SessionArchiveReply
   'session.unarchive': SessionUnarchiveReply
   'session.purgeArchive': SessionPurgeArchiveReply
@@ -4957,6 +4960,7 @@ export interface ReplyPayloadMap {
   'extension.list': void          // reply config.extensions
   'extension.setAutoUpgrade': void // reply config.extensions
   'extension.toggle': { extensions: ExtensionInfo[] }  // reply config.extensions（前端消费 reply 刷新 store；RPC reply 命中 pending 不走 dispatchGlobal）
+  'extension.toggleFeature': { extensions: ExtensionInfo[] }  // reply config.extensions（同 extension.toggle 形态；features[].enabled 随 reply 刷新）
   'extension.uninstall': void     // reply config.extensions
   'extension.upgrade': { extensions: ExtensionInfo[]; upgradeResult?: ExtensionUpgradeResult }  // reply config.extensions（upgradeResult = upgradeExtension 返回值，upgraded=false = 已是最新未安装）
   'git.checkout': void            // reply message.status

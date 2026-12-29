@@ -455,7 +455,7 @@ VITE_E2E=true VITE_MOCK=true pnpm run build:e2e
 ### 26. workflow run 状态异常排查：run 事件运行日志取证
 
 - **取证源**：run 生命周期由 workflow 域显式状态机裁决（`subagent-core/src/workflow/domain/machine.ts` 转移表 + `apply.ts` 的 `applyEvent` / `replayRun` 纯函数，表外转移 fail-fast，应用边界映射为 `WorkflowOpError`）；run log 是 run 态唯一事实源——`<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/<runId>.jsonl`（路径单源 `workflowRunLogPath`，append-only，`seq` 从 1 严格 +1），JSONL 逐行 8 类事件（`run.created` / `step.started` / `step.bound` / `step.settled` / `model.overridden` / `run.interrupted` / `run.resumed` / `run.settled`，载荷契约 = `workflow/domain/events.ts`）；runtime 读面 = `services/workflow-next/{run-projection,run-queries}`（复用 domain `applyEvent` / `replayRun`，不自建第二套 fold）。旧 `.record.jsonl` 形态已退役（ADR-0221）；旧 `.events.jsonl` 两件套不读不写——不是取证源。
-- **判定姿势**：run 卡死/终态异常先读 run log 事件序列对照合法转移表——① 缺 `run.settled` 事件 = run 未终局（检查 owner 活性 `isOwnerAlive`：owner 已死为崩溃残留，首个变更 op 事务内收编为 interrupted，可 resume）；② schema 任务武装回执异常：run 终态 failed 且 error 文案含 `[schema-arming]`（宿主 armed 回执等待窗窗满合成失败 outcome，fail-fast 先行——查引擎侧武装断言与 `@zhushanwen/pi-structured-output` 扩展装载；native 引擎 + schema 任务才有武装面，emulated 引擎 / 无 schema 任务豁免不适用本条）；③ 报 `corrupt_run_log` = run log 中段损坏 / seq 断档 / 首帧缺失（硬拒，不修补；EOF 残余半行只在持锁写路径丢弃）；④ 报 `run_already_running`（`detail.reason=owner_alive / owner_unknown / frontier_active`）= 另一活 owner 或 frontier 前一代未释放；⑤ 旧 `wf2-*.jsonl` 不入新投影（`isWorkflowRunId` 前置拒）——看到旧 run 不显示属预期。
+- **判定姿势**：run 卡死/终态异常先读 run log 事件序列对照合法转移表——① 缺 `run.settled` 事件 = run 未终局（检查 owner 活性 `isOwnerAlive`：owner 已死为崩溃残留，首个变更 op 事务内收编为 interrupted，可 resume）；② schema 任务武装回执异常：run 终态 failed 且 error 文案含 `[schema-arming]`（宿主 armed 回执等待窗窗满合成失败 outcome，fail-fast 先行——查引擎侧武装断言与 `@zhushanwen/pi-base-tools` 扩展装载；native 引擎 + schema 任务才有武装面，emulated 引擎 / 无 schema 任务豁免不适用本条）；③ 报 `corrupt_run_log` = run log 中段损坏 / seq 断档 / 首帧缺失（硬拒，不修补；EOF 残余半行只在持锁写路径丢弃）；④ 报 `run_already_running`（`detail.reason=owner_alive / owner_unknown / frontier_active`）= 另一活 owner 或 frontier 前一代未释放；⑤ 旧 `wf2-*.jsonl` 不入新投影（`isWorkflowRunId` 前置拒）——看到旧 run 不显示属预期。
 - **注册表派生视图**：run 列表态 = runtime 投影（live 视图 + seq 缺口冷读重放，`session.workflowNextList`），拉列表对磁盘 run log 文件 size 变化的已缓存 run 重放收敛；run log 缺失即不在列表中返回（已缓存项会被移除），手工挪动/删除 run log 直接改变派生视图结果。
 
 ### 27. 项目 skill 实体（.agents）排障：symlink 形态判定 / 实体还原 / 检出旧 ref 脱钩（2026-09-25 ADR-0086）
@@ -699,7 +699,7 @@ grep -o '"error":"No API provider registered for api: [^"]*"' <sessionfile>.json
 
 ② 命中 `pi-virtual` = 通道选错（旧版扩展）；② 无输出则按失败通知的 `outcome` 分流：`empty` 且无错误文本 = 生成返回空、查 provider 侧；`error` = 通知文案里已带原始错误。
 
-**修复与防线**：扩展侧一切 LLM 调用（压缩摘要 / 标题生成 / 权限分类器）必须经 `ctx.modelRegistry.streamSimple`（pi 的 `ModelRuntime` 门面，内部有 `if (isVirtualModel(model))` 分支先 route 到物理端点），**禁止直连 `pi-ai/compat`**；cross-mode 的 `compact(preparation, ..., streamFn)` 第 8 参必须显式传 `ctx.modelRegistry.streamSimple`（省略即回落 compat）。门禁 = PS-103 探针（`packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts`）静态断言两通道不对称 + 运行时对拍 compat 必抛；`extensions/shared/llm-shared` 与 `smart-context` 已不再 import `pi-ai/compat`（回归：`grep -rn 'pi-ai/compat' extensions --include=*.ts` 应只剩测试夹具）。
+**修复与防线**：扩展侧一切 LLM 调用（压缩摘要 / 标题生成 / 权限分类器）必须经 `ctx.modelRegistry.streamSimple`（pi 的 `ModelRuntime` 门面，内部有 `if (isVirtualModel(model))` 分支先 route 到物理端点），**禁止直连 `pi-ai/compat`**；cross-mode 的 `compact(preparation, ..., streamFn)` 第 8 参必须显式传 `ctx.modelRegistry.streamSimple`（省略即回落 compat）。门禁 = PS-103 探针（`packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts`）静态断言两通道不对称 + 运行时对拍 compat 必抛；`extensions/shared/ext-kit/src/llm` 与 `smart-context` 已不再 import `pi-ai/compat`（回归：`grep -rn 'pi-ai/compat' extensions --include=*.ts` 应只剩测试夹具）。
 
 **若仍出现失败而②无输出**：读通知里的 `outcome` 与同 session 的 `smart-context:log` warn（`same-mode call failed` / `background compaction error` 的 `data.error`），那是失败原因的唯一落点（`errorMessage` 由 pi `lazyStream` 提供，消费方必须读）。
 
@@ -802,7 +802,7 @@ pi 升级（`PI_VERSION` bump）或触碰相关模块时逐条重验；锚点均
 ### 3. U1：pi-ai/compat 入口是上游自声明的临时模块（时间炸弹）（PS-15）
 
 - **pi 锚点**：`pi-ai dist/compat.js` 头注释——"This module is deleted with the coding-agent ModelManager migration"（随 coding-agent ModelManager 迁移完成而删除）
-- **机制**：`extensions/shared/llm-shared/src/call.ts:16-20` 顶层静态 `import { completeSimple, ... } from "@earendil-works/pi-ai/compat"`。上游删除该入口后加载期即炸，波及所有经 llm-shared 调 LLM 的 pi-* extension（goal / scheduler / structured-output 等）
+- **机制**：`extensions/shared/ext-kit/src/llm/call.ts` 顶层静态 `import { completeSimple, ... } from "@earendil-works/pi-ai/compat"`。上游删除该入口后加载期即炸，波及所有经 pi-ext-kit/llm 调 LLM 的 pi-* extension（goal / scheduler / structured-output 等）
 - **触发条件**：升级到「ModelManager 迁移完成」版本的 pi-ai（无明确时间表，以 changelog / package.json exports 为准）
 - **处置建议**：每次 pi 升级 PR 必查两项——`node -e "require.resolve('@earendil-works/pi-ai/package.json')"` 的 exports 是否仍含 `./compat`、pi-ai changelog 是否提及 ModelManager 迁移；命中时将 llm-shared 迁移到新 API（`createModels()` + provider factories），迁移前禁止发布依赖旧入口的 extension 版本
 

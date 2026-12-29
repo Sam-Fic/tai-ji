@@ -1823,6 +1823,9 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     toggleExtension: fwd('extension', 'toggle', ['probe-ext', true], (t, name, enabled) =>
       t.toggleExtension(name, enabled),
     ),
+    toggleExtensionFeature: fwd('extension', 'toggleFeature', ['probe-ext', 'plan', false], (t, name, featureId, enabled) =>
+      t.toggleExtensionFeature(name, featureId, enabled),
+    ),
     installExtension: fwd('extension', 'install', ['probe-source'], (t, source) => t.installExtension(source)),
     uninstallExtension: fwd('extension', 'uninstall', ['probe-ext'], (t, name) => t.uninstallExtension(name)),
     installExtensionDir: fwd('extension', 'installDir', ['probe/dir'], (t, path) => t.installExtensionDir(path)),

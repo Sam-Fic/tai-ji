@@ -67,9 +67,9 @@ function stageVerifyGuardInto(root) {
 }
 
 describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
-	it("TC3: bundle 自动 inline 静态 value 依赖（pi-ask-user 含 @zhushanwen/extension-protocol 的 runtime export）", () => {
-		const idx = join(STAGED, "pi-ask-user/index.js");
-		expect(existsSync(idx), "staged pi-ask-user/index.js 存在").toBe(true);
+	it("TC3: bundle 自动 inline 静态 value 依赖（pi-permission 含 @zhushanwen/extension-protocol 的 runtime export）", () => {
+		const idx = join(STAGED, "pi-permission/index.js");
+		expect(existsSync(idx), "staged pi-permission/index.js 存在").toBe(true);
 		// splitting 后 protocol runtime value 可能落共享 chunk（_shared/chunk-<hash>.js）
 		// 而非入口——沿 import 图拼接入口 + chunk 全文本断言（bundleGraphText）
 		const src = bundleGraphText(idx);
@@ -88,7 +88,7 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 		expect(existsSync(idx)).toBe(true);
 		// 同 TC3：符号可能落共享 chunk，沿 import 图拼接断言
 		const src = bundleGraphText(idx);
-		// countActiveFromEntries 是 goal 从 @zhushanwen/pi-pending-notifications 的 value import
+		// countActiveFromEntries 是 goal 从 @zhushanwen/pi-notify 的 value import
 		// （extensions/universal/goal/src/adapters/event-handlers/agent-end.ts），esbuild 应 inline。
 		// 这正是本 bug 的根因形态（workspace value import 旧机制拷不到），bundle 从结构上消除。
 		expect(src, "countActiveFromEntries 被 inline").toMatch(/countActiveFromEntries/);
@@ -165,35 +165,40 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 		}
 	});
 
-	it("TC9: base-tool-enhance staged 含 bin/taiji-fg-wrap、可执行位保留、与源逐字节一致（B-1 打包断裂回归防护）", () => {
+	it("TC9: base-tools staged 含 bin/taiji-fg-wrap、可执行位保留、与源逐字节一致（B-1 打包断裂回归防护）", () => {
 		// bin/ 不入 staged 时：bash-tool.ts inline 进 index.js 后 resolveFgWrapScriptPath
 		// 双形态探测回退 ../bin（打包态错位一级）→ 每条包装命令串指向不存在的脚本
 		// → 打包版全部常规前台命令 exit 127，核心路径断裂。
-		const script = join(STAGED, "pi-base-tool-enhance/bin/taiji-fg-wrap");
+		const script = join(STAGED, "pi-base-tools/bin/taiji-fg-wrap");
 		expect(existsSync(script), "staged bin/taiji-fg-wrap 存在").toBe(true);
 		// 可执行位保留：node fs.cp 底层 copyFile 携带源 mode（0755）——丢位时包装命令
 		// 经 shell 执行报 permission denied，前台命令整体断裂
 		expect(statSync(script).mode & 0o111, "可执行位（any of ugo x）保留").not.toBe(0);
 		// 拷贝无漂移：与源码逐字节一致
-		const srcScript = join(REPO, "extensions/universal/base-tool-enhance/bin/taiji-fg-wrap");
+		const srcScript = join(REPO, "extensions/universal/base-tools/bin/taiji-fg-wrap");
 		expect(readFileSync(script).equals(readFileSync(srcScript)), "bin/taiji-fg-wrap 与源逐字节一致").toBe(true);
 		// bundle 内联了包装脚本路径探测（resolveFgWrapScriptPath 被打包进产物图——
 		// splitting 后沿入口 import 图拼接，防路径探测代码落共享 chunk 时只读入口假红）
-		const bundleSrc = bundleGraphText(join(STAGED, "pi-base-tool-enhance/index.js"));
+		const bundleSrc = bundleGraphText(join(STAGED, "pi-base-tools/index.js"));
 		expect(bundleSrc, "index.js 内联 taiji-fg-wrap 路径探测").toContain("taiji-fg-wrap");
 	});
 
 	/**
-	 * 共享 chunk 去重实质断言（2026-11-03 冷启动优化）：subagent-core（最大的共享库，
-	 * 曾被 subagent-workflow / canvas / base-tool-enhance 逐包重复内联）的定义在全部
+	 * 共享 chunk 去重实质断言（2026-11-03 冷启动优化）：跨包共享库的代表符号定义在全部
 	 * staged 产物中恰好出现一次（落在共享 chunk），且引用它的入口 ≥ 2（证明确为
 	 * 跨包共享依赖，去重有意义）。
+	 *
+	 * 锚点选型（跟随包拓扑）：原锚 SubagentService（subagent-core）在本分支后不再被
+	 * ≥2 扩展入口共享（base-tools→subagent-core 依赖已删，仅 pi-subagent-workflow
+	 * 单入口消费），esbuild 按需内联进该入口属正确行为（定义仍全 staged 恰好一份）；
+	 * 现行跨包共享单点 = extension-protocol select 通道 helper callMarkerRpc
+	 * （host-bridge / canvas / session / subagent-workflow 四入口同源）。
 	 *
 	 * 防 splitting 静默失效：有人关掉 splitting / 退回逐包 build 时，本断言红灯
 	 * （定义符会在 ≥2 个入口各出现一次）——其余用例（TC3/TC4）在退化形态下恒绿，
 	 * 无法拦住「优化悄悄丢失」。
 	 */
-	it("TC10: 共享依赖去重（subagent-core 定义全 staged 恰好一份，消费入口 ≥2）", () => {
+	it("TC10: 共享依赖去重（callMarkerRpc 定义全 staged 恰好一份，消费入口 ≥2）", () => {
 		const scopedDirs = readdirSync(STAGED, { withFileTypes: true })
 			.filter((e) => e.isDirectory())
 			.map((e) => e.name);
@@ -207,14 +212,14 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 			: [];
 		expect(chunkFiles.length, "共享 chunk 目录存在且非空（splitting 在场）").toBeGreaterThan(0);
 
-		// 定义锚：esbuild keepNames 保留类名，产物定义形态 `SubagentService = class …`
-		//（源码 class 声明经转换；不含 = 的纯引用行不匹配）
-		const DEFINE_ANCHOR = /SubagentService\s*=/;
+		// 定义锚：esbuild 保留函数声明形态 `async function callMarkerRpc(…)`（不含调用的纯引用
+		// 行与 import 列表不匹配）
+		const DEFINE_ANCHOR = /function callMarkerRpc\s*\(/;
 		const definers = [...pkgIndexes, ...chunkFiles].filter((p) => DEFINE_ANCHOR.test(readFileSync(p, "utf8")));
-		expect(definers.length, "subagent-core 定义在全 staged 产物恰好一份（去重生效）").toBe(1);
+		expect(definers.length, "callMarkerRpc 定义在全 staged 产物恰好一份（去重生效）").toBe(1);
 		expect(definers[0].split(sep).includes("_shared"), "定义落在共享 chunk 目录").toBe(true);
 
-		const consumers = pkgIndexes.filter((p) => readFileSync(p, "utf8").includes("SubagentService"));
+		const consumers = pkgIndexes.filter((p) => readFileSync(p, "utf8").includes("callMarkerRpc"));
 		expect(consumers.length, "引用该依赖的入口 ≥2（确为跨包共享，去重有意义）").toBeGreaterThanOrEqual(2);
 	});
 
@@ -435,14 +440,14 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		writeFileSync(
 			join(root, "packages/shared/src/mandatory-extensions.json"),
 			JSON.stringify([
-				{ name: "@zhushanwen/pi-plan", description: "fixture", tier: "feature" },
-				{ name: "@zhushanwen/pi-ask-user", description: "fixture", tier: "feature" },
-				{ name: "@zhushanwen/pi-base-tool-enhance", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-goal", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-smart-context", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-base-tools", description: "fixture", tier: "feature" },
 			]),
 			"utf8",
 		);
 		const scoped = join(root, "staged/@zhushanwen");
-		for (const pkgDirName of ["pi-plan", "pi-ask-user", "pi-base-tool-enhance"]) {
+		for (const pkgDirName of ["pi-goal", "pi-smart-context", "pi-base-tools"]) {
 			const pkgDir = join(scoped, pkgDirName);
 			mkdirSync(pkgDir, { recursive: true });
 			writeFileSync(join(pkgDir, "index.js"), "export default {};\n", "utf8");
@@ -453,16 +458,16 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 			);
 		}
 		if (planTemplates === "empty") {
-			mkdirSync(join(scoped, "pi-plan/templates"));
+			mkdirSync(join(scoped, "pi-goal/templates"));
 		} else if (planTemplates === "nonempty") {
-			mkdirSync(join(scoped, "pi-plan/templates"));
-			writeFileSync(join(scoped, "pi-plan/templates/feature-plan.md"), "# plan\n", "utf8");
+			mkdirSync(join(scoped, "pi-goal/templates"));
+			writeFileSync(join(scoped, "pi-goal/templates/feature-plan.md"), "# plan\n", "utf8");
 		}
 		if (baseToolBin === "empty") {
-			mkdirSync(join(scoped, "pi-base-tool-enhance/bin"));
+			mkdirSync(join(scoped, "pi-base-tools/bin"));
 		} else if (baseToolBin === "nonempty") {
-			mkdirSync(join(scoped, "pi-base-tool-enhance/bin"));
-			writeFileSync(join(scoped, "pi-base-tool-enhance/bin/taiji-fg-wrap"), "#!/usr/bin/env bash\n", "utf8");
+			mkdirSync(join(scoped, "pi-base-tools/bin"));
+			writeFileSync(join(scoped, "pi-base-tools/bin/taiji-fg-wrap"), "#!/usr/bin/env bash\n", "utf8");
 		}
 		const run = () =>
 			spawnSync(
@@ -473,7 +478,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		return { run, cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) };
 	}
 
-	it("pi-plan 缺 templates/ → exit 1 + stderr 定位 templates（缺失形态）", () => {
+	it("pi-goal 缺 templates/ → exit 1 + stderr 定位 templates（缺失形态）", () => {
 		const fx = makeMirror();
 		try {
 			const r = fx.run();
@@ -484,7 +489,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-plan templates/ 空目录 → exit 1 + stderr 定位 templates（空与缺失同罪）", () => {
+	it("pi-goal templates/ 空目录 → exit 1 + stderr 定位 templates（空与缺失同罪）", () => {
 		const fx = makeMirror({ planTemplates: "empty" });
 		try {
 			const r = fx.run();
@@ -495,7 +500,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-plan templates/ 非空 → exit 0（正向对照：资产齐备不误报）", () => {
+	it("pi-goal templates/ 非空 → exit 0（正向对照：资产齐备不误报）", () => {
 		const fx = makeMirror({ planTemplates: "nonempty" });
 		try {
 			const r = fx.run();
@@ -505,7 +510,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-base-tool-enhance 缺 bin/ → exit 1 + stderr 定位 bin（B-1：打包版前台命令 exit 127 的断裂形态）", () => {
+	it("pi-base-tools 缺 bin/ → exit 1 + stderr 定位 bin（B-1：打包版前台命令 exit 127 的断裂形态）", () => {
 		const fx = makeMirror({ planTemplates: "nonempty", baseToolBin: "missing" });
 		try {
 			const r = fx.run();
@@ -516,7 +521,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
 		}
 	});
 
-	it("pi-base-tool-enhance bin/ 空目录 → exit 1 + stderr 定位 bin（空与缺失同罪）", () => {
+	it("pi-base-tools bin/ 空目录 → exit 1 + stderr 定位 bin（空与缺失同罪）", () => {
 		const fx = makeMirror({ planTemplates: "nonempty", baseToolBin: "empty" });
 		try {
 			const r = fx.run();
@@ -541,7 +546,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
  */
 describe("verify-staged C-ext-31 pi-env admission gate", () => {
 	/**
-	 * 组装 tmp mirror。marker = pi-ask-user 的 index.js 植入禁入标记；
+	 * 组装 tmp mirror。marker = pi-notify 的 index.js 植入禁入标记；
 	 * engines = 建 <root>/engines/zcode 引擎产物，enginesMarker = 其 index.js 植入标记。
 	 */
 	function makeGateMirror({ marker = false, engines = false, enginesMarker = false } = {}) {
@@ -551,8 +556,8 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		writeFileSync(
 			join(root, "packages/shared/src/mandatory-extensions.json"),
 			JSON.stringify([
-				{ name: "@zhushanwen/pi-plan", description: "fixture", tier: "feature" },
-				{ name: "@zhushanwen/pi-ask-user", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-goal", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-notify", description: "fixture", tier: "feature" },
 			]),
 			"utf8",
 		);
@@ -565,12 +570,12 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		const planted = (tag) =>
 			`export default {};\n${PI_ENV_ADMISSION_GUARD_MARKERS.map((m) => `throw new Error(${JSON.stringify(`${m}: ${tag}`)});`).join("\n")}\n`;
 		const scoped = join(root, "staged/@zhushanwen");
-		for (const pkgDirName of ["pi-plan", "pi-ask-user"]) {
+		for (const pkgDirName of ["pi-goal", "pi-notify"]) {
 			const pkgDir = join(scoped, pkgDirName);
 			mkdirSync(pkgDir, { recursive: true });
 			writeFileSync(
 				join(pkgDir, "index.js"),
-				marker && pkgDirName === "pi-ask-user" ? planted("planted") : "export default {};\n",
+				marker && pkgDirName === "pi-notify" ? planted("planted") : "export default {};\n",
 				"utf8",
 			);
 			writeFileSync(
@@ -581,8 +586,8 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		}
 		// plan 的 templates/ 是 verify 侧专项校验项，正向对照（exit 0）须齐备；
 		// 红灯用例门禁先行（main 内早于逐包校验），与此无关。
-		mkdirSync(join(scoped, "pi-plan/templates"), { recursive: true });
-		writeFileSync(join(scoped, "pi-plan/templates/feature-plan.md"), "# plan\n", "utf8");
+		mkdirSync(join(scoped, "pi-goal/templates"), { recursive: true });
+		writeFileSync(join(scoped, "pi-goal/templates/feature-plan.md"), "# plan\n", "utf8");
 		const enginesDir = join(root, "engines");
 		if (engines) {
 			const engineDir = join(enginesDir, "zcode");
@@ -616,7 +621,7 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		try {
 			const r = fx.run();
 			expect(r.status, "C-ext-31 门禁必须 fail-fast（打包态 subagent 全灭事故形态）").toBe(1);
-			expect(r.stderr, "违规 bundle 定位到植入包").toContain("pi-ask-user");
+			expect(r.stderr, "违规 bundle 定位到植入包").toContain("pi-notify");
 			expect(r.stderr, "错误消息含约束编号 C-ext-31").toContain("C-ext-31");
 			expect(r.stderr, "错误消息含恢复动作锚点（resolveSessionStoreBase）").toContain(
 				"resolveSessionStoreBase",

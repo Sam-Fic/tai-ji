@@ -1,6 +1,6 @@
 // src/core/logger.ts
 //
-// core log facade（替代 @zhushanwen/pi-extension-logger 的 core 内统一入口）。
+// core log facade（替代 @zhushanwen/pi-ext-kit/logger 的 core 内统一入口）。
 // 设计权威源：docs/architecture/subagent-core-package-extraction.md §3.3 D2「解析时机契约」。
 //
 // 为什么是 facade 代理而不是绑死实现：切面内 30 处既有惯例是模块顶层

@@ -233,6 +233,7 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
     updatePreset: vi.fn(async (preset) => preset),
     removePreset: vi.fn(async () => {}),
     toggleExtension: vi.fn(async () => ({ extensions: [] })),
+    toggleExtensionFeature: vi.fn(async () => ({ extensions: [] })),
     installExtension: vi.fn(async () => {}),
     uninstallExtension: vi.fn(async () => {}),
     installExtensionDir: vi.fn(async () => ({ tempDir: '', candidates: [] })),

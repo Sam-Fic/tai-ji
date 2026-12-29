@@ -1049,6 +1049,7 @@ describe('scanner 磁盘路径 dead 投影（M2，快照与增量帧同源一致
   const scanned: ScannedSession = {
     id: 's1', filePath: '/tmp/fake-cwd/s1.jsonl', cwd: '/tmp', name: 's1',
     outcome: 'stopped', lastModified: 100,
+    origin: { kind: 'direct' }, originSource: 'meta',
   } as unknown as ScannedSession
 
   function makeScanner(exited: boolean) {

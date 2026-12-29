@@ -109,9 +109,9 @@ export interface SessionModelControlDeps {
    */
   ensureActive(sessionId: string): Promise<IPiEngine>
   /**
-   * 按需重载 pi 的模型快照（扩展内部命令通道，见 `REFRESH_MODELS_COMMAND`）。
-   * `refreshed` = 命令 handler 已返回（内部失败被收容仅落日志、不改回执），重试
-   * `set_model` 即事后校验（无网络，零墙钟）。
+   * 按需重载 pi 的模型快照（Host Bridge `models.refresh` 直发优先，未 READY 回退扩展
+   * 内部命令通道，见 `REFRESH_MODELS_COMMAND`）。`refreshed` = handler 已返回（内部失败
+   * 被收容仅落日志、不改回执），重试 `set_model` 即事后校验（无网络，零墙钟）。
    * 组合根注入为 `MessageDispatcher.sendSystemCommand` 的薄包装。
    */
   refreshModelSnapshot(sessionId: string): Promise<RefreshModelSnapshotOutcome>

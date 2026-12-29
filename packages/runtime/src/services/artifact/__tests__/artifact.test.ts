@@ -22,9 +22,10 @@ import { getSessionArtifactsDir } from '@taiji/shared/paths'
 import { logger } from '../../../infra/logger.js'
 import { RuntimeServer } from '../../../transport/server.js'
 import type { CommentThread } from '@zhushanwen/extension-protocol'
-import { ArtifactFeatureMessageHandler, type ArtifactFeatureHandlerContext } from '../../../transport/artifact-feature-message-handler'
+import { ArtifactActionError, ArtifactFeatureMessageHandler, type ArtifactFeatureHandlerContext } from '../../../transport/artifact-feature-message-handler'
 import { FileArtifactProvider, type ArtifactProviderFs } from '../providers/file-artifact-provider'
 import { ArtifactProviderRegistry } from '../artifact-provider-registry'
+import { ArtifactRepository } from '../artifact-repository'
 import { ArtifactService, ArtifactTicketError, type ArtifactFsOps } from '../../artifact-service.js'
 import {
   buildArtifactDocumentCsp,
@@ -120,6 +121,8 @@ function makeCtx(): {
   const ctx: ArtifactFeatureHandlerContext = {
     providerRegistry: { listAll: listAllSpy } as never,
     fileProvider: {} as never,
+    // 发布写口（组合根注入共享实例的测试替身；publish 用例注入真实 ArtifactRepository）
+    artifactRepository: new ArtifactRepository({} as never),
     commentService: {
       list: vi.fn(async () => ({ threads: [makeThread()], views: { 'th-1': { badgeKey: 'pending_send', pendingResponse: false, turnEndedAfterDelivery: false, actions: [] } } })),
       execute: vi.fn(),
@@ -1874,5 +1877,155 @@ describe('RuntimeServer 产物域接线（remote-host-parity E2-E5）', () => {
     await callbacks.onMessage(ticketMsg(), ws)
     const frame = JSON.parse(vi.mocked(ws.send).mock.calls[0]![0] as string) as { type: string; payload: { code?: string } }
     expect(frame.payload.code).toBe('unknown_type')
+  })
+})
+
+describe('ARTIFACT_MARKER publish：ArtifactRepository 唯一发布写口', () => {
+  function makePublishCtx() {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA_FP, fs })
+    const registry = new ArtifactProviderRegistry()
+    registry.registerProvider(provider)
+    const base = makeCtx()
+    const ctx: ArtifactFeatureHandlerContext = {
+      ...base.ctx,
+      providerRegistry: registry,
+      fileProvider: provider,
+      artifactRepository: new ArtifactRepository(provider),
+    }
+    const handler = new ArtifactFeatureMessageHandler(ctx)
+    const publish = async (params: Record<string, unknown>) => {
+      await handler.handleMarker('req-pub', SID_FP, 'publish', params)
+      return base.markerResponses.at(-1)?.data as
+        | { ok?: boolean; error?: { code: string; message: string; recover: string }; ref?: { artifactId: string; revision: string; origin?: unknown; kind: string }; manifest?: Record<string, unknown> }
+        | undefined
+    }
+    return { fs, provider, publish, root: getSessionArtifactsDir(SID_FP, DATA_FP) }
+  }
+
+  it('发布 plan 快照：写内容 + sidecar（origin 派生 + supportingFiles 显式 []）+ reconcile + 读回 ref', async () => {
+    const { publish, fs, root } = makePublishCtx()
+    const res = await publish({
+      namespace: 'plan',
+      subDir: 'slug-a',
+      fileName: 'design.md',
+      content: '# v1',
+      kind: 'markdown',
+      format: 'markdown',
+      supportingFiles: [],
+    })
+    expect(res?.error).toBeUndefined()
+    expect(res?.ref?.artifactId).toBe(`${SID_FP}/plan/slug-a/design.md`)
+    expect(res?.ref?.origin).toEqual({ kind: 'plan', refId: 'slug-a' })
+    expect(res?.manifest?.supportingFiles).toEqual([])
+    expect(fs.files.get(`${root}/plan/slug-a/design.md`)?.toString('utf8')).toBe('# v1')
+    expect(fs.files.has(`${root}/plan/slug-a/design.md.artifact.json`)).toBe(true)
+  })
+
+  it('重登同路径：artifactId 不变、revision 变；同目录兄弟文档互不串 revision（supportingFiles:[] 生效）', async () => {
+    const { publish } = makePublishCtx()
+    const a1 = await publish({ namespace: 'plan', subDir: 's', fileName: 'a.md', content: 'A1', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const b1 = await publish({ namespace: 'plan', subDir: 's', fileName: 'b.md', content: 'B1', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const a2 = await publish({ namespace: 'plan', subDir: 's', fileName: 'a.md', content: 'A2', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    expect(a1?.ref?.artifactId).toBe(a2?.ref?.artifactId)
+    expect(a2?.ref?.revision).not.toBe(a1?.ref?.revision)
+    // 发布 b 不改变 a 的 revision（同目录无 sidecar 归属串扰）
+    const { publish: p2 } = makePublishCtx()
+    const x1 = await p2({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'X', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const y = await p2({ namespace: 'plan', subDir: 's', fileName: 'y.md', content: 'Y', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const x2 = await p2({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'X', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    expect(y?.ref?.artifactId).toBe(`${SID_FP}/plan/s/y.md`)
+    expect(x2?.ref?.revision).toBe(x1?.ref?.revision)
+    expect(b1?.ref?.artifactId).toBe(`${SID_FP}/plan/s/b.md`)
+  })
+
+  it('canvas 命名空间：origin refId = canvasId；present:true 触发 artifact.present 广播', async () => {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA_FP, fs })
+    const registry = new ArtifactProviderRegistry()
+    registry.registerProvider(provider)
+    const base = makeCtx()
+    const ctx: ArtifactFeatureHandlerContext = { ...base.ctx, providerRegistry: registry, fileProvider: provider, artifactRepository: new ArtifactRepository(provider) }
+    const handler = new ArtifactFeatureMessageHandler(ctx)
+    await handler.handleMarker('req-pub', SID_FP, 'publish', {
+      namespace: 'canvas',
+      subDir: 'cvs-abc12345',
+      fileName: 'planning-doc.md',
+      content: '# doc',
+      kind: 'markdown',
+      format: 'markdown',
+      supportingFiles: [],
+      present: true,
+    })
+    const data = base.markerResponses[0]?.data as { ref?: { artifactId: string; origin?: unknown } }
+    expect(data.ref?.artifactId).toBe(`${SID_FP}/canvas/cvs-abc12345/planning-doc.md`)
+    expect(data.ref?.origin).toEqual({ kind: 'canvas', refId: 'cvs-abc12345' })
+    expect(base.broadcasts.some((b) => b.type === 'artifact.present')).toBe(true)
+  })
+
+  it('路径穿越 / 非法 namespace / 词表外 kind 拒绝且不写盘', async () => {
+    const { publish, fs } = makePublishCtx()
+    const badName = await publish({ namespace: 'plan', subDir: 's', fileName: '../x.md', content: 'x', kind: 'markdown' })
+    expect(badName?.error?.code).toBe('entry_out_of_scope')
+    const badSub = await publish({ namespace: 'plan', subDir: '../s', fileName: 'x.md', content: 'x', kind: 'markdown' })
+    expect(badSub?.error?.code).toBe('entry_out_of_scope')
+    const badNs = await publish({ namespace: 'other', subDir: 's', fileName: 'x.md', content: 'x', kind: 'markdown' })
+    expect(badNs?.error?.code).toBe('invalid_params')
+    const badKind = await publish({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'x', kind: 'nope' })
+    expect(badKind?.error?.code).toBe('manifest_invalid')
+    expect(fs.files.size).toBe(0)
+  })
+
+  it('reconcile 失败显式返回结构化错误（不冒充成功）', async () => {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA_FP, fs })
+    const origPersist = provider.persistManifest.bind(provider)
+    provider.persistManifest = async (...args) => {
+      const res = await origPersist(...args)
+      fs.failWalk = true
+      return res
+    }
+    const base = makeCtx()
+    const handler = new ArtifactFeatureMessageHandler({
+      ...base.ctx,
+      providerRegistry: new ArtifactProviderRegistry(),
+      fileProvider: provider,
+      artifactRepository: new ArtifactRepository(provider),
+    })
+    await handler.handleMarker('req-pub', SID_FP, 'publish', {
+      namespace: 'plan',
+      subDir: 's',
+      fileName: 'x.md',
+      content: 'X',
+      kind: 'markdown',
+    })
+    const data = base.markerResponses[0]?.data as { ok?: boolean; error?: { code: string } }
+    expect(data.ok).toBe(false)
+    expect(data.error?.code).toBe('artifact_scan_failed')
+  })
+})
+
+describe('ArtifactFeatureMessageHandler.invokeAction（bridge 方法共用入口）', () => {
+  it('领域拒绝抛 ArtifactActionError（业务原始错误码透传，不压成 invalid_params）', async () => {
+    const base = makeMarkerCtx()
+    const handler = new ArtifactFeatureMessageHandler(base.ctx)
+    await expect(
+      handler.invokeAction(SID_FM, 'present', { key: { sessionId: 'other-session', providerId: 'file', artifactId: 'a.html' } }),
+    ).rejects.toMatchObject({ code: 'ownership_mismatch', hint: expect.stringContaining('省略 key.sessionId') })
+    await expect(
+      handler.invokeAction(SID_FM, 'present', { key: { providerId: 'file', artifactId: 'missing.html' } }),
+    ).rejects.toMatchObject({ code: 'artifact_not_found' })
+    await expect(
+      handler.invokeAction(SID_FM, 'bogus', {}),
+    ).rejects.toBeInstanceOf(ArtifactActionError)
+  })
+
+  it('成功动作返回领域结果（与 marker 应答同一份数据）', async () => {
+    const listSpy = vi.fn(async () => ({ threads: [], views: {} }))
+    const base = makeMarkerCtx()
+    base.ctx.commentService = { list: listSpy, execute: vi.fn() } as never
+    const handler = new ArtifactFeatureMessageHandler(base.ctx)
+    await expect(handler.invokeAction(SID_FM, 'comments_list', {})).resolves.toEqual({ threads: [] })
+    expect(listSpy).toHaveBeenCalledWith(SID_FM, undefined)
   })
 })

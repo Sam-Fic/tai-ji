@@ -1,3 +1,4 @@
+/** trellis-case:case-r3-02 */
 // run-spawn.test.ts —— pi-subagent-cli C02 簇合并产物（round5-G）。
 // 共同被测业务模块：`src/spawn-runner.ts`。mock 相容：单侧 mock @zhushanwen/subagent-engine-sdk——合并后 mock 全文件生效，未 mock 方用例经产物自检全绿核对。
 // 顶层正文按来源包 describe 纯前缀分节，it 层名零改动。
@@ -16,6 +17,7 @@ import { afterEach, describe, expect, it, afterAll, vi } from 'vitest'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from './integration-gate.local.ts'
 import { killAllActiveChildren, runSpawnOnce, type SpawnRunCallbacks, type SpawnRunParams, type SpawnRunResult, getActiveChild } from '../spawn-runner.ts'
 import { EventEmitter } from 'node:events'
+import { pendingBashTaskIdsOf } from '@zhushanwen/extension-protocol'
 import { PassThrough } from 'node:stream'
 import { type ChildProcess } from 'node:child_process'
 
@@ -75,7 +77,7 @@ describe("run-spawn-once.integration", () => {
  * 路径（命中武装断言②的 `<scope>/<pkg>` 段判据），否则 runSpawnOnce 在 spawn 前
  * fail-fast。fake pi 不真加载扩展，路径无需存在。
  */
-  const ARMED_EXTENSION_PATH = "/staged/resources/extensions/@zhushanwen/pi-structured-output";
+  const ARMED_EXTENSION_PATH = "/staged/resources/extensions/@zhushanwen/pi-base-tools";
 
   /**
  * spawn 边界（SDK spawnEngineChild）的双模替换状态：
@@ -518,6 +520,7 @@ rl.on("line", (line) => {
 
   const baseParams = (h: Harness, overrides: Partial<SpawnRunParams> = {}): SpawnRunParams => ({
     subagentId: "rec-int-1",
+    runId: "wire-rec-int-1",
     task: "integrate me",
     agent: "integration-agent",
     model: "prov/model-1",
@@ -827,6 +830,46 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(result.turns).toBe(1);
   });
 
+  it("case-r3-02: 泵侧在册判定与 pendingBashTaskIdsOf 投影逐值相等（bash 域，单源一致性）", async () => {
+    const entries = [
+      { id: "e1", type: "custom", customType: "pending:register", data: { id: "bt-1", type: "bash", name: "t1", registeredAt: 1, sessionId: "s1" } },
+      { id: "e2", type: "custom", customType: "pending:register", data: { id: "bt-2", type: "bash", name: "t2", registeredAt: 1, sessionId: "s1" } },
+      { id: "e3", type: "custom", customType: "pending:unregister", data: { id: "bt-1", reason: "completed", status: "completed" } },
+    ];
+    expect(pendingBashTaskIdsOf(entries)).toEqual(["bt-2"]);
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        for (const entry of entries) child.writeStdoutLine({ type: "entry_appended", entry });
+        emitMinimalRound(child);
+      },
+    });
+    let resolved = false;
+    const runPromise = runSpawnOnce(baseParams(h), callbacksOf(h)).then((r) => {
+      resolved = true;
+      return r;
+    });
+    const child = await nextFakeChild();
+    await waitFor(() => h.events.some((e) => e.type === "message_end"));
+    // bt-2 仍在册（投影同值）→ 挂起收割（不 resolve、不 kill）
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+      expect(resolved).toBe(false);
+      expect(child.killed).toBe(false);
+    }
+    // 清空剩余任务 → 下一轮 settle 正常收割
+    child.writeStdoutLine({
+      type: "entry_appended",
+      entry: { id: "e4", type: "custom", customType: "pending:unregister", data: { id: "bt-2", reason: "completed", status: "completed" } },
+    });
+    emitMinimalRound(child);
+    const result = await runPromise;
+    expect(resolved).toBe(true);
+    expect(result.success).toBe(true);
+    // [R3 A10] 引擎回报本次回合 pending ids（正常收割时恒空数组）→ 宿主 settleTurn 权威入参
+    expect(result.bashPendingTaskIds).toEqual([]);
+  });
+
   it("[pending-hold] held 窗口内宿主 abort → 终态 failure + 取消停因（不翻 success）", async () => {
     const h = makeStubHarness({
       getStateData: { ...SUCCESS_IDENTITY },
@@ -962,7 +1005,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
   it("[D2] extensionPaths → 孙进程 argv 含 --extension <structured-output 路径> + 基座 --no-extensions", async () => {
     // spawn 边界 argv 入参验收（协议化后 argv 镜像机制废弃的显式替代通道）：ctx 还原 →
     // SpawnRunParams.extensionPaths → buildSpawnArgs → spawn 边界 argv。
-    const extPath = "/staged/resources/extensions/@zhushanwen/pi-structured-output";
+    const extPath = "/staged/resources/extensions/@zhushanwen/pi-base-tools";
     const h = makeStubHarness();
     const runP = runSpawnOnce(baseParams(h, { extensionPaths: [extPath] }), callbacksOf(h));
     const child = await nextFakeChild();
@@ -997,7 +1040,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     // dev 下 taiji 宿主注入的 extensionPaths 是源码目录（无 @zhushanwen scope 段）。
     // 断言②（schema 任务 + dev 布局路径）走完 spawn 链 = 放行证明；到达 F-1 检查
     // 翻 false（fake 无 structured-output 调用，同上方武装态用例的预期形态）。
-    const devExtPath = "/repo/extensions/universal/structured-output";
+    const devExtPath = "/repo/extensions/universal/base-tools";
     const h = makeStubHarness();
     const runP = runSpawnOnce(
       baseParams(h, {
@@ -1063,7 +1106,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(msg).toContain("[schema-arming]");
     // 双形态恢复指引（D2 行为变更声明）：taiji 宿主形态 + 独立形态文案都在
     expect(msg).toContain("extension-service");
-    expect(msg).toContain("install @zhushanwen/pi-structured-output (peerDependency)");
+    expect(msg).toContain("install @zhushanwen/pi-base-tools (peerDependency)");
     expect(msg).toContain("schema-less workflow");
     // 秒级 fail-fast 的接线证明：断言在孙进程 spawn 前抛出——spawn 边界从未被调用
     //（fake 子进程零创建）+ 零事件
@@ -1085,7 +1128,7 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     // armed 恰一帧、载荷 = 已核验的武装事实（env 变量名 + 必备扩展包名）
     const armed = h.events.filter((e) => e.type === "armed");
     expect(armed).toEqual([
-      { type: "armed", schemaEnvVar: "PI_WORKFLOW_SCHEMA", extensionPkg: "@zhushanwen/pi-structured-output" },
+      { type: "armed", schemaEnvVar: "PI_WORKFLOW_SCHEMA", extensionPkg: "@zhushanwen/pi-base-tools" },
     ]);
     // 时序：armed 先于孙进程 stdout 翻译事件（spawn 后即报，pump 事件必晚于它）
     expect(h.events[0].type).toBe("armed");

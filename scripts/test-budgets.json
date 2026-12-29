@@ -172,6 +172,14 @@
         "status": "pending-calibration"
       },
       {
+        "key": "extensions/shared/ext-kit",
+        "metric": "cpu-seconds",
+        "tier": "coverage",
+        "maxWorkers": 3,
+        "machineClass": "Mac16,10",
+        "status": "pending-calibration"
+      },
+      {
         "key": "extensions/taiji/canvas",
         "metric": "cpu-seconds",
         "tier": "coverage",
@@ -180,7 +188,7 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/taiji/host-internals",
+        "key": "extensions/taiji/host-bridge",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,
@@ -188,39 +196,7 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/taiji/system-prompt",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/taiji/system-prompt-trace",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/ask-user",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/base-tool-enhance",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/cache-probe",
+        "key": "extensions/universal/base-tools",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,
@@ -236,15 +212,7 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/network-proxy",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/pending-notifications",
+        "key": "extensions/universal/notify",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,
@@ -260,7 +228,7 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/plan",
+        "key": "extensions/universal/provider",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,
@@ -268,55 +236,7 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/provider-aggregation",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/provider-live-sync",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/rename-session",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/retry-rules",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/scheduler",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/session-manager",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/session-reader",
+        "key": "extensions/universal/session",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,
@@ -332,79 +252,7 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/structured-output",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "extensions/universal/subagent-workflow",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/todo",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/delivery-port",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/exec-skills",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/ext-guards",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/extension-logger",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/file-lock",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/llm-shared",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/session-path",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,

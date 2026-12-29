@@ -1723,7 +1723,6 @@ test('T5 后台命令面板与两段式终止、计划产物 tab/meta/修订中/
     expect(copyPathRect.h).toBeCloseTo(28, 1)
     await copyPathBtn.click()
     await expectClipboard(app, designAbs)
-    await expect(page.getByTestId('plan-docs-meta-revising')).toHaveCount(0)
 
     // 正文渲染 + 切 tab 重渲染正文与 meta
     await expect(page.getByTestId('plan-docs-content')).toContainText('设计文档正文')
@@ -1742,34 +1741,16 @@ test('T5 后台命令面板与两段式终止、计划产物 tab/meta/修订中/
     await expect(page.getByTestId('plan-comment-draft-item')).toHaveCount(1, { timeout: 5_000 })
     await expect(page.getByTestId('plan-comment-drafts')).toContainText('请补充细节')
 
-    // 提交修订 → 修订中状态（tab 5px 修订点 + meta warn chip + 审阅条 revising）
+    // 提交修订 → revise 边落 planning（8→5 领域收窄：revising 不再是用户可见独立态，
+    // 无修订中专属 UI——审阅条不外显、无 tab 修订点/meta chip）
     const reviseBase = listen.events.filter((e) => e.type === 'message.complete').length
     await page.getByTestId('plan-review-revise').click()
-    await expect(page.getByTestId('plan-review-revising')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('plan-review-bar')).toHaveCount(0, { timeout: 10_000 })
     await expect.poll(async () => {
       const reply = await wsRoundTrip(port, { type: 'session.getPlanState', id: 't5-plan', payload: { sessionId } }, 't5-plan')
       return (reply.payload?.planState as { state?: string } | undefined)?.state
-    }, { timeout: 10_000 }).toBe('revising')
-    const revisingInfo = await page.evaluate(() => {
-      const dot = document.querySelector('[data-testid="plan-docs-tab-revising"]')!
-      const dotR = dot.getBoundingClientRect()
-      const chip = document.querySelector('[data-testid="plan-docs-meta-revising"]')!
-      return {
-        dotW: dotR.width,
-        dotH: dotR.height,
-        dotBg: getComputedStyle(dot).backgroundColor,
-        chipText: (chip.textContent ?? '').trim(),
-        chipCls: chip.className,
-        chipColor: getComputedStyle(chip).color,
-      }
-    })
-    expect(revisingInfo.dotW, '计划 tab 修订点 5px').toBeCloseTo(5, 1)
-    expect(revisingInfo.dotH, '计划 tab 修订点 5px').toBeCloseTo(5, 1)
-    expect(revisingInfo.dotBg).toBe(C.warn)
-    expect(revisingInfo.chipText).toBe('修订中')
-    expect(revisingInfo.chipCls).toContain('bg-warn-soft')
-    expect(revisingInfo.chipColor).toBe(C.warn)
-    // 修订中 steer 回合收尾
+    }, { timeout: 10_000 }).toBe('planning')
+    // 修订 steer 回合收尾
     await waitForCondition(() => listen!.events.filter((e) => e.type === 'message.complete').length > reviseBase, 30_000)
     expect(listen.events.filter((e) => e.type === 'message.complete').length).toBeGreaterThan(sendBase)
 

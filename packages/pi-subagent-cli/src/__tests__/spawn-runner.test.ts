@@ -942,6 +942,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
 
   const baseParams = (h: Harness, overrides: Partial<SpawnRunParams> = {}): SpawnRunParams => ({
     subagentId: "rec-ack-1",
+    runId: "wire-rec-ack-1",
     task: "integrate me",
     agent: "ack-agent",
     model: "prov/model-1",

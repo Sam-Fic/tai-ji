@@ -28,6 +28,8 @@ function createMockSessionStore_m2(mainSessionFile: string, mainSessionId: strin
     lastModified: Date.now(),
     size: 0,
     outcome: null,
+    origin: { kind: 'direct' },
+    originSource: 'meta',
   }
   return {
     scanSessions: () => [meta],

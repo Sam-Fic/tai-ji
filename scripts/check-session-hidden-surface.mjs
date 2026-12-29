@@ -230,8 +230,8 @@ export const HIDDEN_ALLOWLIST = new Map([
   // 1405/1403→1624/1632 [HISTORICAL] 实为 import 跳过状态机漏报所致的「假绿」（对象键 `import:`
   // 在 :58 置 inImport 永不复位，此后 1600+ 行被吞）——2026-11 分支审查 data-governance MF1
   // 修状态机后露出真实行号；该两条自 1393 起从未与实况对齐过，靠漏报维持绿）
-  ['packages/ui/src/locale/en-US/settings.ts:1863', 'locale 键 hidden（设置项字面键名，非会话语义；1625→1632 随 quota-call-refresh usage 节 i18n 键漂移（6 键 + 1 注释行）、1632→1746 随 remote-link M1 settings.remoteLink 词条块插入漂移、1746→1753 随裁决补丁/审查波次词条漂移、1753→1762 随 provider-instances i18n 键新增漂移、1762→1813 随 usage-ledger 深度分析键新增（43 键 + 7 注释行）、1813→1816 随 agent-dir-bridge loadPaths 词条新增（3 键）合并入 dev 漂移、1816→1823 随 provider-instances 修剪 wave 3 实例 i18n 键新增（4 键 + 3 注释行）漂移、1823→1831 随 provider-instances 修剪 wave 5 实例存储降级态定位文案键新增（4 键）漂移、1831→1838 随 independent-update 升级确认/pi 中断分档词条新增（7 键）漂移、1838→1841 随 provider-instances refix RX-06 保存进行中提示键新增（1 键 + 2 注释行）漂移、1841→1827 随 desktop-remote-connect M2 页面合并词条收口（净减 14 行）漂移、1827→1834 随 M2 M 系精调连接串/手机行词条新增（5 键 + 2 注释行）漂移、1834→1844 随 M2 局域网扫描词条新增（10 键）漂移、1844→1841 随 F11 保存勾选框废除词条收口（删 saveLabel/namePlaceholder/nameError，净减 3 行）漂移、1841→1843 随 remote-connection B-③/NF-01 词条漂移（stateUnknown 键 + 注释行，+2 行）漂移、1843→1813 随统计页重构 settings.usage 词条整段重写（旧 43 键删、新 113 键，净减 30 行）漂移、1813→1814 随统计页 overviewCost 词条新增（1 键）漂移、1814→1846 随 model-tiers wave-2 settings.menu.modelTiers 词条块插入漂移、1846→1842 随审计 B-3 设置页共用 ModelTierRow 后 4 个孤儿 locale 键删除漂移、1842→1841 随审计 N7 修复删孤儿键 thinkingTitle 漂移、1841→1848 随 provider 官网目录直拉锁定 toggle/官网新模型条目 i18n 键新增（5 键 + 2 注释行）漂移、1848→1859 随 provider 手动模型刷新行 i18n 键新增（11 键）漂移、1859→1863 随 provider 方案 A 精简删旧教学/徽章词条并新增折叠/网格词条（净 +4 行）漂移）'],
-  ['packages/ui/src/locale/zh-CN/settings.ts:1868', 'locale 键 hidden（设置项字面键名，非会话语义；1633→1640 随 quota-call-refresh usage 节 i18n 键漂移（6 键 + 1 注释行）、1640→1757 随 remote-link M1 词条块插入与裁决补丁/审查波次词条漂移、1757→1769 随 provider-instances i18n 键新增漂移、1769→1820 随 usage-ledger 深度分析键新增（43 键 + 7 注释行）、1820→1823 随 agent-dir-bridge loadPaths 词条新增（3 键）合并入 dev 漂移、1823→1830 随 provider-instances 修剪 wave 3 实例 i18n 键新增（4 键 + 3 注释行）漂移、1830→1836 随 provider-instances 修剪 wave 5 实例存储降级态定位文案键新增（4 键）漂移、1836→1843 随 independent-update 升级确认/pi 中断分档词条新增（7 键）漂移、1843→1846 随 provider-instances refix RX-06 保存进行中提示键新增（1 键 + 2 注释行）漂移、1846→1832 随 desktop-remote-connect M2 页面合并词条收口（remoteAccess 组并入 remoteConnection + 删重启确认/toast/安全卡等词条，净减 14 行）漂移、1832→1839 随 M2 M 系精调连接串/手机行词条新增（5 键 + 2 注释行）漂移、1839→1849 随 M2 局域网扫描词条新增（10 键）漂移、1849→1846 随 F11 保存勾选框废除词条收口（删 saveLabel/namePlaceholder/nameError，净减 3 行）漂移、1846→1848 随 remote-connection B-③/NF-01 词条漂移（stateUnknown 键 + 注释行，+2 行）漂移、1848→1818 随统计页重构 settings.usage 词条整段重写（旧 43 键删、新 113 键，净减 30 行）漂移、1818→1819 随统计页 overviewCost 词条新增（1 键）漂移、1819→1851 随 model-tiers wave-2 settings.menu.modelTiers 词条块插入漂移、1851→1847 随审计 B-3 设置页共用 ModelTierRow 后 4 个孤儿 locale 键删除漂移、1847→1846 随审计 N7 修复删孤儿键 thinkingTitle 漂移、1846→1853 随 provider 官网目录直拉锁定 toggle/官网新模型条目 i18n 键新增（5 键 + 2 注释行）漂移、1853→1864 随 provider 手动模型刷新行 i18n 键新增（11 键）漂移、1864→1868 随 provider 方案 A 精简删旧教学/徽章词条并新增折叠/网格词条（净 +4 行）漂移）'],
+  ['packages/ui/src/locale/en-US/settings.ts:1894', 'locale 键 hidden（设置项字面键名，非会话语义；1625→1632 随 quota-call-refresh usage 节 i18n 键漂移（6 键 + 1 注释行）、1632→1746 随 remote-link M1 settings.remoteLink 词条块插入漂移、1746→1753 随裁决补丁/审查波次词条漂移、1753→1762 随 provider-instances i18n 键新增漂移、1762→1813 随 usage-ledger 深度分析键新增（43 键 + 7 注释行）、1813→1816 随 agent-dir-bridge loadPaths 词条新增（3 键）合并入 dev 漂移、1816→1823 随 provider-instances 修剪 wave 3 实例 i18n 键新增（4 键 + 3 注释行）漂移、1823→1831 随 provider-instances 修剪 wave 5 实例存储降级态定位文案键新增（4 键）漂移、1831→1838 随 independent-update 升级确认/pi 中断分档词条新增（7 键）漂移、1838→1841 随 provider-instances refix RX-06 保存进行中提示键新增（1 键 + 2 注释行）漂移、1841→1827 随 desktop-remote-connect M2 页面合并词条收口（净减 14 行）漂移、1827→1834 随 M2 M 系精调连接串/手机行词条新增（5 键 + 2 注释行）漂移、1834→1844 随 M2 局域网扫描词条新增（10 键）漂移、1844→1841 随 F11 保存勾选框废除词条收口（删 saveLabel/namePlaceholder/nameError，净减 3 行）漂移、1841→1843 随 remote-connection B-③/NF-01 词条漂移（stateUnknown 键 + 注释行，+2 行）漂移、1843→1813 随统计页重构 settings.usage 词条整段重写（旧 43 键删、新 113 键，净减 30 行）漂移、1813→1814 随统计页 overviewCost 词条新增（1 键）漂移、1814→1846 随 model-tiers wave-2 settings.menu.modelTiers 词条块插入漂移、1846→1842 随审计 B-3 设置页共用 ModelTierRow 后 4 个孤儿 locale 键删除漂移、1842→1841 随审计 N7 修复删孤儿键 thinkingTitle 漂移、1841→1842 随 W0 子开关 i18n 键新增（featureToggleFailed 1 键）漂移、1842→1872 随 W0 子开关 label 本地化 feature 词条块新增（15 键 + 2 注释行）漂移）'],
+  ['packages/ui/src/locale/zh-CN/settings.ts:1899', 'locale 键 hidden（设置项字面键名，非会话语义；1633→1640 随 quota-call-refresh usage 节 i18n 键漂移（6 键 + 1 注释行）、1640→1757 随 remote-link M1 词条块插入与裁决补丁/审查波次词条漂移、1757→1769 随 provider-instances i18n 键新增漂移、1769→1820 随 usage-ledger 深度分析键新增（43 键 + 7 注释行）、1820→1823 随 agent-dir-bridge loadPaths 词条新增（3 键）合并入 dev 漂移、1823→1830 随 provider-instances 修剪 wave 3 实例 i18n 键新增（4 键 + 3 注释行）漂移、1830→1836 随 provider-instances 修剪 wave 5 实例存储降级态定位文案键新增（4 键）漂移、1836→1843 随 independent-update 升级确认/pi 中断分档词条新增（7 键）漂移、1843→1846 随 provider-instances refix RX-06 保存进行中提示键新增（1 键 + 2 注释行）漂移、1846→1832 随 desktop-remote-connect M2 页面合并词条收口（remoteAccess 组并入 remoteConnection + 删重启确认/toast/安全卡等词条，净减 14 行）漂移、1832→1839 随 M2 M 系精调连接串/手机行词条新增（5 键 + 2 注释行）漂移、1839→1849 随 M2 局域网扫描词条新增（10 键）漂移、1849→1846 随 F11 保存勾选框废除词条收口（删 saveLabel/namePlaceholder/nameError，净减 3 行）漂移、1846→1848 随 remote-connection B-③/NF-01 词条漂移（stateUnknown 键 + 注释行，+2 行）漂移、1848→1818 随统计页重构 settings.usage 词条整段重写（旧 43 键删、新 113 键，净减 30 行）漂移、1818→1819 随统计页 overviewCost 词条新增（1 键）漂移、1819→1851 随 model-tiers wave-2 settings.menu.modelTiers 词条块插入漂移、1851→1847 随审计 B-3 设置页共用 ModelTierRow 后 4 个孤儿 locale 键删除漂移、1847→1846 随审计 N7 修复删孤儿键 thinkingTitle 漂移、1846→1847 随 W0 子开关 i18n 键新增（featureToggleFailed 1 键）漂移、1847→1877 随 W0 子开关 label 本地化 feature 词条块新增（15 键 + 2 注释行）漂移）'],
 ])
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -260,6 +260,7 @@ export const SURFACE_PATTERNS = [
  * tailwind token、i18n 参数名——与「会话展示归属」同形不同义，不进登记清单。
  */
 export const SURFACE_SAME_NAME_EXCLUDE = new Map([
+  ['packages/session-core/src/facet/session-origin.ts', 'Slice A origin 读侧 legacy 事实输入类型声明（surface?: sidebar | btw；类型声明非运行时读取点，由调用方注入旧字段事实）'],
   ['packages/renderer/src/App.vue', '界面 surface id（memory-pressure-bar，modal-surface-registry 族）'],
   ['packages/renderer/src/components/extension/form/FormOverlay.vue', '界面 surface id（form-overlay）'],
   ['packages/renderer/src/components/panel/ModeDeclarationRow.vue', 'i18n 参数名 surface（toolChip 文案插值）'],
@@ -285,7 +286,9 @@ export const SURFACE_SAME_NAME_EXCLUDE = new Map([
  * IManagedSessionView → SessionSummary 的透传，非读取点）。
  */
 export const SURFACE_PASSTHROUGH_EXCLUDE = new Set([
-  'packages/runtime/src/services/session/session-summary.ts:61',
+  // R2：buildSessionSummary 的 origin 缺省 fallback 读取（旧构造点兼容，origin 在场时不读）；
+  // 正常写侧载体见下方 WRITE_SIDE_FILES 的 session-summary.ts 登记。
+  'packages/runtime/src/services/session/session-summary.ts:53',
 ])
 
 /**
@@ -319,9 +322,11 @@ export const SURFACE_READ_POINTS = new Map([
   // （notify bridge 与 query helpers 提取至同目录独立文件）；356→365 / 672→686 随 2026-12
   // setModel 路由登记与 handleSetModel 编排（+9 / +14 行）漂移；365→366 / 686→687 随
   // fix-mobile-ask-user 并入（E 程序摘要 notify 钩子插入）漂移；366→338 / 687→659 随
-  // message-domain L5 注释基线门禁剥离（头部 JSDoc 等开发期注释删除）漂移，同号收口
-  ['packages/runtime/src/transport/session-manager-handler.ts:338', 'btw-address-gate'],
-  ['packages/runtime/src/transport/session-manager-handler.ts:659', 'btw-address-gate'],
+  // message-domain L5 注释基线门禁剥离（头部 JSDoc 等开发期注释删除）漂移，同号收口；
+  // 338→368 / 659→689 随 host-bridge invokeAction 插入（+30 行）漂移，同号收口；
+  // 374→375 随 review batch 1 round 1 的 MF-1-7 sendIdempotent 接线（import 段 +1 行）漂移
+  ['packages/runtime/src/transport/session-manager-handler.ts:375', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:680', 'btw-address-gate'],
   // 用途②：抑制类只读判别（W4b 收编后判别器 = session.list {surface:'btw'} 拉取缓存，
   // 入口 = btw-line-membership 模块；原 session.surfaces 派生表已按协议收缩删除）
   ['packages/renderer/src/composables/effects/useCompletionNotify.ts:59', 'suppression'],
@@ -354,6 +359,8 @@ export const SURFACE_WRITE_SIDE_FILES = new Set([
   'packages/runtime/src/services/session/session-lifecycle.ts',
   'packages/runtime/src/services/session/session-list-query.ts',
   'packages/runtime/src/services/session/session-scanner.ts',
+  // R2：active 路径 summary 投影写侧（surface / spawnSource 由 origin 单源派生）。
+  'packages/runtime/src/services/session/session-summary.ts',
   'packages/runtime/src/services/session/session-state-projection.ts',
   'packages/runtime/src/transport/message-broker.ts',
   'packages/runtime/src/transport/session-message-handler.ts',

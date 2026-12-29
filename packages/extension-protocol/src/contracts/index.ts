@@ -25,6 +25,7 @@ import { ExtensionLogPendingNotificationsContract as Contract24 } from "./pendin
 import { PendingRegisterContract as Contract25 } from "./pending__register"
 import { PendingUnregisterContract as Contract26 } from "./pending__unregister"
 import { ExtensionLogPiCanvasContract as Contract27 } from "./pi-canvas__log"
+import { ExtensionLogPiHostBridgeContract as Contract31 } from "./pi-host-bridge__log"
 import { ExtensionLogPiArtifactContract as Contract100 } from "./pi-artifact__log"
 import { ExtensionLogPiDeliveryPortContract as Contract28 } from "./pi-delivery-port__log"
 import { ExtensionLogPiEngineCliContract as Contract29 } from "./pi-engine-cli__log"
@@ -34,7 +35,7 @@ import { ExtensionLogPiExecSkillsContract as Contract33 } from "./pi-exec-skills
 import { ExtensionLogPiHostContract as Contract35 } from "./pi-host__log"
 import { ExtensionLogPiPermissionAstContract as Contract36 } from "./pi-permission/ast__log"
 import { ExtensionLogPiPermissionContract as Contract37 } from "./pi-permission__log"
-import { ExtensionLogPiPlanContract as Contract38 } from "./pi-plan__log"
+import { ExtensionLogGoalPlanContract as Contract38 } from "./goal/plan__log"
 import { PiRespawnNoticeContract as Contract39 } from "./pi-respawn-notice"
 import { PiSchedulerDispatchedContract as Contract40 } from "./pi-scheduler__dispatched"
 import { ExtensionLogPiSystemPromptTraceContract as Contract42 } from "./pi-system-prompt-trace__log"
@@ -119,6 +120,7 @@ export const CONTRACTS = {
   'pending:register': { ...Contract25, id: 'pending:register' },
   'pending:unregister': { ...Contract26, id: 'pending:unregister' },
   'pi-canvas:log': { ...Contract27, id: 'pi-canvas:log' },
+  'pi-host-bridge:log': { ...Contract31, id: 'pi-host-bridge:log' },
   'pi-artifact:log': { ...Contract100, id: 'pi-artifact:log' },
   'pi-delivery-port:log': { ...Contract28, id: 'pi-delivery-port:log' },
   'pi-engine-cli:log': { ...Contract29, id: 'pi-engine-cli:log' },
@@ -128,7 +130,7 @@ export const CONTRACTS = {
   'pi-host:log': { ...Contract35, id: 'pi-host:log' },
   'pi-permission/ast:log': { ...Contract36, id: 'pi-permission/ast:log' },
   'pi-permission:log': { ...Contract37, id: 'pi-permission:log' },
-  'pi-plan:log': { ...Contract38, id: 'pi-plan:log' },
+  'goal/plan:log': { ...Contract38, id: 'goal/plan:log' },
   'pi-respawn-notice': { ...Contract39, id: 'pi-respawn-notice' },
   'pi-scheduler:dispatched': { ...Contract40, id: 'pi-scheduler:dispatched' },
   'pi-system-prompt-trace:log': { ...Contract42, id: 'pi-system-prompt-trace:log' },

@@ -1016,7 +1016,7 @@ function writeOwnCache(entries: unknown): void {
 // ======================================================================
 
 // 测试包名必须是非 builtin 包：builtin（mandatory-extensions.json SSOT）中的 infrastructure
-// 级（pi-session-reader 等 3 包）不可禁（disabled 记录无效、强加载），「受管版 disabled 占位」
+// 级（pi-session 等合并包）不可禁（disabled 记录无效、强加载），「受管版 disabled 占位」
 // 语义只适用于 user/feature 级扩展。pi-vision 不在 builtin 清单。
 const EXT_NAME = '@zhushanwen/pi-vision'
 
@@ -3812,7 +3812,7 @@ describe('ExtensionService.getExtensionPaths 同名去重（P7）', () => {
       packages: [`npm:${EXT_NAME}`],
       disabled: [],
     })
-    writeDiscoveryExtension(discoveryDirs[0], 'pi-session-reader', EXT_NAME)
+    writeDiscoveryExtension(discoveryDirs[0], 'pi-session', EXT_NAME)
 
     const paths = await service.getExtensionPaths()
     expect(paths).toEqual([npmPkgDir])
@@ -3821,7 +3821,7 @@ describe('ExtensionService.getExtensionPaths 同名去重（P7）', () => {
 
   it('单路径（仅 discovery 目录）：注入 discovery 版，行为不变', async () => {
     const { service, discoveryDirs } = setup({ discoveryDirs: [EXT_NAME], packages: [], disabled: [] })
-    const discoveryPkgDir = writeDiscoveryExtension(discoveryDirs[0], 'pi-session-reader', EXT_NAME)
+    const discoveryPkgDir = writeDiscoveryExtension(discoveryDirs[0], 'pi-session', EXT_NAME)
     // discovery 源注入的是入口文件路径（复刻 pi collectAutoExtensionEntries，--extension 接受文件入口）
     const paths = await service.getExtensionPaths()
     expect(paths).toEqual([join(discoveryPkgDir, 'index.ts')])
@@ -3840,7 +3840,7 @@ describe('ExtensionService.getExtensionPaths 同名去重（P7）', () => {
       packages: [`npm:${EXT_NAME}`],
       disabled: [],
     })
-    writeDiscoveryExtension(discoveryDirs[0], 'pi-session-reader', EXT_NAME)
+    writeDiscoveryExtension(discoveryDirs[0], 'pi-session', EXT_NAME)
     const otherDiscoveryEntry = join(writeDiscoveryExtension(discoveryDirs[0], 'pi-model-info', '@zhushanwen/pi-model-info'), 'index.ts')
 
     const paths = await service.getExtensionPaths()
@@ -3856,7 +3856,7 @@ describe('ExtensionService.getExtensionPaths 同名去重（P7）', () => {
       packages: [`npm:${EXT_NAME}`],
       disabled: [`npm:${EXT_NAME}`],
     })
-    writeDiscoveryExtension(discoveryDirs[0], 'pi-session-reader', EXT_NAME)
+    writeDiscoveryExtension(discoveryDirs[0], 'pi-session', EXT_NAME)
 
     const paths = await service.getExtensionPaths()
     expect(paths).toEqual([])

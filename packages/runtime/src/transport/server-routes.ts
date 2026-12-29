@@ -11,7 +11,7 @@ import type { GitService } from '../services/git-service.js'
 import type { FileService } from '../services/file-service.js'
 import type { ArtifactService } from '../services/artifact-service.js'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
-import type { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
+import type { ExtensionTimeoutManager, PendingUIRequest } from '../services/extension-timeout-manager.js'
 import type { MessageHandlerContext } from './message-context.js'
 import type { RuntimeServerOptionalServices } from './server.js'
 import type { SessionMessageHandler } from './session-message-handler.js'
@@ -78,6 +78,8 @@ export type AssembleRoutableHandlersDeps = {
   extensionTimeoutMgr: ExtensionTimeoutManager
   /** N2 respond 口（pendingUi 四口）：server.clearExtensionTimeout 薄委托（摘除命中才发摘要 upsert）。 */
   clearExtensionTimeout: (requestId: string) => boolean
+  /** C1 对话框域：摘除并取回完整 entry（respond 钩子分流回投通道）；server.takePendingUiRequest 薄委托。 */
+  takePendingUiRequest: (requestId: string) => PendingUIRequest | undefined
   /** 挂起 UI 请求终结帧发布出口（server.publishUiRequestsResolved 薄委托；只发帧不回投 pi）。 */
   publishUiRequestsResolved: (sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason) => void
   nextPushId: () => string
@@ -176,12 +178,15 @@ function assembleFeatureHandlers(deps: AssembleRoutableHandlersDeps) {
           connectionIdOf: deps.artifactConnectionId,
         })
         : undefined,
+    // 产物发布唯一写口 artifactRepository 为必填（组合根恒注入与 canvas 导出共用的同一实例；
+    // transport 不兜底构造——本地 new 会与共享实例形成双套 reconcile 基线）。
     artifactFeatureHandler:
-      optional.artifactRegistry && optional.fileArtifactProvider && optional.commentService
+      optional.artifactRegistry && optional.fileArtifactProvider && optional.commentService && optional.artifactRepository
         ? new ArtifactFeatureMessageHandler({
           ...messaging,
           providerRegistry: optional.artifactRegistry,
           fileProvider: optional.fileArtifactProvider,
+          artifactRepository: optional.artifactRepository,
           commentService: optional.commentService,
           sendExtensionUiResponse: (sessionId, requestId, response, method) =>
             deps.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false,
@@ -202,6 +207,7 @@ export function assembleRoutableHandlers(deps: AssembleRoutableHandlersDeps): Ro
       extensionService: deps.extensionService,
       extensionTimeoutMgr: deps.extensionTimeoutMgr,
       clearExtensionTimeout: deps.clearExtensionTimeout,
+      takePendingUiRequest: deps.takePendingUiRequest,
       publishUiRequestsResolved: deps.publishUiRequestsResolved,
     }),
     pluginMessageHandler: new PluginMessageHandler({

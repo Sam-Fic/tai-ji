@@ -54,6 +54,18 @@
     "./pending-entries": {
       "types": "./src/pending-entries.ts",
       "import": "./src/pending-entries.ts"
+    },
+    "./session-path": {
+      "types": "./src/session-path.ts",
+      "import": "./src/session-path.ts"
+    },
+    "./extension-features": {
+      "types": "./src/extension-features.ts",
+      "import": "./src/extension-features.ts"
+    },
+    "./host-bridge": {
+      "types": "./src/core/host-bridge/index.ts",
+      "import": "./src/core/host-bridge/index.ts"
     }
   },
   "publishConfig": {
@@ -108,6 +120,18 @@
       "./pending-entries": {
         "types": "./dist/pending-entries.d.ts",
         "import": "./dist/pending-entries.js"
+      },
+      "./session-path": {
+        "types": "./dist/session-path.d.ts",
+        "import": "./dist/session-path.js"
+      },
+      "./extension-features": {
+        "types": "./dist/extension-features.d.ts",
+        "import": "./dist/extension-features.js"
+      },
+      "./host-bridge": {
+        "types": "./dist/core/host-bridge/index.d.ts",
+        "import": "./dist/core/host-bridge/index.js"
       }
     }
   },
@@ -127,7 +151,6 @@
     "test": "vitest run --pool=threads"
   },
   "dependencies": {
-    "@zhushanwen/state-machine": "workspace:*",
     "typebox": "1.3.27"
   },
   "devDependencies": {

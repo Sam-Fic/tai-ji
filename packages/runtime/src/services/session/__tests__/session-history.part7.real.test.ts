@@ -1332,6 +1332,7 @@ describe('session-model-bundle', () => {
       const scanned: ScannedSession = {
         id: 'sess-restore', filePath, cwd: dir, timestamp: '2026-09-01T00:00:00.000Z',
         name: 'target', lastModified: Date.now(), size: 0, outcome: null, launchPresetId: 'mode-restore',
+        origin: { kind: 'direct' }, originSource: 'meta',
       }
       const env = makeEnv({ resolutions: { 'mode-restore': modeResolution(RESTORE_MODE, RESTORE_APPEND) }, scanned })
 
@@ -1351,6 +1352,7 @@ describe('session-model-bundle', () => {
       const source: ScannedSession = {
         id: 'src', filePath: sourceFile, cwd: dir, timestamp: '2026-09-01T00:00:00.000Z',
         name: 'src', lastModified: Date.now(), size: 0, outcome: null, launchPresetId: 'mode-fork',
+        origin: { kind: 'direct' }, originSource: 'meta',
       }
       const env = makeEnv({ resolutions: { 'mode-fork': modeResolution(FORK_MODE, FORK_APPEND) }, scanned: source })
 

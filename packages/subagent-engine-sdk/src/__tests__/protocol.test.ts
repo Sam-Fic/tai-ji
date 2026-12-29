@@ -135,14 +135,16 @@ describe("11 正向方法全集", () => {
 });
 
 describe("5 反向通道全集与超时二分（R9-2；[池抽象降级] 原 host/poolResolved 已随 poolKey 协议范围退役删除；[permission 退役] host/permission 已删；[handleReady 退役] host/handleReady 已删——pi 派发即知 sessionFile / zcode 锚走 run 应答 handle）", () => {
-  it("恰好 5 个通道", () => {
-    expect(REVERSE_CHANNELS).toHaveLength(5);
+  it("恰好 7 个通道（+ Host Bridge 孙 bootstrap 两通道）", () => {
+    expect(REVERSE_CHANNELS).toHaveLength(7);
     expect([...REVERSE_CHANNELS]).toEqual([
       "host/log",
       "host/askUser",
       "host/streamDelta",
       "host/childSpawned",
       "host/childStateChanged",
+      "host/openHostBridge",
+      "host/bridgeReady",
     ]);
   });
 
@@ -167,6 +169,8 @@ describe("5 反向通道全集与超时二分（R9-2；[池抽象降级] 原 hos
       "host/streamDelta",
       "host/childSpawned",
       "host/childStateChanged",
+      "host/openHostBridge",
+      "host/bridgeReady",
     ]);
     expect(interaction).toEqual(["host/askUser"]);
   });

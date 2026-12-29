@@ -28,6 +28,7 @@
 
 import { getLogger } from "../../core/logger.ts";
 
+import { canCallHostBridge } from "@zhushanwen/extension-protocol/host-bridge";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";
 import {
   isAdjudicableTierMiss,
@@ -189,7 +190,13 @@ export interface WorkflowDispatchDeps {
   readonly outcomeToAgentResult: (record: SubagentState, outcome: AgentOutcome) => SubagentResult;
   /** [RunOrchestration 协作回调] one-shot 终态收尾（顶部 D7 origin==="workflow"
    *  CAS 抢锁分支 = 成功即终态化 closed/gc）。 */
-  readonly settleOneShotTurn: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
+  readonly settleOneShotTurn: (
+    record: SubagentState,
+    result: SubagentResult,
+    aborted: boolean,
+    expectation?: import("../persistence/subagent-store-turns.ts").SubagentTurnExpectation,
+    pendingBashTaskIds?: readonly string[],
+  ) => Promise<void>;
   /** [R3 SubagentLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
   readonly finalizeFailed: (record: SubagentState, err: unknown) => Promise<SubagentResult>;
   /** [SubagentLifecycle] run 关闭/非 running 阻止本次派发时的 abort 收尾（复用 S1 cancelled 语义）。 */
@@ -706,6 +713,8 @@ export class WorkflowDispatch {
       // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
       // env 缺失 = 谓词 fail-open 不拦截）。
       ...(isNoAskActive() ? { noAsk: true } : {}),
+      // [Host Bridge 全量迁移] required 模式（与 run-orchestration 同判据）
+      ...(canCallHostBridge("child-bootstrap") ? { hostBridgeRequired: true } : {}),
       signal,
       ctxModel: effectiveResolved.model,
       onEvent: observedEvent,
@@ -799,6 +808,11 @@ export class WorkflowDispatch {
     // run 级 signal 直通（原 mergeRunSignals 的 timeoutMs 墙钟合流已随 run 域墙钟
     // 机制删除——外部 signal 是唯一 abort 源；缺省恒新 controller 零信号）。
     const runSignalSignal = signal ?? new AbortController().signal;
+    // [R3 写点 CAS] 派发期捕获回合期望元组（与结算透传同一元组）。
+    const turnExpectation = {
+      reopenGeneration: record.reopenGeneration ?? 0,
+      turn: record.turnIndex ?? 0,
+    };
     try {
       const observedEvent = (event: AgentEvent): void => {
         // [H2 A3 修复] live reducer 喂入恢复：W3 删 inproc pi 引擎时，原
@@ -829,7 +843,8 @@ export class WorkflowDispatch {
       };
       const result = this.deps.outcomeToAgentResult(record, outcome);
       // D7 收尾（origin 分支在 settleOneShotTurn 函数顶部；aborted 判外部 signal）。
-      await this.deps.settleOneShotTurn(record, result, signal?.aborted === true);
+      // [R3 A10] 透传期望元组与引擎回报的本次回合 pending ids。
+      await this.deps.settleOneShotTurn(record, result, signal?.aborted === true, turnExpectation, outcome.bashPendingTaskIds);
       // [conformance MF-6] 子代理 id 随结果透传（运行日志 step 事件 memberSubagentId 的数据源）。
       const wfResult = outcomeToWorkflowResult(outcome, record.id);
       return wfResult;

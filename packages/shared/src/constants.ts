@@ -409,12 +409,12 @@ export const DISCOVERY_AGENT_DIRS_ENV = 'TAIJI_AGENT_DISCOVERY_AGENT_DIRS'
  *
  * 语义：restore / create / fork 解析模式时，sidecar 里的 presetId 定义不可得 → 本次已
  * 回落 `builtin:full` 启动。runtime 把这一「本进程本次运行」的事实经出站 env 传给 pi
- * 子进程，`@zhushanwen/pi-system-prompt-trace` 读取后写进 `taiji:system-prompt` entry
+ * 子进程，`@zhushanwen/pi-host-bridge`（trace 子开关）读取后写进 `taiji:system-prompt` entry
  * 的可选 `presetFallback` 字段——事后审计从 trace 即可得知「提示词为何变了」。
  *
  * 写入 = `packages/runtime/src/services/session/launch-params.ts` 的
  * `buildPresetFallbackEnv`（未回落时写空串**显式清除**，防白名单继承的父 env 陈旧值
- * 穿透造成假披露）；读取 = `extensions/taiji/system-prompt-trace/src/types.ts`
+ * 穿透造成假披露）；读取 = `extensions/taiji/host-bridge/src/trace/types.ts`
  * （extension 独立发布体系不依赖 @taiji/shared，按字面量镜像，单侧改名即静默断链）。
  * 出站路径 = runtime ProcessManager → RpcClient → buildPiOutboundEnv →
  * buildOutboundChildEnv（C-proc-09 出站契约构建器）。

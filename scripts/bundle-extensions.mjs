@@ -30,10 +30,10 @@
  *  - subagent-workflow 额外含 workflows/ + agents/
  *    （内置 workflow 脚本与内置 10 角色资产，u1-staged 起源在 packages/subagent-core/，
  *    见下方 WORKFLOW_DIR_PACKAGES / AGENTS_DIR_PACKAGES 常量注释）
- *  - plan 额外含 templates/（内置计划模板 .md，<available-plans> 清单注入与
+ *  - goal（W3 合并包，承载原 plan）额外含 templates/（内置计划模板 .md，<available-plans> 清单注入与
  *    select-template 数据源，登记与缺失后果见 scripts/lib/staged-asset-dirs.mjs
  *    登记表注释）
- *  - base-tool-enhance 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
+ *  - base-tools 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
  *    随拷贝保留，登记与缺失后果见同一登记表注释）
  *
  * external 边界权威源：pi binary virtualModules 实测（真机加载探针：pi -ne --mode rpc
@@ -198,13 +198,13 @@ const QUOTA_WATCH_CLI_ENTRY = join(
 	REPO_ROOT,
 	"extensions",
 	"universal",
-	"provider-aggregation",
+	"provider",
 	"src",
 	"quota-watch",
 	"cli",
 	"cli-main.ts",
 );
-const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider-aggregation", "quota-watch-cli.js");
+const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider", "quota-watch-cli.js");
 
 const SUBAGENT_CORE_WORKFLOWS_DIR = join(REPO_ROOT, "packages", "subagent-core", "workflows");
 const WORKFLOW_DIR_PACKAGES = new Set(["subagent-workflow"]);
@@ -293,14 +293,14 @@ async function copyTemplatesDir(srcDir, outDir, extraAssets) {
 	const src = join(srcDir, "templates");
 	if (!existsSync(src)) {
 		throw new Error(
-			`templates dir missing: ${src}（plan 包内置模板资产缺失 = 打包配置回归）`,
+			`templates dir missing: ${src}（goal 包内置模板资产缺失 = 打包配置回归）`,
 		);
 	}
 	await cp(src, join(outDir, "templates"), { recursive: true });
 	extraAssets.push("templates/");
 }
 
-// base-tool-enhance 可执行脚本目录：bin/taiji-fg-wrap 整目录拷到 staged 包根（bundle
+// base-tools（原 base-tool-enhance）可执行脚本目录：bin/taiji-fg-wrap 整目录拷到 staged 包根（bundle
 // 形态路径探测由 bash-tool.ts resolveFgWrapScriptPath 同级 existsSync 完成）。与
 // templates 性质差异 = 可执行脚本：node fs.cp 底层 copyFile 保留源文件 mode，包装脚本
 // 的 0755 可执行位随拷贝携带（builtin-ext-bundle.test.mjs 有可执行位断言钉住——丢位
@@ -310,7 +310,7 @@ async function copyBinDir(srcDir, outDir, extraAssets) {
 	const src = join(srcDir, "bin");
 	if (!existsSync(src)) {
 		throw new Error(
-			`bin dir missing: ${src}（base-tool-enhance 包包装脚本资产缺失 = 打包配置回归）`,
+			`bin dir missing: ${src}（base-tools 包包装脚本资产缺失 = 打包配置回归）`,
 		);
 	}
 	await cp(src, join(outDir, "bin"), { recursive: true });
@@ -449,7 +449,7 @@ async function bundleAllExtensions() {
  */
 async function bundleQuotaWatchCli() {
 	console.log("");
-	console.log("=== bundle quota-watch CLI (provider-aggregation bundled watcher) ===");
+	console.log("=== bundle quota-watch CLI (pi-provider bundled watcher) ===");
 	const result = await build({
 		entryPoints: [QUOTA_WATCH_CLI_ENTRY],
 		bundle: true,

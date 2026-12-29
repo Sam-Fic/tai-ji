@@ -2,7 +2,8 @@
  * goal_control adapter 测试 — handler 用 fake ports
  *
  * 覆盖 #3 验收：
- * - complete: active 检查 + evidence 必填 + finalizeAndPersist（status→complete + history）
+ * - complete: active/paused 检查 + evidence 必填 + finalizeAndPersist（status→complete + history；
+ *   paused→complete 为 2026-12 diff-review2 用户裁决补边：paused 下判定已达成可直接终态化）
  * - report_blocked: active 检查 + reason 必填 + tickState + transitionStatus(active→blocked) + persistState
  *
  * 全解耦后不再测 todo 前置检查（checkCompletePrerequisites / buildProgressInput / findIncompleteTodos 已删）。
@@ -20,7 +21,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+	handleCancel,
 	handleComplete,
+	handleResume,
 	handleCreate,
 	handleReportBlocked,
 } from "../adapters/goal-control-adapter";
@@ -97,11 +100,30 @@ describe("handleComplete — active 检查 + evidence + finalizeAndPersist", () 
 		expect(ports.notifications[0]?.level).toBe("info");
 	});
 
-	it("非 active（blocked）→ throw", () => {
+	it("paused + evidence → complete 成功（paused→complete 边）+ history 落盘", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "paused" });
+		const ports = makeFakePorts();
+
+		const details = handleComplete(
+			{ action: "complete", evidence: "objective already met before pause" },
+			session,
+			ports,
+		);
+
+		expect(details).toMatchObject({ action: "complete", status: "complete" });
+		expect(session.state?.status).toBe("complete");
+		// finalizeAndPersist：history 落盘（FR-8.7 所有终态写 history）+ 状态落盘
+		expect(ports.history).toHaveLength(1);
+		expect(ports.states.at(-1)?.status).toBe("complete");
+		expect(ports.notifications[0]?.level).toBe("info");
+	});
+
+	it("blocked → throw（机器无 blocked→complete 边：阻塞态须先 resume 或 cancel）", () => {
 		const session = createGoalSession();
 		session.state = activeState({ status: "blocked" });
 		expect(() => handleComplete({ action: "complete", evidence: "x" }, session, makeFakePorts())).toThrow(
-			/not active/,
+			/Only an active or paused goal can be completed/,
 		);
 	});
 
@@ -212,38 +234,88 @@ describe("handleCreate — objective/successCriteria 必填（handler 运行时�
 		expect(session.state!.goalId).not.toBe(oldId);
 	});
 
-	it("tokenBudget <= 0 → throw", () => {
+	it("schema 已删 tokenBudget（D50）：additionalProperties:false 结构性拒绝携带", () => {
+		// 参数词表收缩——tokenBudget 不在 schema 字段集内，pi 生产校验器（Compile.Check）
+		// 层拒绝；handler 层无须再校验（resolveCreateBudget 已退役）。
+		expect(ADAPTER_SRC).not.toMatch(/tokenBudget/);
+	});
+});
+
+
+// ── handleResume / handleCancel（agent 侧 Goal.status 机边）──────────────
+
+describe("handleResume — paused/blocked → active + 清 blocker/noProgressTurns", () => {
+	it("paused resume → active，blocker 清空、noProgressTurns 归零、落盘", () => {
 		const session = createGoalSession();
-		expect(() =>
-			handleCreate(
-				{ action: "create", slug: "x", objective: "x", successCriteria: ["done"], tokenBudget: 0 },
-				session,
-				makeFakePorts(),
-			),
-		).toThrow(/tokenBudget/);
+		session.state = activeState({ status: "paused", lastBlockerReason: "stuck", noProgressTurns: 2 });
+		const ports = makeFakePorts();
+		const details = handleResume({ action: "resume" }, session, ports);
+		expect(details).toMatchObject({ action: "resume", status: "active" });
+		expect(session.state?.lastBlockerReason).toBeNull();
+		expect(session.state?.noProgressTurns).toBe(0);
+		expect(ports.states.at(-1)?.status).toBe("active");
 	});
 
-	it("合法 budget → 合并进新 state", () => {
+	it("blocked resume → active（同边对称）", () => {
 		const session = createGoalSession();
+		session.state = activeState({ status: "blocked", lastBlockerReason: "blocked reason" });
+		const details = handleResume({ action: "resume" }, session, makeFakePorts());
+		expect(details).toMatchObject({ action: "resume", status: "active" });
+	});
+
+	it("resume 清 defer 去重锚（lastDeferredPendingIds=[]，新 episode 首次 defer 必通知——MF-3）", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "paused", lastDeferredPendingIds: ["sa-1", "sa-2"] });
+		handleResume({ action: "resume" }, session, makeFakePorts());
+		expect(session.state?.lastDeferredPendingIds).toEqual([]);
+	});
+
+	it("active 直调 resume 拒绝（机器边外）", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "active" });
+		expect(() => handleResume({ action: "resume" }, session, makeFakePorts())).toThrow(/not paused or blocked/);
+	});
+});
+
+describe("handleCancel — active/paused/blocked → cancelled（终态持久保留，不置空 session）", () => {
+	it.each(["active", "paused", "blocked"] as const)("cancel 自 %s → cancelled + history 落盘", (from) => {
+		const session = createGoalSession();
+		session.state = activeState({ status: from });
 		const ports = makeFakePorts();
+		const details = handleCancel({ action: "cancel" }, session, ports);
+		expect(details).toMatchObject({ action: "cancel", status: "cancelled" });
+		expect(session.state?.status).toBe("cancelled"); // 终态持久保留，不置空
+		expect(ports.history).toHaveLength(1); // FR-8.7 所有终态写 history
+		expect(ports.states.at(-1)?.status).toBe("cancelled");
+	});
 
-		handleCreate(
-			{ action: "create", slug: "x", objective: "x", successCriteria: ["done"], tokenBudget: 8000 },
-			session,
-			ports,
-		);
+	it.each(["complete", "cancelled"] as const)("终态 %s 直调 cancel 拒绝", (from) => {
+		const session = createGoalSession();
+		session.state = activeState({ status: from });
+		expect(() => handleCancel({ action: "cancel" }, session, makeFakePorts())).toThrow(/already terminal/);
+	});
 
-		expect(session.state!.budget.tokenBudget).toBe(8000);
+	it("cancel reason 提供即落盘 cancelReason（不静默丢弃——MF-3）；缺省不落键", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "active" });
+		const ports = makeFakePorts();
+		handleCancel({ action: "cancel", reason: "用户决定停止" }, session, ports);
+		expect(session.state?.cancelReason).toBe("用户决定停止");
+		expect(ports.states.at(-1)?.cancelReason).toBe("用户决定停止");
+
+		const session2 = createGoalSession();
+		session2.state = activeState({ status: "active" });
+		handleCancel({ action: "cancel" }, session2, makeFakePorts());
+		expect(session2.state?.cancelReason).toBeUndefined();
 	});
 });
 
 // ── handleReportBlocked ──────────────────────────────
 
-describe("handleReportBlocked — active 检查 + tick + transition + persist", () => {
-	it("active + reason → status blocked + reason 记录 + tick 累加", () => {
+describe("handleReportBlocked — active 检查 + transition + persist", () => {
+	it("active + reason → status blocked + reason 记录", () => {
 		const session = createGoalSession();
-		const past = Date.now() - 4000;
-		session.state = activeState({ timeStartedAt: past, timeUsedSeconds: 6 });
+		session.state = activeState();
 		const ports = makeFakePorts();
 
 		const details = handleReportBlocked(
@@ -256,8 +328,6 @@ describe("handleReportBlocked — active 检查 + tick + transition + persist", 
 		expect(details.status).toBe("blocked");
 		expect(session.state!.status).toBe("blocked");
 		expect(session.state!.lastBlockerReason).toBe("stuck on X");
-		// MF-3 tick：转 blocked 前累加当前运行段（6 + ~4s）
-		expect(session.state!.timeUsedSeconds).toBeGreaterThanOrEqual(9);
 		// persistState 持久化
 		expect(ports.states).toHaveLength(1);
 		expect(ports.notifications[0]?.level).toBe("warning");
@@ -313,13 +383,16 @@ function extractDescription(src: string): string {
 const DESCRIPTION = extractDescription(ADAPTER_SRC);
 
 describe("goal_control description — 功能定位 + action 枚举 + 控制权归属", () => {
-	it("含管理目标总述 + 三动作枚举（create/complete/report_blocked）", () => {
+	it("含管理目标总述 + 五动作枚举（create/complete/report_blocked/resume/cancel）", () => {
 		expect(DESCRIPTION).toContain("管理当前会话的目标");
 		expect(DESCRIPTION).toContain("create（创建）| complete（完成）| report_blocked（阻塞报告）");
+		expect(DESCRIPTION).toContain("resume（恢复 paused/blocked 目标）");
+		expect(DESCRIPTION).toContain("cancel（取消目标）");
 	});
 
-	it("含 pause-resume-budget 归用户；报告预算纪律不复述（D1 单源在 guidelines）", () => {
-		expect(DESCRIPTION).toContain("pause/resume 和 budget 变更由用户经 /goal 命令控制");
+	it("pause 归用户 + agent resume/cancel 共存；报告预算纪律不复述（D50：budget 面整体退役）", () => {
+		expect(DESCRIPTION).toContain("pause 由用户经 /goal 命令控制");
+		expect(DESCRIPTION).toContain("resume/cancel 你也可以经本工具调用");
 		expect(DESCRIPTION).not.toContain("报告最终 token 用量");
 	});
 
@@ -339,9 +412,10 @@ describe("goal_control description — D1 单源化（不复述纪律与字段�
 		expect(DESCRIPTION).not.toContain("满足每条 successCriteria 条件");
 	});
 
-	it("不再复述预算策略段（budget 纪律单源在 promptGuidelines）", () => {
+	it("不再复述预算策略段（D50：tokenBudget 参数与 budget 纪律已随预算族退役）", () => {
 		expect(DESCRIPTION).not.toContain("默认不设 tokenBudget");
 		expect(DESCRIPTION).not.toContain("切勿自行决定");
+		expect(DESCRIPTION).not.toContain("budget");
 	});
 });
 
@@ -351,15 +425,15 @@ describe("goal_control promptGuidelines — 使用纪律唯一承载位（锚词
 		expect(ADAPTER_SRC).toMatch(
 			/create: proactively start a goal for complex, multi-step work/s,
 		);
-		expect(ADAPTER_SRC).toContain("/goal resume or /goal clear");
+		expect(ADAPTER_SRC).toContain("goal_control(resume)"); // 恢复对 agent 开放（MF-3 与 description 对齐）
+		expect(ADAPTER_SRC).toContain("/goal clear to reset"); // clear 仍归用户
 	});
 
-	it("含 complete 主动触发纪律（objective 实际达成 + evidence 对照每条 successCriteria）+ 报告预算纪律锚", () => {
+	it("含 complete 主动触发纪律（objective 实际达成 + evidence 对照每条 successCriteria）", () => {
 		expect(ADAPTER_SRC).toMatch(/complete:.*proactively call.*objective is actually achieved/s);
 		expect(ADAPTER_SRC).toContain("Evidence must meet every successCriteria condition");
-		// 报告预算纪律的唯一承载位锚（description 侧负断言见上组——删 guidelines 此句而
-		// 不删 description 侧时本锚防静默丢失）
-		expect(ADAPTER_SRC).toContain("report the final token usage in your summary");
+		// D50：报告预算纪律已随预算族退役
+		expect(ADAPTER_SRC).not.toContain("report the final token usage in your summary");
 	});
 
 	it("含 report_blocked 主动触发纪律（穷尽方案 + 不反复报告）", () => {
@@ -397,22 +471,17 @@ describe("goal_control 描述修正（A1/slug optional）", () => {
 	});
 });
 
-describe("goal_control budget 纪律单源化（S-8 替换：三层冗余锁 → 单源分布锁）", () => {
-	// D1 单源化后预算策略纪律只在 promptGuidelines 一处；description 与 tokenBudget
-	// 参数说明不再复述纪律（schema 只留字段语义「默认不设」+ 指引）。
-	// 任一层回填复述 = 违反单源化，本组负断言红灯。
-	it("promptGuidelines budget 条含纪律锚词（never set on own initiative + 先问用户）", () => {
-		expect(ADAPTER_SRC).toContain("never set tokenBudget on your own initiative");
-		expect(ADAPTER_SRC).toContain("ask the user before creating the goal");
+describe("goal_control budget 面 — D50 整体退役（负断言防线）", () => {
+	// D50：tokenBudget 参数、budget guidelines 条、预算策略文案全链路退役。
+	// 任一形式回潮（参数/纪律/字段说明）= 越出 D50 终态，本组负断言红灯。
+	it("源码不含 tokenBudget 参数与 budget 纪律锚词", () => {
+		expect(ADAPTER_SRC).not.toContain("never set tokenBudget on your own initiative");
+		expect(ADAPTER_SRC).not.toContain("ask the user before creating the goal");
+		expect(ADAPTER_SRC).not.toMatch(/tokenBudget:/);
 	});
 
-	it("description 不含预算策略段（不复述）", () => {
+	it("description 不含预算策略段", () => {
 		expect(DESCRIPTION).not.toContain("仅在用户明确要求");
 		expect(DESCRIPTION).not.toContain("获得明确同意");
-	});
-
-	it("tokenBudget 参数 description 只留字段语义（默认不设 + 指引，不含纪律复述）", () => {
-		expect(ADAPTER_SRC).toMatch(/tokenBudget:[\s\S]*?默认不设/);
-		expect(ADAPTER_SRC).not.toMatch(/tokenBudget:[\s\S]*?切勿自行决定设置预算/);
 	});
 });

@@ -3,7 +3,7 @@
  *
  * Extracted-from-settings 先例同款 class + handle() switch 形态（retry-config-message-handler.ts
  * / smart-context-config-message-handler.ts 同款；不匹配返回 false 由 SettingsMessageHandler
- * 继续路由）。llm-network-proxy 特性域（extensions/universal/network-proxy）的 runtime 端
+ * 继续路由）。llm-network-proxy 特性域（extensions/universal/provider/src/network-proxy）的 runtime 端
  * （独立测试文件 network-proxy-message-handler.test.ts 锁定）。
  */
 import type { WebSocket as WsType } from 'ws'

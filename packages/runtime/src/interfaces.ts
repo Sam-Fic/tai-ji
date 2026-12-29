@@ -142,6 +142,8 @@ export interface SessionCreateOptions {
    * 预览名 display-only（2026-08-24 A' 修正，见 session-lifecycle persistExplicitLabel）。
    */
   persistLabel?: boolean
+  /** R2：身份来源（缺省按 spawnSource 派生；handoff 承接传 {kind:'handoff', sourceSessionId}）。 */
+  origin?: import('@zhushanwen/session-core').SessionOrigin
 }
 
 /** Session lifecycle: creation, deletion, messaging, history. */
@@ -805,6 +807,8 @@ export interface IExtensionService {
   /** 推荐扩展列表（含已安装状态，前端 Settings 快捷安装按钮数据源） */
   getRecommendedExtensions(): Promise<Array<{ name: string; description: string; installed: boolean }>>
   toggleExtension(name: string, enabled: boolean): Promise<void>
+  /** 切换某包的子开关（`npm:<pkg>#<featureId>` 键，W0 完整子开关机制）。 */
+  toggleExtensionFeature(name: string, featureId: string, enabled: boolean): Promise<void>
   /** 升级单个 user-installed 扩展到 npm latest 版本（已是最新则 upgraded=false）。 */
   upgradeExtension(name: string): Promise<{ upgraded: boolean; from: string; to: string }>
   /** 开关某扩展的启动期自动升级。 */

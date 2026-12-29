@@ -108,14 +108,16 @@ describe("reconstructGoalState 活跃路径裁剪（U6c）", () => {
 		expect(session.state!.objective).toBe("legacy-new");
 	});
 
-	it("leafId 防御：null / 指向不存在 entry → 回退文件尾（不静默清空重建态）", () => {
+	it("leafId===null（树回退复位到无叶子）→ 活跃路径为空，重建为 null；指向不存在 entry → 回退文件尾（不静默清空重建态）", () => {
 		const entries = [goalStateEntry("e1", null, "first"), goalStateEntry("e2", "e1", "tail-snapshot")];
 
-		for (const leafId of [null, "missing-id"]) {
-			const session = createGoalSession();
-			reconstructGoalState(session, makeView(entries, leafId));
-			expect(session.state!.objective).toBe("tail-snapshot");
-		}
+		const resetSession = createGoalSession();
+		reconstructGoalState(resetSession, makeView(entries, null));
+		expect(resetSession.state).toBeNull();
+
+		const session = createGoalSession();
+		reconstructGoalState(session, makeView(entries, "missing-id"));
+		expect(session.state!.objective).toBe("tail-snapshot");
 	});
 });
 

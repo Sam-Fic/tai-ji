@@ -18,7 +18,7 @@ import {
   writeAtomicFileSync,
 } from "@zhushanwen/subagent-core";
 import { resolveMainSessionId } from "../../session-lifecycle.ts";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("subagents");
 import type { SubagentService } from "@zhushanwen/subagent-core";

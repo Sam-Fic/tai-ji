@@ -83,6 +83,14 @@ class FakeHost {
     }
     // 反向请求（id: string "rev-N"）
     this.reverseFrames.push(frame);
+    // 本 fake 宿主未实现的请求型反向方法（openHostBridge/bridgeReady）按 sdk 反向通道
+    // 契约回 {unsupported:true}——引擎 bootstrapChildHostBridge 据此走 legacy-host 优雅
+    // 降级（非 required 不阻断 run）；无应答会让 bootstrap 挂到反向自灭计时，run 无法
+    // 推进（subagent-control.part2 同族修复）。streamDelta/log 等数据面通知不在此列。
+    if (frame.method === "host/openHostBridge" || frame.method === "host/bridgeReady") {
+      this.send({ id: frame.id, result: { unsupported: true } });
+      this.consumedReverse.add(String(frame.id));
+    }
     const waiters = this.reverseResolvers.get(String(frame.method));
     const w = waiters?.shift();
     w?.(frame);
@@ -370,14 +378,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     // agent_settled 后杀链收割（每轮一进程）：exited 镜像上报（killed）
     await awaitReaped(host, "rec-chat-1");
 
-    // [H1 U5] 反向帧面收缩（收割后 = 首轮全程帧齐备）：全部反向帧 ∈ run 域 8 通道
+    // [H1 U5] 反向帧面收缩（收割后 = 首轮全程帧齐备）：全部反向帧 ∈ run 域 9 通道
     // 白名单（轮次相位通道已随协议退役——轮终 = agent_settled 的 run 应答本身，
-    // 无相位帧）。host/log = cwd 传导修复后的预期日志：ctx.cwd=dataDir（tmpdir 非
+    // 无相位帧；openHostBridge = Host Bridge 孙 bootstrap 反向请求，fake 宿主按
+    // 契约回 unsupported 后引擎 legacy 降级继续 run）。host/log = cwd 传导修复后的预期日志：ctx.cwd=dataDir（tmpdir 非
     // git repo）→ buildEnvBlock 的 git branch lookup 失败 fallback（设计内 warn）。
     expect([...new Set(host.reverseFrames.filter((f) => f.method !== "event").map((f) => f.method))].sort()).toEqual([
       "host/childSpawned",
       "host/childStateChanged",
       "host/log",
+      "host/openHostBridge",
       "host/streamDelta",
     ]);
 

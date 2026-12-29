@@ -22,6 +22,7 @@ import {
 
 import type { SystemCommandOutcome } from './message-dispatcher.js'
 import type { RefreshModelSnapshotOutcome } from './session-model-control.js'
+import { toErrorMessage } from '../../utils/errors.js'
 
 /** 命令投递函数（由组合根注入 = MessageDispatcher.sendSystemCommand 的绑定片）。 */
 export type SystemCommandSender = (
@@ -29,6 +30,18 @@ export type SystemCommandSender = (
   commandLine: string,
   requireCommand?: string,
 ) => Promise<SystemCommandOutcome>
+
+/**
+ * Host Bridge 直发端口（C2 命令式控制；生产 = ProcessManager.callPiBridge）：通道
+ * READY → {ok:true,value}（handler 已返回 = 刷新已落定，与旧链 'sent' 等价）；未 READY
+ * → {ok:false}（走旧命令链，仅未发帧前）；已发帧后的失败 throw（明确失败，不回退重发
+ * ——禁止双发）。
+ */
+export type HostBridgeCaller = (
+  sessionId: string,
+  method: string,
+  params?: unknown,
+) => Promise<{ ok: true; value: unknown } | { ok: false }>
 
 /**
  * 发一次刷新命令并归一为三态结果。
@@ -46,8 +59,21 @@ export type SystemCommandSender = (
 export async function refreshModelSnapshotViaCommand(
   sender: SystemCommandSender | undefined,
   sessionId: string,
+  callPiBridge?: HostBridgeCaller,
 ): Promise<RefreshModelSnapshotOutcome> {
   if (!sender) return { kind: 'failed', message: 'message dispatcher not assembled' }
+  // Host Bridge 直发（C2 命令式控制）：通道 READY → models.refresh 反向方法（pi 侧
+  // handler 与 __taiji_refresh_models__ 命令同一执行体，桥接 RPC 等 handler 返回才回帧
+  // ——'sent' 的「已返回 = 已落定」先后序在桥接通道等价成立）；未 READY（{ok:false}）→
+  // 旧命令链（仅未发帧前回退）；已发帧后失败 throw = 明确失败不回退（禁止双发）。
+  if (callPiBridge) {
+    try {
+      const bridged = await callPiBridge(sessionId, 'models.refresh', {})
+      if (bridged.ok) return { kind: 'refreshed' }
+    } catch (e) {
+      return { kind: 'failed', message: `models refresh bridge call failed (post-send failure, no fallback): ${toErrorMessage(e)}` }
+    }
+  }
   const outcome = await sender(sessionId, `/${REFRESH_MODELS_COMMAND}`, REFRESH_MODELS_COMMAND_NAME)
   switch (outcome.kind) {
     case 'sent':

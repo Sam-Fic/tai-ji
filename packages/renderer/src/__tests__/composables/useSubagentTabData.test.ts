@@ -161,6 +161,45 @@ describe('useSubagentTabData — 空历史兜底判定顺序即优先级（drawe
     expect(partition.some((m) => m.id.startsWith('task-u-'))).toBe(false)
   })
 
+  it('非 pi + 空历史 + result 未落（轮终期）+ lastTurn.result 摘要 → outcome 取摘要（轮终展示不丢）', async () => {
+    const { chat, tabData } = mountComposable(
+      makeRecord({
+        engine: 'zcode',
+        status: 'done',
+        lastTurn: { result: '轮终摘要' },
+        startedAt: 1000,
+        endedAt: 2000,
+      }),
+    )
+
+    await tabData.loadSubagentData(VIRTUAL_ID)
+
+    const partition = chat.getMessages(VIRTUAL_ID)
+    expect(partition.some((m) => m.id.startsWith('outcome-a-'))).toBe(true)
+    expect(partition.map((m) => m.content).join('\n')).toContain('轮终摘要')
+  })
+
+  it('非 pi + error 与 lastTurn.result 并存 → error 优先且状态保持 error（摘要不压失败事实）', async () => {
+    const { chat, tabData } = mountComposable(
+      makeRecord({
+        engine: 'zcode',
+        status: 'done',
+        error: 'engine crashed',
+        lastTurn: { result: '轮终摘要' },
+        startedAt: 1000,
+        endedAt: 2000,
+      }),
+    )
+
+    await tabData.loadSubagentData(VIRTUAL_ID)
+
+    const partition = chat.getMessages(VIRTUAL_ID)
+    const outcomeMsg = partition.find((m) => m.id.startsWith('outcome-a-'))
+    expect(outcomeMsg?.content).toContain('engine crashed')
+    expect(outcomeMsg?.content).not.toContain('轮终摘要')
+    expect(outcomeMsg?.status).toBe('error')
+  })
+
   it('非 pi + 空历史 + 无 outcome → seed（可达场景：runtime 磁盘扫描滞后窗口）', async () => {
     const { chat, tabData } = mountComposable(makeRecord({ engine: 'zcode', status: 'running' }))
 

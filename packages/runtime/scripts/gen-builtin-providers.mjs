@@ -173,7 +173,7 @@ function opendesignModel({ id, input, contextWindow, maxTokens, cost, omitLevels
 // 端点 output_budget 报 128K，但单轮超大输出在慢渠道下会长时间爬行直至断连（ECONNRESET）——128K 上限形同无限。
 // 32K 与同网关 glm/hy4/kimi/mimo 家族既有档位一致。
 // ⚠ 联动义务：改本处 maxTokens 后必须重跑 pnpm gen:builtin-providers 与
-// extensions/universal/provider-live-sync/scripts/gen-taiji-extra-templates.mjs（镜像消费方），
+// extensions/universal/provider/scripts/gen-taiji-extra-templates.mjs（镜像消费方），
 // 并复核 configs/remote/provider-model-metadata.json 补丁——同 id 补丁优先于快照合并，
 // 残留旧值补丁会静默钉住不更新。
 const OPENDESIGN_MODELS = [

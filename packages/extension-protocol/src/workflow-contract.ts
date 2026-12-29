@@ -299,3 +299,14 @@ export type WorkflowRunAction = (typeof WORKFLOW_RUN_ACTIONS)[number]
 export type WorkflowRunActionReply =
   | { ok: true }
   | { ok: false; error: { code: string; message: string } }
+
+/** 统一读侧引用（Slice A）：只读引用 workflow run，不含实现细节。 */
+export interface WorkflowRunRef {
+  runId: string
+  mainSessionId: string
+}
+
+/** 从 run 派生视图提取读侧引用（纯函数，不改实现）。 */
+export function workflowRunRefOf(view: Pick<WorkflowRunView, 'runId' | 'mainSessionId'>): WorkflowRunRef {
+  return { runId: view.runId, mainSessionId: view.mainSessionId }
+}

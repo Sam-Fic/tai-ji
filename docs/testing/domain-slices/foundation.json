@@ -1,6 +1,6 @@
 {
   "name": "foundation",
-  "summary": "池：基础层（被多域共用的基座测试：shared 协议/常量基座、extension-protocol core+helpers+pending-entries+ui-form、state-machine、pi-rpc、dom-core、core 基座 foundation/coordination/testing/utils/assembly/bootstrap + core transport 基座与 mock、ui 原语 Tooltip/PopoverContent + form-protocol、extensions/shared 7 包、runtime 基座横切 infra/pi 集成与 RPC client、logger/crash-log/watchdog、message-bus、skill 注册表扫描、json-store/npm-installer 安装基座；域独占契约文件随域走）",
+  "summary": "池：基础层（被多域共用的基座测试：shared 协议/常量基座、extension-protocol core+helpers+pending-entries+ui-form、state-machine、pi-rpc、dom-core、core 基座 foundation/coordination/testing/utils/assembly/bootstrap + core transport 基座与 mock、ui 原语 Tooltip/PopoverContent + form-protocol、extensions/shared 收口后的共享库（pi-ext-kit）、runtime 基座横切 infra/pi 集成与 RPC client、logger/crash-log/watchdog、message-bus、skill 注册表扫描、json-store/npm-installer 安装基座；域独占契约文件随域走）",
   "layers": [
     "shared",
     "core",
@@ -19,6 +19,8 @@
       "packages/shared/src/index.ts",
       "packages/shared/src/display-name.ts",
       "packages/shared/src/extension.ts",
+      "packages/shared/src/extension-features.ts",
+      "packages/shared/src/extension-aliases.ts",
       "packages/shared/src/pi-default-prompt.ts",
       "packages/shared/src/spawn-env-contract.ts",
       "packages/shared/src/crash-log-schema.ts",
@@ -37,6 +39,8 @@
       "packages/extension-protocol/src/index.ts",
       "packages/extension-protocol/src/output-tail.ts",
       "packages/extension-protocol/src/pending-entries.ts",
+      "packages/extension-protocol/src/session-path.ts",
+      "packages/extension-protocol/src/extension-features.ts",
       "packages/extension-protocol/src/system-notices/**",
       "packages/extension-protocol/src/extensions/no-ask.ts",
       "packages/extension-protocol/src/extensions/no-ask-git.ts"
@@ -67,13 +71,7 @@
       "packages/ui/src/primitives/detail-surface/**"
     ],
     "extension": [
-      "extensions/shared/delivery-port/src/**",
-      "extensions/shared/exec-skills/src/**",
-      "extensions/shared/ext-guards/src/**",
-      "extensions/shared/extension-logger/src/**",
-      "extensions/shared/file-lock/src/**",
-      "extensions/shared/llm-shared/src/**",
-      "extensions/shared/session-path/src/**"
+      "extensions/shared/ext-kit/src/**"
     ],
     "runtime": [
       "packages/state-machine/src/**",
@@ -100,13 +98,7 @@
   },
   "tests": [
     "apps/electron/main/test/sound-handlers.test.ts",
-    "extensions/shared/delivery-port/src/**",
-    "extensions/shared/exec-skills/src/**",
-    "extensions/shared/ext-guards/src/**",
-    "extensions/shared/extension-logger/src/**",
-    "extensions/shared/file-lock/src/**",
-    "extensions/shared/llm-shared/src/**",
-    "extensions/shared/session-path/src/**",
+    "extensions/shared/ext-kit/src/**",
     "packages/core/src/__tests__/bootstrap.test.ts",
     "packages/core/src/assembly/__tests__/**",
     "packages/core/src/coordination/**",
@@ -129,6 +121,8 @@
     "packages/extension-protocol/src/helpers.test.ts",
     "packages/extension-protocol/src/integration-fs-bundle.test.ts",
     "packages/extension-protocol/src/pending-entries.test.ts",
+    "packages/extension-protocol/src/__tests__/pending-bash-projection.test.ts",
+    "packages/extension-protocol/src/__tests__/session-path.test.ts",
     "packages/extension-protocol/src/system-notices/**",
     "packages/pi-rpc/src/__tests__/**",
     "packages/runtime/src/infra/__tests__/**",
@@ -144,6 +138,8 @@
     "packages/shared/src/__tests__/crash-log-schema.test.ts",
     "packages/shared/src/__tests__/display-name.test.ts",
     "packages/shared/src/__tests__/extension.test.ts",
+    "packages/shared/src/__tests__/extension-features.test.ts",
+    "packages/shared/src/__tests__/extension-aliases.test.ts",
     "packages/shared/src/__tests__/ipc-endpoint.test.ts",
     "packages/shared/src/__tests__/log-keep-days.test.ts",
     "packages/shared/src/__tests__/paths.test.ts",

@@ -21,6 +21,7 @@ import type { ChildProcess } from "node:child_process";
 import * as crypto from "node:crypto";
 
 import {
+  buildGetCommandsCommandFrame,
   buildGetStateCommandFrame,
   buildPromptCommandFrame,
   buildSetModelCommandFrame,
@@ -117,6 +118,24 @@ export function sendPromptCommand(
 export function sendGetStateCommand(child: ChildProcess): string {
   const id = crypto.randomUUID();
   writeStdinLine(child, buildGetStateCommandFrame(id), "get_state command");
+  return id;
+}
+
+/** get_commands 命令帧（孙 pi bootstrap 前置校验：命令是否注册）。返回 id 供响应匹配。 */
+export function sendGetCommandsCommand(child: ChildProcess): string {
+  const id = crypto.randomUUID();
+  writeStdinLine(child, buildGetCommandsCommandFrame(id), "get_commands command");
+  return id;
+}
+
+/**
+ * 向孙 pi 写 Host Bridge bootstrap 内部命令（`/<cmd> <base64(JSON)>`）。
+ * 走 prompt 帧（pi rpc mode 唯一输入通道，命令 handler 在 prompt() 内先于模型执行）；
+ * 参数含票据，不写日志。返回 request id（调用方按回执确认已受理）。
+ */
+export function sendHostBridgeBootstrapCommand(child: ChildProcess, commandLine: string): string {
+  const id = crypto.randomUUID();
+  writeStdinLine(child, buildPromptCommandFrame(id, { message: commandLine }), "host bridge bootstrap command");
   return id;
 }
 

@@ -29,8 +29,8 @@ import {
   PENDING_UNREGISTER_ENTRY_TYPE,
   WORKFLOW_RESULT_CUSTOM_TYPE,
 } from "@zhushanwen/extension-protocol";
-import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getDeliveryPort } from "@zhushanwen/pi-notify/delivery-port";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import {
   getModelConfigService,
   getSubagentService,

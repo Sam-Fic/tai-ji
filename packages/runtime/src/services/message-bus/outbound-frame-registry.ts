@@ -126,7 +126,7 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 //   session.subagents / session.stats_update / session.skillNotice /
 //   session.planState（session-records.ts:545，PlanStateView = requirement 文本 + 产物文档/
 //   挂载技能小清单；requirement 有界前提由 plan extension 写/读两侧 64KB 封顶保障——
-//   extensions/universal/plan/src/state.ts capPlanRequirement）/ backgroundTask:updated /
+//   extensions/universal/goal/src/plan/state.ts capPlanRequirement）/ backgroundTask:updated /
 //   terminal.alive / terminal.exit / terminal.ack /
 //   subagent.directive：标量/小列表状态帧。
 // - subagent.stream_chunk（B2 subagent-stream-chunk §4.1，infra/subagent-control/subagent-tee.ts 产生）：

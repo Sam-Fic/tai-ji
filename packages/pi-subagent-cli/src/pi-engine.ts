@@ -45,6 +45,7 @@ import { toErrorMessage } from "./error-message.ts";
 import type { AgentCallOpts, EngineHandle, EnginePort, EngineCtxModel, EngineRunContext } from "./port-types.ts";
 import type { PiInvocation } from "./pi-invocation.ts";
 import { getPiInvocation } from "./pi-invocation.ts";
+import type { ChildBridgeBootstrapCallbacks } from "./host-bridge-bootstrap.ts";
 import {
   killAllActiveChildren,
   type SpawnRunCallbacks,
@@ -177,7 +178,7 @@ export class PiEngine implements EnginePort {
     const spawn = this.deps.spawnRunner ?? runSpawnOnce;
     const result = await spawn(
       buildRunParams(task, ctx, cwd),
-      buildRunCallbacks(ctx, this.askUserHandler),
+      buildRunCallbacks(ctx, this.askUserHandler, this.hostBridgeHandler),
     );
     return buildEngineRunResult(ctx.resume?.subagentId ?? ctx.subagentId, result);
   }
@@ -266,10 +267,16 @@ export class PiEngine implements EnginePort {
   // ── 反向通道注入点（server 构造后接线 host/askUser） ──
 
   private askUserHandler: ((req: UiRequest) => Promise<UiResponse>) | undefined;
+  private hostBridgeHandler: ChildBridgeBootstrapCallbacks | undefined;
 
   /** server 层注入 host/askUser 两阶段等待体（ui-request-queue 消费）。 */
   bindAskUser(handler: ((req: UiRequest) => Promise<UiResponse>) | undefined): void {
     this.askUserHandler = handler;
+  }
+
+  /** server 层注入 Host Bridge 孙 bootstrap 通道（host/openHostBridge / host/bridgeReady）。 */
+  bindHostBridge(handler: ChildBridgeBootstrapCallbacks | undefined): void {
+    this.hostBridgeHandler = handler;
   }
 }
 
@@ -332,6 +339,17 @@ function missingSessionDirError(): EngineSdkError {
   );
 }
 
+/** ctx.runId 缺失的具名错误（同 missingSessionDirError 先例：fail-fast 不静默兑底
+ * ——以子代理锚充 runId 会把 Host Bridge binding.runId 归属到续聊回合锚上失真）。 */
+function missingRunIdError(): EngineSdkError {
+  return new EngineSdkError(
+    "engine_not_found",
+    "pi-subagent-cli run requires ctx.runId (the protocol run id injected by the engine server frame entry), but it is missing on this run's ctx",
+    "The engine server frame entry (buildRunContext) must inject the wire runId into EngineRunContext on every run; "
+      + "direct engine invocation without the protocol frame is not supported for pi-subagent-cli runs. Fix the server wiring, then re-dispatch the run.",
+  );
+}
+
 /** resume 锚点提取：ctx.resume.resume.sessionRef.sessionFile → spawn-args `--session`
  * 续写原文件（首回合无锚点 = 新建）。string 之外的类型经 refString guard 丢弃。 */
 function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): string | undefined {
@@ -341,15 +359,18 @@ function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): str
 }
 
 /** 身份域：子代理锚（续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
- * 首回合 = runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
+ * 首回合 = runId）+ 本次 run 协议 runId（Host Bridge 主体 runId 权威源，与子代理锚
+ * 解耦——续聊回合锚 ≠ 当前 runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
  * （续聊回合 chat-agent / 首回合 workflow-agent）。 */
 function buildRunIdentityParams(
   task: AgentCallOpts,
   ctx: EngineRunContext,
   hasResume: boolean,
-): Pick<SpawnRunParams, "subagentId" | "agent" | "model"> {
+): Pick<SpawnRunParams, "subagentId" | "runId" | "agent" | "model"> {
+  if (ctx.runId === undefined || ctx.runId === "") throw missingRunIdError();
   return {
     subagentId: ctx.resume?.subagentId ?? ctx.subagentId,
+    runId: ctx.runId,
     agent: task.description ?? task.agent ?? (hasResume ? "chat-agent" : "workflow-agent"),
     model: ctx.ctxModel !== undefined
       ? `${(ctx.ctxModel as EngineCtxModel).provider}/${(ctx.ctxModel as EngineCtxModel).id}`
@@ -382,6 +403,7 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: EngineRunContext): Part
     // [no-ask 孙进程快照] 全托管派发时刻快照透传（spawn-runner 据此写子进程 env
     // TAIJI_AGENT_NO_ASK=1；仅 true 挂键，false 不产生拦截面）。
     ...(ctx.noAsk === true ? { noAsk: true } : {}),
+    ...(ctx.hostBridgeRequired === true ? { hostBridgeRequired: true } : {}),
   };
 }
 
@@ -398,6 +420,7 @@ function buildRunResumeFlags(resumeFile: string | undefined): Partial<SpawnRunPa
 function buildRunCallbacks(
   ctx: EngineRunContext,
   askUserHandler: ((req: UiRequest) => Promise<UiResponse>) | undefined,
+  hostBridgeHandler: ChildBridgeBootstrapCallbacks | undefined,
 ): SpawnRunCallbacks {
   return {
     onEvent: (event: AgentEvent) => ctx.onEvent?.(event),
@@ -412,6 +435,12 @@ function buildRunCallbacks(
       : {}),
     ...(askUserHandler !== undefined
       ? { askUser: (req: UiRequest) => askUserHandler(req) }
+      : {}),
+    ...(hostBridgeHandler?.openHostBridge !== undefined
+      ? { openHostBridge: hostBridgeHandler.openHostBridge }
+      : {}),
+    ...(hostBridgeHandler?.bridgeReady !== undefined
+      ? { bridgeReady: hostBridgeHandler.bridgeReady }
       : {}),
   };
 }
@@ -460,6 +489,9 @@ function toOutcome(result: SpawnRunResult): AgentOutcome {
     // [subagent-observability §3.3.3] 回合结束停因引擎原值透传上协议（CollectedOutcome
     // 收尾边沿事实 → 宿主回合落定 lastRound.engineStopReason 数据源）。
     ...(result.engineStopReason !== undefined ? { engineStopReason: result.engineStopReason } : {}),
+    // [R3 pending-hold 写点门] 泵侧本次回合 pending 在册集合透传上协议（宿主 settleTurn
+    // 写点权威入参；正常收割时恒空数组）。
+    ...(result.bashPendingTaskIds !== undefined ? { bashPendingTaskIds: result.bashPendingTaskIds } : {}),
     // [§3.3.3 P5] 重试失败尝试计数透传（>0 才上报——无重试不落键）。
     ...(result.retryAttempts !== undefined && result.retryAttempts > 0
       ? { retryAttempts: result.retryAttempts }

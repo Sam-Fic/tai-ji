@@ -33,9 +33,9 @@ import {
   workflowRunsDir,
   type WorkflowRun,
 } from "@zhushanwen/subagent-core/workflow";
-import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { subscribeResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { getOrCreateDialogQueue, setupSessionLifecycle, type SessionLifecycleResult } from "../session-lifecycle.ts";
 import { processSlot, setWorkflowNextHostHooks, unbindMainSessionId, type WorkflowNextHostHooks } from "./assembly-slot.ts";
@@ -147,6 +147,12 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
   // 切回边沿对账（切走会话再切回不重发 session_start，切走期间结算的 run 的通知债权由本边沿承接）。
   subscribeResumeReconcile("subagent-workflow-next", () => {
     void reconcileNotifies();
+  });
+  // subagent-core 执行域的切回补强（入口③）：SubagentService 自挂 session_start /
+  // agent_settled 两入口，切回边沿原由 base-tools 直连转发（A4 违规）——改由本域
+  // 扩展订阅共享通道后转发进程单例（域自订阅，base-tools 只发事件不触他域）。
+  subscribeResumeReconcile("subagent-core", () => {
+    getSubagentService()?.runNotifyReconcileMaintenance("resume");
   });
 }
 

@@ -250,8 +250,9 @@ export type InstanceModelResolution<T extends { id: string }> =
  *   逐条落盘、**不按定义集过滤、不告警**（dist/core/provider-composer.js:189-196 applyExtension
  *   → :132-152 extensionModelFromDefinition 只从 defaults 借 api / baseUrl，组不出时整个
  *   provider 组合抛错）。「条目 id 查不到就丢弃 + warn」是 taiji 两侧自建的折叠策略（runtime
- *   本函数与 pi 侧实例桥 foldOverrideEntries，extensions/universal/provider-live-sync/src/
- *   instances-bridge.ts:655-687）——条目是模型选择，端点与协议只能从定义折叠；pi 侧注册语义
+ *   本函数与 pi 侧实例桥 foldOverrideEntries，extensions/universal/provider/src/
+ *   live-sync/instances-bridge.ts:658-695）——条目是模型选择，端点与协议只能从定义折叠；
+ *   pi 侧注册语义
  *   登记 PS-116（带 models 时整体替换 extension 模型集）。同 id 实例虽然真继承时能看到 pi.dev
  *   独有模型，override 里也选不到它们（taiji 两侧同样丢）。
  * - `inheritModels` = override 缺省 / 全部丢弃时实例在 pi 执行侧**真继承**到的可执行集：
@@ -582,7 +583,7 @@ function getPiExecutableCatalogModels(providerId: string): InstanceExecutableRes
  * 回归。并列修复方向（显式 debt）：把 models.json 模型源注入 services 层，两处一并消除。
  *
  * 跨端一致性断言（后缀形态推导集 ⊆ pi 侧注册集；同 id 形态 = pi 真可见集）在
- * extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts。
+ * extensions/universal/provider/src/live-sync/__tests__/instances-bridge-pi-runtime.test.ts。
  * 为什么必须只有一个取数点：runtime 侧几处各取各的会在同一份实例配置上给出不同可见模型
  * （设置页列出 A、默认模型裁定认 B、zcode 镜像又一套）。
  */

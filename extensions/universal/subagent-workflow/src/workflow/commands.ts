@@ -18,12 +18,19 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
 
 import { getSubagentService } from "@zhushanwen/subagent-core";
 import { WorkflowOpError, decodeWorkflowModelArg, isWorkflowRunId, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
-import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
+import {
+	runSubagentModelRpc,
+	parsePayloadObject,
+	runSubagentModelSwitch,
+	errorEnvelope,
+	INVALID_PAYLOAD_RECOVERY,
+} from "../interface/command/subagent-model.ts";
 import { runTotalTokens, settledStepCount, type WorkflowNextDomainDeps, type WorkflowRunView } from "./tools.ts";
 
 const logger = getLogger("workflow-next-commands");
@@ -394,5 +401,32 @@ function registerSubagentModelCommand(pi: ExtensionAPI): void {
 				ctx,
 			);
 		},
+	});
+	// Host Bridge `subagent.model_set` 方法提供者（延迟登记）：与上方命令同一执行体
+	//（runSubagentModelSwitch——payload 校验 + 宿主 setModel + 结构化结果，禁止第二套
+	// 逻辑），host-bridge 扩展在通道 READY 后经 installDeferredMethods 消费本登记。
+	// 与命令路的两点形态分家：① 桥接 params 直传解码后对象（单行 JSON 是命令 args
+	// 通道的传输形态，桥接 params 无此环节——同一 parsePayloadObject 解析面）；② 结果
+	// 不落信箱文件，直接作为桥接回执返回（runtime 侧跳过结果文件读取路径）。全程不抛
+	// 语义保持：域内失败（含校验型）落 scope:error envelope 随回执返回，真实 code 由
+	// runtime 适配器透传；仅 requestId 缺失（runtime 恒生成，缺 = 协议集成损坏）按
+	// invalid_params 协议级失败抛出，与 context.compact 先例同款。handler 无 ctx 依赖
+	//（getService 进程单例 + 无信箱落盘 + 无 notify），首个 session_start 前同样可用
+	//（service 未装配时由内核 subagent_runtime_not_ready envelope fail-closed 应答）。
+	registerDeferredMethod("subagent-workflow", "subagent.model_set", async (params) => {
+		const parsed = parsePayloadObject(
+			typeof params === "object" && params !== null && !Array.isArray(params)
+				? params
+				: {},
+		);
+		if (!parsed.ok) {
+			if (parsed.requestIdMissing) {
+				throw Object.assign(new Error("subagent.model_set: payload requires requestId"), {
+					code: "invalid_params",
+				});
+			}
+			return errorEnvelope("invalid_payload", parsed.validationMessage, INVALID_PAYLOAD_RECOVERY);
+		}
+		return runSubagentModelSwitch({ getService: getSubagentService }, parsed.payload);
 	});
 }

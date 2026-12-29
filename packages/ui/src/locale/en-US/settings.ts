@@ -903,7 +903,7 @@ export default {
     installedTitle: 'Installed',
     // v6 demo backfill: group by layer (builtin mandatory / user installed)
     installedBuiltinTitle: 'Installed',
-    restartHint: 'Install, uninstall, and enable/disable changes require reopening the session',
+    restartHint: 'Install, uninstall, enable/disable, or sub-feature toggle changes require reopening the session',
     scopeBuiltinPill: 'System mandatory',
     scopeUserPill: 'User installed',
     builtinAux: 'Installed and upgraded by runtime · cannot disable or uninstall',
@@ -926,8 +926,39 @@ export default {
     upToDateToast: 'Already up to date',
     upgradeFailed: 'Upgrade failed: {msg}',
     loadRecommendedFailed: 'Failed to load recommended extensions: {msg}',
+    featureToggleFailed: 'Failed to toggle sub-feature: {msg}',
     autoUpgradeFailed: 'Failed to set auto-upgrade: {msg}',
     cancelInstallTempHint: ' (temp files may not be cleaned)',
+    // Sub-feature labels (keys built by extensionFeatureLabelKey; UI falls back to the manifest label when te misses)
+    feature: {
+      goal: {
+        plan: 'Plan mode',
+        todo: 'Todo list',
+        scheduler: 'Scheduled tasks',
+      },
+      session: {
+        manage: 'Managed sessions',
+        rename: 'Manual rename',
+        autoTitle: 'Auto session title',
+      },
+      permission: {
+        askUser: 'Ask user tool',
+      },
+      'host-bridge': {
+        trace: 'System prompt trace',
+        artifact: 'Artifact tools',
+      },
+      provider: {
+        routes: 'Model routes',
+        quotaWatch: 'Quota watch',
+        networkProxy: 'Network proxy',
+        retryRules: 'Retry rules',
+      },
+      'base-tools': {
+        bashEnhance: 'Bash enhancement',
+        structuredOutputDaily: 'Structured output (daily)',
+      },
+    },
     // Plugin contributions sub-page (M16, scenario E)
     contributionsEntry: 'Plugin Contributions',
     contributionsTitle: 'Plugin Contributions',
@@ -1252,7 +1283,7 @@ export default {
     defaultOn: 'Default On',
     defaultOff: 'Default Off',
     noExtensions: 'No extensions',
-    builtinExtensionHint: "Note: 2 built-in extensions ({'@'}zhushanwen/pi-host-internals / {'@'}zhushanwen/pi-system-prompt) are always loaded and not affected by extension policies.",
+    builtinExtensionHint: "Note: built-in extensions ({'@'}zhushanwen/pi-host-bridge / {'@'}zhushanwen/pi-notify / {'@'}zhushanwen/pi-session / {'@'}zhushanwen/pi-provider / {'@'}zhushanwen/pi-base-tools) are always loaded and not affected by extension policies.",
     summaryAll: 'All available',
     summaryNone: 'All disabled',
     summaryAllowlist: 'Allowlist {count} item(s)',

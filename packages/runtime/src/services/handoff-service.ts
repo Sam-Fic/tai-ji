@@ -290,6 +290,8 @@ export class HandoffService {
       modelOverride: options?.modelOverride ?? srcEffective.modelId,
       thinkingOverride: options?.thinkingOverride ?? srcEffective.thinkingLevel,
       projectId: srcProjectId,
+      // R2：handoff 目标侧首个持久来源事实（origin.sourceSessionId = 源 session id）。
+      origin: { kind: 'handoff', sourceSessionId: srcSessionId },
     })
     const newId = newSession.id
 

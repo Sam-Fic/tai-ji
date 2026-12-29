@@ -344,16 +344,16 @@ describe('左区渲染（常驻：模式名 + 三阶段 + 退出）', () => {
     expect(commandMock.mock.calls.some((c) => c[0] === 'session.abortPlan')).toBe(false)
   })
 
-  it('revising 警示优先：「agent 正在修订文档，退出将中止修订」（GUI 草稿在 revise 提交时已清，警示指 agent 侧）', async () => {
+  it('state=revising（旧 wire 值）无专属退出警示：残留草稿 → 草稿警示照常（revising 警示已随 8→5 收窄删除）', async () => {
     const wrapper = await mountBar(viewOf({ state: 'revising' }))
-    usePlanStore().addDraftComment({ quote: '引文', comment: '评语' }) // 残留草稿也不改判：revising 优先
+    usePlanStore().addDraftComment({ quote: '引文', comment: '评语' })
     await flushAsync()
     await wrapper.find('[data-testid="plan-mode-bar-exit"]').trigger('click')
     await flushAsync()
 
     const confirm = findExitConfirm()
-    expect(confirm!.find('[data-testid="plan-mode-bar-exit-warn-revising"]').text()).toContain('退出将中止修订')
-    expect(confirm!.find('[data-testid="plan-mode-bar-exit-warn-drafts"]').exists()).toBe(false)
+    expect(confirm!.find('[data-testid="plan-mode-bar-exit-warn-revising"]').exists()).toBe(false)
+    expect(confirm!.find('[data-testid="plan-mode-bar-exit-warn-drafts"]').text()).toContain('1 条评论草稿将丢弃')
   })
 
   it('ready 且有评论草稿 →「N 条评论草稿将丢弃」警示（计数随 drafts）', async () => {
@@ -367,7 +367,6 @@ describe('左区渲染（常驻：模式名 + 三阶段 + 退出）', () => {
     const warn = findExitConfirm()!.find('[data-testid="plan-mode-bar-exit-warn-drafts"]')
     expect(warn.exists()).toBe(true)
     expect(warn.text()).toContain('2 条评论草稿将丢弃')
-    expect(findExitConfirm()!.find('[data-testid="plan-mode-bar-exit-warn-revising"]').exists()).toBe(false)
   })
 
   it('确认退出即清草稿（§3.5）：drafts 2 条 → 确认后焦点分区草稿清空', async () => {
@@ -440,11 +439,11 @@ describe('右区三分支（PlanReviewBar 情境渲染，宿主行内）', () =>
     expect(wrapper.find('[data-testid="plan-review-explain"]').exists()).toBe(false)
   })
 
-  it('revising（无挂起）→ 修订中状态行，三键不渲染', async () => {
+  it('state=revising（无挂起）→ 无审批条（revising 归 planning 相位不外显），三键不渲染', async () => {
     const wrapper = await mountBar(viewOf({ state: 'revising' }))
     await flushAsync()
 
-    expect(wrapper.find('[data-testid="plan-review-revising"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="plan-review-revising"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="plan-review-approve"]').exists()).toBe(false)
   })
 
@@ -723,12 +722,11 @@ describe('PlanReviewBar 分支公式（D4 单源：ready ⇔ 挂起注册表，p
     expect(wrapper.find('[data-testid="plan-review-revising"]').exists()).toBe(false)
   })
 
-  it('分支② state=revising（无挂起）→ 修订中状态条，三键不渲染', async () => {
+  it('state=revising（无挂起）→ 无状态条无三键（revising 分支已删，planning 相位不外显）', async () => {
     const wrapper = await reviewMountBar(reviewViewOf({ state: 'revising' }))
     await flushAsync()
 
-    expect(wrapper.find('[data-testid="plan-review-revising"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="plan-review-revising"]').text()).toContain('正在根据评论修订')
+    expect(wrapper.find('[data-testid="plan-review-revising"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="plan-review-approve"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="plan-review-revise"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="plan-review-dismiss"]').exists()).toBe(false)
@@ -808,7 +806,7 @@ describe('三键 respond payload（PlanReviewResponse 判别联合，D3 dismiss 
     expect(wrapper.find('[data-testid="plan-review-summary"]').exists()).toBe(false)
   })
 
-  it('revise → comments 打包自草稿快照，提交后草稿清空；提交后抑制标记压制零渲染（revising 帧到达后出修订中行）', async () => {
+  it('revise → comments 打包自草稿快照，提交后草稿清空；提交后抑制标记压制零渲染（planning 后态帧到达解除，无修订中行）', async () => {
     const wrapper = await reviewMountBar(reviewViewOf({ state: 'reviewing' }))
     reviewEmitPlanRequest('pr-1')
     await flushAsync()
@@ -830,12 +828,17 @@ describe('三键 respond payload（PlanReviewResponse 判别联合，D3 dismiss 
     })
     // D6：评论已注入对话流持久，草稿生命周期到提交为止
     expect(store.draftComments).toHaveLength(0)
-    // D4 抑制标记：已应答待帧标记压制 state 判定分支，不闪 degraded/revising（零渲染）
+    // D4 抑制标记：已应答待帧标记压制 state 判定分支，不闪 degraded（零渲染）
     expect(wrapper.find('[data-testid="plan-review-bar"]').exists()).toBe(false)
-    // 预期后态帧（state=revising ≠ reviewing）到达 → 值判定解除标记 → 修订中行
-    usePlanStore().applyFrame(reviewSID, reviewViewOf({ state: 'revising' }))
+    // 预期后态帧（新机 revise → planning ≠ reviewing）到达 → 值判定解除标记；
+    // planning 相位无审批条（revising 专属行已删）→ 零渲染持续
+    usePlanStore().applyFrame(reviewSID, reviewViewOf({ state: 'planning' }))
     await flushAsync()
-    expect(wrapper.find('[data-testid="plan-review-revising"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="plan-review-bar"]').exists()).toBe(false)
+    // 解除已生效（值判定清了标记）：再回 reviewing 帧即 degraded 组合重估放行
+    usePlanStore().applyFrame(reviewSID, reviewViewOf({ state: 'reviewing' }))
+    await flushAsync()
+    expect(wrapper.find('[data-testid="plan-review-degraded"]').exists()).toBe(true)
   })
 
   it('搁置（D3 dismiss）→ respond {decision:"dismiss"}（不走 message.abort）；草稿保留（暂存待办）', async () => {
@@ -870,15 +873,15 @@ describe('已应答抑制标记 + degraded 组合判定（D4，[ADR-0122] 帧到
     expect(wrapper.find('[data-testid="plan-review-degraded"]').exists()).toBe(true)
   })
 
-  it('组合变假即复位：state 离开 reviewing 即切修订中行；转回 reviewing 即 degraded', async () => {
+  it('组合变假即复位：state 离开 reviewing（planning 帧）审批条消失；转回 reviewing 即 degraded', async () => {
     const wrapper = await reviewMountBar(reviewViewOf({ state: 'reviewing' }))
     await flushAsync()
     expect(wrapper.find('[data-testid="plan-review-degraded"]').exists()).toBe(true)
 
-    // 组合变假（state 离开 reviewing → revising 帧）→ 即时复位
-    usePlanStore().applyFrame(reviewSID, reviewViewOf({ state: 'revising' }))
+    // 组合变假（state 离开 reviewing → planning 帧）→ 即时复位（planning 相位无审批条）
+    usePlanStore().applyFrame(reviewSID, reviewViewOf({ state: 'planning' }))
     await flushAsync()
-    expect(wrapper.find('[data-testid="plan-review-revising"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="plan-review-bar"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="plan-review-degraded"]').exists()).toBe(false)
 
     // 再转真：即时放行

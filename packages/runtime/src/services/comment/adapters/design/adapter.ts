@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   commentError,
+  pendingResponseOf,
   renderCommentDeliveryBlock,
   type ArtifactKey,
   type CommentAdapter,
@@ -20,6 +21,7 @@ import {
   type ThreadView,
 } from '@zhushanwen/extension-protocol'
 import { designThreadMachine, type DesignThreadState } from './workflow'
+import { transitionDeliveryRecord } from './delivery-record-machine'
 import { CommentsStoreCorruptError, DesignCommentsStore, SessionDeletedError, type CommentsFs } from './store'
 import { logger } from '../../../../infra/logger.js'
 
@@ -109,7 +111,7 @@ export class DesignCommentAdapter implements CommentAdapter {
     return threads.map((t) => {
       if (!t.deliveries.some(stale)) return t
       const deliveries = t.deliveries.map((d) =>
-        stale(d) ? { ...d, status: 'rejected' as const, reason: 'send_unconfirmed' } : d,
+        stale(d) ? transitionDeliveryRecord(d, { type: 'load_unconfirmed' }) : d,
       )
       const activeUnconfirmed =
         t.activeDeliveryId !== null && !this.inFlightSends.has(t.activeDeliveryId)
@@ -172,7 +174,7 @@ export class DesignCommentAdapter implements CommentAdapter {
 
   view(thread: CommentThread): ThreadView {
     const state = thread.state
-    const pendingResponse = state === 'applying'
+    const pendingResponse = pendingResponseOf(thread)
     const latest = thread.deliveries[thread.deliveries.length - 1]
     const active = thread.activeDeliveryId
       ? thread.deliveries.find((d) => d.deliveryId === thread.activeDeliveryId) ?? null
@@ -461,19 +463,24 @@ export class DesignCommentAdapter implements CommentAdapter {
     }
     const rec = thread.deliveries[recIdx]!
     const keyFields = { sessionId: receipt.sessionId, providerId: thread.providerId, artifactId: thread.artifactId, threadId: receipt.threadId, deliveryId: receipt.deliveryId }
-    if (rec.status === receipt.status) {
+    let updatedRecord
+    try {
+      const at = Date.now()
+      const event = receipt.status === 'delivered'
+        ? { type: 'receipt_delivered' as const, at }
+        : receipt.status === 'rejected'
+          ? { type: 'receipt_rejected' as const, at, ...(receipt.reason !== undefined ? { reason: receipt.reason } : {}) }
+          : { type: 'receipt_cancelled' as const, at, ...(receipt.reason !== undefined ? { reason: receipt.reason } : {}) }
+      updatedRecord = transitionDeliveryRecord(rec, event)
+    } catch (e) {
+      if ((e as { code?: string }).code === 'delivery_conflict') {
+        logger.warn('[comment] delivery receipt conflict (delivery_conflict)', { ...keyFields, current: rec.status, incoming: receipt.status })
+      }
+      throw e
+    }
+    if (updatedRecord === rec) {
       logger.info('[comment] delivery receipt idempotent hit', { ...keyFields, status: receipt.status })
       return
-    }
-    if (rec.status !== 'accepted') {
-      logger.warn('[comment] delivery receipt conflict (delivery_conflict)', { ...keyFields, current: rec.status, incoming: receipt.status })
-      throw Object.assign(new Error(`delivery_conflict: ${rec.status} -> ${receipt.status}`), { code: 'delivery_conflict' })
-    }
-    const updatedRecord = {
-      ...rec,
-      status: receipt.status,
-      ...(receipt.reason !== undefined ? { reason: receipt.reason } : {}),
-      at: Date.now(),
     }
     const deliveries = [...thread.deliveries]
     deliveries[recIdx] = updatedRecord
@@ -530,7 +537,7 @@ export class DesignCommentAdapter implements CommentAdapter {
       threads[i] = {
         ...t,
         deliveries: t.deliveries.map((d) =>
-          d.deliveryId === deliveryId ? { ...d, dispatched: true } : d,
+          d.deliveryId === deliveryId ? transitionDeliveryRecord(d, { type: 'dispatched' }) : d,
         ),
       }
       this.save(sessionId, threads)

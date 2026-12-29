@@ -1,0 +1,20 @@
+{
+  "name": "cache-probe",
+  "version": "0.3.11",
+  "description": "Zero-impact Pi probe (perf probe, not a workspace package) — records system prompt / tools fingerprint hashes into session custom entries (only on change) to attribute LLM prompt-cache miss to prefix drift vs server-side eviction. Loaded ad hoc via --extension <path>/index.ts; analyzed by analyze.py.",
+  "type": "module",
+  "main": "src/index.ts",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "keywords": [
+    "pi-package",
+    "probe",
+    "cache",
+    "observability",
+    "prompt-caching"
+  ],
+  "license": "MIT"
+}

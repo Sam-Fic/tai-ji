@@ -1825,6 +1825,7 @@ describe('restore 回落披露（F1 / 设计 §7.5 E4）', () => {
     return {
       id: 'sess-restore', filePath, cwd: dir, timestamp: '2026-09-01T00:00:00.000Z',
       name: 'target', lastModified: Date.now(), size: 0, outcome: null, launchPresetId,
+      origin: { kind: 'direct' }, originSource: 'meta',
     }
   }
 

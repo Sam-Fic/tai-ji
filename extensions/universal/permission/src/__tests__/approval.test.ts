@@ -14,6 +14,13 @@ import {
 // 对拍符号：runtime event-adapter 判定键与本扩展 title 构造引用同一常量（值锁定在
 // extension-protocol markers.test.ts），单源化后双端文案漂移在编译期即报错
 import { PERMISSION_APPROVAL_TITLE } from "@zhushanwen/extension-protocol";
+import {
+	ChannelRpcError,
+	HOST_BRIDGE_CLIENT_SLOT_KEY,
+	HOST_BRIDGE_CLIENT_SLOT_VERSION,
+	setHostBridgeChannel,
+	type HostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
 import type { ApprovalRequest } from "../pipeline.js";
 import type { ClassifierResult, ToolInvocationContext, UserDecision } from "../types.js";
 
@@ -203,6 +210,137 @@ describe("requestUserApproval: rpc 模式", () => {
 		expect(lines).toHaveLength(4);
 		expect(lines.join("\n")).not.toContain("reasoning");
 		expect(lines.join("\n")).not.toContain("AI:");
+	});
+});
+
+// ──────────────────────── bridge 通道（C3 切流：ui-dialog 特性 → permission.approval） ────────────────────────
+
+describe("requestUserApproval: bridge 通道", () => {
+	/** 装配 READY + ui-dialog 特性的进程槽；返回 call mock 供断言。测试尾部清槽防污染。 */
+	function mountBridgeChannel(callReturn: Promise<unknown>): { call: ReturnType<typeof vi.fn> } {
+		const call = vi.fn(() => callReturn);
+		const channel: HostBridgeChannel = {
+			state: "ready",
+			features: () => ["ui-dialog"],
+			call,
+			on: () => () => {},
+			registerMethod: () => () => {},
+		};
+		setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel });
+		return { call };
+	}
+	function unmountBridgeChannel(): void {
+		delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)];
+	}
+
+	it("bridge 直发 permission.approval（params = title + options），不走 select", async () => {
+		const { call } = mountBridgeChannel(Promise.resolve("Approve (once)"));
+		try {
+			const selectMock = vi.fn(() => Promise.resolve("Approve (once)"));
+			const approvalCtx = makeApprovalCtx({
+				mode: "rpc",
+				ui: { notify: vi.fn(), select: selectMock, custom: vi.fn() },
+			});
+			const decision = await requestUserApproval(req, ctx, undefined, approvalCtx);
+			expect(decision).toEqual({ approved: true, reason: "approved via rpc" });
+			expect(selectMock).not.toHaveBeenCalled();
+			expect(call).toHaveBeenCalledOnce();
+			const [method, params] = call.mock.calls[0]!;
+			expect(method).toBe("permission.approval");
+			const p = params as { title: string; options: string[] };
+			expect(p.title.split("\n", 1)[0]).toBe(PERMISSION_APPROVAL_TITLE);
+			expect(p.options).toEqual(["Approve (once)", "Deny"]);
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("bridge Deny → collectRejectReason 走旧链同一拒绝理由采集", async () => {
+		const { call } = mountBridgeChannel(Promise.resolve("Deny"));
+		try {
+			const approvalCtx = makeApprovalCtx({
+				mode: "rpc",
+				ui: {
+					notify: vi.fn(),
+					select: vi.fn(),
+					custom: vi.fn(),
+					input: vi.fn(() => Promise.resolve(undefined)),
+				},
+			});
+			const decision = await requestUserApproval(req, ctx, undefined, approvalCtx);
+			expect(decision.approved).toBe(false);
+			expect(decision.reason).toContain("denied via rpc");
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("bridge 终结回填 null → 折叠 dismiss（取消语义单路径），fallback 不触发", async () => {
+		const { call } = mountBridgeChannel(Promise.resolve(null));
+		try {
+			const selectMock = vi.fn(() => Promise.resolve("Approve (once)"));
+			const approvalCtx = makeApprovalCtx({
+				mode: "rpc",
+				ui: { notify: vi.fn(), select: selectMock, custom: vi.fn() },
+			});
+			const decision = await requestUserApproval(req, ctx, undefined, approvalCtx);
+			expect(decision.approved).toBe(false);
+			expect(decision.reason).toContain("dismissed");
+			expect(selectMock).not.toHaveBeenCalled();
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("feature 未声明（如仅 canvas）→ 回退旧 select 链（fallback 路径形态）", async () => {
+		const call = vi.fn(() => Promise.resolve("Approve (once)"));
+		const channel: HostBridgeChannel = {
+			state: "ready",
+			features: () => ["canvas"],
+			call,
+			on: () => () => {},
+			registerMethod: () => () => {},
+		};
+		setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel });
+		try {
+			const selectMock = vi.fn(() => Promise.resolve("Approve (once)"));
+			const approvalCtx = makeApprovalCtx({
+				mode: "rpc",
+				ui: { notify: vi.fn(), select: selectMock, custom: vi.fn() },
+			});
+			const decision = await requestUserApproval(req, ctx, undefined, approvalCtx);
+			expect(decision).toEqual({ approved: true, reason: "approved via rpc" });
+			expect(selectMock).toHaveBeenCalledOnce();
+			expect(call).not.toHaveBeenCalled();
+		} finally {
+			unmountBridgeChannel();
+		}
+	});
+
+	it("signal abort（pi 本地取消帧 reject）→ 折叠 dismiss，不 throw（realUserPromise 无 catch）", async () => {
+		const { call } = mountBridgeChannel(
+			Promise.reject(
+				new ChannelRpcError({
+					code: "cancelled",
+					message: "call cancelled locally",
+					method: "permission.approval",
+					requestId: "t1",
+					outcome: "answered",
+				}),
+			),
+		);
+		try {
+			const approvalCtx = makeApprovalCtx({
+				mode: "rpc",
+				ui: { notify: vi.fn(), select: vi.fn(), custom: vi.fn() },
+			});
+			const decision = await requestUserApproval(req, ctx, new AbortController().signal, approvalCtx);
+			expect(decision.approved).toBe(false);
+			expect(decision.reason).toContain("dismissed");
+			expect(call).toHaveBeenCalledOnce();
+		} finally {
+			unmountBridgeChannel();
+		}
 	});
 });
 

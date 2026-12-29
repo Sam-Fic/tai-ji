@@ -56,6 +56,7 @@ export {
   buildPromptCommandFrame,
   buildInternalCustomMessageParams,
   buildGetStateCommandFrame,
+  buildGetCommandsCommandFrame,
   buildSetModelCommandFrame,
   buildUiResponseFrame,
   buildExtensionUiResponsePayload,

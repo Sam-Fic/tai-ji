@@ -76,6 +76,12 @@ export const SHARED_POOL_KEY = "shared";
 /** run 的运行期上下文（core EngineRunContext 结构等价镜像；resume? = 会话形态参数，缺省一次性任务）。 */
 export interface EngineRunContext {
   subagentId: string;
+  /**
+   * 本次 run 的协议 runId（wire EngineRunParams.runId，由引擎 server 帧入口注入）。
+   * Host Bridge 主体 runId 权威源；缺省（直调引擎）undefined，pi 引擎侧 fail-fast。
+   * additive：旧宿主不上 wire，zcode 等引擎忽略。（core port.ts 同形字段镜像。）
+   */
+  runId?: string;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
   ctxModel?: EngineCtxModel;
@@ -123,6 +129,8 @@ export interface EngineRunContext {
    * 可选：宿主缺省不传时引擎不写该键，读者按 fail-open 语义工作。
    */
   noAsk?: boolean;
+  /** [Host Bridge 全量迁移] required 模式：孙 pi 未 READY 不发任务 prompt（协议 ctx.hostBridgeRequired 还原）。 */
+  hostBridgeRequired?: boolean;
   /** 一次性子进程 pid 上报（host/childSpawned 载荷形态；ChildProcess 句柄不跨协议范围）。 */
   onChildSpawned?: (child: { pid: number | undefined; killed: boolean }) => void;
   /**

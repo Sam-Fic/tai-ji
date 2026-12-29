@@ -62,6 +62,7 @@ function makeAdapter(fs: MemCommentsFs, delivered: Array<{ content: string; deli
   return adapter
 }
 
+/** trellis-case:case-a-artifact-03 */
 describe('DesignCommentAdapter / CommentService（内存 store）', () => {
   it('两阶段投递：accepted → delivered → applying；respond → needs_review；accept → resolved；reopen → open', async () => {
     const fs = new MemCommentsFs()

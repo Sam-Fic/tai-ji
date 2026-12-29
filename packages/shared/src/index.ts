@@ -383,6 +383,8 @@ export type {
   McpServerStatusBadge,
 } from './mcp'
 export * from './extension'
+export * from './extension-features'
+export * from './extension-aliases'
 export * from './git'
 export * from './plugin'
 

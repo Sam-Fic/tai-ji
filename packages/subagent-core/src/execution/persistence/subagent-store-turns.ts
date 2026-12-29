@@ -26,6 +26,8 @@
 // 不回 import store。
 
 import { getLogger } from "../../core/logger.ts";
+import { pendingBashTaskIdsOf } from "@zhushanwen/extension-protocol";
+import { readSessionEntriesFromFile } from "../notify/notify-reconcile.ts";
 
 // [u2 reducer 单源 deep import] appendErrorFact = 回合失败事实写入记录单点（errors 只追加
 // + lastError 派生刷新）——u3 把失败回合 settlement 收编进本通道（原直写 rec.lastError
@@ -175,7 +177,45 @@ export function appendEventImpl(id: string, event: AgentEvent, ctx: TurnsCtx): b
  *         fail-fast，对齐 settleTurn A3 断言；生产链经 voidTurnFinalChain
  *         承接为 error 留痕，不升格未处理拒绝）。
  */
-export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
+/**
+ * 写点门（R3）：回合期望元组（reopenGeneration / turnIndex）——「陈旧 (generation,turn) 的
+ * 结算不得改动当前 Subagent」（判据 6）。调用方在派发/回合启动时捕获，结算时透传；
+ * 缺省不门（PR-R3-4 保形），三个生产调用点必传。
+ */
+export interface SubagentTurnExpectation { // oe-exempt:20261227:framework:turn write-point CAS expectation contract
+  reopenGeneration: number;
+  turn: number;
+}
+
+/**
+ * 写点门前置输入（原语层机管辖外前置门，同 endedAt 冻结门登记方式）：
+ * - expect：与当前 (reopenGeneration, turnIndex) 不等 → warn + return false（零副作用）；
+ * - pendingBashTaskIds：bash 域 pending 在册集合（纯投影，PR-R3-1）。非空且成功结算 →
+ *   held（warn + return false，status 保持 running）；缺省时按 record.sessionFile 读盘
+ *   现算（调用方未传的 fallback；文件不可读 → 空集 = 无 pending 事实）。
+ *   abort / 失败结算不受 pending 门限制（用户 cancel/abort/force-close 可收终）。
+ */
+export interface SubagentTurnWriteGate { // oe-exempt:20261227:framework:turn write-point gate contract
+  expect?: SubagentTurnExpectation;
+  pendingBashTaskIds?: readonly string[];
+}
+
+/** bash 域 pending 在册投影（统一 Session 条目读盘现算；读不到 → 空集 + 留痕）。 */
+export function pendingBashTaskIdsForSessionFile(sessionFile: string | undefined): string[] {
+  if (sessionFile === undefined) {
+    logger.debug("[subagents] pending bash facts unavailable: record has no sessionFile (treated as empty)", {
+      detail: { sessionFile },
+    });
+    return [];
+  }
+  return pendingBashTaskIdsOf(readSessionEntriesFromFile(sessionFile));
+}
+
+function expectationMismatch(rec: SubagentState, expect: SubagentTurnExpectation): boolean {
+  return (rec.reopenGeneration ?? 0) !== expect.reopenGeneration || (rec.turnIndex ?? 0) !== expect.turn;
+}
+
+export function startTurnImpl(id: string, ctx: TurnsCtx, gate?: SubagentTurnWriteGate): boolean {
   const rec = ctx.records.get(id);
   if (rec === undefined) {
     logger.debug("[subagents] startTurn: record not in memory", { detail: { id } });
@@ -194,6 +234,18 @@ export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
         `turn-start would re-enter a finalized record. ` +
         `Recovery: caller must gate on record.status before dispatching a turn; resumed records must clear endedAt via markResumed/resumeOrThrow first.`,
     );
+  }
+  // [R3 写点 CAS] 陈旧 (generation, turn) 的回合开始被拒（warn + false，零副作用）。
+  // 位置在 endedAt 冻结 throw 之后（与 settleTurnImpl 同序：throw 语义先于机器/门判定）。
+  if (gate?.expect !== undefined && expectationMismatch(rec, gate.expect)) {
+    logger.warn("[subagents] startTurn: CAS rejected (stale reopenGeneration/turn)", {
+      detail: {
+        id,
+        expect: gate.expect,
+        current: { reopenGeneration: rec.reopenGeneration ?? 0, turn: rec.turnIndex ?? 0 },
+      },
+    });
+    return false;
   }
   // [state-machine-infrastructure M2 迁移] 翻边判定走机器（turn-started 双态可达，
   // 机器两行承载：idle 源 = 翻边执行 / running 源 = 幂等重申自环——被机器表外拒绝
@@ -436,7 +488,12 @@ function buildTurnEndedEvent(
   };
 }
 
-export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcome, ctx: TurnsCtx): boolean {
+export function settleTurnImpl(
+  id: string,
+  outcome: SubagentTurnSettlementOutcome,
+  ctx: TurnsCtx,
+  gate?: SubagentTurnWriteGate,
+): boolean {
   const rec = ctx.records.get(id);
   if (rec === undefined) {
     logger.debug("[subagents] settleTurn: record not in memory", { detail: { id } });
@@ -452,6 +509,31 @@ export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcom
         `turn-ended finalization would re-enter a finalized record. ` +
         `Recovery: caller must gate on record.status === "running" before settling a round.`,
     );
+  }
+  // [R3 写点 CAS] 陈旧 (generation, turn) 的结算被拒（warn + false，不翻边/不写事件/不推 turnIndex）。
+  if (gate?.expect !== undefined && expectationMismatch(rec, gate.expect)) {
+    logger.warn("[subagents] settleTurn: CAS rejected (stale reopenGeneration/turn)", {
+      detail: {
+        id,
+        expect: gate.expect,
+        current: { reopenGeneration: rec.reopenGeneration ?? 0, turn: rec.turnIndex ?? 0 },
+      },
+    });
+    return false;
+  }
+  // [R3 pending-hold 门] bash 域 pending 在册 → 挂起收割（held：status 保持 running，不结算）。
+  // 只门成功结算：abort/失败结算是用户/引擎收终路径，不受 pending-hold 限制（判据 11）。
+  if (outcome.kind === "success") {
+    const pendingIds =
+      gate?.pendingBashTaskIds !== undefined
+        ? [...gate.pendingBashTaskIds]
+        : pendingBashTaskIdsForSessionFile(rec.sessionFile);
+    if (pendingIds.length > 0) {
+      logger.warn("[subagents] settleTurn: held (pending bash tasks still active)", {
+        detail: { id, pendingBashTaskIds: pendingIds },
+      });
+      return false;
+    }
   }
   // [回合轴 CAS] 在途门：只在「在途（running）」时允许回合结束。此前唯一保护是上面的
   // endedAt 终态冻结检查——cancel（settleSession 有意不写 endedAt）或迟到应答把子代理

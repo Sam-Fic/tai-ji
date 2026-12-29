@@ -18,6 +18,7 @@ export type ArchiveOperation = 'archive' | 'unarchive' | 'purge'
 const ERROR_KEYS: Record<ArchiveOperation, Partial<Record<ArchiveErrorCode, string>>> = {
   archive: {
     archive_generating: 'archive.error.generating',
+    archive_held: 'archive.error.held',
     archive_already_archived: 'archive.error.alreadyArchived',
     archive_io_error: 'archive.error.ioError',
   },

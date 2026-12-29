@@ -23,7 +23,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
 // ═══ core 宿主端口接线（subagent-core 包抽离 u0-wire；实现见 src/host/pi-host.ts） ═══
 import { configureCore } from "@zhushanwen/subagent-core";
@@ -41,6 +41,8 @@ import { syncEnginesFile } from "@zhushanwen/subagent-core";
 import { registerZcodeEngine } from "@zhushanwen/subagent-core";
 // bg-notify 送达通道 customType（notify 词表单源，与 shared/runtime/core 消费侧同源）
 import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
+import { WorkflowOpError } from "@zhushanwen/subagent-core/workflow";
 // [engine-awareness U3/D7-④] per-turn 引擎检测编排 + before_agent_start 链尾接线
 import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
 // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示（before_agent_start 返回 message）
@@ -78,7 +80,10 @@ import {
 } from "./workflow/index.ts";
 import { registerWorkflowNextCommands } from "./workflow/commands.ts";
 import {
+  CONTROL_ACTIONS,
   registerWorkflowNextTools,
+  runWorkflowControlAction,
+  type ControlAction,
   type WorkflowNextDomainDeps,
 } from "./workflow/tools.ts";
 import { attachWorkflowNextTrayLifecycle, scheduleWorkflowNextTrayPush } from "./workflow/tray.ts";
@@ -201,6 +206,25 @@ function mountWorkflowNextDomain(pi: ExtensionAPI): void {
   };
   registerWorkflowNextTools(pi, deps);
   registerWorkflowNextCommands(pi, deps);
+  // Host Bridge `workflow.control` 方法提供者（延迟登记）：handler 与工具面共用
+  // runWorkflowControlAction（同一 WorkflowService）；host-bridge 扩展在通道 READY
+  // 后经 installDeferredMethods 消费本登记（mount 早于 bootstrap 也不丢）。
+  registerDeferredMethod("workflow-next", "workflow.control", async (params) => {
+    const record = typeof params === "object" && params !== null && !Array.isArray(params)
+      ? (params as Record<string, unknown>)
+      : {};
+    const action = record.action;
+    if (typeof action !== "string" || !(CONTROL_ACTIONS as readonly string[]).includes(action)) {
+      throw new WorkflowOpError("invalid_params", `workflow.control: unknown action ${String(action)}`);
+    }
+    const result = await runWorkflowControlAction(deps, {
+      action: action as ControlAction,
+      ...(typeof record.runId === "string" ? { runId: record.runId } : {}),
+      ...(typeof record.model === "string" ? { model: record.model } : {}),
+      ...(typeof record.thinkingLevel === "string" ? { thinkingLevel: record.thinkingLevel } : {}),
+    });
+    return result;
+  });
   // 托盘 attach 只绑 ctx（不自推首帧）；首帧推送由下方 lifecycle 在 mainSessionId
   // 绑定完成后经 hooks.scheduleTrayPush 触发（注册序不承载首推时序）。
   attachWorkflowNextTrayLifecycle(pi, deps);

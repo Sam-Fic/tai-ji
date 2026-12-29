@@ -1,5 +1,5 @@
 // subagent-list-injector.test.ts —— subagent-workflow C13 簇合并产物（round5-G）。
-// 共同被测业务模块：`src/injectors/subagent-list-injector.ts`。mock 相容：单侧 mock @zhushanwen/pi-extension-logger、@zhushanwen/subagent-core/shared/resource-discovery.ts——合并后 mock 全文件生效，未 mock 方用例经产物自检全绿核对。
+// 共同被测业务模块：`src/injectors/subagent-list-injector.ts`。mock 相容：单侧 mock @zhushanwen/pi-ext-kit/logger、@zhushanwen/subagent-core/shared/resource-discovery.ts——合并后 mock 全文件生效，未 mock 方用例经产物自检全绿核对。
 // 顶层正文按来源包 describe 纯前缀分节，it 层名零改动。
 //
 // 来源：
@@ -24,7 +24,7 @@ vi.mock("@zhushanwen/subagent-core/shared/resource-discovery.ts", async (importO
 	createDiscoveryModuleMock(spies, importOriginal),
 );
 // 工厂必须写成箭头惰性形式（vi.mock 提升后直接传引用会 TDZ，见 helper 文件头注释）
-vi.mock("@zhushanwen/pi-extension-logger", () => createLoggerModuleMock());
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => createLoggerModuleMock());
 
 // ======== 来源：workflow-list-injector.test.ts ========
 describe("workflow-list-injector", () => {

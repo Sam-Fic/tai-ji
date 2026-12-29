@@ -35,7 +35,7 @@ cd "$REPO_ROOT"
 STAGED_SCOPED="$REPO_ROOT/apps/electron/resources/extensions/@zhushanwen"
 MANDATORY_JSON="$REPO_ROOT/packages/shared/src/mandatory-extensions.json"
 
-# 包目录名列表（pi-ask-user pi-goal ...），从 SSOT 一次性读取
+# 包目录名列表（@zhushanwen/pi-* 全量，如 pi-goal pi-notify ...），从 SSOT 一次性读取
 PKG_DIRS=$(node -e "const d=require(process.argv[1]);process.stdout.write(d.map(p=>p.name.replace(/^@zhushanwen\//,'')).join(' '))" "$MANDATORY_JSON")
 if [[ -z "$PKG_DIRS" ]]; then
 	echo "ERROR: 无法从 $MANDATORY_JSON 读取包列表" >&2

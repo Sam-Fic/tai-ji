@@ -5,6 +5,7 @@ import { getPiAgentDir } from './pi-paths.js'
 import { getSessionLogsDir } from '@taiji/shared/paths'
 import { redactArgv } from './argv-redact.js'
 import { recordSpawnMarkers } from './spawn-markers.js'
+import { writeSpawnExtensionFeaturesFile } from './extension-features-file.js'
 import { getDefaultModel, getProviderInstanceCredentialEnvNames } from './pi-provider-store.js'
 import type { ProviderId } from '@taiji/shared'
 // B3 出站契约唯一构建器（U3 收尾点；实现本体在 @taiji/shared，此处走 runtime 门面）
@@ -162,7 +163,7 @@ const STDERR_CRASH_MAX_BYTES = 1_000_000
 /** 错误消息 / exitCallback 载荷里的 stderr 尾部行数（展示路径，D4 后语义不变） */
 const STDERR_TAIL_LINES = 10
 const HOLDER_LOG_DATE_LENGTH = 10
-/** card-09-2 内部命令名（写侧注册在 extensions/taiji/host-internals；此处只读探测）。 */
+/** card-09-2 内部命令名（写侧注册在 extensions/taiji/host-bridge/src/internals；此处只读探测）。 */
 const CROSS_SESSION_SEND_COMMAND = '__taiji_cross_session_send__'
 
 /** pi stdout 行分帧等场景的未知值 → 字符串数组归一（非数组 / 非字符串元素一律丢弃）。 */
@@ -416,6 +417,10 @@ export class RpcClient implements IPiEngine {
     })
     // argv 构造（pi-rpc spawn-args 主 agent 模板；基座 flag 语义与顺序与迁移前逐字节一致）。
     const args = buildPiMainAgentArgs(this.options, model)
+    // W0 子开关派生快照：spawn 前把「已声明 features 的包 × 生效布尔表」覆盖写进
+    // <dataDir>/extension-features.json（扩展工厂期读一次，零轮询）。写失败上抛 →
+    // spawn 拒绝（fail-visible：不静默全开，避免用户关掉的子开关被忽略）。
+    writeSpawnExtensionFeaturesFile()
     // U16（方案 B §6.12）：把本次 spawn 实际传入的 staged 专属 --extension/--skill 值
     // 全量覆盖写进 <dataDir>/run/pi-spawn-markers.json（u17 reap 四条合取的数据源）。
     // 写入失败不阻断 spawn（宁漏不崩——reap 侧对清单缺失本就跳过收殓，见 spawn-markers.ts）。

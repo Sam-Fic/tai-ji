@@ -367,7 +367,7 @@ pi 崩溃（exit 1）
 
 | 防线 | 原决策 | 消灭的崩溃侧 | 现役锚点 |
 |---|---|---|---|
-| ① extension 异步回调检查 | D1 | stale ctx 异步回调炸死 pi 进程（9/3 实锤） | `extensions/shared/ext-guards` guardStaleCtx（接入终态 SSOT = stale-ctx-audit.md §2；C-pi-17） |
+| ① extension 异步回调检查 | D1 | stale ctx 异步回调炸死 pi 进程（9/3 实锤） | `extensions/shared/ext-kit/src/guards` guardStaleCtx（接入终态 SSOT = stale-ctx-audit.md §2；C-pi-17） |
 | ② renderer 错误边界 + 显式失败 | D2 | renderer 白屏无痕、崩溃 reload 循环 | `window-factory.ts` render-process-gone 链（ADR-0122：一次崩溃即静态错误页，原 recovery-policy 熔断已删；C-proc-16）+ renderer-log 落盘 |
 | ③ server→client 传输预算（含历史治理侧） | D3/D4/D5 | 出站巨帧打穿 renderer；大历史加载/传输/附着无界（字节预算、分页协议、全量读预检） | `outbound-frame-registry.ts` 穷举表（SSOT）+ guardOutboundPushFrame（C-comm-14）；预算化读取与游标分页在 runtime session 链 |
 | ④ 内存观测与取证打点 | D6 | 崩溃取证盲区、内存无水位、日志清理只在启动跑一次 | main/runtime 水位 5min 打点 + `log-retention.ts` 每日复扫 + pi-crash 上下文头 + 杀链决策日志 |

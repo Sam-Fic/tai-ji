@@ -4,7 +4,7 @@
 
 ## 现状
 
-pi 发 `reason: "retry"` 请求时携带 `request.failed`（上一失败请求的物理模型），provider-aggregation 把它作为重试排除输入（`extensions/universal/provider-aggregation/src/index.ts` 的 `retryExclude`，`evaluateRoute` 内 `collectMemberBlockReasons` 记 `retry-excluded`）。
+pi 发 `reason: "retry"` 请求时携带 `request.failed`（上一失败请求的物理模型），provider-aggregation 把它作为重试排除输入（`extensions/universal/provider/src/aggregation/index.ts` 的 `retryExclude`，`evaluateRoute` 内 `collectMemberBlockReasons` 记 `retry-excluded`）。
 
 单端点路由下这个排除必然把唯一候选判掉：`outcome === "no-candidate"` → `buildNoCandidateError` 的 `retryOnly` 分支 → 抛
 
@@ -43,5 +43,5 @@ grep -o '上一端点失败且无其他可用端点' <sessionfile>.jsonl | wc -l
 ## 关联
 
 - 设计依据（现行语义）：`docs/design/provider-aggregation-route-matrix.md` 总则 5 + 矩阵「retry 且上一失败端点 ∈ 可选集」行。
-- 测试锚：`extensions/universal/provider-aggregation/src/__tests__/route-matrix.test.ts`「retry 排除后为空 → no-candidate」（改语义时须同批改该用例）。
+- 测试锚：`extensions/universal/provider/src/aggregation/__tests__/route-matrix.test.ts`「retry 排除后为空 → no-candidate」（改语义时须同批改该用例）。
 - 同会话另一独立缺陷（已修）：`docs/TROUBLESHOOTING.md` 第 46 条 + 约束 C-pi-19（扩展侧 LLM 调用通道）。

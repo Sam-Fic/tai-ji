@@ -12,6 +12,7 @@
  */
 import type { SessionSummary } from '@taiji/shared'
 import { deriveSessionListStatus, type SessionListOutcome } from '@taiji/shared'
+import { deriveLegacyOrigin, sessionBelongsToSidebar, type SessionOrigin } from '@zhushanwen/session-core'
 import type { IGitInfoReader } from '../ports/git-info.js'
 import type { IManagedSessionView } from './types.js'
 import type { ManagedSession } from './session-internal.js'
@@ -42,6 +43,16 @@ export function buildSessionSummary(
   extras?: SessionSummaryProjectionExtras,
 ): SessionSummary {
   const git = gitInfoReader.readGitInfo(s.cwd)
+  // R2：origin 单源（缺省时按内存绑定事实走 legacy 推导，兼容旧构造点）；
+  // surface / spawnSource 由 origin 派生（旧字段不再单独参与判型）。
+  const origin: SessionOrigin =
+    s.origin ??
+    deriveLegacyOrigin({
+      isSubagentSession: false,
+      spawnSource: (s as ManagedSession).spawnSource,
+      surface: s.surface,
+    })
+  const belongsToSidebar = sessionBelongsToSidebar({ kind: 'managed', origin })
   return {
     id: s.id, label: s.label, cwd: s.cwd,
     gitBranch: git?.branch, gitIsWorktree: git?.isWorktree,
@@ -55,10 +66,9 @@ export function buildSessionSummary(
     // 终态缺席囘 idle（旧投影行为不变，extras 缺省即不传 outcome/exited）。
     status: deriveSessionListStatus(s.occupancy?.turn, extras?.outcome, extras?.exited),
     lastActiveAt: s.lastActiveAt,
-    // W3 surface 落地：注册表 surface 透传到 SessionSummary（active 路径记录恒有值——
-    // registerSession 缺省 'sidebar'；btw 线显式 'btw'）。磁盘扫描路径的缺省在
-    // scannedToSummary（本文件不覆盖该路径）。
-    surface: s.surface,
+    // R2：surface 由 origin 单源派生（btw → 'btw'，其余 'sidebar'）。磁盘扫描路径
+    // 同式派生在 scannedToSummary（本文件不覆盖该路径）。
+    surface: belongsToSidebar ? 'sidebar' : 'btw',
     parentSession: s.parentSession,
     forkEntryId: s.forkEntryId,
     handedOffTo: s.handedOffTo,
@@ -72,9 +82,9 @@ export function buildSessionSummary(
     launchPresetFallbackTo: (s as ManagedSession).launchPresetFallbackTo,
     // D14 语义修正：归属 project 透传到 summary（内存态兜底，sidecar 扫描路径在 scanner）。
     projectId: s.projectId,
-    // B-2：agent-managed 标记透传——list 按 spawnSource/parentAgentSessionId 过滤时
-    // active session 走本路径（scanned 路径被 activeFilePaths 排除），漏透传 = 过滤失效。
-    spawnSource: (s as ManagedSession).spawnSource,
+    // R2：spawnSource 由 origin 单源派生——仅 origin.kind==='agent' 时为 'agent'
+    //（其余 undefined，wire 兼容；agent-managed 标记不再读第二事实源）。
+    spawnSource: origin.kind === 'agent' ? 'agent' : undefined,
     parentAgentSessionId: (s as ManagedSession).parentAgentSessionId,
     // E 程序 G1/G4：后台工作计数 + 待答计数（可选字段——extras 未携的维度不进 wire，
     // 读侧谓词按 0 处理；publisher/快照路径恒携全三维，列表行信号在重连快照后即正确）。

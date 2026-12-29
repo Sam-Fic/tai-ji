@@ -30,7 +30,7 @@
       "packages/extension-protocol/src/extensions/artifact/**"
     ],
     "extension": [
-      "extensions/taiji/artifact/**"
+      "extensions/taiji/host-bridge/src/artifact/**"
     ],
     "renderer": [
       "packages/renderer/src/composables/use-artifact-sync.ts",
@@ -41,16 +41,20 @@
     ]
   },
   "tests": [
-    "extensions/taiji/artifact/src/__tests__/tool-registration.test.ts",
+    "extensions/taiji/host-bridge/src/artifact/__tests__/tool-registration.test.ts",
     "packages/core/src/domain/artifact/__tests__/artifact-store.test.ts",
     "packages/extension-protocol/src/__tests__/artifact-contract.test.ts",
+    "packages/extension-protocol/src/__tests__/artifact-model.test.ts",
     "packages/runtime/src/services/__tests__/services-misc.part17.real.test.ts",
     "packages/runtime/src/services/artifact/__tests__/artifact.part2.test.ts",
     "packages/runtime/src/services/artifact/__tests__/artifact.test.ts",
     "packages/runtime/src/services/comment/__tests__/comment-design-adapter.test.ts",
+    "packages/runtime/src/services/comment/__tests__/delivery-record-machine.test.ts",
     "packages/runtime/src/transport/__tests__/server.test.ts",
     "packages/shared/src/__tests__/artifact-bridge.test.ts",
-    "packages/ui/src/features/artifact/__tests__/ArtifactPaneLocate.test.ts"
+    "packages/ui/src/features/artifact/__tests__/ArtifactPaneLocate.test.ts",
+    "extensions/taiji/host-bridge/src/__tests__/merged-tool-surface.test.ts",
+    "extensions/taiji/host-bridge/src/__tests__/merge-parity.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/transport/__tests__/server.test.ts": [

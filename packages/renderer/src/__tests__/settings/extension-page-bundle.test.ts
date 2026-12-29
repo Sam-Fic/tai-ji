@@ -817,12 +817,12 @@ vi.mock('@/api', () => extensionApiModule())
 /** infrastructure builtin fixture（layer='builtin' && tier='infrastructure'，不可禁不可卸） */
 function infraBuiltinExt(): ExtensionItem {
   return {
-    name: '@zhushanwen/pi-pending-notifications',
-    displayName: '@zhushanwen/pi-pending-notifications',
-    dirName: 'pi-pending-notifications',
+    name: '@zhushanwen/pi-notify',
+    displayName: '@zhushanwen/pi-notify',
+    dirName: 'pi-notify',
     version: '1.0.0',
     description: 'infra builtin',
-    path: '/exts/pi-pending-notifications',
+    path: '/exts/pi-notify',
     enabled: true,
     source: 'built-in',
     layer: 'builtin',
@@ -896,7 +896,7 @@ describe('ExtensionPage 三层权限矩阵 UI', () => {
   it('infrastructure builtin 显示「内置」badge + 隐藏启用开关 + 隐藏卸载/升级/autoUpgrade', async () => {
     wrapper_m2 = mount(ExtensionPage, { props: { extensions: [infraBuiltinExt()] } })
     await flushPromises()
-    const row = findExtRow(wrapper_m2!, '@zhushanwen/pi-pending-notifications')
+    const row = findExtRow(wrapper_m2!, '@zhushanwen/pi-notify')
     expect(row).toBeTruthy()
     // badge 含「内置」
     expect(row!.text()).toContain('内置')
@@ -937,9 +937,17 @@ describe('ExtensionPage 三层权限矩阵 UI', () => {
       props: { extensions: [infraBuiltinExt(), featureBuiltinExt(), userExt_m2()] },
     })
     await flushPromises()
-    expect(findExtRow(wrapper_m2!, '@zhushanwen/pi-pending-notifications')).toBeTruthy()
-    expect(findExtRow(wrapper_m2!, '@zhushanwen/pi-goal')).toBeTruthy()
-    expect(findExtRow(wrapper_m2!, 'my-tools')).toBeTruthy()
+    // 每行实内容断言（非仅存在性）：行文本携带扩展名 + fixture 专属 description，
+    // 防「行壳渲染但内容为空」的空转形态
+    const infraRow = findExtRow(wrapper_m2!, '@zhushanwen/pi-notify')
+    expect(infraRow).toBeTruthy()
+    expect(infraRow!.text()).toContain('infra builtin')
+    const featureRow = findExtRow(wrapper_m2!, '@zhushanwen/pi-goal')
+    expect(featureRow).toBeTruthy()
+    expect(featureRow!.text()).toContain('feature builtin')
+    const userRow = findExtRow(wrapper_m2!, 'my-tools')
+    expect(userRow).toBeTruthy()
+    expect(userRow!.text()).toContain('user extension')
   })
 
   it('推荐区为空时不渲染（recommended v-if=false）', async () => {
@@ -970,7 +978,7 @@ describe('ExtensionPage 三层权限矩阵 UI', () => {
     expect(userGroup.text()).toContain('用户安装')
     expect(userGroup.text()).toContain('可开关 · 可升级 · 可卸载')
     // builtin 扩展（infrastructure + feature）出现在系统强制组内，user 扩展不在
-    expect(builtinGroup.text()).toContain('@zhushanwen/pi-pending-notifications')
+    expect(builtinGroup.text()).toContain('@zhushanwen/pi-notify')
     expect(builtinGroup.text()).toContain('@zhushanwen/pi-goal')
     expect(builtinGroup.text()).not.toContain('my-tools')
     // user 扩展出现在用户安装组内，builtin 扩展不在

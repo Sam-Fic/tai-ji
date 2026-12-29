@@ -22,7 +22,7 @@ const extensionLoggerMock = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("@zhushanwen/pi-extension-logger", () => extensionLoggerMock);
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => extensionLoggerMock);
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { LOG_REPORT_ACK, SUBAGENT_LOG_MARKER } from "@zhushanwen/extension-protocol";

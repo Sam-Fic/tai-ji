@@ -11,6 +11,7 @@
  */
 import { basename } from 'node:path'
 import { deriveSessionListStatus, type SessionSummary, type SessionGroup } from '@taiji/shared'
+import { sessionBelongsToSidebar } from '@zhushanwen/session-core'
 import type { IScannerSessionOps } from './session-internal.js'
 import type { ISessionStore } from '../ports/session.js'
 import type { IGitInfoReader } from '../ports/git-info.js'
@@ -55,17 +56,14 @@ export class SessionScanner {
 
     const persisted = this.sessionStore.scanSessions()
       .filter(s => !activeFilePaths.has(s.filePath))
+      // R2：侧栏归属按 origin 单源谓词过滤（managed 且 origin 非 btw）。
+      .filter(s => sessionBelongsToSidebar({ kind: 'managed', origin: s.origin }))
       .map(s => this.scannedToSummary(s))
 
     const result = [...active, ...persisted]
-      // sidebar 归属过滤（切换为 surface 正向谓词随 W3 `e57d1ada9` 落地、读取点登记随 W5
-      // `b2775435b` 的 hidden 停写同批建立于 docs/constraints.json C-data-28 清单，usage=nav-filter）：
-      // 仅 `surface === 'sidebar'` 的条目进列表。**两路径的 surface 语义（防误信）**：
-      // active 路径（内存 Map）的 surface 标记在 IManagedSessionView，btw 线恒 'btw'
-      // （三条写路径 createLine / ensureProcess / rebuildFromDisk 保证），本过滤真实生效；
-      // persisted 路径（磁盘扫描）的 surface 由 scannedToSummary 显式缺省 'sidebar'
-      // （磁盘路径只见得到主会话——线目录不在扫描范围，E-13），其条目恒过本过滤。
-      // 谓词取正向：未知枚举值不泄漏进侧栏。
+      // sidebar 归属过滤（C-data-28 usage=nav-filter）：active 路径的 surface 已由
+      // buildSessionSummary 从 origin 单源派生（btw 线 origin.kind==='btw'），正向谓词
+      // 保证未知枚举值不泄漏进侧栏；persisted 路径在上方按 origin 谓词过滤。
       .filter(s => s.surface === 'sidebar')
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     this.pruneGitCache(result)
@@ -103,10 +101,8 @@ export class SessionScanner {
       // svc.isSessionExited 簿记，缺席 = 恒 false 行为同旧）。
       status: deriveSessionListStatus(undefined, outcome ?? undefined, this.svc.isSessionExited?.(s.id)),
       lastActiveAt: s.lastModified,
-      // W3 surface 落地：磁盘条目显式缺省 'sidebar'（磁盘路径只见得到主会话——
-      // 线目录不在扫描范围，E-13）。W5 两处过滤点切 surface === 'sidebar' 正向谓词，
-      // 缺该显式缺省 = 全部冷会话从侧栏消失（验收项 10① 集合等价断言兜底该失效形态）。
-      surface: 'sidebar',
+      // R2：surface / spawnSource 由 origin 单源派生（meta.origin 落盘后旧字段不判型）。
+      surface: sessionBelongsToSidebar({ kind: 'managed', origin: s.origin }) ? 'sidebar' : 'btw',
       source: 'scan',
       sessionFile: s.filePath,
       parentSession: s.parentSession,
@@ -117,8 +113,9 @@ export class SessionScanner {
       launchPresetId: s.launchPresetId,
       // D14 语义修正：归属 project（scanSessionMeta 第五读，同缓存契约）。
       projectId: s.projectId,
-      // 透传 agent binding（scanSessionMeta 第六读，同缓存契约）。
-      spawnSource: s.spawnSource,
+      // R2：spawnSource 由 origin 单源派生（仅 agent origin 报 'agent'；旧 .agent.json
+      // 事实在 meta.origin 落盘后不再参与判型）。
+      spawnSource: s.origin.kind === 'agent' ? 'agent' : undefined,
       parentAgentSessionId: s.parentAgentSessionId,
     }
   }

@@ -15,9 +15,16 @@
  * 命中 → 删除 / 清槽；缺失 → 重发同 id；查不到定论（pi 存活且忙）→ 推迟到下一个事件边沿再查，
  * 不设时间窗。本文件只定义记录形状与纯函数，磁盘 I/O 由 runtime 侧实现 OutboxStorage。
  *
- * 零依赖纪律：本包不 import 任何 workspace 包，segments 以不透明数组透传（展示数据，不参与
- * 投递判定）。
+ * 依赖纪律：本包对 workspace 的唯一运行时依赖 = `@zhushanwen/session-core`（投递四态投影
+ * 唯一状态机所在零依赖 facet 包，与子代理 chat 承诺队列共用同一台机）；segments 以不透明
+ * 数组透传（展示数据，不参与投递判定）。
  */
+import {
+  attemptedFacts,
+  deliveredFacts,
+  failedFacts,
+  factsFromOutboxMessage,
+} from '@zhushanwen/session-core'
 
 /**
  * 投递意图（outbox 持久字段）：turn 边界抢占 / run 结束后注入。
@@ -93,8 +100,10 @@ export function markAttempted(state: OutboxState, messageId: string, lastError?:
   const pending = state.pending.map((m) => {
     if (m.messageId !== messageId) return m
     changed = true
-    const next: OutboxMessage = { ...m, attempted: true }
-    if (lastError !== undefined) next.lastError = lastError
+    // 唯一状态机的 attempted 转移（置 true 兼清/写 lastError）
+    const facts = attemptedFacts(factsFromOutboxMessage(m), lastError)
+    const next: OutboxMessage = { ...m, attempted: facts.attempted }
+    if (facts.lastError !== undefined) next.lastError = facts.lastError
     else delete next.lastError
     return next
   })
@@ -111,7 +120,8 @@ export function markLastError(state: OutboxState, messageId: string, lastError: 
   const pending = state.pending.map((m) => {
     if (m.messageId !== messageId) return m
     changed = true
-    return { ...m, lastError }
+    const facts = failedFacts(factsFromOutboxMessage(m), lastError)
+    return { ...m, attempted: facts.attempted, lastError: facts.lastError }
   })
   if (!changed) return state
   return { pending, lastDelivered: state.lastDelivered }
@@ -124,7 +134,8 @@ export function markLastError(state: OutboxState, messageId: string, lastError: 
 export function markDeliveredSlot(state: OutboxState, messageId: string): OutboxState {
   const target = state.pending.find((m) => m.messageId === messageId)
   if (!target) return state
-  const delivered: OutboxMessage = { ...target, attempted: true }
+  const facts = deliveredFacts(factsFromOutboxMessage(target))
+  const delivered: OutboxMessage = { ...target, attempted: facts.attempted }
   delete delivered.lastError
   return {
     pending: state.pending.filter((m) => m.messageId !== messageId),
@@ -186,7 +197,9 @@ export function takeStartupPlan(state: OutboxState, probe: OutboxPresenceProbe):
     } else if (presence === 'unknown') {
       deferred.push(lastDelivered.messageId)
     } else {
-      const revived: OutboxMessage = { ...lastDelivered, attempted: true }
+      // 槽记录复活重发：与「已交 pi」事实一致（attempted 置真 + 清 lastError），不回退 attempted
+      const facts = attemptedFacts(factsFromOutboxMessage(lastDelivered))
+      const revived: OutboxMessage = { ...lastDelivered, attempted: facts.attempted }
       delete revived.lastError
       remaining.push(revived)
       resend.push(revived)

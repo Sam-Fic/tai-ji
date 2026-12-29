@@ -36,7 +36,7 @@ import {
 import { homedir } from "node:os";
 import path, { type PlatformPath } from "node:path";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { EffectHandlerError, createEffectRegistry } from "@zhushanwen/subagent-core/workflow";
 import type {
   EffectContext,

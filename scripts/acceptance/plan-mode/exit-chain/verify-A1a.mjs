@@ -2,7 +2,7 @@
 /**
  * A1a 验收驱动（plan-mode-audit-remediation V1 exit 链八场景，L3 脚本端到端）。
  *
- * 被测对象 = extensions/universal/plan 的 pi extension（exitPlanMode 单入口等已实施代码）。
+ * 被测对象 = extensions/universal/goal（W3 合并包）的 plan 子扩展（pi extension 入口 = 包根 index.ts）（exitPlanMode 单入口等已实施代码）。
  * 驱动形态：真实 pi 以 `-ne --mode rpc --session-dir <tmp> --approve --extension <plan 入口>`
  * 起进程（-ne 防 settings 清单双载），stdin JSONL 发帧驱动；LLM 环节由本地 mock LLM server
  * （OpenAI chat/completions 流式，models.json 自定义 provider 指向 127.0.0.1）按剧本应答，
@@ -31,7 +31,7 @@ import { createInterface } from 'node:readline';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(SCRIPT_DIR, '../../../..');
-const PLAN_ENTRY = join(REPO, 'extensions/universal/plan/index.ts');
+const PLAN_ENTRY = join(REPO, 'extensions/universal/goal/index.ts');
 const PI_BIN = join(REPO, 'node_modules/.bin/pi');
 const FIXTURE_SKILL = join(REPO, 'scripts/acceptance/plan-mode/fixture-skill/fixture-skill.mjs');
 

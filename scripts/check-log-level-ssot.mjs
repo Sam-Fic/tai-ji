@@ -4,13 +4,13 @@
  *
  * 背景：LogLevel 四值（debug/info/warn/error）曾在四处各自手抄——SDK logger.ts、
  * core logger.ts、SDK reverse-channels.ts（HostLogParams.level 手写联合）、
- * extensions/shared/extension-logger（分层约束不能跨包 import SDK，保留本地副本）。
+ * extensions/shared/ext-kit/src/logger（分层约束不能跨包 import SDK，保留本地副本）。
  * 本轮新增 info 档即需四处手改，漏一处静默漂移（host/log 的 info 帧在宿主落点降级 /
  * 类型不接受）。本检查把漂移变红灯：
  *   ① 唯一声明源 = packages/subagent-engine-sdk/src/logger.ts 的 LogLevel 联合成员集；
  *   ② SDK reverse-channels.ts 的 HostLogParams.level 必须引用 LogLevel（不得手写联合）；
  *   ③ core logger.ts 必须从 SDK re-export LogLevel（不得自持字面量联合）；
- *   ④ extensions/shared/extension-logger 的本地副本（C-ext-04 依赖分层约束免 import）
+ *   ④ extensions/shared/ext-kit/src/logger 的本地副本（C-ext-04 依赖分层约束免 import）
  *      值集必须与 ① 逐项一致。
  *
  * 用法：node scripts/check-log-level-ssot.mjs [--root <dir>]（--root 供 fixture 单测）
@@ -28,7 +28,7 @@ const ROOT = ROOT_FLAG >= 0 ? resolve(process.cwd(), ARGS[ROOT_FLAG + 1]) : join
 const SDK_LOGGER_REL = "packages/subagent-engine-sdk/src/logger.ts";
 const SDK_REVERSE_REL = "packages/subagent-engine-sdk/src/protocol/reverse-channels.ts";
 const CORE_LOGGER_REL = "packages/subagent-core/src/core/logger.ts";
-const EXT_LOGGER_REL = "extensions/shared/extension-logger/src/index.ts";
+const EXT_LOGGER_REL = "extensions/shared/ext-kit/src/logger/index.ts";
 
 let failed = 0;
 const fail = (msg) => {
@@ -91,7 +91,7 @@ if (members) {
     ok(`${CORE_LOGGER_REL}：re-export SDK LogLevel`);
   }
 
-  // ④ extension-logger 副本值集一致（C-ext-04 依赖分层约束不能 import SDK）
+  // ④ ext-kit logger 副本值集一致（C-ext-04 依赖分层约束不能 import SDK）
   const ext = read(EXT_LOGGER_REL);
   const extMembers = extractUnionMembers(ext, "LogLevel");
   if (!extMembers) {

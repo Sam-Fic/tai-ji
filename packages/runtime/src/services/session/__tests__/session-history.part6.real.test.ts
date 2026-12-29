@@ -256,6 +256,8 @@ function metaFor(name: string): ScannedSessionMeta {
     lastModified: 0,
     size: 0,
     outcome: null,
+    origin: { kind: 'direct' },
+    originSource: 'meta',
   }
 }
 
@@ -892,7 +894,7 @@ describe('D5④ getTraceEntries RPC 路径遇 oversize 文件', () => {
     const client = { getEntries: async () => ({ data: { entries, leafId: 'e1' } }) }
     const pm = { getClient: () => client, destroySession: async () => {} } as unknown as IProcessManager
     const store = makeStore({
-      scanSessions: () => [{ id: 'sid-1', filePath, cwd: '/tmp', timestamp: '', name: null, lastModified: 0, size: 0, outcome: null }],
+      scanSessions: () => [{ id: 'sid-1', filePath, cwd: '/tmp', timestamp: '', name: null, lastModified: 0, size: 0, outcome: null, origin: { kind: 'direct' }, originSource: 'meta' }],
       readSessionHeaderLine: () => '{"type":"session","id":"s1"}',
       readSessionJsonlText: () => ({ oversize: true, bytes: READ_PRECHECK_MAX_BYTES + 1, maxBytes: READ_PRECHECK_MAX_BYTES }),
     })

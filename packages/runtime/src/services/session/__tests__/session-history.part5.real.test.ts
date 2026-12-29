@@ -110,6 +110,20 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
   return { ...actual, getDataDir: () => (extra1Mode.value ? '/mock/home/.taiji' : actual.getDataDir()) }
 })
 
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// extra1 段数据目录是 /mock/home 假路径，真写 mkdir 即 ENOENT，被 spawn 失败转译层误报成
+// 「pi 未安装」（同 pi-rpc.part2/.real 修复家族）。快照文件语义有专属覆盖
+// （extension-features-file.test.ts 真实现 + tmp 注入），本文件只锁进程/死亡通知装配面——
+// extra1 模式置 no-op；非 extra1 模式保持真实现（数据目录由 global-setup 落 tmp 白名单）。
+vi.mock('../../../infra/pi/extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/pi/extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      extra1Mode.value ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
+})
+
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
   return { ...actual, homedir: () => (extra1Mode.value ? '/mock/home' : actual.homedir()) }

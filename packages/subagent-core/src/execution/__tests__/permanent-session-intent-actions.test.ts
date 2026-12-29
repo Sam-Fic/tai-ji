@@ -465,7 +465,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     const handle = Object.freeze({ path: "/tmp/wt-reactivate", branch: "pi-sub-sa-reactivate", baseCommit: "abc", mainCwd: "/repo" });
     const host: ContinuationHost = {
       dispatchChatTurn: vi.fn(),
-      finalizeTurnOutcome: async () => {},
+      finalizeTurnOutcome: async () => true,
       notifyComplete: vi.fn(),
       notifyRecord: vi.fn(),
       killStaleChild: async () => {},
@@ -537,7 +537,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
       dispatchChatTurn: (_rec, input) => {
         calls.dispatched.push({ task: input.task, resume: input.resume });
       },
-      finalizeTurnOutcome: async () => {},
+      finalizeTurnOutcome: async () => true,
       notifyComplete: vi.fn(),
       notifyRecord: (n) => calls.notified.push(n),
       killStaleChild: async () => {},

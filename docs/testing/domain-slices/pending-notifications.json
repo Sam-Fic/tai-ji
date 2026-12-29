@@ -1,16 +1,16 @@
 {
   "name": "pending-notifications",
-  "summary": "待处理通知（extensions/universal/pending-notifications 整包；pending-entries 共享机制归 foundation 广播载体，subagent reconcile-sweep 随 subagent 域）",
+  "summary": "待处理通知与投递端口（extensions/universal/notify 整包（@zhushanwen/pi-notify）：pending-notifications 工具面 + delivery-port 投递端口；pending-entries 共享机制归 foundation 广播载体，subagent reconcile-sweep 随 subagent 域）",
   "layers": [
     "extension"
   ],
   "scope": {
     "extension": [
-      "extensions/universal/pending-notifications/**"
+      "extensions/universal/notify/**"
     ]
   },
   "tests": [
-    "extensions/universal/pending-notifications/**"
+    "extensions/universal/notify/**"
   ],
   "sharedBy": {},
   "contracts": [],

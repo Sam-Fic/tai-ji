@@ -13,10 +13,10 @@
   "scope": {
     "extension": [
       "extensions/universal/subagent-workflow/src/**",
-      "extensions/universal/structured-output/src/delivery-gate.ts",
-      "extensions/universal/structured-output/probe/delivery-gate-reject.e2e.mjs",
-      "extensions/universal/structured-output/probe/delivery-gate-release.e2e.mjs",
-      "extensions/universal/structured-output/probe/lib/gate-rig.mjs"
+      "extensions/universal/base-tools/src/structured-output/delivery-gate.ts",
+      "extensions/universal/base-tools/probe/delivery-gate-reject.e2e.mjs",
+      "extensions/universal/base-tools/probe/delivery-gate-release.e2e.mjs",
+      "extensions/universal/base-tools/probe/lib/gate-rig.mjs"
     ],
     "core": [
       "packages/subagent-core/src/**",
@@ -67,8 +67,8 @@
     ]
   },
   "tests": [
-    "extensions/universal/structured-output/src/__tests__/object-root-schema-parity.test.ts",
-    "extensions/universal/structured-output/tests/delivery-gate.test.ts",
+    "extensions/universal/base-tools/src/structured-output/__tests__/object-root-schema-parity.test.ts",
+    "extensions/universal/base-tools/tests/delivery-gate.test.ts",
     "extensions/universal/subagent-workflow/src/**",
     "packages/extension-protocol/src/extensions/subagent-log/**",
     "packages/extension-protocol/src/extensions/subagent-projection/predicates.test.ts",
@@ -111,7 +111,7 @@
     {
       "carrier": "packages/subagent-core/src/shared/run-vocabulary.ts",
       "on": [
-        "session-manager",
+        "session",
         "pending-notifications"
       ],
       "note": "SETTLEMENT_REASONS 双源对齐（extension-protocol/pending-entries.ts ↔ subagent-core/run-vocabulary.ts，CONTEXT.md 明言）：结清词表改动 → session-manager 债权/watch 桥与 pending-notifications 域联动"

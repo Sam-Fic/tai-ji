@@ -19,9 +19,9 @@ import {
 	type ExtensionUIContext,
 	getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { oncePerProcess, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { migrateLegacyConfig } from "@zhushanwen/pi-llm-shared";
+import { oncePerProcess, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { migrateLegacyConfig } from "@zhushanwen/pi-ext-kit/config";
 
 const logger = getLogger("pi-permission");
 
@@ -42,7 +42,7 @@ import { paletteFromTheme, type PermissionPalette } from "./statusline-palette.j
 // ──────────────────────── [MIGRATION] 配置路径迁移（session_start 运行时） ────────────────────────
 // Added in v1.0.0. Remove after v2.0.0 (one major past).
 // session_start 首次触发时把旧路径 permission-config.json 迁到 config/permission-ext-config.json。
-// 幂等、best-effort（migrateLegacyConfig 见 @zhushanwen/pi-llm-shared）。
+// 幂等、best-effort（migrateLegacyConfig 见 @zhushanwen/pi-ext-kit/config）。
 // 写 agentDir 全局配置文件属跨 session 副作用——oncePerProcess 检查防 factory 二调/handler
 // 累积双跑（u-audit-fix 收编原内联 once flag；key 带包名前缀避撞，见 pi-ext-guards JSDoc）。
 // agentDir 由 getAgentDir() 推导（尊重 PI_CODING_AGENT_DIR）。
@@ -121,7 +121,7 @@ export default function permissionExtension(pi: ExtensionAPI): void {
 	// ──────────────────────── 配置读取（读时刷新，回归 llm-shared 框架） ────────────────────────
 	// 不持有跨调用缓存：每次需要配置直接 loadAndWatchConfig()，llm-shared 内部 mtime+size 去重，
 	// 文件未变时零额外 IO（只 statSync）。这是 llm-shared config「热重载契约」的正确用法——
-	// 见 extensions/shared/llm-shared/src/config.ts 文件头。
+	// 见 extensions/shared/ext-kit/src/config/config.ts 文件头。
 	// （历史：曾用 `let config` 闭包 + 手动 refreshConfig 调用点，架空了读时刷新，同一 session 改文件不生效。）
 
 	// ──────────────────────── session_start：迁移旧路径配置 ────────────────────────

@@ -34,6 +34,7 @@ import {
   getHostUiRequestEndpointAbsence,
   markHostUiRequestEndpointMissingWarned,
 } from "../host/host-ui-endpoint.ts";
+import { getHostBridgeEndpoint } from "../host/host-bridge-endpoint.ts";
 import { getLogger } from "../../../core/logger.ts";
 
 /** 唯一日志出口 = core facade（级别只作过滤、不作 sink 分岔）：宿主壳（pi-host）桥
@@ -65,6 +66,10 @@ export function routeReverseRequest(deps: ReverseRouterDeps, frame: { id: string
     handleInteractionRequest(deps, frame, getHostUiRequestEndpoint(), (params) => (params as HostAskUserParams).request as UiRequest);
     return;
   }
+  if (frame.method === "host/openHostBridge" || frame.method === "host/bridgeReady") {
+    handleHostBridgeSetupRequest(deps, frame);
+    return;
+  }
   const timeoutClass = (REVERSE_CHANNEL_TIMEOUT_CLASS as Record<string, string | undefined>)[frame.method];
   if (timeoutClass === "data-plane") {
     handleDataPlaneRequest(deps, frame);
@@ -90,6 +95,59 @@ export function routeReverseRequest(deps: ReverseRouterDeps, frame: { id: string
  * 引擎 L1 FIFO 队首永久阻塞，后续 dialog 请求（含 ask_user select）永不转发
  * （2026-12 subagent ask_user 生产静默挂起根因）。
  */
+/**
+ * Host Bridge 孙 bootstrap 两通道（host/openHostBridge / host/bridgeReady）：
+ * 消费时现读壳侧应答端；未注入（standalone / 旧宿主）→ {unsupported:true}（引擎走
+ * legacy 降级，不重试）；handler 结果直接作帧②应答（grant / {ready:true}），
+ * 失败以 error 帧结算（READY 前断连 = 明确失败，不设超时）。
+ */
+function handleHostBridgeSetupRequest(deps: ReverseRouterDeps, frame: { id: string; method: string; params: unknown }): void {
+  const endpoint = getHostBridgeEndpoint();
+  if (endpoint === undefined) {
+    deps.sendResponse(frame.id, { unsupported: true });
+    return;
+  }
+  const raw: unknown = frame.params;
+  const params = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  let work: Promise<unknown>;
+  if (frame.method === "host/openHostBridge") {
+    const subagentId = params.subagentId;
+    const runId = params.runId;
+    if (typeof subagentId !== "string" || subagentId === "" || typeof runId !== "string" || runId === "") {
+      deps.sendResponse(frame.id, { error: "subagentId and runId are required" });
+      return;
+    }
+    work = endpoint.openChildBridge({
+      subagentId,
+      runId,
+      ...(typeof params.rootSessionId === "string" ? { rootSessionId: params.rootSessionId } : {}),
+      ...(typeof params.callerSessionId === "string" ? { callerSessionId: params.callerSessionId } : {}),
+      ...(typeof params.childPid === "number" ? { childPid: params.childPid } : {}),
+    });
+  } else {
+    const processInstanceId = params.processInstanceId;
+    if (typeof processInstanceId !== "string" || processInstanceId === "") {
+      deps.sendResponse(frame.id, { error: "processInstanceId is required" });
+      return;
+    }
+    work = endpoint.awaitChildReady({ processInstanceId });
+  }
+  void work.then(
+    (result) => {
+      if (!deps.isDisposed()) deps.sendResponse(frame.id, result);
+    },
+    (err) => {
+      if (deps.isDisposed()) return;
+      const reason = err instanceof Error ? err.message : String(err);
+      logger.warn(`[engine-client:${deps.engineId}] ${frame.method} failed`, { detail: reason });
+      // MF-3b：失败以显式判别联合回包（{ok:false, reason}）——此前回 {error} 会被
+      // sendResponse 包成 {id, result:{error}}，引擎侧把 result 整体当成功值 resolve，
+      // required 门禁被静默击穿（bootstrap 误判 bridged 并发任务 prompt）。
+      deps.sendResponse(frame.id, { ok: false, reason });
+    },
+  );
+}
+
 function handleInteractionRequest<P>(
   deps: ReverseRouterDeps,
   frame: { id: string; method: string; params: unknown },

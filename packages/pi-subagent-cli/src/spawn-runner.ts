@@ -52,7 +52,7 @@ import {
   type CollectedOutcome,
   type CollectResultArgs,
 } from "./output-collector.ts";
-import { createPromptAckTracker, type PromptAckResult, type PromptAckTracker } from "./prompt-ack.ts";
+import { createPromptAckTracker, type PromptAckDiagnostics, type PromptAckResult, type PromptAckTracker } from "./prompt-ack.ts";
 import { createFd3RawMirrorWriter, setRecordModel, type RawMirrorWriter } from "./raw-mirror.ts";
 import { toErrorMessage } from "./error-message.ts";
 import {
@@ -76,6 +76,7 @@ import {
   type SessionIdentityTracker,
 } from "./spawn-run-pump.ts";
 import { performGetStateHandshake } from "./get-state-handshake.ts";
+import { bootstrapChildHostBridge } from "./host-bridge-bootstrap.ts";
 import { modelRefOfSnapshot } from "./get-state-snapshot.ts";
 import { sendPromptCommand } from "./stdin-writer.ts";
 import { cleanupTempPrompt, writePromptToTempFile } from "./temp-prompt.ts";
@@ -109,12 +110,28 @@ export interface SpawnRunCallbacks {
   askUser?: (request: UiRequest) => Promise<UiResponse>;
   /** text_delta 分流出口（→ host/streamDelta）。 */
   onDelta?: (delta: string) => void;
+  /** Host Bridge 孙 bootstrap：向主 pi 申请独立票据（缺失 = legacy 宿主） */
+  openHostBridge?: (params: {
+    subagentId: string;
+    runId: string;
+    rootSessionId?: string;
+    callerSessionId?: string;
+    childPid?: number;
+  }) => Promise<unknown>;
+  /** Host Bridge 孙就绪长等待（事件驱动，无超时） */
+  bridgeReady?: (params: { processInstanceId: string }) => Promise<unknown>;
 }
 
 /** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
 export interface SpawnRunParams {
-  /** 子代理锚（= run.params.runId）。 */
+  /** 子代理锚（首回合 = runId，续聊回合 = ctx.resume.subagentId；childSpawned/
+   * childStateChanged/运行日志的关联键）。 */
   subagentId: string;
+  /**
+   * 本次 run 的协议 runId（EngineRunParams.runId 直传；Host Bridge 主体 runId
+   * 权威源。此前以子代理锚充数：续聊回合锚 ≠ 当前 runId，binding.runId 归属失真）。
+   */
+  runId: string;
   /** 完整 task 文本（含 schema 指令——协议 task.prompt）。 */
   task: string;
   /** agent 名（slug 派生 + prompt 临时文件名）。 */
@@ -173,6 +190,8 @@ export interface SpawnRunParams {
    * fail-open 不拦截）。快照语义：派发后主会话模式变化不回写本 run。
    */
   noAsk?: boolean;
+  /** [Host Bridge 全量迁移] required 模式：孙 pi 未 READY 不发任务 prompt（直接失败） */
+  hostBridgeRequired?: boolean;
   /** resume 目标 session 文件（冷续写：--session 续写原文件；优先于 fresh sessionFile）。 */
   resumeSessionFile?: string;
 }
@@ -181,6 +200,12 @@ export interface SpawnRunParams {
 export interface SpawnRunResult extends Omit<CollectedOutcome, "sessionId"> {
   /** 会话头身份（header / get_state 握手回填；全 miss 时 undefined）。 */
   sessionId: string | undefined;
+  /**
+   * [R3 pending-hold 写点门] 本回合结算时泵侧 bash 域 pending 在册集合（事件流投影；
+   * 正常收割时恒空数组）。经 pi-engine toOutcome 上协议 → 宿主 settleTurn 写点作为
+   * 权威入参（调用方传入本次回合 ids 口径）。
+   */
+  bashPendingTaskIds?: string[];
   /**
    * [D5 诊断引用写入运行日志记录] 失败时子进程 stderr tee 文件绝对路径（成功缺省）。语义与
    * 上报判据见 AgentOutcome.stderrTeePath（SDK contract-types——本字段是其引擎侧
@@ -199,21 +224,22 @@ export interface SpawnRunResult extends Omit<CollectedOutcome, "sessionId"> {
  * 本常量 = npm 布局包名（错误文案/恢复指引用）；匹配判据 =
  * {@link SCHEMA_ENFORCEMENT_EXTENSION_SEGS}（与 pi-host 段集同批维护）。
  */
-const SCHEMA_ENFORCEMENT_EXTENSION_PKG = "@zhushanwen/pi-structured-output";
+const SCHEMA_ENFORCEMENT_EXTENSION_PKG = "@zhushanwen/pi-base-tools";
 
 /**
  * 断言②匹配段集（契约两端与 pi-host `GRANDCHILD_EXCLUDED_PKG_SEGMENTS` 同判据，
  * 扩白名单时两处同批扩）。两形态别名：
- *   - `@zhushanwen/pi-structured-output`：npm staged 布局
- *     `.../node_modules/@zhushanwen/pi-structured-output[/index.js]`。
- *   - `universal/structured-output`：dev 源码布局 `.../extensions/universal/structured-output`
+ *   - `@zhushanwen/pi-base-tools`：npm staged 布局
+ *     `.../node_modules/@zhushanwen/pi-base-tools[/index.js]`（W7 起 structured-output
+ *     并入 base-tools 合并包，schema 门禁随包装载）。
+ *   - `universal/base-tools`：dev 源码布局 `.../extensions/universal/base-tools`
  *     （dev 下 taiji 宿主注入 ctx.extensionPaths 即源码目录——只认 npm 布局时
  *     dev 真机恒判「未武装」秒级 fail-fast，schema 拦截链不可用）。
  *     选型两段连续匹配（分组名 + 包目录名）防尾段同名误伤，登记见 pi-host 同名常量。
  */
 const SCHEMA_ENFORCEMENT_EXTENSION_SEGS: readonly (readonly string[])[] = [
-  ["@zhushanwen", "pi-structured-output"],
-  ["universal", "structured-output"],
+  ["@zhushanwen", "pi-base-tools"],
+  ["universal", "base-tools"],
 ];
 
 /** 武装断言的判定输入（纯函数部分，测试直构）。 */
@@ -593,6 +619,8 @@ function collectRunResult(
     ...outcome,
     ...(stderrTeePath !== undefined ? { stderrTeePath } : {}),
     sessionId: identity.sessionId,
+    // [R3 pending-hold 写点门] 泵侧本次回合在册集合（正常收割时为空数组）。
+    bashPendingTaskIds: [...runEnd.bashPendingTaskIds],
   };
 }
 
@@ -790,6 +818,66 @@ function hostCancelReasonText(signal: AbortSignal | undefined): string {
   return reason instanceof Error && reason.message !== "" ? reason.message : "cancelled by host";
 }
 
+/** ack 诊断快照（终态应答上报用；lastEventType 在场才带 key）。 */
+function ackDiagnosticsOf(runCounters: PromptRunCounters, pid: number | undefined): PromptAckDiagnostics {
+  return {
+    pid,
+    bytesWritten: runCounters.bytesWritten,
+    stdoutBytes: runCounters.stdoutBytes,
+    stdoutBytesAfterPrompt: runCounters.stdoutBytesAfterPrompt,
+    getStateAnswered: runCounters.getStateAnswered,
+    ...(runCounters.lastEventType !== undefined ? { lastEventType: runCounters.lastEventType } : {}),
+  };
+}
+
+/** run 身份 tracker（stdout pump get_state 应答回填与握手共用同一 tracker）：identity 写入口回调
+ * 把生效模型回写 stamp（[quota-call-refresh §G2] 写点 = applyGetStateFields 单点）。 */
+function createRunIdentity(params: SpawnRunParams, modelRef: SpawnModelRef) {
+  const explicitSessionFile = params.resumeSessionFile ?? params.sessionFile;
+  return createSessionIdentityTracker(
+    params.sessionDir,
+    (fields) => {
+      const ref = modelRefOfSnapshot(fields);
+      if (ref !== undefined) setRecordModel(params.subagentId, ref);
+    },
+    explicitSessionFile,
+  );
+}
+
+/** 7b Host Bridge 孙 bootstrap（独立票据；required 模式下未 READY 不发任务 prompt）：失败置终态事实并杀链。
+ * 触发条件 = 有 pid 且（宿主声明 openHostBridge 或 hostBridgeRequired）。 */
+async function bootstrapBridgeOrTerminate(
+  child: ChildProcess,
+  params: SpawnRunParams,
+  callbacks: SpawnRunCallbacks,
+  identity: ReturnType<typeof createSessionIdentityTracker>,
+  runEnd: RunEndState,
+  killChild: () => void,
+): Promise<void> {
+  const childPid = child.pid;
+  if (childPid === undefined || (callbacks.openHostBridge === undefined && params.hostBridgeRequired !== true)) return;
+  const bootstrap = await bootstrapChildHostBridge({
+    child,
+    subagentId: params.subagentId,
+    runId: params.runId,
+    childPid,
+    callbacks: {
+      ...(callbacks.openHostBridge !== undefined ? { openHostBridge: callbacks.openHostBridge } : {}),
+      ...(callbacks.bridgeReady !== undefined ? { bridgeReady: callbacks.bridgeReady } : {}),
+    },
+    addResponseListener: (id, resolver) => identity.addStateListener(id, resolver),
+    required: params.hostBridgeRequired === true,
+  });
+  if (!bootstrap.ok) {
+    runEnd.terminalErrorFact = {
+      stopReason: "error",
+      errorMessage: `host_bridge_not_ready: ${bootstrap.reason}`,
+      abortSource: "engine",
+    };
+    killChild();
+  }
+}
+
 export async function runSpawnOnce(
   params: SpawnRunParams,
   callbacks: SpawnRunCallbacks,
@@ -894,31 +982,14 @@ export async function runSpawnOnce(
     // 身份写入口先行装配：stdout pump 的 get_state 应答回填与握手共用同一 tracker。
     // [quota-call-refresh §G2] get_state 应答带生效模型时回写 stamp：挂在
     // applyGetStateFields 单点，握手 `.then` 与 stdout 响应行同步路径共用同一写点。
-    const explicitSessionFile = params.resumeSessionFile ?? params.sessionFile;
-    const identity = createSessionIdentityTracker(
-      params.sessionDir,
-      (fields) => {
-        const ref = modelRefOfSnapshot(fields)
-        if (ref !== undefined) setRecordModel(params.subagentId, ref);
-      },
-      explicitSessionFile,
-    );
+    const identity = createRunIdentity(params, modelRef);
     // [M2 D3] prompt 送达回执 tracker + 诊断计数器：prompt response 是唯一成功
     // 回执；onFailure = 记录 runEnd.promptAckFailure + 杀链（SIGKILL 直杀，run 以
     // 失败 outcome 收尾，终态文案带诊断快照）。（原零输出看门狗已随时间机制删除。）
     const runCounters = createPromptRunCounters();
     ackTracker = createPromptAckTracker({
       subagentId: params.subagentId,
-      diagnostics: () => ({
-        pid: child.pid,
-        bytesWritten: runCounters.bytesWritten,
-        stdoutBytes: runCounters.stdoutBytes,
-        stdoutBytesAfterPrompt: runCounters.stdoutBytesAfterPrompt,
-        getStateAnswered: runCounters.getStateAnswered,
-        ...(runCounters.lastEventType !== undefined
-          ? { lastEventType: runCounters.lastEventType }
-          : {}),
-      }),
+      diagnostics: () => ackDiagnosticsOf(runCounters, child.pid),
       onFailure: (result) => {
         runEnd.promptAckFailure = result;
         killChild();
@@ -987,8 +1058,15 @@ export async function runSpawnOnce(
       identity.applyGetStateFields(r);
     });
 
+    // 7b. Host Bridge 孙 bootstrap（独立票据；required 模式下未 READY 不发任务 prompt）。
+    // 顺序在 stdout pump 之后（get_commands 应答经 pump 分派到 identity 监听表）且先于 prompt。
+    await bootstrapBridgeOrTerminate(child, params, callbacks, identity, runEnd, killChild);
+
     // 8. prompt 命令（rpc mode 唯一任务驱动通道）+ [M2 D3] 送达回执装配（见 sendPromptWithAck）。
-    sendPromptWithAck(child, params.task, ackTracker, runCounters);
+    // bootstrap 失败已置终态事实并杀链，不发送任务 prompt（required 门禁）。
+    if (runEnd.terminalErrorFact === undefined) {
+      sendPromptWithAck(child, params.task, ackTracker, runCounters);
+    }
 
     // 9. 等待退出
     const exitCode = await exitPromise;

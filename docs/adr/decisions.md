@@ -123,7 +123,7 @@ btw 旁路提问（主对话旁开 drawer 辅助对话流）的会话形态定�
 
 「显式模型来源」= 工具参数（含 batch 合并后的 run/member 级）∪ agent `.md` frontmatter ∪ 已记账的用户覆盖（set-model 写入的 override）。三者在场任一时 thinking 可单独给出（前端 agent 配置不被「仅传档位」锁死）；全缺席时「仅 thinking」立即报错退回自纠，不套在继承模型上猜。
 
-「最高可用档」语义与 pi 的 `getSupportedThinkingLevels` 逐字对齐（`node_modules/@earendil-works/pi-ai/dist/models.js`）：非 reasoning → `off`；reasoning 无 `thinkingLevelMap` → `off..high`（`xhigh`/`max` 必须由 map 显式声明）；有 map → `off..high` 仅被显式 `null` 排除、`xhigh`/`max` 需显式非 undefined 条目。实现分两份镜像（`packages/subagent-core/src/execution/assembly/model-resolver.ts` 与 `extensions/universal/session-manager/src/model-param.ts`）——core 不能 import 扩展侧包，反之亦然；生效值仍以 `get_state` 读回为准（pi 侧 `clampThinkingLevel` 是第二层）。
+「最高可用档」语义与 pi 的 `getSupportedThinkingLevels` 逐字对齐（`node_modules/@earendil-works/pi-ai/dist/models.js`）：非 reasoning → `off`；reasoning 无 `thinkingLevelMap` → `off..high`（`xhigh`/`max` 必须由 map 显式声明）；有 map → `off..high` 仅被显式 `null` 排除、`xhigh`/`max` 需显式非 undefined 条目。实现分两份镜像（`packages/subagent-core/src/execution/assembly/model-resolver.ts` 与 `extensions/universal/session/src/manager/model-param.ts`）——core 不能 import 扩展侧包，反之亦然；生效值仍以 `get_state` 读回为准（pi 侧 `clampThinkingLevel` 是第二层）。
 
 **语义变更（替换旧零宽容原则）**：显式档位不可用不再抛错，钳到同一模型的最高可用档——同模型内换档不构成「用 X 实际用 Y」，且一次调用只提交一个模型选择；模型本身的错误（不存在 / 无凭据）仍一律抛错，不降级。仅 thinking 无模型来源从「套在继承模型上」改为失败。
 
@@ -131,7 +131,7 @@ btw 旁路提问（主对话旁开 drawer 辅助对话流）的会话形态定�
 
 **不采用**：thinking 单独给出时静默套用继承模型（歧义留在系统里）；档位不可用时回退到 pi 默认 medium（不是最高档）；为 set-model 新写一套模型切换编排（复制激活/自愈/读回/广播四件事）；用 `pi.setModel` 改会话模型（runtime 不监听 `model_select`，`session.modelId` 与 renderer 状态会与引擎劈叉）；给 subagent 的引擎协议加档位参数做热切（两条 RPC 串行会留「模型切了档位没切」的半态，记录路径语义确定）。
 
-**登记**：实装 = `packages/subagent-core/src/execution/assembly/model-resolver.ts`（四象限 + `ctxThinking`）、`.../assembly/model-config-service.ts`（档位缓存）、`extensions/universal/subagent-workflow/src/model-events.ts`（`thinking_level_select` 刷新）、`extensions/universal/session-manager/src/model-param.ts`（目录全等 + 档位解析）、`.../src/index.ts`（create / set_session_model）、`packages/extension-protocol/src/extensions/session-manager/`（`setModel` action + `thinkingLevel` 字段）、`packages/runtime/src/transport/session-manager-handler.ts`（`handleSetModel`）；工具暴露重划见 ADR-0136 2026-12 补记。
+**登记**：实装 = `packages/subagent-core/src/execution/assembly/model-resolver.ts`（四象限 + `ctxThinking`）、`.../assembly/model-config-service.ts`（档位缓存）、`extensions/universal/subagent-workflow/src/model-events.ts`（`thinking_level_select` 刷新）、`extensions/universal/session/src/manager/model-param.ts`（目录全等 + 档位解析）、`.../src/index.ts`（create / set_session_model）、`packages/extension-protocol/src/extensions/session-manager/`（`setModel` action + `thinkingLevel` 字段）、`packages/runtime/src/transport/session-manager-handler.ts`（`handleSetModel`）；工具暴露重划见 ADR-0136 2026-12 补记。
 
 
 ## 通信与协议
@@ -980,7 +980,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 **依据**：五套存量实现的差异全是机制差异而非语义差异（goal≈canvas、plan≈run 简化版的同构关系佐证）；缺的不是规范是共享载体——「抄一份手艺」在最近的新领域（归档单元）重复发生是直接证据。
 
-**登记**：实装 = `packages/state-machine`（define / transition / run-transition / illegal / testing / types + README + vitest 挂 taijiTestConfig 防线）；五域与归档单元机器声明落点见决策 3/4；打包接线 = runtime tsup `noExternal` + subagent-core 档 1 `noExternal`（该包 npm dist 为 ESM-only，CJS require 链断链防御）+ extension-protocol 与 goal 的 package.json dependencies + 仓库根 extension-dependencies.json；发布位次 = 基建包先于依赖它的 extension-protocol / goal 版本进 npm（changeset 依赖图自然保证，发布 PR 人工核对一次——extension-protocol 由零依赖变有依赖，位次断链时 npm 消费者会装到缺依赖版本）。领域登记见 [domain-model.md](../domain-model.md)「状态机基建」节；[ARCHITECTURE.md](../ARCHITECTURE.md) 共享基建节。设计文档为 tech-design 工作流产物（`~/.agents/skill-data/tech-design/<slug>/state-machine-infrastructure.md`，不入库），本条即基建落位与五域迁移决策的现行登记处。
+**登记**：实装 = `packages/state-machine`（define / transition / run-transition / illegal / testing / types + README + vitest 挂 taijiTestConfig 防线）；五域与归档单元机器声明落点见决策 3/4；打包接线 = runtime tsup `noExternal` + subagent-core 档 1 `noExternal`（该包 npm dist 为 ESM-only，CJS require 链断链防御）+ goal 的 package.json dependencies + 仓库根 extension-dependencies.json；发布位次 = 基建包先于依赖它的 goal 版本进 npm（changeset 依赖图自然保证，发布 PR 人工核对一次——位次断链时 npm 消费者会装到缺依赖版本；extension-protocol 已随 plan 机器迁移移除该依赖，不参与位次）。领域登记见 [domain-model.md](../domain-model.md)「状态机基建」节；[ARCHITECTURE.md](../ARCHITECTURE.md) 共享基建节。设计文档为 tech-design 工作流产物（`~/.agents/skill-data/tech-design/<slug>/state-machine-infrastructure.md`，不入库），本条即基建落位与五域迁移决策的现行登记处。
 
 ### ADR-0153 session 归档存储：镜像布局 + 簿记聚合根 + 归档态为文件位置派生态（不进运行时状态机）（2026-10-20 设计落地，session-archive）
 
@@ -996,7 +996,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 **依据**：现状「删除」是不可逆整理终点（六类旁挂永久 unlink、废纸篓里的 session 不可查不可引用无一键恢复），用户只有「真删」或「全留」两个极端（本机 4855 个 pi session 累积即此失败模式）；而实现中间态的全部前提（扫描边界、旁挂文件、恢复原语）都已具备——它是纯文件位置语义，不需要动 session 运行时状态机。
 
-**登记**：实装 = `packages/shared/src/archive.ts`（契约 SSOT：ArchiveLedger schema + parseArchiveLedger + 错误码词表 + 三 RPC payload）+ `packages/runtime/src/services/archive/`（archive-service / archive-paths / archive-entry-machine / summary-extractor / archive-self-heal / archive-fixture〔L3 磁盘 fixture 构造，见 e2e-map E2E-ARCHIVE-01 note〕+ 测试族）+ `packages/runtime/src/infra/pi/pi-paths.ts`（getArchiveDir）+ `packages/runtime/src/services/session/session-content-cascade.ts`（引用枚举源入参扩展）+ transport 三 RPC 接线（session-message-handler + 广播帧 archiveCount + `config.archives`）+ renderer `packages/renderer/src/components/archive/` 与 sidebar 归档入口 + `extensions/universal/session-reader/` 第五根簿记收集器 + `e2e/session-archive.spec.ts`（R2 登记 E2E-ARCHIVE-01）。同步登记：[FEATURE-PRIORITIES.md](../FEATURE-PRIORITIES.md) §4（功能本体 P2、错误处理按 P0 fail-fast 例外）；[CONTEXT.md](../CONTEXT.md) 词条（归档 / 归档单元 / 簿记文件）；[domain-model.md](../domain-model.md)（session 存储归档域：聚合 + 不变量 1-4 + 转移表）；[docs/testing/e2e-map.json](../testing/e2e-map.json)（E2E-ARCHIVE-01）。设计文档为 tech-design 工作流产物（`~/.agents/skill-data/tech-design/<slug>/session-archive.md`，不入库），本条即归档存储决策的现行登记处。
+**登记**：实装 = `packages/shared/src/archive.ts`（契约 SSOT：ArchiveLedger schema + parseArchiveLedger + 错误码词表 + 三 RPC payload）+ `packages/runtime/src/services/archive/`（archive-service / archive-paths / archive-entry-machine / summary-extractor / archive-self-heal / archive-fixture〔L3 磁盘 fixture 构造，见 e2e-map E2E-ARCHIVE-01 note〕+ 测试族）+ `packages/runtime/src/infra/pi/pi-paths.ts`（getArchiveDir）+ `packages/runtime/src/services/session/session-content-cascade.ts`（引用枚举源入参扩展）+ transport 三 RPC 接线（session-message-handler + 广播帧 archiveCount + `config.archives`）+ renderer `packages/renderer/src/components/archive/` 与 sidebar 归档入口 + `extensions/universal/session/` 第五根簿记收集器 + `e2e/session-archive.spec.ts`（R2 登记 E2E-ARCHIVE-01）。同步登记：[FEATURE-PRIORITIES.md](../FEATURE-PRIORITIES.md) §4（功能本体 P2、错误处理按 P0 fail-fast 例外）；[CONTEXT.md](../CONTEXT.md) 词条（归档 / 归档单元 / 簿记文件）；[domain-model.md](../domain-model.md)（session 存储归档域：聚合 + 不变量 1-4 + 转移表）；[docs/testing/e2e-map.json](../testing/e2e-map.json)（E2E-ARCHIVE-01）。设计文档为 tech-design 工作流产物（`~/.agents/skill-data/tech-design/<slug>/session-archive.md`，不入库），本条即归档存储决策的现行登记处。
 
 ### ADR-0154 目录投喂通道：extension 进程内 registerProvider 注入，models.json 零改动（2026-10-20 用户裁决，provider-catalog-sync）
 
@@ -1099,7 +1099,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 ### ADR-0163 retryable 增强 extension 与可配置重试规则：message_end 改写触发 pi 原生重试 + 三层规则来源（2026-10-24 设计落地，subagent-observability §3.3.12）
 
-**决策**：新增 pi extension `@zhushanwen/pi-retry-rules`（`extensions/universal/retry-rules/`，mandatory-extensions.json 登 infrastructure 组——恒载进孙进程白名单）：`message_end` 钩子改写已定稿消息触发 pi 原生重试循环（探针双组对照实证可行——改写组 auto_retry 全链路触发、对照组直接终局；monkey-patch pi-ai 路径已证死：getter-only 访问器 + ESM live binding 结构性无注入点）。可重试错误（限流等）不再被判死，「别死」（本条）与「死了记对」（[ADR-0158]）互补成完整闭环。
+**决策**：新增 pi extension `@zhushanwen/pi-retry-rules`（`extensions/universal/retry-rules/`，mandatory-extensions.json 登 infrastructure 组——恒载进孙进程白名单）：`message_end` 钩子改写已定稿消息触发 pi 原生重试循环（探针双组对照实证可行——改写组 auto_retry 全链路触发、对照组直接终局；monkey-patch pi-ai 路径已证死：getter-only 访问器 + ESM live binding 结构性无注入点）。可重试错误（限流等）不再被判死，「别死」（本条）与「死了记对」（[ADR-0158]）互补成完整闭环。→ 已并入 `@zhushanwen/pi-provider`（retryRules 子开关），见 [ADR-0223]。
 
 四个组成：
 
@@ -1661,7 +1661,7 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 
 **不采用**：双轨保留旧工具另加 `list_all_sessions`（同一职责两套实现，模型要在两套工具间分辨，与 R2「改名」直接冲突）；归属门参数化（`requireOwner` 开关——保留一个已退役的概念与一条永远走不到的门分支死代码，错误词表残留「not managed」误导模型）；用户自定义预设旧名自动迁移（运行时不改写用户数据文件，pi-presets.json 归用户）；检索扩到会话内容 / 其他排序 / 游标分页（检索按 label/id/cwd 子串落地，全文检索成本与误匹配率高，用户反馈找不到再重审）；归档条目携带 `spawnSource` / `parentAgentSessionId`（需扩 `ArchiveService.listArchiveEntries()` 读取 agent 绑定，后续运行）；给 create 加归属门或对自指加特判防御（R4 明示不加）。
 
-**登记**：实装 = `packages/runtime/src/transport/session-manager-handler.ts`（存在性谓词 + list 组装）+ `packages/runtime/src/services/session/notify-claims.ts`（父级维度桶）+ `packages/runtime/src/index.ts`（settle 提取裁决助手）+ `packages/extension-protocol/src/extensions/session-manager/types.ts`（list 四参数 / total / hasMore / summary 扩展字段契约）+ `extensions/universal/session-manager/`（`list_sessions` 注册与八工具全族文案）+ `packages/shared/src/pi-preset.ts`（调度模式 allowlist 改名）；镜像文档 = [pi-launch-presets.md](../architecture/pi-launch-presets.md) §1.2（allowlist 同步，ADR-0136 调度模式补记同文）+ [domain-model.md](../domain-model.md) session 存储归档域（存在性校验）+ [CONTEXT.md](../CONTEXT.md) 通知债权词条（发起方口径）。
+**登记**：实装 = `packages/runtime/src/transport/session-manager-handler.ts`（存在性谓词 + list 组装）+ `packages/runtime/src/services/session/notify-claims.ts`（父级维度桶）+ `packages/runtime/src/index.ts`（settle 提取裁决助手）+ `packages/extension-protocol/src/extensions/session-manager/types.ts`（list 四参数 / total / hasMore / summary 扩展字段契约）+ `extensions/universal/session/`（`list_sessions` 注册与八工具全族文案）+ `packages/shared/src/pi-preset.ts`（调度模式 allowlist 改名）；镜像文档 = [pi-launch-presets.md](../architecture/pi-launch-presets.md) §1.2（allowlist 同步，ADR-0136 调度模式补记同文）+ [domain-model.md](../domain-model.md) session 存储归档域（存在性校验）+ [CONTEXT.md](../CONTEXT.md) 通知债权词条（发起方口径）。
 ### ADR-0215 no-ask 全托管模式：托管依附 goal-state 契约 + 扩展内拦截面 + 双阈值空转出口（2026-12-10 用户裁决逐点 S1-S5，feat-no-ask-mode）
 
 **决策**：用户可从 composer 经 goal 扩展用户命令 `/no-ask on|off` 进入/退出全托管模式——进入后 agent 不再向人提问，所有「等用户」的等待点改为提醒并自决推进。① **状态载体 = goal-state 契约可选字段 `noAsk`**（`packages/extension-protocol/src/contracts/goal-state.ts`）：托管完全依附 goal（生效谓词 = goal status 为 active 且 noAsk 为 true，`deriveNoAskEffective`），goal 转 paused/blocked/终态即自动熄灭（C3 零代码），新建 goal 缺省不托管；复用 goal 既有重建/回滚路径（随 goal-state entry 复制继承 fork 与 btw 线），零新 customType。② **跨扩展谓词两源**：主进程经 goal 扩展安装的 globalThis slot（`@zhushanwen/pi-goal.noAsk`，C-ext-06 命名形态，闭包读内存态零同步点）；孙进程 slot 恒缺席（goal 不在孙进程加载），回落 spawn 时刻 env 快照 `TAIJI_AGENT_NO_ASK`（run 参数 `ctx.noAsk` → pi 引擎 `buildChildEnv` deny 终态后写、先剥 ambient 同名值；**派发时刻快照不回写**——在途孙进程不覆盖，是「所有 ask-user 工具」的已声明例外窗口）。③ **拦截面全集**（各扩展 execute 内固定文案正常返回，单源文案 `NO_ASK_INTERCEPT_TEXT` 在 `packages/extension-protocol/src/extensions/no-ask.ts`）：ask_user 主进程与孙进程两处、permission 审批出口自动 approve（四档）、plan submit-review 自动批准直通 complete 与执行方式直通 execute（`pickedBy: "no-ask"`）、canvas `callCanvas` 入口、`delete_session`、`schedule`；机器 marker 通道（session-manager/canvas/journal）零触碰。④ **必停清单机器闸门 `NO_ASK_DENY_RULES`**（九条：reset --hard / checkout 丢改动全形态（-- <path> / . / <pathspec> / -f / <branch> <path>）/ restore / clean -f / 删分支（branch -d/-D 与 push -d/--delete/--prune/:branch/--mirror）/ 删 worktree / switch 丢改动 / update-ref 删改 ref / git 别名定义通道）：判定体 = git 命令归一化（`packages/extension-protocol/src/extensions/no-ask-git.ts` 单源——tokenize → 解包一层解释器包裹（bash|sh|zsh -c / eval / node -e，内层串扫描兜嵌套）→ 跳过全局选项定位子命令 → （子命令, 参数）谓词表；同一命令串内 GIT_CONFIG_* env 赋值即封堵别名注入通道），`checkPermission` 顶部（先于档位分支——strict/approve/auto 与 pipeline 内 yolo 分支）与 `processToolCall` 前门控（先于 yolo/disabled 快速路径——该路径直接放行不进 checkPermission）**两个消费点共用同一判定单源，缺一即档位缺口**，四档生效；no-ask 激活时剔除内置危险规则 bd-005（C1：force push 在 Git 授权内）。⑤ **提醒 goal 同路**（R4）：goal 注入段（总则 + 必停清单 + user-only 工具声明）与 continuation no-ask 段；system prompt 不注入（进出模式瞬间整体失效缓存）。⑥ **双阈值空转出口**（C4）：无进展判据 = 本轮 assistant 消息零 toolCall 内容块（事实计数，非墙钟）；`NO_PROGRESS_SOFT_LIMIT = 1` 时下一次 continuation 换升级文案（指明 report_blocked 是唯一出口），`NO_PROGRESS_HARD_LIMIT = 3` 时复用 report_blocked 同款序列转 blocked、停发 continuation、原因写 `lastBlockerReason`，`/goal resume` 或 `/no-ask on` 可复活。呈现复用 goal 既有 widget（托盘徽标 + 统计行）+ notify 回执，零 runtime、零 renderer、零 WS 协议改动。
@@ -1746,3 +1746,26 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **恢复动作**（fail-visible 归人，ADR-0122 ⑧）：引擎包与宿主同仓同版本演进；出现该组合时把对应 `@zhushanwen/pi-subagent-cli` 升级/重装到与宿主同批版本（重载引擎后恢复），不自动探测、不自动降级。
 
 **依据**：SDK `protocol/reverse-channels.ts` 头注「演进政策（通道域）」——B 型机制替换同批合法，前置条件 = 对端同仓 + ADR 登记（本条目即该登记）；分岔机制与同形碰撞根因见 [docs/todo/subagent-ask-user-silent-hang.md](../todo/subagent-ask-user-silent-hang.md)。
+
+### ADR-0223 扩展包拓扑 24→10 合并：包 = 部署与开关容器 ≠ 限界上下文（2026-12 用户裁决，refactor-domain-model 领域模型落地）
+
+**裁决**：pi extension 面从 24 包收敛为 10 包——`extensions/taiji/{canvas,host-bridge}` + `extensions/universal/{goal,notify,permission,provider,session,smart-context,subagent-workflow,base-tools}`——外加共享库 `extensions/shared/ext-kit`（库非扩展，不进扩展清单）。被吸收域在新包内各自保持独立子目录聚合（跨子域 import 禁止），子开关（`isFeatureEnabled`，ext-kit/config 读侧）承载合并前的整包启停等价面；`package.json` 的 `taiji.role` 字段必须与所在分组一致（`scripts/check-extension-dependencies.mjs` 机器校验）。tier=infrastructure 组（host-bridge / notify / session / provider / base-tools，SSOT = `packages/shared/src/mandatory-extensions.json`）绝对强加载不可排除；feature 组可禁不可卸。
+
+**归宿登记**（19 条别名表 SSOT = `packages/shared/src/extension-aliases.ts`——用户 settings 禁用键与预设 allow/deny 名单的迁移兼容层，按目标包在场 gating，禁用键 `npm:<pkg>#<feature>` 子键与整包键正交）：
+
+| 新包（role） | 吸收的旧包 | 子开关 |
+|---|---|---|
+| `@zhushanwen/pi-goal`（universal） | pi-goal + pi-plan / pi-todo / pi-scheduler（exec-skills 收编为包内 `src/plan/exec-skills`） | plan / todo / scheduler |
+| `@zhushanwen/pi-permission`（universal） | pi-permission + pi-ask-user | askUser |
+| `@zhushanwen/pi-session`（universal） | pi-session-reader / pi-session-manager / pi-rename-session | manage / rename / autoTitle |
+| `@zhushanwen/pi-provider`（universal） | pi-provider-aggregation / pi-provider-live-sync / pi-network-proxy / pi-retry-rules | routes / quotaWatch / networkProxy / retryRules |
+| `@zhushanwen/pi-base-tools`（universal） | pi-base-tool-enhance + pi-structured-output | bashEnhance / structuredOutputDaily |
+| `@zhushanwen/pi-notify`（universal） | pi-pending-notifications + pi-delivery-port | —（基础设施恒开） |
+| `@zhushanwen/pi-host-bridge`（taiji） | pi-host-internals / pi-system-prompt / pi-system-prompt-trace / pi-artifact | trace / artifact |
+| `@zhushanwen/pi-canvas` / `@zhushanwen/pi-smart-context` / `@zhushanwen/pi-subagent-workflow`（不吸收，保持独立） | — | — |
+
+`pi-cache-probe` 不经别名表：非扩展化迁移至 `scripts/perf-probes/cache-probe`（npm 包退役，见 `094f3950be`）。
+
+**包名退役 ≠ 契约退役**：customType 字面量 / 槽键 / 工具名 / 斜杠命令全部冻结（merge-parity 测试族锁定）；旧 npm 包名经别名表归一到新包键，无迁移脚本。合包后消亡的装配缝：`GOAL_INIT_SLOT_KEY` 跨扩展 slot（→ 同包直调）、structured-output 交付门禁的跨包任务表槽（→ 包内直 import `task-store`）；跨扩展反向调用统一收敛到 Host Bridge 协议（`@zhushanwen/extension-protocol/host-bridge`）。
+
+**依据**：包边界造成的假依赖面（跨包 slot / 跨包直 import / 依赖声明清单维护）随合并消除；独立 pi 用户的安装粒度损失（如「只装 todo 不装 goal」）被 mandatory 全装形态抵消，taiji 内置用户无感知。组织原则与机器登记（别名表 / manifest / role 校验 / extension-dependencies.json）即代码单源，本 ADR 记裁决与归宿表。

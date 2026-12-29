@@ -66,6 +66,12 @@ import type {
 export interface EngineRunContext {
   /** = record.id（`sa-<uuid>`，生产源 subagent-access.ts 的 sa-${crypto.randomUUID()}）——运行日志文件名。 */
   subagentId: string;
+  /**
+   * 本次 run 的协议 runId（wire EngineRunParams.runId，由引擎 server 帧入口注入）。
+   * Host Bridge 主体 runId 权威源；缺省（直调引擎）undefined，pi 引擎侧 fail-fast。
+   * additive：旧宿主不上 wire，zcode 等引擎忽略。
+   */
+  runId?: string;
   /** abort 分级入口（D1：引擎原生中断 → 公共杀链兜底）。 */
   signal?: AbortSignal;
   /** 事件流出口（host 消费后统一落运行日志，D6 第②级）。 */
@@ -128,6 +134,8 @@ export interface EngineRunContext {
    * 旧引擎忽略未知字段。
    */
   noAsk?: boolean;
+  /** [Host Bridge 全量迁移] required 模式：孙 pi 未 READY 不发任务 prompt（协议 ctx.hostBridgeRequired）。 */
+  hostBridgeRequired?: boolean;
   /**
    * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 EngineRunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：

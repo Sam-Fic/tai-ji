@@ -1,0 +1,70 @@
+{
+  "name": "@zhushanwen/pi-notify",
+  "version": "1.0.0",
+  "description": "Async claim ledger + in-process delivery port for Pi: pending-notifications (pending_notifications / collect_results tools, cross-extension pending registration/query) + delivery-port (custom notification lane sole executor: delivery log, details-id delivery proof, session_start difference-set replay).",
+  "type": "module",
+  "main": "src/index.ts",
+  "taiji": {
+    "role": "universal"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./delivery-port": {
+      "types": "./src/delivery-port/index.ts",
+      "import": "./src/delivery-port/index.ts"
+    }
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "keywords": [
+    "pi-package",
+    "extension",
+    "notifications",
+    "pending",
+    "delivery",
+    "outbox",
+    "shared"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/universal/notify"
+  },
+  "files": [
+    "src/",
+    "index.ts"
+  ],
+  "scripts": {
+    "typecheck": "npx tsc --noEmit",
+    "test": "vitest run --pool=threads"
+  },
+  "dependencies": {
+    "@zhushanwen/extension-protocol": "workspace:*",
+    "@zhushanwen/pi-ext-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
+    "@zhushanwen/session-delivery": "workspace:*",
+    "typebox": "1.3.27"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
+    "@types/node": "^24.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
+    "vitest": "^4.1.12"
+  }
+}

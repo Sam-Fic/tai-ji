@@ -12,7 +12,7 @@
 // - `<root>/<segments>` 目录层沿用 workspace 路径隔离（同 agentDir 下不同 cwd 互不干扰）。
 //
 // 免锁前提的已知例外（C-data-09 显式豁免条目，权威登记 = data-source-registry.md #88）：
-// `--no-session` 等空/非法 sessionId 在扩展装配点（extensions/universal/scheduler/src/
+// `--no-session` 等空/非法 sessionId 在扩展装配点（extensions/universal/goal/src/scheduler/src/
 // index.ts）归一固定分片 `no-session`，同 cwd 并存多个 `pi --no-session` 进程时共写
 // 同一文件——该分片**无跨进程锁**，写侧整文件 RMW 的语义是后写覆盖先写（整个任务集
 // 被覆盖，非字段级冲突），并发进程的任务定义与执行 history 可静默丢失。锁协议（mkdir

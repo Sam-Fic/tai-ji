@@ -40,7 +40,7 @@ export interface SessionManagerCreateParams {
    *
    * 存在性校验**不在本协议层**：权威清单 = 子进程实际解析的模型目录（与发起方 pi 进程
    * 同 agentDir 派生），在 extension 侧对 ctx.modelRegistry 全等校验后才会进本载荷
-   * （见 pi-session-manager src/model-param.ts）。本层只做类型范围检查（optional
+   * （见 pi-session src/manager/model-param.ts）。本层只做类型范围检查（optional
    * string）——畸形值仍走 error envelope，不静默流入 sessionService。
    *
    * additive 演进：旧 runtime 不读本字段 = 按默认模型创建，回包 modelId 恒为生效真值，
@@ -380,11 +380,23 @@ export interface SessionManagerSetModelResult {
 }
 
 /**
- * send 结果（sd-u5 起）：消息已入队/已投递——目标 busy 时在下一 turn 边界注入。
- * 失败形状走 SessionManagerErrorResult（error + hint），不再出现旧的 {blocked, rejected}。
+ * send 结果（bridge 面契约，sd-u5 起）：消息已入队/已投递——目标 busy 时在下一 turn
+ * 边界注入。失败形状走 SessionManagerErrorResult（error + hint），不再出现旧的
+ * {blocked, rejected}。
+ *
+ * 双面契约（MF-11 marker 兼容裁决）：本类型 = bridge 面（invokeAction/MethodRouter）
+ * 返回形状；marker 面（SessionManagerHandler.handle 的 select 通道 respond）恢复旧形
+ * {queued: true, willNotify}——外部旧版 session-manager 扩展按旧契约读 queued，
+ * breaking 不外溢（runtime 在 marker respond 前折叠，两通道各自稳定）。
  */
 export interface SessionManagerSendResult {
-  queued: true
+  /**
+   * 领域消息 id（= delivery registry 受理条目 id / details.deliveryId，wire 字段沿用
+   * 领域身份；send-to-session receipt / delivery records / 幂等查重同源此 id）。
+   */
+  messageId: string
+  /** 受理口径（D9⑤）：同步返回受理回执，不等送达；busy 入队在下一 turn 边界注入。 */
+  accepted: true
   /** 完成通知债权是否已 arm（notify-once D6）：notifyId 缺省/畸形 → false（零完成通知） */
   willNotify: boolean
 }

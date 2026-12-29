@@ -38,7 +38,9 @@ export type ReverseChannel =
   | "host/askUser"
   | "host/streamDelta"
   | "host/childSpawned"
-  | "host/childStateChanged";
+  | "host/childStateChanged"
+  | "host/openHostBridge"
+  | "host/bridgeReady";
 
 /**
  * 通道名全集（运行时顺序化枚举；与 ReverseChannel 的同源关系由测试断言）。
@@ -49,6 +51,8 @@ export const REVERSE_CHANNELS = [
   "host/streamDelta",
   "host/childSpawned",
   "host/childStateChanged",
+  "host/openHostBridge",
+  "host/bridgeReady",
 ] as const satisfies readonly ReverseChannel[];
 
 /**
@@ -62,6 +66,8 @@ export const REVERSE_CHANNEL_TIMEOUT_CLASS: Record<ReverseChannel, ReverseReques
   "host/childSpawned": "data-plane",
   "host/childStateChanged": "data-plane",
   "host/askUser": "interaction",
+  "host/openHostBridge": "data-plane",
+  "host/bridgeReady": "data-plane",
 };
 
 // ============================================================
@@ -122,4 +128,42 @@ export interface HostChildStateChangedParams {
   killed: boolean;
   exitCode?: number;
   signal?: string;
+}
+
+/**
+ * host/openHostBridge：孙 pi 独立 bootstrap 签发（engine → 主 pi；主 pi 经自身
+ * Host Bridge 调 `host.issue_child_bootstrap`）。应答 = HostOpenHostBridgeResult，
+ * 宿主不支持时回 `{unsupported:true}`（引擎走 legacy 降级，不重试）。
+ */
+export interface HostOpenHostBridgeParams {
+  /** run 关联键（孙 Session 身份回填用） */
+  runId: string;
+  subagentId: string;
+  rootSessionId?: string;
+  callerSessionId?: string;
+  childPid?: number;
+}
+
+export interface HostOpenHostBridgeResult {
+  address: string;
+  runtimeEpoch: string;
+  processInstanceId: string;
+  ticket: string;
+  rootSessionId: string;
+  subagentId: string;
+  runId: string;
+  depth: number;
+}
+
+/**
+ * host/bridgeReady：孙 pi READY 长等待（engine → 主 pi）。宿主收到孙进程有效
+ * hello 后结算 `{ready:true}`；READY 前断连/被撤销回 error（明确失败）。
+ * 不设超时（ADR-0190）。
+ */
+export interface HostBridgeReadyParams {
+  processInstanceId: string;
+}
+
+export interface HostBridgeReadyResult {
+  ready: true;
 }

@@ -96,11 +96,12 @@ type _Assert_View_resumeHint_optional = AssertExact<PlanStateView['resumeHint'],
 // ── PlanDocMeta 四字段（与 extension-protocol core/types PlanDocMeta 同形）──
 // 字面量断言是绝对锚点（防两侧同步漂移）；跨包 AssertExact 是相对断言
 // （单侧改字段/改类型/改 optional 性即红——extension-protocol 侧漂移在此拦截）。
-type _Assert_Doc_keys = AssertExact<keyof PlanDocMeta, 'fileName' | 'absPath' | 'sourceSkill' | 'version'>
+type _Assert_Doc_keys = AssertExact<keyof PlanDocMeta, 'fileName' | 'absPath' | 'sourceSkill' | 'version' | 'artifactId'>
 type _Assert_Doc_fileName = AssertExact<PlanDocMeta['fileName'], string>
 type _Assert_Doc_absPath = AssertExact<PlanDocMeta['absPath'], string>
 type _Assert_Doc_sourceSkill = AssertExact<PlanDocMeta['sourceSkill'], string>
 type _Assert_Doc_version = AssertExact<PlanDocMeta['version'], number>
+type _Assert_Doc_artifactId = AssertExact<PlanDocMeta['artifactId'], string | undefined>
 // 本体 AssertExact 抓必填字段增删/类型改名；optional 字段漂移（一侧多出 `x?: T`）
 // 不破坏 interface 双向 extends，须由 keyof 联合精确相等兜住
 type _Assert_Doc_cross_package = AssertExact<PlanDocMeta, ProtocolPlanDocMeta>
@@ -131,6 +132,7 @@ const _planProtocolAssertsEnforced = [
   _enforceTrue<_Assert_Doc_absPath>(),
   _enforceTrue<_Assert_Doc_sourceSkill>(),
   _enforceTrue<_Assert_Doc_version>(),
+  _enforceTrue<_Assert_Doc_artifactId>(),
   _enforceTrue<_Assert_Doc_cross_package>(),
   _enforceTrue<_Assert_Doc_cross_package_keys>(),
 ]

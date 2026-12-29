@@ -33,9 +33,9 @@ const mocks = vi.hoisted((): TrayWidgetTestMocks => {
   return { instance, getLogger: vi.fn(() => instance), setWidgetDual: vi.fn() };
 });
 
-vi.mock("@zhushanwen/pi-extension-logger", () => ({ getLogger: mocks.getLogger }));
-vi.mock("@zhushanwen/pi-ext-guards", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@zhushanwen/pi-ext-guards")>();
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({ getLogger: mocks.getLogger }));
+vi.mock("@zhushanwen/pi-ext-kit/guards", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@zhushanwen/pi-ext-kit/guards")>();
   return {
     ...actual,
     toErrorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),

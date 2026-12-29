@@ -6,9 +6,9 @@
       "directory": "extensions/universal/subagent-workflow",
       "dependsOn": [
         {
-          "package": "@zhushanwen/pi-extension-logger",
+          "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts、execution/*、orchestration/* 等 15 个文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts、execution/*、orchestration/* 等 15 个文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import guardStaleCtx/oncePerProcess/isEnoentError/toErrorMessage（src 根 session-lifecycle.ts、workflow/ 下 lifecycle/tray、host/ 下 pi-host、injectors/ 下 model-list/resource-list-injector、interface/ 下 command/subagent-model、gui/tray-widget、tool/subagent-tool/tool-shared——共 10 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；top-level 静态 import readUiLocale（src/i18n.ts，经 ./ui-locale 子路径出口，ui-preferences.json locale 读取单点），缺失即模块加载抛 Cannot find module"
         },
         {
           "package": "@zhushanwen/extension-protocol",
@@ -16,17 +16,12 @@
           "reason": "代码层静态 import guiComponent/guiResult/isGuiCapable 等 GUI 原语与 isPiSessionId（src/interface/tool/tool-shared.ts、src/interface/gui/subagent-actions.ts、src/interface/gui/gui-mappers.ts、src/delivery-records-count.ts 等 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/pi-structured-output",
+          "package": "@zhushanwen/pi-base-tools",
           "type": "runtime",
-          "reason": "subagent 执行 + workflow 编排两端均需 structured-output 扩展加载以提供 schema 结构化输出 tool（代码层不 import，仅运行时 tool 名引用）"
+          "reason": "subagent 执行 + workflow 编排两端均需 base-tools（W7 合包：structured-output 并入 pi-base-tools，schema 门禁随包装载） 扩展加载以提供 schema 结构化输出 tool（代码层不 import，仅运行时 tool 名引用）"
         },
         {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import guardStaleCtx/oncePerProcess/isEnoentError/toErrorMessage（src 根 session-lifecycle.ts、workflow/ 下 lifecycle/tray、host/ 下 pi-host、injectors/ 下 model-list/resource-list-injector、interface/ 下 command/subagent-model、gui/tray-widget、tool/subagent-tool/tool-shared——共 10 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-pending-notifications",
+          "package": "@zhushanwen/pi-notify",
           "type": "package",
           "reason": "代码层静态 import countActiveFromEntries（src/host/pi-host.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖。另有 pending 状态派生视图运行时协作：pending:register/unregister 事件的 emit 端在 subagent-core（packages/subagent-core/src/execution/notify/notify-host.ts 的 emitPendingRegister/emitPendingUnregister、packages/subagent-core/src/workflow/engine/engine.ts 的 run 启动注册与崩溃恢复外置回调、packages/subagent-core/src/execution/registry-reconcile/reconcile-sweep.ts 的崩溃恢复 sweep 补注销）与 base-tool-enhance（bash 侧派生视图），subagent-workflow 自身仅在崩溃恢复时 emit pending:unregister（src/session-lifecycle.ts recoverCrashedRuns 回调）；pending-notifications 消费该事件落盘 session entries（活跃 pending 的唯一状态源）。后台任务完成通知不经该事件——由 subagent-workflow 自有通道承担（src/workflow/tray.ts 边沿束推送承载完成通知展示，src/interface/gui/bg-notify-render.ts 渲染完成块并唤醒父 agent）"
         },
@@ -46,35 +41,9 @@
           "reason": "代码层零 import——引擎包安装位（同 pi-subagent-cli 条目：engineRoots 根 1 供引擎发现扫描器枚举）；缺失时 zcode 引擎在 pi 宿主不可发现，依赖其余两根"
         },
         {
-          "package": "@zhushanwen/pi-delivery-port",
-          "type": "package",
-          "reason": "代码层静态 import getDeliveryPort（src/workflow/assembly.ts 通知投递主投；src/host/pi-host.ts 访问器本体直传 subagent-core 宿主壳——notify-ports 端口注入通道；unified-delivery 波 2 切换——C-ext-19 语义由 port 投递日志+notifyId 幂等+差集重放内包），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "top-level 静态 import readUiLocale（src/i18n.ts，经 ./ui-locale 子路径出口，ui-preferences.json locale 读取单点），缺失即模块加载抛 Cannot find module"
-        },
-        {
           "package": "@zhushanwen/session-delivery",
           "type": "package",
           "reason": "代码层静态 import（src/delivery-records-count.ts：createDiskDeliveryStore/countUnsettledRecords/DELIVERY_RECORDS_DIRNAME/deliveryRecordsFileName——close 回执 pending:N 宿主计数端口，v13.1 D1a 波2）；缺失时模块加载失败、close 回执 pending 永缺"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-structured-output",
-      "directory": "extensions/universal/structured-output",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import guardStaleCtx/isRecord/toErrorMessage（src/loop-gate.ts、tool-definition.ts、execute.ts、workflow-hook.ts、schema-guards.ts top-level import——末者另 re-export isPlainObject 兼容别名，ext-simplify-18 D2），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },
@@ -83,29 +52,19 @@
       "directory": "extensions/universal/goal",
       "dependsOn": [
         {
+          "package": "@zhushanwen/pi-ext-kit",
+          "type": "package",
+          "reason": "代码层静态 import：guards 的 toErrorMessage/isErrnoWithCode/isTaijiGuiHost/isSubagentProcess/guardStaleCtx（src/plan/state.ts、src/plan/enter.ts、src/plan/execution-notice.ts、src/scheduler/runtime.ts、src/scheduler/commands.ts 等 top-level import）与 logger 的 getLogger（src/adapters/goal-control-adapter.ts、src/plan/tool.ts、src/plan/state.ts、src/scheduler/index.ts 等）以及 config 的 isFeatureEnabled（根 index.ts 子开关读取）——缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import GuiComponent/guiComponent/guiResult 等 GUI 类型与构造函数（src/adapters/goal-control-adapter.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import：goal/plan/todo/scheduler 全部使用 protocol 契约与 GUI 类型（src/adapters/goal-control-adapter.ts、src/plan/tool.ts、src/plan/state.ts、src/todo/model.ts、src/scheduler/backend.ts 等 top-level import；含 ./session-path 与 ./scheduler-store 子路径出口），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/pi-todo",
-          "type": "optional",
-          "reason": "goal 的 prompt 软建议 AI 使用 todo 工具分解/跟踪任务（见 src/projection/prompts.ts），无运行时/编译期耦合（不再读 pi.__todoGetList，budget 不接收 todo 进度），缺失时 AI 自行判断任务分解"
-        },
-        {
-          "package": "@zhushanwen/pi-pending-notifications",
+          "package": "@zhushanwen/pi-notify",
           "type": "package",
-          "reason": "代码层静态 import countActiveFromEntries（src/adapters/event-handlers/agent-end.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/adapters/goal-control-adapter.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-session-path",
-          "type": "package",
-          "reason": "代码层静态 import filterActivePath（src/session.ts top-level import，活跃路径裁剪单一实现——todo/plan/goal/scheduler 四包同构副本收编于该共享库），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import countActiveFromEntries（src/adapters/event-handlers/agent-end.ts top-level import）与 delivery-port 的 getDeliveryPort（src/scheduler/backend.ts top-level import，经 ./delivery-port 子路径），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/state-machine",
@@ -115,289 +74,70 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-todo",
-      "directory": "extensions/universal/todo",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import guiComponent/guiResult/TreeItem 等 GUI 类型与构造函数（src/model.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/handlers.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-session-path",
-          "type": "package",
-          "reason": "代码层静态 import filterActivePath（src/handlers.ts top-level import，活跃路径裁剪单一实现——todo/plan/goal/scheduler 四包同构副本收编于该共享库），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-plan",
-      "directory": "extensions/universal/plan",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-goal",
-          "type": "optional",
-          "reason": "complete action 通过 goalInit slot（globalThis Symbol.for 桥）启动 goal，缺失时降级通知用户"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import firstContentText/uiFormInteract/PLAN_REVIEW_MARKER 及 PlanDocMeta/PlanReviewRequest/PlanReviewResponse/ChoiceQuestion 类型（src/tool.ts top-level import，ext-simplify-17 D9 收敛 + 执行方式选择走统一表单协议 ui-form），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage/isErrnoWithCode（src/execution-notice.ts、src/enter.ts、src/state.ts top-level import）与 isTaijiGuiHost 宿主谓词（src/state.ts re-export，dmg-r1-7 双实现收敛——谓词单点在 ext-guards，tool.ts / index.ts 原通道共用），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/tool.ts、src/state.ts、src/templates.ts、src/execution-notice.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "top-level 静态 import readUiLocale（src/i18n.ts，经 ./ui-locale 子路径出口，ui-preferences.json locale 读取单点），缺失即模块加载抛 Cannot find module"
-        },
-        {
-          "package": "@zhushanwen/pi-exec-skills",
-          "type": "package",
-          "reason": "代码层静态 import resolveSkills/SkillResolution（src/enter.ts top-level re-export，export { resolveSkills } from \"@zhushanwen/pi-exec-skills\"，ADR-0096 执行门禁单源）与 detectExecSkills/ExecSkill（src/tool.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-session-path",
-          "type": "package",
-          "reason": "代码层静态 import filterActivePath（src/state.ts top-level import，活跃路径裁剪单一实现——todo/plan/goal/scheduler 四包同构副本收编于该共享库），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-ask-user",
-      "directory": "extensions/universal/ask-user",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import uiFormInteract/isFormQuestion/getAskUserAnswer/getAskUserOther/AskUserQuestion/FormQuestion 等（src/index.ts、channel-handler.ts、form-adapter.ts top-level import，提问交互走统一表单协议 ui-form），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-subagent-workflow",
-          "type": "optional",
-          "reason": "ask-user 在 session_start 通过 globalThis Symbol 握手协议（CHANNEL_HANDSHAKE_KEY = Symbol.for('@zhushanwen/pi-subagents.channelHandshake')）注册 ask_user channel handler：subagent-workflow 已就绪则直接 register，未就绪则入 pending 队列由 subagent-workflow flush。无代码层 import（纯运行时 globalThis 握手，加载顺序无关）。缺失时 ask_user channel 无 handler，subagent 子进程的 ask_user 请求降级为普通 select 渲染（主进程直接使用 ask_user 工具不受影响）。"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/index.ts top-level import，ext-simplify-18 D1 采用批），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/channel-registry-register.ts、src/channel-handler.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-pending-notifications",
-      "directory": "extensions/universal/pending-notifications",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import scanPendingEntries/applyPendingDiff（src/state.ts top-level import，ext-simplify-13 E6 差集规则单点委托），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-delivery-port",
-          "type": "package",
-          "reason": "代码层静态 import getDeliveryPort（src/index.ts collect_results 工具经进程级槽消费投递端口 collect 面——result-collect 设计 §3.1③），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
       "name": "@zhushanwen/pi-permission",
       "directory": "extensions/universal/permission",
       "dependsOn": [
+        {
+          "package": "@zhushanwen/pi-ext-kit",
+          "type": "package",
+          "reason": "top-level 静态 import callLLM/resolveModel/loadConfig/saveConfig/migrateLegacyConfig（src/config.ts、src/production.ts、src/classifier/classifier.ts、src/index.ts），缺失即模块加载抛 Cannot find module；代码层静态 import oncePerProcess/isRecord/toErrorMessage（src/index.ts、config.ts、pipeline.ts、ast/analyzer.ts、ast/loader.ts、classifier/classifier.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger（src/production.ts、src/footer-provider.ts、src/pipeline.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import PERMISSION_APPROVAL_TITLE（src/approval.ts top-level import，审批 select title 首行判定键单源——runtime event-adapter 同符号判定），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "top-level 静态 import callLLM/resolveModel/loadConfig/saveConfig/migrateLegacyConfig（src/config.ts、src/production.ts、src/classifier/classifier.ts、src/index.ts），缺失即模块加载抛 Cannot find module"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import oncePerProcess/isRecord/toErrorMessage（src/index.ts、config.ts、pipeline.ts、ast/analyzer.ts、ast/loader.ts、classifier/classifier.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/production.ts、src/footer-provider.ts、src/pipeline.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "package": "@zhushanwen/pi-subagent-workflow",
+          "type": "optional",
+          "reason": "ask-user 在 session_start 通过 globalThis Symbol 握手协议（CHANNEL_HANDSHAKE_KEY = Symbol.for('@zhushanwen/pi-subagents.channelHandshake')）注册 ask_user channel handler：subagent-workflow 已就绪则直接 register，未就绪则入 pending 队列由 subagent-workflow flush。无代码层 import（纯运行时 globalThis 握手，加载顺序无关）。缺失时 ask_user channel 无 handler，subagent 子进程的 ask_user 请求降级为普通 select 渲染（主进程直接使用 ask_user 工具不受影响）。（W7 合包：原 ask-user 条目并入 pi-permission）"
         }
       ]
     },
     {
-      "name": "@zhushanwen/pi-scheduler",
-      "directory": "extensions/universal/scheduler",
+      "name": "@zhushanwen/pi-session",
+      "directory": "extensions/universal/session",
       "dependsOn": [
         {
-          "package": "@zhushanwen/pi-ext-guards",
+          "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "代码层静态 import guardStaleCtx（src/runtime.ts top-level import）与 toErrorMessage（src/commands.ts、src/interaction.ts、src/service.ts、src/runtime.ts、src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import uiFormInteract/isScheduleFormResult/ScheduleDraft/ScheduleFormResult（src/interaction.ts，命令路径创建表单走统一表单协议 ui-form）与 dateToOnceCron/onceCronToDate/ScheduleDraft/ScheduleFormResult（src/create-form-component.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖。另经 ./scheduler-store 子路径出口 import readSchedulerStore/writeSchedulerStore（src/backend.ts top-level import——任务库分片快照读写，文件不存在即空任务集的正常路径由该出口内包）与 schedulerStoreFilePath（src/index.ts top-level import——任务库分片路径推导，ADR-0183 任务库分离的承重依赖边）"
-        },
-        {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "top-level 静态 import readUiLocale（src/i18n.ts，经 ./ui-locale 子路径出口，ui-preferences.json locale 读取单点），缺失即模块加载抛 Cannot find module"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/interaction.ts、src/runtime.ts、src/index.ts、src/backend.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-delivery-port",
-          "type": "package",
-          "reason": "代码层静态 import getDeliveryPort（src/backend.ts deliverDispatch——到期 dispatch 经统一投递端口投递，unified-delivery 迁移），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-rename-session",
-      "directory": "extensions/universal/rename-session",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "top-level 静态 import callLLM/resolveModel/loadConfig/saveConfig/isThinkingLevel/normalizeModelSelector/joinTextBlocks（src/pure.ts、src/llm.ts），缺失即模块加载抛 Cannot find module"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import isRecord 排数组严版（src/llm.ts top-level import，extractUserPromptText/extractFinalText/extractMessageText 三消费点）与 isEnoentError（src/pure.ts top-level import，ext-simplify-18 D3），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts、src/llm.ts、src/landing.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-session-reader",
-      "directory": "extensions/universal/session-reader",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage/isRecord（src/tool-handler.ts、src/core/workflow.ts top-level import，ext-simplify-18 D1/D2 采用批），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import toErrorMessage/isRecord（src/reader/tool-handler.ts、src/reader/core/workflow.ts top-level import，ext-simplify-18 D1/D2 采用批）、isEnoentError（src/rename/pure.ts top-level import，ext-simplify-18 D3）、callLLM/resolveModel/loadConfig/saveConfig/isThinkingLevel/normalizeModelSelector/joinTextBlocks（src/rename/pure.ts、src/rename/llm.ts）、isFeatureEnabled（根 index.ts 子开关门）；静态 import getLogger/setPiHandle（src/reader/tool-handler.ts、src/reader/index.ts、src/manager/index.ts、src/rename/index.ts、src/rename/llm.ts、src/rename/landing.ts top-level import）与 toErrorMessage（src/manager/notify-delivery.ts）。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/session-core",
           "type": "package",
-          "reason": "代码层静态 import readFirstJsonlLine/readFirstJsonlLineSync/parseSessionFile/parseSessionContent 与类型 Entry/ParseResult/SessionHeader（src/discovery/session-header.ts、src/tool-handler.ts、src/search-across.ts、src/result-action.ts、src/discovery/workflows.ts、src/core/{family,turns,toolcall,tree,render}.ts 等 top-level import，session-reader-shared-core Phase 1 基座化），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import readFirstJsonlLine/readFirstJsonlLineSync/parseSessionFile/parseSessionContent 与类型 Entry/ParseResult/SessionHeader（src/reader/discovery/session-header.ts、src/reader/tool-handler.ts、src/reader/search-across.ts、src/reader/result-action.ts、src/reader/discovery/workflows.ts、src/reader/core/{family,turns,toolcall,tree,render}.ts 等 top-level import）以及 ./port 跨 harness 端口契约（src/harness/*.ts、src/reader/tool-handler.ts 能力门与结构化错误）。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/zcode-session-source",
           "type": "package",
-          "reason": "代码层静态 import readZcodeSession 读链面 openZcodeSessionDb/convertZcodeTranscript/zcodeImportDbAllowlist 与错误类 SqliteUnreadableError/ZcodeSchemaDriftError（src/discovery/whitelist.ts、src/tool-handler.ts top-level import，session-reader-shared-core Phase 3 路由接线——zcode subagent 经 manifest.engine 判别走 zcode 库读链），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/tool-handler.ts top-level import——zcode 读链的 degradations 留痕与 L2/L3 恢复成功结构化日志走「事后排查」通道，不进 LLM 可见部分），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import readZcodeSession 读链面 openZcodeSessionDb/convertZcodeTranscript/zcodeImportDbAllowlist 与错误类 SqliteUnreadableError/ZcodeSchemaDriftError（src/reader/discovery/whitelist.ts、src/reader/tool-handler.ts、src/harness/zcode.ts top-level import，zcode subagent 经 manifest.engine 判别走 zcode 库读链与 zcode harness 只读适配（resolve 开库核验））。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import firstContentText（src/reader/index.ts、src/rename/index.ts renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费）与 SESSION_MANAGER_MARKER/callMarkerRpc/isNoAskActive 等 marker 通道契约（src/manager/index.ts top-level import）。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/subagent-core",
+          "package": "@zhushanwen/pi-notify",
           "type": "package",
-          "reason": "测试层等价性断言消费（src/__tests__/path-encoding.test.ts 经 @zhushanwen/subagent-core barrel import SubagentStore/SubagentService/ModelConfigService/SubagentView 等符号，并按包名 .ts 深路径 import manifest-store/model-resolver/path-encoding/subagent-execution，与 core 共享同一份存储与投影实现；生产代码零 import）。消除幻影测试依赖：曾经 vitest alias 深路径读 core src 物理文件绕过包解析，改 barrel 后走 exports 正常解析，需 dependencies 声明 + 本条登记"
+          "reason": "代码层静态 import getDeliveryPort（src/manager/notify-delivery.ts recordManagedNotify 投递——unified-delivery 波 2 切换，managed-session-notify 外部通道逐条）与 onDeliveryPortReady/subscribeResumeReconcile（src/manager/index.ts 端口就绪边沿与恢复对账订阅）。缺失即模块加载抛 Cannot find module，是强依赖"
         }
       ]
     },
     {
-      "name": "@zhushanwen/pi-cache-probe",
-      "directory": "extensions/universal/cache-probe",
+      "name": "@zhushanwen/pi-host-bridge",
+      "directory": "extensions/taiji/host-bridge",
       "dependsOn": [
         {
-          "package": "@zhushanwen/pi-ext-guards",
+          "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "代码层静态 import toErrorMessage/isRecord（src/index.ts、src/fingerprint.ts top-level import，ext-simplify-18 D1/D2 采用批），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-session-path",
-      "directory": "extensions/shared/session-path",
-      "dependsOn": []
-    },
-    {
-      "name": "@zhushanwen/pi-system-prompt",
-      "directory": "extensions/taiji/system-prompt",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-host-internals",
-      "directory": "extensions/taiji/host-internals",
-      "dependsOn": [
+          "reason": "代码层静态 import：logger 的 getLogger/setPiHandle（src/artifact/index.ts、src/system-prompt/index.ts、src/trace/index.ts top-level import）、config 的 isFeatureEnabled（根 index.ts 子开关读取）、guards 的 isRecord（src/trace/types.ts、src/trace/baseline.ts）与 isTaijiGuiHost（src/artifact/index.ts）——缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE 与 assertCrossSessionSendDetails（src/host-commands.ts top-level import），缺失时模块加载与 esbuild 打包即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "package.json 依赖声明暂留：原强依赖载体（消息身份映射模块，import getLogger）已随身份链收敛删除，本包源码现零 import getLogger——声明清理归 host-internals 身份节点收尾，届时本登记条目随声明同步删除"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-system-prompt-trace",
-      "directory": "extensions/taiji/system-prompt-trace",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import isRecord（src/types.ts、src/baseline.ts top-level import，ext-simplify-18 D2 采用批），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import setPiHandle（src/index.ts）与 getLogger（src/trace.ts）（ top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import ARTIFACT_MARKER/callMarkerRpc 与 marker 守卫（src/artifact/index.ts）以及 SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE / assertCrossSessionSendDetails（src/internals/host-commands.ts，含 ./contracts 子路径），缺失时模块加载与 esbuild 打包即抛 Cannot find module，是强依赖"
         }
       ]
     },
@@ -406,179 +146,88 @@
       "directory": "extensions/universal/smart-context",
       "dependsOn": [
         {
-          "package": "@zhushanwen/pi-llm-shared",
+          "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "top-level 静态 import resolveModel/loadConfig（src/pure.ts、src/compact-handler.ts），缺失即模块加载抛 Cannot find module"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "top-level 静态 import createLogger/setPiHandle（src/compact-handler.ts、src/index.ts），缺失即模块加载抛 Cannot find module"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import guardStaleCtx/isSubagentProcess/isRecord/toErrorMessage（src/index.ts、tool.ts、pure.ts、llm.ts、compact-handler.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "top-level 静态 import resolveModel/loadConfig（src/pure.ts、src/compact-handler.ts），缺失即模块加载抛 Cannot find module；top-level 静态 import createLogger/setPiHandle（src/compact-handler.ts、src/index.ts），缺失即模块加载抛 Cannot find module；代码层静态 import guardStaleCtx/isSubagentProcess/isRecord/toErrorMessage（src/index.ts、tool.ts、pure.ts、llm.ts、compact-handler.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-session-path",
-          "type": "package",
-          "reason": "代码层静态 import filterActivePath（src/compact-handler.ts top-level import，摘要组装/触发快照/落盘核对三处活跃路径裁剪共用实现），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },
     {
-      "name": "@zhushanwen/pi-session-manager",
-      "directory": "extensions/universal/session-manager",
+      "name": "@zhushanwen/pi-canvas",
+      "directory": "extensions/taiji/canvas",
       "dependsOn": [
         {
-          "package": "@zhushanwen/extension-protocol",
+          "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "代码层静态 import SESSION_MANAGER_MARKER（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import），select 通道 catch 留痕 + appendEntry 日志通道），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/notify-delivery.ts top-level import，port 缺席/rejected 降级 warn 留痕），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-delivery-port",
-          "type": "package",
-          "reason": "代码层静态 import getDeliveryPort（src/notify-delivery.ts recordManagedNotify 投递——unified-delivery 波 2 切换，managed-session-notify 外部通道逐条），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-base-tool-enhance",
-      "directory": "extensions/universal/base-tool-enhance",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/bash-kill-tool.ts、src/index.ts 及 background/ 下 spawn-background/registry/pending-reconcile/notify/process-exit-guard，替换 inline 错误信息样板，ext-simplify-17 D1）、isRecord（src/config.ts）及 src/background/subagent-guard.ts re-export isSubagentProcess（ext-simplify-17 u16）——共 9 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/bash-kill-tool.ts、src/index.ts、src/config.ts 及 background/ 下 5 文件——notify/pending-reconcile/process-exit-guard/registry/spawn-background——共 8 处 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-file-lock",
-          "type": "package",
-          "reason": "代码层静态 import withFileLockSync（src/background/registry.ts，registry.json 锁内 RMW 写盘互斥），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "代码层静态 import loadConfig/getConfigPath（src/config.ts top-level import，扩展配置文件定位与读取走 llm-shared 统一通道），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-pending-notifications",
-          "type": "optional",
-          "reason": "运行时经 EventBus emit pending:register/pending:unregister + pi.sendMessage 完成通知（代码层零 import，经 src/background/notify.ts 模块级 pi 引用投递）；未加载时通知链路缺失但 bash 后台功能完整（D16 peer 门槛：package.json peerDependencies 声明 optional 版本门槛 workspace:*，发布时解析为实际版本；pi 0.84.1 核实时点无已加载 extensions 枚举 API、后续版本未重验，运行时检测降级为静态声明）"
+          "reason": "代码层静态 import getLogger/setPiHandle（src/marker-channel.ts、src/index.ts top-level import，select 通道失败留痕 + appendEntry 日志通道），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import toErrorMessage（src/marker-channel.ts top-level import，JSON 解析失败错误包装）与 isTaijiGuiHost 宿主谓词（src/host.ts re-export，dmg-r1-7 双实现收敛——谓词单点在 ext-guards，六工具 select 前置门与组合根共用），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import readOutputTail/getProcessStartTimeSec/killProcessTree/pidStartMatchesRegistered/trimTerminalEntries/isPidAlive 等（src/background/output-tail.ts、src/background/spawn-background.ts、src/background/task-store.ts、src/background/pending-reconcile.ts top-level import，后台任务原语复用 extension-protocol background-task 出口），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import CANVAS_MARKER/callMarkerRpc/formatChannelErrorText/isChannelErrorResult/isCanvasReviewAppendParams 与 canvas 契约类型（src/marker-channel.ts、src/review.ts top-level import——U1 契约 SSOT），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/pi-delivery-port",
-          "type": "package",
-          "reason": "代码层静态 import bindDeliveryPort/createPiDeliveryPortHost（src/index.ts session_start 装配点——统一投递端口装配，unified-delivery 设计 §3.7 P6 infrastructure 档必载）+ getDeliveryPort（src/background/notify.ts 完成通知投递、src/background/pending-reconcile.ts 收殓终态补投——共 3 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/subagent-core",
-          "type": "package",
-          "reason": "A5 切回补投接线：__taiji_bg_reconcile__ handler 经 getSubagentService() 单例静态 import 消费 SubagentService.runNotifyReconcileMaintenance（subagent 域对账转发），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "package": "@zhushanwen/pi-subagent-workflow",
+          "type": "runtime",
+          "reason": "代码层零 import——reviewer 派发的运行时载体（阶段 9 dispatch 反转后）：subagent-workflow 装配 SubagentService 后经协议槽 CANVAS_REVIEWER_DISPATCH_SLOT_KEY 注入端口，canvas 经 resolveReviewerDispatcher() 读槽（ReviewDispatchPort 结构最小面）；槽缺位/形态漂移时 canvas_review(run) 返回结构化错误（review_dispatch_unavailable，附恢复指引），其余五工具不受影响"
         }
       ]
     },
     {
-      "name": "@zhushanwen/pi-llm-shared",
-      "directory": "extensions/shared/llm-shared",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage/isRecord（src/call.ts、src/config.ts、src/resolve.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/config.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-file-lock",
-          "type": "package",
-          "reason": "代码层静态 import withFileLockSync（src/config.ts top-level import，saveConfig 锁内原子写互斥），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-ext-guards",
-      "directory": "extensions/shared/ext-guards",
-      "dependsOn": []
-    },
-    {
-      "name": "@zhushanwen/pi-extension-logger",
-      "directory": "extensions/shared/extension-logger",
-      "dependsOn": []
-    },
-    {
-      "name": "@zhushanwen/pi-file-lock",
-      "directory": "extensions/shared/file-lock",
-      "dependsOn": []
-    },
-    {
-      "name": "@zhushanwen/pi-provider-live-sync",
-      "directory": "extensions/universal/provider-live-sync",
+      "name": "@zhushanwen/pi-ext-kit",
+      "directory": "extensions/shared/ext-kit",
       "dependsOn": [
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import（两个位点）——src/index.ts top-level import REFRESH_MODELS_COMMAND：按需刷新内部命令名的跨包单源，写侧 = 本包 registerCommand、读侧 = runtime SessionModelControl 自愈触发，名字错配会静默双向失效（runtime 发一条无人注册的命令、扩展注册一条无人调用的命令，两边都不报错），故必须同源而非字面量锤定；src/instances-bridge.ts top-level import getProviderInstancesPath：provider-instances.json 路径公式 SSOT，runtime ProviderInstancesStore 写侧同源消费，公式漂移结构上不可能，provider-aggregation 同款先例；任一位点缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import——轮询日志走共享 logger 双通道：error 落 pi.appendEntry 持久化 + TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志，不依赖 pi 不捕获的 extension stderr），缺失时模块加载抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import 跨层契约（config/extension-features 读侧消费 extension-protocol 的 extension-features 契约常量/类型），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },
     {
-      "name": "@zhushanwen/pi-provider-aggregation",
-      "directory": "extensions/universal/provider-aggregation",
+      "name": "@zhushanwen/pi-notify",
+      "directory": "extensions/universal/notify",
       "dependsOn": [
         {
-          "package": "@zhushanwen/pi-extension-logger",
+          "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import——损坏/对账日志走共享 logger 双通道：warn/error 落 pi.appendEntry 持久化 + TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志，不依赖 pi 不捕获的 extension stderr），缺失时模块加载抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import getLogger（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger（src/delivery-port/delivery-log-read.ts top-level import——判据事实源磁盘读侧收编后的 warn 留痕通道），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import toErrorMessage（src/delivery-port/delivery-log-read.ts top-level import——读失败/脏行 warn 的错误消息化单点），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import aggregation 契约与 provider-store-paths 路径公式（src/index.ts、src/router.ts、src/config-store.ts、src/quota-cache-reader.ts、src/virtual-model-definitions.ts top-level import——路由配置域契约根 + providers.json/quota-cache.json 路径公式 SSOT；extension-protocol 是发布契约包，universal 扩展经 npm 可解析依赖消费；private 的 @taiji/shared 不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位，其运行时值消费经 devDependencies 声明 + staged bundle 构建期内联存活——登记见下方 @taiji/shared 条目），缺失时模块加载抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import scanPendingEntries/applyPendingDiff（src/state.ts top-level import，ext-simplify-13 E6 差集规则单点委托），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import SUBAGENT_BG_NOTIFY_CUSTOM_TYPE（src/delivery-port/delivery-log.ts top-level import，默认投递通道词表单源），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/pi-delivery-port",
+          "package": "@zhushanwen/session-delivery",
+          "type": "package",
+          "reason": "peerDependency + 代码层 import createDelivery 与 type-only import 内核契约类型（src/delivery-port/delivery-port.ts——本包即该内核的 port 半区装配，unified-delivery 设计 §3.7），缺失时模块加载即抛 Cannot find module，是强依赖"
+        }
+      ]
+    },
+    {
+      "name": "@zhushanwen/pi-provider",
+      "directory": "extensions/universal/provider",
+      "dependsOn": [
+        {
+          "package": "@zhushanwen/pi-ext-kit",
+          "type": "package",
+          "reason": "代码层静态 import getLogger/setPiHandle（src/aggregation/index.ts、src/live-sync/index.ts、src/network-proxy/index.ts、src/retry-rules/index.ts top-level import——各子域日志走共享 logger 双通道：warn/error 落 pi.appendEntry 持久化 + TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志，不依赖 pi 不捕获的 extension stderr），缺失时模块加载抛 Cannot find module，是强依赖；代码层静态 import toErrorMessage（src/quota-watch/arm.ts、src/quota-watch/command.ts、src/network-proxy/index.ts、src/network-proxy/stats.ts top-level import），缺失时模块加载抛 Cannot find module，是强依赖；代码层静态 import loadConfig/getConfigPath（src/network-proxy/config.ts、src/retry-rules/config.ts top-level import，配置读取与路径推导）与 withFileLockSync（src/network-proxy/stats.ts flushStats 与 runtime 截断/重置同一把跨进程锁，top-level import），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/extension-protocol",
+          "type": "package",
+          "reason": "代码层静态 import aggregation 契约与 provider-store-paths 路径公式（src/aggregation/index.ts、src/aggregation/router.ts、src/aggregation/config-store.ts、src/aggregation/quota-cache-reader.ts、src/aggregation/virtual-model-definitions.ts top-level import——路由配置域契约根 + providers.json/quota-cache.json 路径公式 SSOT；extension-protocol 是发布契约包，universal 扩展经 npm 可解析依赖消费；private 的 @taiji/shared 不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位，其运行时值消费经 devDependencies 声明 + staged bundle 构建期内联存活——登记见下方 @taiji/shared 条目）；src/live-sync/index.ts top-level import REFRESH_MODELS_COMMAND（按需刷新内部命令名跨包单源）；src/live-sync/instances-bridge.ts top-level import getProviderInstancesPath（provider-instances.json 路径公式 SSOT）；任一位点缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-notify",
           "type": "package",
           "reason": "代码层静态 import getDeliveryPort（src/quota-watch/deliver.ts top-level import——守望唤醒/失败消息经投递端口确认式送达，C-ext-19 结果语义通道），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/quota-watch/arm.ts、src/quota-watch/command.ts top-level import），缺失时模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/state-machine",
@@ -593,7 +242,7 @@
         {
           "package": "@taiji/shared",
           "type": "runtime",
-          "reason": "运行时值 import（非类型）：src/quota-watch/fetcher-view.ts top-level import QUOTA_PRESETS/isQuotaPreset（@taiji/shared/quota-presets 子路径——quota-fetcher 基线与 preset 形状 guard 数据源），src/quota-watch/fetcher-resolve.ts top-level import resolveQuotaFetcherId（@taiji/shared/quota-refresh-targets 子路径——G13① provider→fetcher 规则单源，扩展 resolveWatchFetcherId 改委托 shared，quota-watch 源码已无 matchQuotaPreset import），src/router.ts top-level import PI_THINKING_LEVELS（pi-preset 子路径，先于本分支已在）。声明位 devDependencies（@taiji/shared 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
+          "reason": "运行时值 import（非类型）：src/quota-watch/fetcher-view.ts top-level import QUOTA_PRESETS/isQuotaPreset（@taiji/shared/quota-presets 子路径——quota-fetcher 基线与 preset 形状 guard 数据源），src/quota-watch/fetcher-resolve.ts top-level import resolveQuotaFetcherId（@taiji/shared/quota-refresh-targets 子路径——G13① provider→fetcher 规则单源，扩展 resolveWatchFetcherId 改委托 shared，quota-watch 源码已无 matchQuotaPreset import），src/aggregation/router.ts top-level import PI_THINKING_LEVELS（pi-preset 子路径）。声明位 devDependencies（@taiji/shared 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
         },
         {
           "package": "@taiji/quota-fetchers",
@@ -603,133 +252,23 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-exec-skills",
-      "directory": "extensions/shared/exec-skills",
+      "name": "@zhushanwen/pi-base-tools",
+      "directory": "extensions/universal/base-tools",
       "dependsOn": [
         {
-          "package": "@zhushanwen/pi-extension-logger",
+          "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "代码层静态 import getLogger（src/exec-skills.ts top-level import，降级留痕 warn 单点），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-delivery-port",
-      "directory": "extensions/shared/delivery-port",
-      "dependsOn": [
+          "reason": "代码层静态 import toErrorMessage（src/enhance/bash-kill-tool.ts、src/enhance/index.ts 及 background/ 下 spawn-background/registry/pending-reconcile/notify/process-exit-guard，替换 inline 错误信息样板，ext-simplify-17 D1）、isRecord（src/enhance/config.ts）及 src/enhance/background/subagent-guard.ts re-export isSubagentProcess（ext-simplify-17 u16）——共 9 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger（src/enhance/bash-kill-tool.ts、src/enhance/index.ts、src/enhance/config.ts 及 background/ 下 5 文件——notify/pending-reconcile/process-exit-guard/registry/spawn-background——共 8 处 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import withFileLockSync（src/enhance/background/registry.ts，registry.json 锁内 RMW 写盘互斥），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import loadConfig/getConfigPath（src/enhance/config.ts top-level import，扩展配置文件定位与读取走 llm-shared 统一通道），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-notify",
+          "type": "optional",
+          "reason": "运行时经 EventBus emit pending:register/pending:unregister + pi.sendMessage 完成通知（代码层零 import，经 src/enhance/background/notify.ts 模块级 pi 引用投递）；未加载时通知链路缺失但 bash 后台功能完整（D16 peer 门槛：package.json peerDependencies 声明 optional 版本门槛 workspace:*，发布时解析为实际版本；pi 0.84.1 核实时点无已加载 extensions 枚举 API、后续版本未重验，运行时检测降级为静态声明）"
+        },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import SUBAGENT_BG_NOTIFY_CUSTOM_TYPE（src/delivery-log.ts top-level import，默认投递通道词表单源），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/session-delivery",
-          "type": "package",
-          "reason": "peerDependency + 代码层 import createDelivery 与 type-only import 内核契约类型（src/delivery-port.ts——本包即该内核的 port 半区装配，unified-delivery 设计 §3.7），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger（src/delivery-log-read.ts top-level import——判据事实源磁盘读侧收编后的 warn 留痕通道），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/delivery-log-read.ts top-level import——读失败/脏行 warn 的错误消息化单点），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-canvas",
-      "directory": "extensions/taiji/canvas",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import CANVAS_MARKER/callMarkerRpc/formatChannelErrorText/isChannelErrorResult/isCanvasReviewAppendParams 与 canvas 契约类型（src/marker-channel.ts、src/review.ts top-level import——U1 契约 SSOT），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/marker-channel.ts、src/index.ts top-level import，select 通道失败留痕 + appendEntry 日志通道），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/marker-channel.ts top-level import，JSON 解析失败错误包装）与 isTaijiGuiHost 宿主谓词（src/host.ts re-export，dmg-r1-7 双实现收敛——谓词单点在 ext-guards，六工具 select 前置门与组合根共用），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/subagent-core",
-          "type": "package",
-          "reason": "代码层静态 import getSubagentService 官方访问器（src/review.ts top-level import，reviewer 派发经访问器读 SubagentService 槽）——强依赖，缺失即模块解析失败（Cannot find module）"
-        },
-        {
-          "package": "@zhushanwen/pi-subagent-workflow",
-          "type": "runtime",
-          "reason": "代码层零 import——reviewer 派发的运行时载体：canvas_review(run) 经 getSubagentService() 官方访问器读 globalThis service 槽（槽内 SubagentService 由 subagent-workflow 组合根 configureCore 装配）调 executeAndAwait 派 reviewer；缺失时槽缺位，canvas_review(run) 返回结构化错误（review_dispatch_unavailable），其余五工具不受影响"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-network-proxy",
-      "directory": "extensions/universal/network-proxy",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "代码层静态 import loadConfig/getConfigPath（src/config.ts、src/index.ts top-level import，配置读取与路径推导），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage（src/stats.ts、src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/stats.ts、src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-file-lock",
-          "type": "package",
-          "reason": "代码层静态 import withFileLockSync（src/stats.ts flushStats 与 runtime 截断/重置同一把跨进程锁，top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-retry-rules",
-      "directory": "extensions/universal/retry-rules",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-llm-shared",
-          "type": "package",
-          "reason": "代码层静态 import loadConfig（src/config.ts:24 读 retry-rules-ext-config.json，llm-shared getConfigPath 推导 + mtime 热重载契约）"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-artifact",
-      "directory": "extensions/taiji/artifact",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import ARTIFACT_MARKER/callMarkerRpc 与 marker 守卫（index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-extension-logger",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-ext-guards",
-          "type": "package",
-          "reason": "代码层静态 import isTaijiGuiHost（index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import readOutputTail/getProcessStartTimeSec/killProcessTree/pidStartMatchesRegistered/trimTerminalEntries/isPidAlive 等（src/enhance/background/output-tail.ts、src/enhance/background/spawn-background.ts、src/enhance/background/task-store.ts、src/enhance/background/pending-reconcile.ts top-level import，后台任务原语复用 extension-protocol background-task 出口），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     }
