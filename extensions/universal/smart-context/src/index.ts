@@ -16,7 +16,7 @@
  *   `_emitAgentSettled()`（agent-session.js `_handlePostAgentRun` → `agent.continue()`），
  *   goal 连续 followUp 自跑期间 agent_settled 不发生，挂那里会被饿死；turn_end 每个
  *   模型回合都触发（含连续自跑）
- * - agent_settled：越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 /
+ * - turn_end（同一边界）：越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 /
  *   agent 记 pending）
  * - before_agent_start：agent 通道投递点（checklist / 模型切换 / downshift 三类都在投递
  *   那一刻用实时事实复核，不成立即丢弃——见该 handler 注释）
@@ -53,6 +53,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
+import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 import { guardStaleCtx, isSubagentProcess, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
@@ -356,7 +357,8 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		if (state.firedSeeded) return;
 		state.firedSeeded = true;
 		try {
-			const entries = ctx.sessionManager.getEntries() as ReadonlyArray<EntryLike>;
+			// 重建输入先经活跃路径过滤（被撤子树的提醒标记不参与重建——领域对齐 S8）
+			const entries = filterActivePath(ctx.sessionManager) as ReadonlyArray<EntryLike>;
 			state.firedThresholds = deriveFiredThresholds(entries);
 			if (state.firedThresholds.size > 0) {
 				debugLog(`fired thresholds restored from session entries: ${[...state.firedThresholds].join(",")}`);
@@ -374,7 +376,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	 */
 	const readCompactionCount = (ctx: ExtensionContext): number => {
 		try {
-			return countCompactions(ctx.sessionManager.getEntries() as ReadonlyArray<EntryLike>);
+			return countCompactions(filterActivePath(ctx.sessionManager) as ReadonlyArray<EntryLike>);
 		} catch (error) {
 			debugLog(`compaction count read failed: ${toErrorMessage(error)}`);
 			return 0;
@@ -638,20 +640,25 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		return runManualCompact(ctx, record.customInstructions as string | undefined);
 	});
 
-	// ── 后台压缩自动触发（D4）：每个模型回合边界检查阈值 ──
+	// ── 回合边界（领域对齐 S2/S3/S12）：越档提醒 + 后台压缩自动触发同挂 turn_end ──
 	// pi 1.8 主循环（agent-session.js `_handlePostAgentRun` 的 while 循环）在排空 followUp
 	// 队列后才在 finally 里 `_emitAgentSettled()`——goal 连续 followUp 自跑时 agent_settled
-	// 永不发生。turn_end 是每个 assistant 回合结束都会 emit 的边界事件（_dispatchTurnEndBoundary
-	// → finishTurn），连续自跑下同样逐轮触发；此时本轮 assistant 消息已落盘，getContextUsage
-	// 读到的是最新上下文用量。门控/互斥/独立熔断/触发线/准备数据组装判定全部内聚 maybeStart，
-	// 触发即后台执行、不阻塞本回调；互斥容器保证多轮重复触发只启一个任务。
-	pi.on("turn_end", (_event, ctx) => {
+	// 永不发生（85%→98% 提示真空段实证）。turn_end 是每个 assistant 回合结束都会 emit 的
+	// 边界事件（_dispatchTurnEndBoundary → finishTurn），连续自跑下同样逐轮触发；此时本轮
+	// assistant 消息已落盘，getContextUsage 读到的是最新上下文用量。
+	// 守卫（S3）：仅 outcome==='completed' 回合检查（aborted/error 不发早提醒不早压——
+	// pi 原生阈值压缩对这些回合仍兜底硬底线）。门控/互斥/独立熔断/触发线/准备数据组装
+	// 判定全部内聚 maybeStart；触发即后台执行、不阻塞本回调；互斥容器保证多轮重复触发
+	// 只启一个任务。
+	pi.on("turn_end", (event, ctx) => {
+		if (event.outcome !== "completed") return;
+		checkThresholdCrossings(ctx);
 		background.maybeStart(ctx);
 	});
 
-	// ── 阈值提醒（D3/D4）：agent_settled 越档检查 + marker 持久化 + 双通道投放（user 即时行 /
-	//    agent 记 pending 待 before_agent_start 复核投递）──
-	pi.on("agent_settled", (_event, ctx) => {
+	// ── 阈值越档检查（原 agent_settled 主体，随触发点一并迁 turn_end）：
+	//    marker 持久化 + 双通道投放（user 即时行 / agent 记 pending 待 before_agent_start 复核投递）──
+	const checkThresholdCrossings = (ctx: ExtensionContext): void => {
 		const config = loadSmartContextConfig();
 		const modelId = getCurrentModelId(ctx.model);
 		if (!isGatingActive(config, modelId)) return;
@@ -713,7 +720,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		//    中间若发生压缩，「已越阈值」就变成假话——入队等于把判断钉死在触发时点。
 		for (const t of crossed) state.agentPendingTiers.add(t);
 		debugLog(`agent reminder pending: tiers=${[...state.agentPendingTiers].join(",")}`);
-	});
+	};
 
 	// ── agent 通道投递点：下一次 prompt 开头，实时复核后注入（display:false，不进对话流）──
 	// 复核规则（全部读投递时刻的事实，不读触发时刻的快照）：

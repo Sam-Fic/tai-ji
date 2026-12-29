@@ -72,6 +72,7 @@ import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 import { readFileSync } from "node:fs";
 
 import { callSameModelCompaction, projectTools } from "./llm.js";
+import { compactionTriggerLine } from "./reminder.js";
 import {
 	buildSameModelInstruction,
 	buildTranscriptPointer,
@@ -810,6 +811,16 @@ export function createBackgroundCompactionManager(
 		const usage = ctx.getContextUsage();
 		if (!usage || usage.tokens === null) return false;
 		if (!isAutoCompactTriggered(usage.tokens, usage.contextWindow, config.autoCompactThresholdRatio)) return false;
+
+		// 让位规则（领域对齐 S4 / MVP §3.3）：已达/越过 pi 原生压缩阈值线（window −
+		// reserveTokens）时不启动后台早压——让位给紧随其后的 pi 原生压缩链（该链经
+		// session_before_compact 仍走本包双模式接管，质量不打折），避免同一回合双份
+		// LLM 摘要生成与随后取消丢弃。让位判定用 >=（pi 自身 shouldCompact 用严格 >，
+		// 提前让位无副作用）。仅本自动入口生效；工具/手动路径不查让位线。
+		if (usage.tokens >= compactionTriggerLine(usage.contextWindow)) {
+			debugLog(`background compaction yields to native compaction line (tokens=${usage.tokens} >= ${compactionTriggerLine(usage.contextWindow)})`);
+			return false;
+		}
 
 		// 准备数据组装（D2）：无可压（刚压缩完/预算内）→ 不触发
 		const preparation = buildBackgroundPreparation(ctx);

@@ -90,9 +90,9 @@ function markerEntry(tiers: number[], tokens: number) {
 	return { type: "custom", customType: FIRED_ENTRY_CUSTOM_TYPE, data: { tiers, tokens } };
 }
 
-/** 触发 agent_settled（提醒唯一触发点）。 */
+/** 触发 turn_end(completed)（提醒唯一触发点；领域对齐 S2 迁点）。 */
 function settle(pi: MockPi, ctx: ExtensionContext): void {
-	pi.events.get("agent_settled")!({ type: "agent_settled" }, ctx);
+	pi.events.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 }
 
 /**

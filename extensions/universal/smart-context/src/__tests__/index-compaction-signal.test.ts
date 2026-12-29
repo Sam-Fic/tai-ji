@@ -61,6 +61,7 @@ function createMockPi(): { pi: ExtensionAPI; events: Map<string, (...args: unkno
 		getAllTools: () => [],
 		on: (event: string, handler: (...args: unknown[]) => void) => events.set(event, handler),
 		sendMessage,
+		appendEntry: vi.fn(), // turn_end 越档检查写 fired marker（S2 迁点后本文件真跑越档链）
 	} as unknown as ExtensionAPI;
 	return { pi, events, sendMessage };
 }
@@ -99,12 +100,12 @@ function makeAssistantEntry(id: string, parentId: string | null): SessionEntry {
 	} as SessionEntry;
 }
 
-/** 触发行情上下文（190k/200k > 0.9 线；entries 3 轮足够切出被压段）。 */
-function makeCtx(entries: SessionEntry[], tokens = 190_000): ExtensionContext {
+/** 触发行情上下文（950k/1M > 0.9 线且未达原生线 983_616；entries 3 轮足够切出被压段）。 */
+function makeCtx(entries: SessionEntry[], tokens = 950_000): ExtensionContext {
 	return {
 		model: { provider: "zai", id: "glm" },
 		getSystemPrompt: () => "sys",
-		getContextUsage: () => ({ tokens, contextWindow: 200_000, percent: null }),
+		getContextUsage: () => ({ tokens, contextWindow: 1_000_000, percent: null }),
 		sessionManager: {
 			getSessionId: () => "s1",
 			getSessionFile: () => "/tmp/s1.jsonl",
@@ -119,7 +120,7 @@ function fireSessionStart(mock: ReturnType<typeof createMockPi>, ctx: ExtensionC
 }
 
 function fireTurnEnd(mock: ReturnType<typeof createMockPi>, ctx: ExtensionContext): void {
-	mock.events.get("turn_end")!({ type: "turn_end" }, ctx);
+	mock.events.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 }
 
 /** 信号帧判据（details.source 双判据的扩展侧写点）。 */
@@ -159,9 +160,10 @@ describe("C1: 后台压缩落盘信号装配（validated 事实点发出）", ()
 		await vi.waitFor(() => {
 			expect(mock.sendMessage.mock.calls.length).toBeGreaterThanOrEqual(2);
 		});
-		const notice = mock.sendMessage.mock.calls.find((call) => !isPersistSignal(call));
+		const notice = mock.sendMessage.mock.calls.find(
+			(call) => (call[0] as { details?: { source?: string } })?.details?.source === "compact-complete",
+		);
 		expect(notice).toBeDefined();
-		expect((notice as [{ details?: { source?: string } }])[0].details?.source).toBe("compact-complete");
 	});
 
 	it("投影可读 → 信号 details 携带 tokensAfter（runtime 无值窗口 context.update 估算帧的数据源；pi 同款公式 Σ estimateTokens）", async () => {
@@ -200,13 +202,15 @@ describe("C1: 后台压缩落盘信号装配（validated 事实点发出）", ()
 		fireSessionStart(mock, ctx);
 
 		fireTurnEnd(mock, ctx);
+		// 同回合先发越档提醒（S2 迁点后随 turn_end），失败通知随后——按 source 等待定位
 		await vi.waitFor(() => {
-			expect(mock.sendMessage.mock.calls.length).toBeGreaterThanOrEqual(1);
+			const sources = mock.sendMessage.mock.calls.map(
+				(call) => (call[0] as { details?: { source?: string } })?.details?.source,
+			);
+			expect(sources).toContain("compact-failed");
 		});
 
 		expect(mock.sendMessage.mock.calls.filter(isPersistSignal)).toHaveLength(0);
-		const only = mock.sendMessage.mock.calls[0] as [{ details?: { source?: string } }];
-		expect(only[0].details?.source).toBe("compact-failed");
 	});
 
 	it("信号投递同步抛错 → 不改写压缩成败（完成通知照常投递）", async () => {

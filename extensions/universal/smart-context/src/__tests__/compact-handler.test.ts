@@ -353,7 +353,7 @@ function makeBranchingBgCtx(entries: SessionEntry[], initialLeafId: string | nul
 	setLeaf: (leafId: string | null) => void;
 } {
 	let leafId = initialLeafId;
-	const ctx = makeBgCtx(entries, { tokens: 190_000, contextWindow: 200_000 });
+	const ctx = makeBgCtx(entries, { tokens: 950_000, contextWindow: 1_000_000 });
 	const sm = ctx.sessionManager as unknown as { getLeafId: () => string | null };
 	sm.getLeafId = () => leafId;
 	return {
@@ -385,8 +385,11 @@ function makeBgManager(
 }
 
 /** 默认触发行情（200k 窗口 95% > 0.9 线）。 */
-const TRIGGER_USAGE = { tokens: 190_000, contextWindow: 200_000 };
-const BELOW_USAGE = { tokens: 100_000, contextWindow: 200_000 };
+// 窗口取 1M（生产档）：原生压缩线 = window − 16384 = 983_616，触发夹具 950k 越过 0.9 线
+// （900k）且未达原生线；让位规则的专测见下方「让位规则」用例（夹具窗口过小时 0.9 线
+// 恒高于原生线，无法构造「触发但让位」形态）。
+const TRIGGER_USAGE = { tokens: 950_000, contextWindow: 1_000_000 };
+const BELOW_USAGE = { tokens: 100_000, contextWindow: 1_000_000 };
 
 /** 生成期挂起控制器：mock callSameModelCompaction 挂起直到 release。返回同一对象引用（release 后续赋值可见）。 */
 function holdGeneration(): { release: (ok: boolean) => void } {
@@ -577,7 +580,14 @@ describe("后台触发线判定（U2 验收③）", () => {
 
 		// 未越过触发线 / 用量未知（R7 null 窗口期）→ 不启动
 		expect(manager.maybeStart(makeBgCtx(sampleEntriesNoCompaction(), BELOW_USAGE))).toBe(false);
-		expect(manager.maybeStart(makeBgCtx(sampleEntriesNoCompaction(), { tokens: null, contextWindow: 200_000 }))).toBe(false);
+		expect(manager.maybeStart(makeBgCtx(sampleEntriesNoCompaction(), { tokens: null, contextWindow: 1_000_000 }))).toBe(false);
+	});
+	it("让位规则（领域对齐 S4）：已达/越过 pi 原生压缩线时不启动后台早压", async () => {
+		const bgState = createBackgroundCompactionState();
+		const manager = makeBgManager(bgState, normalizeSmartContextConfig({}));
+		// 990k >= 原生线 983_616（1M 窗口）：越过 0.9 触发线但让位给 pi 原生压缩链
+		const ctx = makeBgCtx(sampleEntriesNoCompaction(), { tokens: 990_000, contextWindow: 1_000_000 });
+		expect(manager.maybeStart(ctx)).toBe(false);
 	});
 });
 
@@ -600,7 +610,7 @@ describe("后台事件取消与独立熔断（U2 验收②：RL1）", () => {
 		// launch：turn_end 启动一个挂起的任务（不 release——保持「进行中」供事件取消）
 		const launch = (): void => {
 			const gen = holdGeneration();
-			handlers.get("turn_end")!({ type: "turn_end" }, ctx);
+			handlers.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 			const signal = mockedCall.mock.calls[mockedCall.mock.calls.length - 1][1].signal;
 			expect(signal.aborted).toBe(false);
 			launched.push({ release: gen.release, signal });
@@ -750,27 +760,23 @@ describe("自动压缩触发点 = turn_end（goal followUp 连续自跑回归）
 		return handlers;
 	}
 
-	it("turn_end 触发后台压缩（agent_settled 不发生——goal 连续 followUp 自跑——仍能启动）", async () => {
+	it("turn_end(completed) 触发后台压缩（agent_settled 不发生——goal 连续 followUp 自跑——仍能启动）", async () => {
 		const handlers = makeHook();
 		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 		const gen = holdGeneration();
 
-		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
+		handlers.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 
 		expect(mockedCall).toHaveBeenCalledTimes(1);
 		gen.release(true);
 		for (let i = 0; i < 20; i++) await Promise.resolve();
 	});
 
-	it("agent_settled 不再触发后台压缩（自动触发点唯一 = turn_end）", () => {
+	it("agent_settled 不再注册（自动触发点唯一 = turn_end，S2 迁点）", () => {
 		const handlers = makeHook();
-		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
-		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 
-		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
-
-		expect(mockedCall).not.toHaveBeenCalled();
+		expect(handlers.get("agent_settled")).toBeUndefined();
 	});
 });
 
@@ -1055,8 +1061,8 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 
 		// 第一次回合边界：turn_end 触发后台压缩（挂起）+ agent_settled 越档提醒（fired 记 400K 档）
 		const gen = holdGeneration();
-		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
-		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
+		// 单一边界：turn_end(completed) 同回合完成触发与越档检查（S2 迁点后 agent_settled 不再注册）
+		handlers.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 		expect(mockedCall).toHaveBeenCalledTimes(1);
 		expect(sendMessage).toHaveBeenCalledTimes(1); // 第一档提醒：user 行（agent 侧记账，投递在下次 prompt）
 		gen.release(true);
@@ -1093,8 +1099,7 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 
 		// 第二次回合边界：420K 越第一档但低于触发线（450K，不启动新任务）→ fired 已清 → 同档重新提醒
 		const secondCtx = makeBgCtx(sampleEntriesNoCompaction(), { tokens: 420_000, contextWindow: 500_000 });
-		handlers.get("turn_end")!({ type: "turn_end" }, secondCtx);
-		handlers.get("agent_settled")!({ type: "agent_settled" }, secondCtx);
+		handlers.get("turn_end")!({ type: "turn_end", outcome: "completed" }, secondCtx);
 		expect(sendMessage).toHaveBeenCalledTimes(4); // +1（user 行；firedThresholds 清空的直接证据）
 		expect(sendMessage.mock.calls[3]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
 		expect(mockedCall).toHaveBeenCalledTimes(1); // 未越触发线，不重复启动任务
@@ -1358,12 +1363,15 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 		mockedCall.mockResolvedValue({ ok: false, text: "", error: "boom" });
-		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
+		handlers.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 		// 任务收尾全微任务链（生成 → 续段 → settlement → 通知）
 		for (let i = 0; i < 50; i++) await Promise.resolve();
 
-		expect(sendMessage).toHaveBeenCalledTimes(1); // 失败通知（不静默），无提醒（行情未越档不叠加）
-		const [message, options] = sendMessage.mock.calls[0]!;
+		// 同一回合两条：①越档提醒（950k 越全档——0.9 触发行情必然已越全部提醒档，S2 迁点后
+		// 提醒随 turn_end 同回合发出）②compact-failed 失败通知
+		expect(sendMessage).toHaveBeenCalledTimes(2);
+		expect(sendMessage.mock.calls[0]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
+		const [message, options] = sendMessage.mock.calls[1]!;
 		expect(message).toMatchObject({
 			customType: "smart-context",
 			display: true,
@@ -1394,14 +1402,16 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 		mockedCall.mockResolvedValue({ ok: false, text: "", error: "boom" });
 		for (let i = 0; i < 3; i++) {
-			handlers.get("turn_end")!({ type: "turn_end" }, ctx);
+			handlers.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 			for (let j = 0; j < 50; j++) await Promise.resolve();
 		}
-		expect(sendMessage).toHaveBeenCalledTimes(3); // 每次失败一条，不重复不静默
-		expect(String(sendMessage.mock.calls[0]![0].content)).not.toContain("自动压缩已暂停");
+		// 首回合 +1 越档提醒（全档越线）+ 每回合各一条失败通知；第 2/3 回合档位已 fired 不再提醒
+		expect(sendMessage).toHaveBeenCalledTimes(4);
+		expect(sendMessage.mock.calls[0]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
 		expect(String(sendMessage.mock.calls[1]![0].content)).not.toContain("自动压缩已暂停");
-		expect(String(sendMessage.mock.calls[2]![0].content)).toContain("自动压缩已暂停"); // 熔断并入第 3 条
-		expect(String((sendMessage.mock.calls[2]![0].details as { advice?: string }).advice)).toContain(
+		expect(String(sendMessage.mock.calls[2]![0].content)).not.toContain("自动压缩已暂停");
+		expect(String(sendMessage.mock.calls[3]![0].content)).toContain("自动压缩已暂停"); // 熔断并入第 3 条失败
+		expect(String((sendMessage.mock.calls[3]![0].details as { advice?: string }).advice)).toContain(
 			"compact_context 工具仍可手动调用",
 		);
 	});
@@ -1530,7 +1540,7 @@ describe("落盘段 stale ctx 防线（C-pi-17：guardStaleCtx 接入，dmg-r1-1
 		smartContextExtension(makeHookPi()); // 第 1 代
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 		const gen = holdGeneration();
-		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
+		handlers.get("turn_end")!({ type: "turn_end", outcome: "completed" }, ctx);
 		expect(mockedCall).toHaveBeenCalledTimes(1);
 
 		// session 替换：pi 重跑 extension factory（模块级 sessionGeneration 递增 → 第 1 代的
@@ -1543,7 +1553,10 @@ describe("落盘段 stale ctx 防线（C-pi-17：guardStaleCtx 接入，dmg-r1-1
 		for (let i = 0; i < 50; i++) await Promise.resolve();
 
 		expect(getAppendMock(ctx)).not.toHaveBeenCalled(); // 第 1 代落盘段判 stale → 放弃
-		expect(sendMessage).not.toHaveBeenCalled(); // 通知链路同一 stale 窗口降级，不谎报成败
+		// 触发回合的越档提醒在替换前已同步发出（S2 迁点后随 turn_end 同步投递，非 stale）；
+		// stale 窗口降级的是落盘/成败通知链——不得出现 compact-failed/complete/信号
+		expect(sendMessage).toHaveBeenCalledTimes(1);
+		expect(sendMessage.mock.calls[0]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
 	});
 });
 
