@@ -1,14 +1,19 @@
 {
   "name": "update",
-  "summary": "升级域（runtime update/**：download 断点续传/undici+curl 双引擎、preloaded 登记与版本封顶保留、pi 预取联动；l1-update-download 立域，check/state/orchestrator 节点随迁随登记；l2-update-rpc 承接 WS RPC 门面 update-message-handler.ts + progress/error 广播接线；l3-update-client-api 承接 core transport api update 域消费面 api/domains/update.ts + mock update 域）",
+  "summary": "升级域（runtime update/**：download 断点续传/undici+curl 双引擎、preloaded 登记与版本封顶保留、pi 预取联动；l1-update-download 立域，check/state/orchestrator 节点随迁随登记；l2-update-rpc 承接 WS RPC 门面 update-message-handler.ts + progress/error 广播接线；l3-update-client-api 承接 core transport api update 域消费面 api/domains/update.ts + mock update 域；l4-mobile-update 承接移动端消费面 settings-update 升级段状态与 SettingsScreen 升级入口）",
   "layers": [
     "core",
-    "runtime"
+    "runtime",
+    "mobile"
   ],
   "scope": {
     "core": [
       "packages/core/src/transport/api/domains/update.ts",
       "packages/core/src/transport/mock/update.ts"
+    ],
+    "mobile": [
+      "packages/mobile-renderer/src/features/settings-update.ts",
+      "packages/mobile-renderer/src/screens/SettingsScreen.vue"
     ],
     "runtime": [
       "packages/runtime/src/services/update/**",

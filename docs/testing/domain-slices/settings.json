@@ -36,6 +36,7 @@
   "tests": [
     "packages/core/src/domain/settings/**",
     "packages/renderer/src/__tests__/components/settings/UsagePage-stats.test.ts",
+    "packages/renderer/src/__tests__/components/settings-update-page.test.ts",
     "packages/renderer/src/__tests__/components/settings/settings-nav-derivation.test.ts",
     "packages/renderer/src/__tests__/composables/settings-domain-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/use-quota-configure-bundle.test.ts",

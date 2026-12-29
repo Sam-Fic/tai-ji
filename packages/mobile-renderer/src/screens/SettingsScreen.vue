@@ -22,6 +22,8 @@ import {
   type MobilePrefs,
 } from '../shell/app-runtime'
 import { goBackFromDetail } from '../shell/route'
+import { shellConnectionState, runtimeRestarting } from '../shell/connection-view'
+import { createSettingsUpdate, type SettingsUpdateView } from '../features/settings-update'
 import { showToast } from '../shell/toast'
 
 const { t } = useI18n()
@@ -99,6 +101,40 @@ onUnmounted(() => {
 const connectedText = computed(() =>
   connectedMinutes.value === null ? '—' : t('mobile.settings.connectedFor', { minutes: connectedMinutes.value }),
 )
+
+// ── 升级段（统一升级域：core api WS 域零 IPC——升级语义 = 升级所连服务端，
+//    服务端重启窗口由壳级断线条 restarting 文案与升级触发改位退避重连协同承接）──
+
+const update = createSettingsUpdate()
+void update.refreshStatus()
+
+const UPDATE_STATUS_KEYS: Record<SettingsUpdateView, string> = {
+  unsupported: 'mobile.settings.update.unsupported',
+  idle: 'mobile.settings.update.upToDate',
+  checking: 'mobile.settings.update.checking',
+  available: 'mobile.settings.update.available',
+  preloaded: 'mobile.settings.update.downloaded',
+  downloading: 'mobile.settings.update.downloading',
+  downloaded: 'mobile.settings.update.downloaded',
+  replacing: 'mobile.settings.update.installing',
+  restarting: 'mobile.settings.update.installing',
+  error: 'mobile.settings.update.errorHint',
+}
+
+const updateStatusText = computed(() => t(UPDATE_STATUS_KEYS[update.view.value]))
+const updateShowCheck = computed(() => update.view.value === 'idle' || update.view.value === 'error')
+const updateShowDownload = computed(() => update.view.value === 'available')
+const updateShowInstall = computed(() => update.view.value === 'preloaded' || update.view.value === 'downloaded')
+const updateShowProgress = computed(() => update.view.value === 'downloading')
+const updateVersionText = computed(() => {
+  const latest = update.latestVersion.value
+  return latest === null
+    ? update.currentVersion.value
+    : `${update.currentVersion.value} → ${latest}`
+})
+const updateOffline = computed(
+  () => shellConnectionState.value !== 'connected' && runtimeRestarting.value,
+)
 </script>
 
 <template>
@@ -169,6 +205,126 @@ const connectedText = computed(() =>
           {{ connectedText }}
         </span>
       </div>
+    </section>
+
+    <!-- 升级段（统一升级域：升级所连服务端；不支持态显式不可用不留假入口） -->
+    <section
+      v-if="update.view.value !== 'unsupported'"
+      class="flex flex-col gap-3"
+      data-testid="settings-update"
+    >
+      <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">
+        {{ t('mobile.settings.update.title') }}
+      </h2>
+      <div class="flex items-center justify-between gap-4">
+        <span class="text-[length:var(--m-text-body)] text-neutral-fg">{{ t('mobile.settings.update.currentVersion') }}</span>
+        <span class="text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="settings-update-version">{{ updateVersionText }}</span>
+      </div>
+      <p class="text-[length:var(--m-text-sub)] leading-relaxed text-neutral-mid" data-testid="settings-update-status">
+        {{ updateStatusText }}
+      </p>
+      <div
+        v-if="updateShowProgress"
+        class="h-1.5 w-full overflow-hidden rounded-full bg-surface-2"
+        role="progressbar"
+        :aria-valuenow="Math.round(update.percent.value)"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        data-testid="settings-update-progress"
+      >
+        <div class="h-full bg-accent transition-[width]" :style="{ width: `${Math.min(100, Math.max(0, update.percent.value))}%` }" />
+      </div>
+      <p
+        v-if="updateOffline"
+        class="text-[length:var(--m-text-sub)] text-neutral-mid"
+        data-testid="settings-update-offline"
+        role="status"
+      >
+        {{ t('mobile.settings.update.connectionLost') }}
+      </p>
+      <p
+        v-if="update.view.value === 'error' && update.errorMessage.value !== ''"
+        class="break-words text-[length:var(--m-text-sub)] text-neutral-mid"
+        data-testid="settings-update-error"
+      >
+        {{ update.errorMessage.value }}
+      </p>
+      <div v-if="update.pendingConfirm.value !== null" class="flex flex-col gap-3" data-testid="settings-update-confirm">
+        <p class="text-[length:var(--m-text-body)] text-neutral-fg">
+          {{
+            update.pendingConfirm.value === 'download'
+              ? t('mobile.settings.update.downloadConfirm')
+              : t('mobile.settings.update.installConfirm')
+          }}
+        </p>
+        <div class="flex gap-3">
+          <Button
+            variant="default"
+            size="sm"
+            class="flex-1"
+            :disabled="update.busy.value"
+            data-testid="settings-update-confirm-accept"
+            @click="update.pendingConfirm.value === 'download' ? update.download() : update.install()"
+          >
+            {{
+              update.pendingConfirm.value === 'download'
+                ? t('mobile.settings.update.download')
+                : t('mobile.settings.update.install')
+            }}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="flex-1"
+            data-testid="settings-update-confirm-cancel"
+            @click="update.cancelConfirm()"
+          >
+            {{ t('common.cancel') }}
+          </Button>
+        </div>
+      </div>
+      <div v-else class="flex gap-3">
+        <Button
+          v-if="updateShowCheck"
+          variant="secondary"
+          size="sm"
+          :disabled="update.busy.value"
+          data-testid="settings-update-check"
+          @click="update.check()"
+        >
+          {{ update.view.value === 'error' ? t('mobile.settings.update.retryCheck') : t('mobile.settings.update.check') }}
+        </Button>
+        <Button
+          v-if="updateShowDownload"
+          variant="default"
+          size="sm"
+          :disabled="update.busy.value"
+          data-testid="settings-update-download"
+          @click="update.requestConfirm('download')"
+        >
+          {{ t('mobile.settings.update.download') }}
+        </Button>
+        <Button
+          v-if="updateShowInstall"
+          variant="default"
+          size="sm"
+          :disabled="update.busy.value"
+          data-testid="settings-update-install"
+          @click="update.requestConfirm('install')"
+        >
+          {{ t('mobile.settings.update.install') }}
+        </Button>
+      </div>
+    </section>
+
+    <!-- 升级不支持态（服务端无 update 域：显式不可用，无任何动作按钮） -->
+    <section v-else class="flex flex-col gap-2" data-testid="settings-update-unsupported">
+      <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">
+        {{ t('mobile.settings.update.title') }}
+      </h2>
+      <p class="text-[length:var(--m-text-sub)] leading-relaxed text-neutral-mid" data-testid="settings-update-unsupported-text">
+        {{ t('mobile.settings.update.unsupported') }}
+      </p>
     </section>
 
     <!-- 能力边界段（r2-s3 G5，spec §9.4.1-3：说明保留桌面端的能力，不提供跳转假入口） -->
