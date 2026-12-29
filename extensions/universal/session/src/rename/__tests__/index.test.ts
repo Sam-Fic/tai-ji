@@ -922,3 +922,54 @@ describe("rename_session 工具注册与 execute 检查（D3）", () => {
 		expect(setup.setSessionNameMock).toHaveBeenCalledWith("正常标题");
 	});
 });
+
+// N-4：惯性组合提示——manual=false（不注册 rename_session 工具）× autoTitle=true
+// （handler 注册但 agent-tool 模式按 mode 跳过）= 零改名通道，load 期 warn 一次留痕。
+describe("inert rename combo 警告（N-4）", () => {
+	let setup: MockSetup;
+
+	/** 显式设 load 时 mode 后以指定子开关重建工厂（注册点与 warn 都只在 load 求值一次）。 */
+	function setupWith(config: RenameSessionConfig, switches: { manual?: boolean; autoTitle?: boolean } = {}): void {
+		vi.mocked(loadRenameConfig).mockReset();
+		vi.mocked(loadRenameConfig).mockReturnValue(config);
+		setup = createMockPi();
+		renameSessionExtension(setup.pi, switches);
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.mocked(loadRenameConfig).mockReset();
+	});
+
+	it("manual=false × autoTitle 默认开 × mode=agent-tool → warn 一次，消息可归因（含 rename-session / rename_session / agent-tool）且带恢复动作", () => {
+		setupWith(AGENT_TOOL_CONFIG, { manual: false });
+
+		expect(loggerMock.warn).toHaveBeenCalledTimes(1);
+		const msg = String(loggerMock.warn.mock.calls[0]?.[0]);
+		expect(msg).toContain("rename-session inert combo");
+		expect(msg).toContain("rename_session");
+		expect(msg).toContain("agent-tool");
+		expect(msg).toContain("first-stop/first-prompt");
+		// 工具确实未注册（惯性组合的零通道事实）
+		expect(setup.registerToolMock).not.toHaveBeenCalled();
+	});
+
+	it("manual 默认开 × mode=agent-tool（工具注册，有改名通道）→ 不 warn", () => {
+		setupWith(AGENT_TOOL_CONFIG);
+
+		expect(setup.registerToolMock).toHaveBeenCalledTimes(1);
+		expect(loggerMock.warn).not.toHaveBeenCalled();
+	});
+
+	it("manual=false × mode=first-stop（自动命名 handler 接管）→ 不 warn", () => {
+		setupWith(ENABLED_CONFIG, { manual: false });
+
+		expect(loggerMock.warn).not.toHaveBeenCalled();
+	});
+
+	it("manual=false × autoTitle=false（显式全关，工厂直接返回）→ 不 warn", () => {
+		setupWith(AGENT_TOOL_CONFIG, { manual: false, autoTitle: false });
+
+		expect(loggerMock.warn).not.toHaveBeenCalled();
+	});
+});

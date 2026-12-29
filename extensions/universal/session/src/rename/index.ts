@@ -166,6 +166,18 @@ export default function renameSessionExtension(
 	// （session entry，README「debug 证据链」的 E2E 断言数据源）不生效。
 	setPiHandle(pi);
 
+	// 惯性组合提示（评审 N-4）：manual=false 不注册 rename_session 工具，autoTitle=true
+	// 注册的自动命名 handler 在 agent-tool 模式下按 mode 跳过——设置页显示 agent-tool
+	// 模式但零改名通道且无任何反馈，load 期 warn 一次留痕（工厂每次进程只执行一次，
+	// appendEntry 持久化可归因）。manual=false × autoTitle=false 的显式全关不提示
+	// （已上方 return，显式全关无歧义）。
+	if (!manual && autoTitle && loadRenameConfig().mode === "agent-tool") {
+		logger.warn(
+			"rename-session inert combo: no rename channel in this host (manual=false skips the rename_session tool registration; mode=agent-tool skips auto-rename handlers). Recover: enable the rename switch, or switch mode back to first-stop/first-prompt.",
+			{ manual, autoTitle, mode: "agent-tool" },
+		);
+	}
+
 	if (manual) {
 		registerAutoRenameCommand(pi);
 
