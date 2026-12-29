@@ -94,6 +94,7 @@
     "packages/mobile-renderer/src/views/__tests__/component-render.test.ts",
     "packages/renderer/src/__tests__/composables/use-app-update-ws-split.test.ts",
     "packages/renderer/src/__tests__/composables/useAppUpdate.test.ts",
+    "packages/renderer/src/__tests__/components/settings-update-page.test.ts",
     "packages/runtime/src/cli/__tests__/**",
     "packages/runtime/src/infra/system/__tests__/watchers.part2.real.test.ts",
     "packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts",
