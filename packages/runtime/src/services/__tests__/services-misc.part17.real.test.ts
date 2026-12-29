@@ -943,6 +943,7 @@ interface Captured {
 interface HandlerOpts {  // oe-exempt:20261027:test:
   extensionService?: Record<string, ReturnType<typeof vi.fn>> | undefined
   getRpcClient?: ReturnType<typeof vi.fn> | undefined
+  takePendingUiRequest?: ReturnType<typeof vi.fn> | undefined
 }
 
 
@@ -972,6 +973,8 @@ function makeHandler(opts: HandlerOpts = {}) {
     publishUiRequestsResolved: (sessionId: string, requestIds: readonly string[], reason: string) => {
       cap.resolvedFrames.push({ sessionId, requestIds: [...requestIds], reason })
     },
+    // 挂起 UI 请求摘除口（ctx 现行成员）：fixture 无挂起登记面 → 恒摘不到（undefined）
+    takePendingUiRequest: opts.takePendingUiRequest ?? vi.fn().mockReturnValue(undefined),
   }
   const handler = new ExtensionMessageHandler(ctx as unknown as ConstructorParameters<typeof ExtensionMessageHandler>[0])
   return { ctx, cap, handler, extensionTimeoutMgr }
@@ -1371,10 +1374,27 @@ describe('ExtensionMessageHandler 分发路由（W1 表驱动重构回归锚定�
   describe('extension.ui_response 两路（无 client/正常转发）', () => {
     // [pi1-disposition-chat-flow D7②] bridge 请求短路用例随 plugin-bridge 退役删除（拦截分支已删）。
 
-    it('无活跃 client → 清理 pending + sendError(extension_response_send_failed, "No active session for extension response: s1")', async () => {
-      const { ctx, cap, handler, extensionTimeoutMgr } = makeHandler({ getRpcClient: vi.fn().mockReturnValue(undefined) })
+    it('挂起表 miss → unknownRequest 显式回错（N2 契约：摘除内聚在 takePendingUiRequest，handler 不清超时）', async () => {
+      const { cap, handler, extensionTimeoutMgr } = makeHandler({ getRpcClient: vi.fn().mockReturnValue(undefined) })
       await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
-      expect(extensionTimeoutMgr.removeRequest).toHaveBeenCalledWith('r1')
+      // miss = 真的未知/已终结：显式回错（不再静默写 pi），超时摘除由 takePendingUiRequest 实装承担
+      expect(cap.errors).toHaveLength(1)
+      expect(cap.errors[0]).toMatchObject({
+        id: 'm1',
+        code: 'extension_response_unknown_request',
+        details: { sessionId: 's1' },
+      })
+      expect(extensionTimeoutMgr.removeRequest).not.toHaveBeenCalled()
+      expect(cap.resolvedFrames).toEqual([])
+    })
+
+    it('stdin 通道登记（无 respond 钩子）+ 无活跃 client → 终结帧 respond_undelivered + sendError(sendFailed)', async () => {
+      const { cap, handler } = makeHandler({
+        getRpcClient: vi.fn().mockReturnValue(undefined),
+        takePendingUiRequest: vi.fn().mockReturnValue({ requestId: 'r1' }),
+      })
+      await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
+      expect(cap.resolvedFrames).toEqual([{ sessionId: 's1', requestIds: ['r1'], reason: 'respond-undelivered' }])
       expect(cap.errors).toHaveLength(1)
       expect(cap.errors[0]).toMatchObject({
         id: 'm1',
@@ -1384,15 +1404,17 @@ describe('ExtensionMessageHandler 分发路由（W1 表驱动重构回归锚定�
       })
     })
 
-    it('正常路径 → client.sendExtensionUiResponse(requestId, result, method) + 清理 pending；result undefined 时第二参为 null（?? null）', async () => {
+    it('正常路径 → client.sendExtensionUiResponse(requestId, result, method) + 终结帧 responded；result undefined 时第二参为 null（?? null）', async () => {
       // RT-2#8 契约：sendExtensionUiResponse 返 boolean（false=写 pi 失败），
       // 正常路径 mock 返 true；false→sendError(extension_response_send_failed) 路径
       // 由 extension-message-handler-ui-response.test.ts 覆盖
       const client = { sendExtensionUiResponse: vi.fn().mockReturnValue(true) }
-      const { ctx, cap, handler, extensionTimeoutMgr } = makeHandler({ getRpcClient: vi.fn().mockReturnValue(client) })
+      const { cap, handler } = makeHandler({
+        getRpcClient: vi.fn().mockReturnValue(client),
+        takePendingUiRequest: vi.fn().mockReturnValue({ requestId: 'r1' }),
+      })
       await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
       expect(client.sendExtensionUiResponse).toHaveBeenCalledWith('r1', true, 'confirm')
-      expect(extensionTimeoutMgr.removeRequest).toHaveBeenCalledWith('r1')
       // 应答终结帧（reason='responded'）：另一侧壳据此摘除本地表单（双侧同步收起）
       expect(cap.resolvedFrames).toEqual([{ sessionId: 's1', requestIds: ['r1'], reason: 'responded' }])
       expect(cap.replies).toHaveLength(0)
