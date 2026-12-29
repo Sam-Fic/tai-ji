@@ -243,6 +243,13 @@ describe("handleResume — paused/blocked → active + 清 blocker/noProgressTur
 		expect(details).toMatchObject({ action: "resume", status: "active" });
 	});
 
+	it("resume 清 defer 去重锚（lastDeferredPendingIds=[]，新 episode 首次 defer 必通知——MF-3）", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "paused", lastDeferredPendingIds: ["sa-1", "sa-2"] });
+		handleResume({ action: "resume" }, session, makeFakePorts());
+		expect(session.state?.lastDeferredPendingIds).toEqual([]);
+	});
+
 	it("active 直调 resume 拒绝（机器边外）", () => {
 		const session = createGoalSession();
 		session.state = activeState({ status: "active" });
@@ -266,6 +273,20 @@ describe("handleCancel — active/paused/blocked → cancelled（终态持久保
 		const session = createGoalSession();
 		session.state = activeState({ status: from });
 		expect(() => handleCancel({ action: "cancel" }, session, makeFakePorts())).toThrow(/already terminal/);
+	});
+
+	it("cancel reason 提供即落盘 cancelReason（不静默丢弃——MF-3）；缺省不落键", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "active" });
+		const ports = makeFakePorts();
+		handleCancel({ action: "cancel", reason: "用户决定停止" }, session, ports);
+		expect(session.state?.cancelReason).toBe("用户决定停止");
+		expect(ports.states.at(-1)?.cancelReason).toBe("用户决定停止");
+
+		const session2 = createGoalSession();
+		session2.state = activeState({ status: "active" });
+		handleCancel({ action: "cancel" }, session2, makeFakePorts());
+		expect(session2.state?.cancelReason).toBeUndefined();
 	});
 });
 
@@ -384,7 +405,8 @@ describe("goal_control promptGuidelines — 使用纪律唯一承载位（锚词
 		expect(ADAPTER_SRC).toMatch(
 			/create: proactively start a goal for complex, multi-step work/s,
 		);
-		expect(ADAPTER_SRC).toContain("/goal resume or /goal clear");
+		expect(ADAPTER_SRC).toContain("goal_control(resume)"); // 恢复对 agent 开放（MF-3 与 description 对齐）
+		expect(ADAPTER_SRC).toContain("/goal clear to reset"); // clear 仍归用户
 	});
 
 	it("含 complete 主动触发纪律（objective 实际达成 + evidence 对照每条 successCriteria）", () => {

@@ -105,7 +105,7 @@ export const GoalControlParams = Type.Object(
 		reason: Type.Optional(
 			Type.String({
 				description:
-				"必填。具体阻塞条件及已尝试的方案。不要用于不确定、困难、缓慢或未完成的工作——继续做。",
+				"report_blocked 必填：具体阻塞条件及已尝试的方案，不要用于不确定、困难、缓慢或未完成的工作（继续做）。cancel 可选：取消原因，提供即落盘为取消记录。",
 			}),
 		),
 	},
@@ -362,6 +362,9 @@ export function handleResume(
 
 	state.lastBlockerReason = null;
 	state.noProgressTurns = 0;
+	// resume = 新激活周期：defer 去重锚清零（与 /goal resume 同语义，command-adapter
+	// resumeToActiveState 注释——旧锚会把新 episode 的首次 defer 通知吞掉）
+	state.lastDeferredPendingIds = [];
 	state.status = transitionStatus(state.status, "active");
 
 	persistState(session, ports);
@@ -380,7 +383,7 @@ export function handleResume(
  * reason 参数（已登记模型对齐遗留项）。
  */
 export function handleCancel(
-	_params: GoalControlParamsT,
+	params: GoalControlParamsT,
 	session: GoalSession,
 	ports: ServicePorts,
 ): GoalControlDetails {
@@ -389,6 +392,11 @@ export function handleCancel(
 	if (state.status === "complete" || state.status === "cancelled") {
 		throw new Error(`Goal is already terminal (status: ${state.status}). Only an active/paused/blocked goal can cancel.`);
 	}
+
+	// cancel reason 提供即落盘（模型 4.18「可选 reason 落盘」；持久承载 = 扁平可选
+	// cancelReason 字段，不等 link.reasons 嵌套结构——MF-3 修后口径）
+	const cancelReason = params.reason?.trim();
+	if (cancelReason) state.cancelReason = cancelReason;
 
 	finalizeAndPersist(state, "cancelled", ports);
 	runUiChannelSafe("cancel", state.goalId, () => {
@@ -425,8 +433,13 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 		promptGuidelines: [
 			// create：主动用于复杂多步骤任务，翻转原「显式启动」策略——让 goal 真正可用。
 			// 门槛：3+ 步骤 / 多文件 / 需完成验证，避免对琐碎任务滥建 goal 变噪音。
-			// 非终态旧 goal 挡 create——恢复/清理由用户经 /goal 命令做。
-			"create: proactively start a goal for complex, multi-step work (3+ steps, multi-file, or needs completion verification). Do NOT create for trivial single-step tasks, ordinary lookups, or when an active/paused/blocked goal already exists — creating then fails; ask the user to run /goal resume or /goal clear first. Test: 'is this worth tracking to completion with verification?' — if yes, create a goal.",
+			// 非终态旧 goal 挡 create——恢复可经 agent resume；/goal clear（清空重置）仍归用户。
+			"create: proactively start a goal for complex, multi-step work (3+ steps, multi-file, or needs completion verification). Do NOT create for trivial single-step tasks, ordinary lookups, or when an active/paused/blocked goal already exists — creating then fails; resume the existing goal via goal_control(resume) if the work should continue, or ask the user to run /goal clear to reset. Test: 'is this worth tracking to completion with verification?' — if yes, create a goal.",
+			// resume：仅 paused/blocked 且确有继续依据（新信息/障碍解除/用户示意）；user pause
+			// 是用户夺回控制权，agent 不得仅因任务未完成而擅自撤销。
+			"resume: call only when a paused/blocked goal has concrete grounds to continue (new information, blocker resolved, or the user signaled to proceed). A user-issued /goal pause is the user reclaiming control — do not resume it merely because the task is unfinished.",
+			// cancel：终态持久保留；只在用户明确表示不再继续时调用，不自行放弃目标。
+			"cancel: terminal and persisted. Call only when the user explicitly says the work should stop — never cancel on your own initiative because progress is slow or hard. An optional reason is persisted as the cancellation record.",
 			// 全解耦下 todo 非硬前置——objective 实际达成才算（与 handleComplete「todo 由 AI 自判」一致）
 			"complete: proactively call when the active goal's objective is actually achieved, not merely in progress. Evidence must meet every successCriteria condition — not assumptions, intent, or partial progress. Finishing all todos (incl. verification todos) is the usual readiness signal, but the real bar is the objective being met — you decide.",
 			// ≥3 distinct approaches 或同一 blocker 跨连续 turns（T7）；达到阈值后报告，不反复报告同一 blocker
@@ -500,7 +513,11 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 					? theme.fg("accent", "create") + (slug ? theme.fg("dim", ` ${slug}`) : "")
 					: action === "complete"
 						? theme.fg("success", "complete")
-						: theme.fg("error", "report_blocked");
+						: action === "resume"
+							? theme.fg("accent", "resume")
+							: action === "cancel"
+								? theme.fg("warning", "cancel")
+								: theme.fg("error", "report_blocked");
 			return new Text(theme.fg("toolTitle", theme.bold("goal_control ")) + actionLabel, 0, 0);
 		},
 
@@ -531,7 +548,16 @@ function renderLegacyGoalResult(d: GoalControlDetails | undefined, theme: Theme)
 				: d.status === "blocked"
 					? "error"
 					: "muted";
-	const label = d.action === "create" ? "Created" : d.action === "complete" ? "Completed" : "Blocked";
+	const label =
+		d.action === "create"
+			? "Created"
+			: d.action === "complete"
+				? "Completed"
+				: d.action === "resume"
+					? "Resumed"
+					: d.action === "cancel"
+						? "Cancelled"
+						: "Blocked";
 	const slugSuffix = d.slug ? theme.fg("dim", ` ${d.slug}`) : "";
 	return new Text(theme.fg(statusColor, `◆ Goal ${label}`) + slugSuffix, 0, 0);
 }

@@ -73,4 +73,11 @@ export interface GoalRuntimeState {
 	 * （与现有 goal 字段同款语义）；resume / 进入托管时重置（新一轮计数 episode）。
 	 */
 	noProgressTurns?: number;
+	/**
+	 * 取消原因（agent goal_control cancel 或用户命令提供时落盘；模型 4.18「可选 reason
+	 * 落盘」）。optional：旧持久化数据无此字段 → deserialize 可选解析 undefined；持久
+	 * 承载为扁平可选字段（不等 link.reasons 嵌套结构——阶段 9 MF-3 裁决：一个可选字符串
+	 * 不应被未物化的嵌套值对象图绑架）。
+	 */
+	cancelReason?: string;
 }

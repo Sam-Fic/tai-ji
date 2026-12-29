@@ -124,6 +124,9 @@ export function deserializeState(data: Record<string, unknown>): GoalRuntimeStat
 					? Math.min(Math.max(data.noProgressTurns, 0), NO_PROGRESS_HARD_LIMIT)
 					: 0
 				: undefined,
+		// cancelReason 可选解析：旧持久化数据无此字段 → undefined；非 string 脏值防御性
+		// 丢弃（与 noAsk 同款可选解析惯例，不 throw 丢整个 state——MF-3 修后新增）
+		cancelReason: typeof data.cancelReason === "string" ? data.cancelReason : undefined,
 	};
 }
 
