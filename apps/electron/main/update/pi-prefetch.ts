@@ -16,7 +16,7 @@ import { toErrorMessage } from '../utils/error-message'
 import { appendUpdateError } from './error-log.js'
 import { ensurePiInstalled } from './pi-guidance.js'
 import { hasInstalledPi, type PiProgress } from './pi-runtime-cache.js'
-import { readProxyConfig, resolveProxyUrl } from './proxy-config.js'
+import { readProxyConfig, resolveProxyUrl, stripCredential } from './proxy-config.js'
 import { UPDATE_ERROR_MESSAGES, type UpdateErrorCode } from './types.js'
 
 // pi 下载进度回调形态单点定义在 pi-runtime-cache.ts（与 PiCacheOptions 同文件）；此处 re-export
@@ -123,6 +123,11 @@ export function isReportedUpdateFailure(value: unknown): value is ReportedUpdate
   return value instanceof ReportedUpdateFailure
 }
 
+function sanitizedProxyUrlForLog(): string | undefined {
+  const url = resolveProxyUrl(readProxyConfig())
+  return url === undefined ? undefined : stripCredential(url).safeUrl
+}
+
 export function reportUpdateErrorAndThrow(
   deps: IpcHandlerDeps,
   params: { source: string; stage: UpdateStage; errorCode: UpdateErrorCode; message: string; suggestion: string; rawCause: string },
@@ -139,7 +144,7 @@ export function reportUpdateErrorAndThrow(
     stage: params.stage,
     errorCode: errorPayload.errorCode,
     rawCause: params.rawCause,
-    proxyUrl: resolveProxyUrl(readProxyConfig()),
+    proxyUrl: sanitizedProxyUrlForLog(),
   })
   const win = deps.getMainWindow()
   if (win && !win.isDestroyed()) {

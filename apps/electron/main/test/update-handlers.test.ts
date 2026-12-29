@@ -123,37 +123,12 @@ describe('W2: update-handlers IPC (W2TC7)', () => {
     vi.clearAllMocks()
   })
 
-  it('W2TC7c: checkForLatestRelease 返回 null → info=null 且非限额（确认无新版）', async () => {
-    const checkForLatestRelease = vi.fn(async (): Promise<LatestReleaseInfo | null> => null)
-    const mockChecker: IReleaseChecker = { checkForLatestRelease, fetchReleaseByTag: stubFetchReleaseByTag() }
-
-    registerUpdateHandlers({ releaseChecker: mockChecker } as never)
-
-    const handler = handlers.get('update:check')!
-    const result = await handler({}, {})
-    expect(result).toEqual({ info: null, rateLimited: false })
-  })
-
-  it('W2TC7d: releaseChecker=undefined（未注入）→ handler 返回 null 形状，不调 checkForLatestRelease', async () => {
+  it('W2TC7c: B1 通道不可用 → delegate 拒绝 fail-visible（不回假阴性形状）', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     registerUpdateHandlers({} as never)
 
     const handler = handlers.get('update:check')!
-    const result = await handler({}, { force: true })
-    expect(result).toEqual({ info: null, rateLimited: false })
-  })
-
-  it('W2TC7e: checkForLatestRelease 抛错 → handler 兜底返回 null 形状不 reject', async () => {
-    const checkForLatestRelease = vi.fn(async (): Promise<LatestReleaseInfo | null> => {
-      throw new Error('checker crash')
-    })
-    const mockChecker: IReleaseChecker = { checkForLatestRelease, fetchReleaseByTag: stubFetchReleaseByTag() }
-    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    registerUpdateHandlers({ releaseChecker: mockChecker } as never)
-
-    const handler = handlers.get('update:check')!
-    const result = await handler({}, {})
-    expect(result).toEqual({ info: null, rateLimited: false })
+    await expect(handler({}, {})).rejects.toMatchObject({ message: 'runtime B1 channel unavailable' })
     expect(errSpy).toHaveBeenCalled()
     errSpy.mockRestore()
   })

@@ -41,7 +41,7 @@ import { buildSafeEnv } from './safe-env.js'
 import { getProcessTreeOps } from './process-tree/index.js'
 import { readRemoteAccessConfig } from '../remote-access/store.js'
 import { resolveMobileDistEnv, resolveMobileDistPath, type MobileDistEnv } from '../remote-access/mobile-dist.js'
-import { acceptB1RuntimeFrame, clearB1RuntimeChannel, setB1RuntimeChannel } from '../update/b1-ipc.js'
+import { acceptB1RuntimeFrame, clearB1RuntimeChannel, notifyB1RuntimeReady, setB1RuntimeChannel } from '../update/b1-ipc.js'
 
 /**
  * 打包模式 runtime stderr 兜底写流（module 级单例，lazy 创建）。
@@ -469,17 +469,18 @@ export function spawnRuntimeProcess(
   })
 
   // listen 就绪信令（IPC 通道）：runtime 在 WS server listen 成功后发
-  // {type:'runtime-ready'}（packages/runtime/src/index.ts）。该类型透传 onReady；
-  // B1 升级域消息族（runtime→main 方向：install 请求/进度/检查下载回执）转发
-  // update/b1-ipc 总线（update-handlers 受理器消费）；main→runtime 方向帧自 runtime
-  // 到达属方向漂移（runtime 是发送方），warn 丢弃不静默；其余消息（当前无）忽略。
-  // supervisor 侧负责代际校验（迟到/错代丢弃）。
+  // {type:'runtime-ready'}（packages/runtime/src/index.ts）。该类型透传 onReady，并
+  // 同点通知 update/b1-ipc 的 ready 监听者（ready 后推送类帧的触发源）；B1 升级域消息族
+  // （runtime→main 方向：install 请求/进度/检查下载回执）转发 update/b1-ipc 总线
+  // （update-handlers 受理器消费，受理端按 sender child 比对做代际校验）；main→runtime
+  // 方向帧自 runtime 到达属方向漂移（runtime 是发送方），warn 丢弃不静默；其余消息忽略。
   child.on('message', (msg: unknown) => {
     if ((msg as { type?: unknown } | null)?.type === 'runtime-ready') {
+      notifyB1RuntimeReady()
       onReady?.()
       return
     }
-    acceptB1RuntimeFrame(msg)
+    acceptB1RuntimeFrame(msg, child)
   })
 
   // 打包态 stderr 背压丢弃计数（dev 走 console 转发无此路径，恒 0）：闭包变量生命周期

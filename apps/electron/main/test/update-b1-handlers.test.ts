@@ -6,6 +6,7 @@ import {
   B1_UPDATE_INSTALL_ACCEPTED_TYPE,
   B1_UPDATE_INSTALL_REQUEST_TYPE,
   B1_UPDATE_PROGRESS_TYPE,
+  B1_UPDATE_PROXY_HINT_TYPE,
   B1_UPDATE_RESULT_TYPE,
   PI_VERSION,
 } from '@taiji/shared'
@@ -70,6 +71,7 @@ import {
   acceptB1RuntimeFrame,
   clearB1RuntimeChannel,
   dispatchB1Frame,
+  notifyB1RuntimeReady,
   onB1Frame,
   sendB1FrameToRuntime,
   setB1RuntimeChannel,
@@ -151,6 +153,7 @@ function framesOfType(child: FakeChild, type: string): Array<Record<string, unkn
   return child.sent.filter((frame) => (frame as { type?: string }).type === type) as Array<Record<string, unknown>>
 }
 
+
 beforeEach(() => {
   handlers.clear()
   vi.clearAllMocks()
@@ -227,6 +230,40 @@ describe('b1 消息族受理正反（acceptB1RuntimeFrame）', () => {
     spy.off()
   })
 
+  it('旧代 child 迟到帧（sender 与当前通道不符）→ stale-generation 丢弃', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const spy = spyDispatch()
+    const current = makeFakeChild()
+    const stale = makeFakeChild()
+    setB1RuntimeChannel(current as never)
+    expect(acceptB1RuntimeFrame({ type: B1_UPDATE_PROGRESS_TYPE, phase: 'downloading', progress: { percent: 10 } }, stale as never)).toBe('stale-generation')
+    expect(spy).not.toHaveBeenCalled()
+    expect(acceptB1RuntimeFrame({ type: B1_UPDATE_PROGRESS_TYPE, phase: 'downloading', progress: { percent: 10 } }, current as never)).toBe('accepted')
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('stale-generation'))
+    spy.off()
+  })
+
+  it('代理提示：runtime ready 信令 → 已解析 proxyUrl 提示帧；直连 → 帧不携带 proxyUrl', () => {
+    proxyMocks.readProxyConfig.mockReturnValue({ mode: 'manual', httpProxy: 'http://proxy.test:8080' })
+    proxyMocks.resolveProxyUrl.mockReturnValue('http://proxy.test:8080')
+    const child = register()
+    expect(framesOfType(child, B1_UPDATE_PROXY_HINT_TYPE)).toHaveLength(0)
+    notifyB1RuntimeReady()
+    expect(framesOfType(child, B1_UPDATE_PROXY_HINT_TYPE)).toEqual([
+      { type: B1_UPDATE_PROXY_HINT_TYPE, proxyUrl: 'http://proxy.test:8080' },
+    ])
+  })
+
+  it('代理提示：通道不可用时不发送不报错（下次 ready 再推）', () => {
+    proxyMocks.readProxyConfig.mockReturnValue({ mode: 'manual', httpProxy: 'http://proxy.test:8080' })
+    proxyMocks.resolveProxyUrl.mockReturnValue('http://proxy.test:8080')
+    const child = register()
+    child.connected = false
+    expect(() => notifyB1RuntimeReady()).not.toThrow()
+    expect(child.sent).toHaveLength(0)
+  })
+
   it('非 B1 帧 → ignored 不分发', () => {
     const spy = spyDispatch()
     expect(acceptB1RuntimeFrame({ type: 'something-else' })).toBe('ignored')
@@ -242,33 +279,66 @@ describe('b1 委托转发与回执回帧', () => {
     proxyMocks.resolveProxyUrl.mockReturnValue('http://proxy.test:8080')
     const child = register()
     const pending = handlers.get('update:check')!({}, {})
-    expect(child.sent).toContainEqual({ type: B1_UPDATE_CHECK_REQUEST_TYPE, proxyUrl: 'http://proxy.test:8080' })
-    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: FIXTURE, rateLimited: true }, resultRef: null, error: null })
+    const sentFrame = framesOfType(child, B1_UPDATE_CHECK_REQUEST_TYPE)[0]
+    expect(sentFrame).toMatchObject({ type: B1_UPDATE_CHECK_REQUEST_TYPE, proxyUrl: 'http://proxy.test:8080' })
+    expect(typeof sentFrame.requestId).toBe('string')
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: FIXTURE, rateLimited: true }, resultRef: null, error: null, requestId: sentFrame.requestId })
     await expect(pending).resolves.toEqual({ info: FIXTURE, rateLimited: true })
   })
 
   it('check 委托：无代理配置 → 帧不携带 proxyUrl 字段', async () => {
     const child = register()
     const pending = handlers.get('update:check')!({}, {})
-    expect(child.sent).toContainEqual({ type: B1_UPDATE_CHECK_REQUEST_TYPE })
-    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: null, rateLimited: false }, resultRef: null, error: null })
+    const sentFrame = framesOfType(child, B1_UPDATE_CHECK_REQUEST_TYPE)[0]
+    expect(sentFrame).toMatchObject({ type: B1_UPDATE_CHECK_REQUEST_TYPE })
+    expect(sentFrame).not.toHaveProperty('proxyUrl')
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: null, rateLimited: false }, resultRef: null, error: null, requestId: sentFrame.requestId })
     await expect(pending).resolves.toEqual({ info: null, rateLimited: false })
   })
 
-  it('check 失败回帧 → 兜底 {info:null, rateLimited:false} 不 reject', async () => {
+  it('check 失败回帧 → fail-visible 拒绝（error 细节透出，不改写为假阴性）', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const child = register()
+    const pending = handlers.get('update:check')!({}, {})
+    const sentFrame = framesOfType(child, B1_UPDATE_CHECK_REQUEST_TYPE)[0]
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'check exploded', errorCode: 'UPDATE_CHECK_FAILED' }, requestId: sentFrame.requestId })
+    await expect(pending).rejects.toMatchObject({ message: 'check exploded', errorCode: 'UPDATE_CHECK_FAILED' })
+    expect(errSpy).toHaveBeenCalled()
+  })
+
+  it('check 回执按 requestId 配对：并发乱序回执不错配', async () => {
+    const child = register()
+    const pendingA = handlers.get('update:check')!({}, {})
+    const pendingB = handlers.get('update:check')!({}, {})
+    const frames = framesOfType(child, B1_UPDATE_CHECK_REQUEST_TYPE)
+    expect(frames).toHaveLength(2)
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'busy', errorCode: 'UPDATE_CHECK_BUSY' }, requestId: frames[1].requestId })
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: FIXTURE, rateLimited: false }, resultRef: null, error: null, requestId: frames[0].requestId })
+    await expect(pendingA).resolves.toEqual({ info: FIXTURE, rateLimited: false })
+    await expect(pendingB).rejects.toMatchObject({ message: 'busy' })
+  })
+
+  it('回执 requestId 无匹配 pending → warn 丢弃不错配', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    register()
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'success', checkResult: { info: FIXTURE, rateLimited: false }, resultRef: null, error: null, requestId: 'stale-id' })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('without matching pending request'))
+  })
+
+  it('runtime 通道死亡 → pending 显式排空拒绝（renderer IPC 不悬挂）', async () => {
     register()
     const pending = handlers.get('update:check')!({}, {})
-    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'check', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'check exploded', errorCode: 'UPDATE_CHECK_FAILED' } })
-    await expect(pending).resolves.toEqual({ info: null, rateLimited: false })
-    expect(errSpy).not.toHaveBeenCalled()
+    const pendingDownload = handlers.get('update:download')!({}, { version: '0.9.0' })
+    clearB1RuntimeChannel()
+    await expect(pending).rejects.toMatchObject({ message: 'runtime update channel lost' })
+    await expect(pendingDownload).rejects.toMatchObject({ message: 'runtime update channel lost' })
   })
 
-  it('check 委托：B1 通道不可用 → 兜底形状不挂起（fail-fast）', async () => {
+  it('check 委托：B1 通道不可用 → 显式拒绝不静默（fail-fast）', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const child = register()
     child.connected = false
-    await expect(handlers.get('update:check')!({}, {})).resolves.toEqual({ info: null, rateLimited: false })
+    await expect(handlers.get('update:check')!({}, {})).rejects.toMatchObject({ message: 'runtime B1 channel unavailable' })
     expect(child.sent).toHaveLength(0)
     expect(errSpy).toHaveBeenCalled()
   })
@@ -277,15 +347,17 @@ describe('b1 委托转发与回执回帧', () => {
     proxyMocks.resolveProxyUrl.mockReturnValue('http://proxy.test:8080')
     const child = register()
     const pending = handlers.get('update:download')!({}, { version: '0.9.0' })
-    expect(child.sent).toContainEqual({ type: B1_UPDATE_DOWNLOAD_REQUEST_TYPE, version: '0.9.0', proxyUrl: 'http://proxy.test:8080' })
-    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'success', checkResult: null, resultRef: { kind: 'preloaded-json', path: '/tmp/preloaded-update.json' }, error: null })
+    const sentFrame = framesOfType(child, B1_UPDATE_DOWNLOAD_REQUEST_TYPE)[0]
+    expect(sentFrame).toMatchObject({ type: B1_UPDATE_DOWNLOAD_REQUEST_TYPE, version: '0.9.0', proxyUrl: 'http://proxy.test:8080' })
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'success', checkResult: null, resultRef: { kind: 'preloaded-json', path: '/tmp/preloaded-update.json' }, error: null, requestId: sentFrame.requestId })
     await expect(pending).resolves.toEqual({ downloaded: true })
   })
 
   it('download 失败回帧 → 可序列化拒绝（stage/message/errorCode 随错误回执透出）', async () => {
-    register()
+    const child = register()
     const pending = handlers.get('update:download')!({}, { version: '0.9.0' })
-    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'download exploded', errorCode: 'UPDATE_NETWORK_FAILED' } })
+    const sentFrame = framesOfType(child, B1_UPDATE_DOWNLOAD_REQUEST_TYPE)[0]
+    acceptB1RuntimeFrame({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'download exploded', errorCode: 'UPDATE_NETWORK_FAILED' }, requestId: sentFrame.requestId })
     await expect(pending).rejects.toMatchObject({
       stage: 'downloading',
       message: 'download exploded',
@@ -341,6 +413,7 @@ describe('b1 install 受理与回执回帧', () => {
         checkResult: null,
         resultRef: { kind: 'update-result-json', path: getUpdateResultFile() },
         error: null,
+        piOnly: false,
       },
     ])
   })
@@ -378,6 +451,7 @@ describe('b1 install 受理与回执回帧', () => {
         checkResult: null,
         resultRef: { kind: 'preloaded-json', path: '/tmp/pre.zip' },
         error: null,
+        piOnly: true,
       },
     ])
   })

@@ -26,6 +26,7 @@
  *   + update/manual-claim + update/upgrade-fetch
  */
 import { mkdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { app, ipcMain, shell } from 'electron'
 import type { LatestReleaseInfo, CompatibleRestartCapability, IProxyConfig, UpdateSettings, UpdateCheckResult, ProxyTestResult, UpdateInstallResult, UpdateStage } from '@taiji/shared'
 import {
@@ -33,6 +34,7 @@ import {
   B1_UPDATE_DOWNLOAD_REQUEST_TYPE,
   B1_UPDATE_INSTALL_REQUEST_TYPE,
   B1_UPDATE_INSTALL_ACCEPTED_TYPE,
+  B1_UPDATE_PROXY_HINT_TYPE,
   B1_UPDATE_RESULT_TYPE,
   UPDATE_CHECK,
   UPDATE_DOWNLOAD,
@@ -61,7 +63,7 @@ import {
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { UpdateError } from '../update/types.js'
 import type { UpdateErrorInfo } from '../update/types.js'
-import { readProxyConfig, writeProxyConfig, resolveProxyUrl } from '../update/proxy-config.js'
+import { readProxyConfig, writeProxyConfig, resolveProxyUrl, stripCredential } from '../update/proxy-config.js'
 import { validateRelease } from '../update/validate-release.js'
 import { readPendingUpdate } from '../update/pending-update.js'
 import { getDataDir } from '@taiji/shared/paths'
@@ -84,7 +86,7 @@ import {
   getCompatibleRestartCapability,
   type CompatibleRestartHandler,
 } from '../update/compat-restart.js'
-import { sendB1FrameToRuntime, onB1Frame } from '../update/b1-ipc.js'
+import { sendB1FrameToRuntime, onB1Frame, onB1ChannelCleared, onB1RuntimeReady } from '../update/b1-ipc.js'
 
 /**
  * 测试代理连接。
@@ -173,7 +175,7 @@ async function testProxyConnection(config: IProxyConfig): Promise<ProxyTestResul
       stage: info.stage,
       errorCode: info.code,
       rawCause: classified.rawCause,
-      proxyUrl,
+      proxyUrl: stripProxyUrlForLog(proxyUrl),
       engine: err instanceof CurlFetchError ? 'curl' : 'undici',
     })
     return { success: false, code: info.code, message: info.message, suggestion: info.suggestion }
@@ -248,7 +250,7 @@ function logDelegateError(source: 'download' | 'install' | 'check', stage: Updat
     source,
     stage,
     rawCause: toErrorMessage(err),
-    proxyUrl: resolveProxyUrl(readProxyConfig()),
+    proxyUrl: stripProxyUrlForLog(resolveProxyUrl(readProxyConfig())),
   })
 }
 
@@ -276,8 +278,13 @@ function delegateProxyUrl(): string | undefined {
   return resolveProxyUrl(readProxyConfig())
 }
 
+function stripProxyUrlForLog(proxyUrl: string | undefined): string | undefined {
+  return proxyUrl === undefined ? undefined : stripCredential(proxyUrl).safeUrl
+}
+
 interface PendingCheckResolver {
   resolve: (result: UpdateCheckResult) => void
+  reject: (err: unknown) => void
 }
 
 interface PendingDownloadSettler {
@@ -285,21 +292,40 @@ interface PendingDownloadSettler {
   reject: (err: unknown) => void
 }
 
-const pendingCheckResolvers: PendingCheckResolver[] = []
-const pendingDownloadSettlers: PendingDownloadSettler[] = []
+// 回执关联锚（requestId → pending）：runtime 并发受理下回执乱序（忙拒快速失败先于慢速
+// 成功到达），FIFO shift 配对会错配；断连时按通道死亡事件显式排空（fail-visible 拒绝
+// 回 renderer），不悬挂 IPC Promise。
+const pendingCheckResolvers = new Map<string, PendingCheckResolver>()
+const pendingDownloadSettlers = new Map<string, PendingDownloadSettler>()
+
+function rejectAllPending(reason: string): void {
+  for (const entry of pendingCheckResolvers.values()) entry.reject(new Error(reason))
+  pendingCheckResolvers.clear()
+  for (const entry of pendingDownloadSettlers.values()) entry.reject(new Error(reason))
+  pendingDownloadSettlers.clear()
+}
+
+function sendProxyHintToRuntime(): void {
+  const proxyUrl = delegateProxyUrl()
+  sendB1FrameToRuntime({
+    type: B1_UPDATE_PROXY_HINT_TYPE,
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+  })
+}
 
 function delegateUpdateCheck(): Promise<UpdateCheckResult> {
   const proxyUrl = delegateProxyUrl()
   return new Promise<UpdateCheckResult>((resolve, reject) => {
-    const entry: PendingCheckResolver = { resolve }
-    pendingCheckResolvers.push(entry)
+    const requestId = randomUUID()
+    const entry: PendingCheckResolver = { resolve, reject }
+    pendingCheckResolvers.set(requestId, entry)
     const sent = sendB1FrameToRuntime({
       type: B1_UPDATE_CHECK_REQUEST_TYPE,
+      requestId,
       ...(proxyUrl !== undefined ? { proxyUrl } : {}),
     })
     if (!sent) {
-      const idx = pendingCheckResolvers.indexOf(entry)
-      if (idx >= 0) pendingCheckResolvers.splice(idx, 1)
+      pendingCheckResolvers.delete(requestId)
       reject(new Error('runtime B1 channel unavailable'))
     }
   })
@@ -308,16 +334,17 @@ function delegateUpdateCheck(): Promise<UpdateCheckResult> {
 function delegateUpdateDownload(version: string): Promise<{ downloaded: boolean }> {
   const proxyUrl = delegateProxyUrl()
   return new Promise<{ downloaded: boolean }>((resolve, reject) => {
+    const requestId = randomUUID()
     const entry: PendingDownloadSettler = { resolve, reject }
-    pendingDownloadSettlers.push(entry)
+    pendingDownloadSettlers.set(requestId, entry)
     const sent = sendB1FrameToRuntime({
       type: B1_UPDATE_DOWNLOAD_REQUEST_TYPE,
       version,
+      requestId,
       ...(proxyUrl !== undefined ? { proxyUrl } : {}),
     })
     if (!sent) {
-      const idx = pendingDownloadSettlers.indexOf(entry)
-      if (idx >= 0) pendingDownloadSettlers.splice(idx, 1)
+      pendingDownloadSettlers.delete(requestId)
       reject(new Error('runtime B1 channel unavailable'))
     }
   })
@@ -399,13 +426,18 @@ async function executeInstallCore(deps: IpcHandlerDeps, compatibleRestartHandler
     }
     return { response, filePath, releaseVersion: release.version }
   } catch (err) {
-    // pi 预取失败：应用包产物仍然有效，不清 preloaded（重试只重新下载 pi）
-    if (err instanceof PiPrefetchError) reportPiFailure(deps, 'install', 'UPDATE_PI_DOWNLOAD_FAILED', err)
-    // pi-only 支 restart 失败：同样不清 preloaded——本支先 throw，下方的 clearPreloadedUpdate
-    // 不执行：此刻 pi 已装进 runtime-cache、应用包产物完全有效，清掉会让重试报
+    // pi-only 支 restart 失败：不清 preloaded——本支 throw 后跳过下方 clearPreloadedUpdate：
+    // 此刻 pi 已装进 runtime-cache、应用包产物完全有效，清掉会让重试报
     // No preloaded update available，且 pi-only 支因「目标已装」不再触发，同版本应用被迫
     // 全量重下；保留 preloaded 后重试走应用支从本地产物完成恢复（零下载）。
-    if (err instanceof PiRestartError) reportPiFailure(deps, 'install', 'UPDATE_PI_RESTART_FAILED', err)
+    if (err instanceof PiPrefetchError) {
+      reportPiFailure(deps, 'install', 'UPDATE_PI_DOWNLOAD_FAILED', err)
+      throw err
+    }
+    if (err instanceof PiRestartError) {
+      reportPiFailure(deps, 'install', 'UPDATE_PI_RESTART_FAILED', err)
+      throw err
+    }
     // install 失败清 preloaded：避免重试反复命中同一产物（spawn 失败/权限错误等非完整性失败），
     // 下次重试强制走完整重下 + 重新校验，杜绝死循环。
     clearPreloadedUpdate()
@@ -427,7 +459,7 @@ function reportInstallError(deps: IpcHandlerDeps, err: unknown): { stage: Update
       stage: f.stage,
       errorCode: f.code,
       rawCause: err.rawCause,
-      proxyUrl: resolveProxyUrl(readProxyConfig()),
+      proxyUrl: stripProxyUrlForLog(resolveProxyUrl(readProxyConfig())),
     })
   } else {
     errorPayload = {
@@ -441,7 +473,7 @@ function reportInstallError(deps: IpcHandlerDeps, err: unknown): { stage: Update
       source: 'install',
       stage: 'replacing',
       rawCause: toErrorMessage(err),
-      proxyUrl: resolveProxyUrl(readProxyConfig()),
+      proxyUrl: stripProxyUrlForLog(resolveProxyUrl(readProxyConfig())),
     })
   }
   pushUpdateErrorEvent(deps, errorPayload)
@@ -465,6 +497,7 @@ async function runInstallForRuntime(deps: IpcHandlerDeps, compatibleRestartHandl
       checkResult: null,
       resultRef: piOnly ? { kind: 'preloaded-json' as const, path: filePath } : { kind: 'update-result-json' as const, path: getUpdateResultFile() },
       error: null,
+      piOnly,
     })
   } catch (err) {
     const payload = reportInstallError(deps, err)
@@ -484,6 +517,8 @@ async function runInstallForRuntime(deps: IpcHandlerDeps, compatibleRestartHandl
 }
 
 let b1ListenerUnsubscribe: (() => void) | null = null
+let channelClearedUnsubscribe: (() => void) | null = null
+let runtimeReadyUnsubscribe: (() => void) | null = null
 
 function registerB1FrameListener(deps: IpcHandlerDeps, compatibleRestartHandler: CompatibleRestartHandler): void {
   b1ListenerUnsubscribe?.()
@@ -498,18 +533,31 @@ function registerB1FrameListener(deps: IpcHandlerDeps, compatibleRestartHandler:
     }
     if (isB1UpdateResultFrame(frame)) {
       if (frame.action === 'check') {
-        const pending = pendingCheckResolvers.shift()
-        if (!pending) return
+        const requestId = typeof frame.requestId === 'string' ? frame.requestId : ''
+        const pending = requestId !== '' ? pendingCheckResolvers.get(requestId) : undefined
+        if (!pending) {
+          console.warn(`[update:check] result frame without matching pending request (requestId=${requestId || '-'}, outcome=${frame.outcome}) — dropped`)
+          return
+        }
+        pendingCheckResolvers.delete(requestId)
         if (frame.outcome === 'success') {
           pending.resolve(frame.checkResult)
           return
         }
-        pending.resolve({ info: null, rateLimited: false })
+        const err = new Error(frame.error.message)
+        if (frame.error.errorCode !== undefined) (err as Error & { errorCode?: string }).errorCode = frame.error.errorCode
+        if (frame.error.suggestion !== undefined) (err as Error & { suggestion?: string }).suggestion = frame.error.suggestion
+        pending.reject(err)
         return
       }
       if (frame.action === 'download') {
-        const pending = pendingDownloadSettlers.shift()
-        if (!pending) return
+        const requestId = typeof frame.requestId === 'string' ? frame.requestId : ''
+        const pending = requestId !== '' ? pendingDownloadSettlers.get(requestId) : undefined
+        if (!pending) {
+          console.warn(`[update:download] result frame without matching pending request (requestId=${requestId || '-'}, outcome=${frame.outcome}) — dropped`)
+          return
+        }
+        pendingDownloadSettlers.delete(requestId)
         if (frame.outcome === 'success') {
           pending.resolve({ downloaded: true })
           return
@@ -527,8 +575,12 @@ function registerB1FrameListener(deps: IpcHandlerDeps, compatibleRestartHandler:
  * @param deps 注入依赖（releaseChecker / updateOrchestrator / getMainWindow）
  */
 export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
-  pendingCheckResolvers.length = 0
-  pendingDownloadSettlers.length = 0
+  pendingCheckResolvers.clear()
+  pendingDownloadSettlers.clear()
+  channelClearedUnsubscribe?.()
+  runtimeReadyUnsubscribe?.()
+  channelClearedUnsubscribe = onB1ChannelCleared(() => rejectAllPending('runtime update channel lost'))
+  runtimeReadyUnsubscribe = onB1RuntimeReady(() => sendProxyHintToRuntime())
   const sendPiGuidance = (guidance: import('@taiji/shared').PiGuidance | null): void => {
     const win = deps.getMainWindow()
     if (win && !win.isDestroyed()) win.webContents.send(PI_GUIDANCE_CHANGED, guidance)
@@ -585,13 +637,15 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // ── update:check（w2：检测最新版）──────────────────────────────
   // 返回 UpdateCheckResult（RM2.3 信号透传）：info=null 时经 rateLimited 区分
   // 「确认无新版」与「限额退避中」——renderer 据此显示非侵入提示而非假阴性。
+  // 委托失败（B1 通道不可用 / runtime 失败回执）fail-visible 拒绝，不改写为
+  // {info:null} 假阴性——失败是 rateLimited 二元之外的第三种真值，吞掉即伪造输出。
   ipcMain.handle(UPDATE_CHECK, async (_event, _payload?: { force?: boolean }): Promise<UpdateCheckResult> => {
     try {
       return await delegateUpdateCheck()
     } catch (err) {
       console.error('[update:check] delegate failed:', err)
       logDelegateError('check', 'downloading', err)
-      return { info: null, rateLimited: false }
+      throw err
     }
   })
 
@@ -661,6 +715,7 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       }
     }
     writeProxyConfig(config)
+    sendProxyHintToRuntime()
     return { success: true }
   })
 
