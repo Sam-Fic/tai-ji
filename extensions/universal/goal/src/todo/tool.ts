@@ -96,7 +96,8 @@ export function handleAdd(state: TodoSessionState, params: TodoParamsT): string 
 			'add requires texts parameter (non-empty array). Correct: {"action":"add","texts":["..."]}',
 		);
 	}
-	// addTodos 内部对空项 trim+throw（C1）；旧列表全部 completed 时自动清理（auto-GC）
+	// addTodos 内部对空项 trim+throw（C1）；旧列表全部 completed 时不清列表（auto-GC 已退役，
+	// autoCleared 仅标记新周期）
 	const r = addTodos(state.todos, state.nextId, params.texts);
 	state.todos = r.newTodos;
 	state.nextId = r.newNextId;
@@ -268,7 +269,7 @@ export function registerTodoTool(
 			"[验证任务] 为测试 / 类型检查等验证步骤单独建 todo，完成前确保验证通过",
 			"[完成纪律] 完成一个 todo 立即标记 completed，不要攒到最后批量标记；未真正完成（被阻塞或测试失败）不得标记 completed，保持 in_progress",
 			"[批量优先] 完成多项任务时使用 updates[] 批量更新，减少工具调用次数",
-			"[自动收尾] 旧任务全部 completed 后再 add 会自动清理旧列表，直接添加新任务即可，无需手动 delete",
+			"[旧列表不自动清] 旧任务全部 completed 后再 add 不清理旧列表（编号持续单调递增，同一编号恒指同一条目）；不再需要的条目请手动 delete 维护列表规模",
 			"[规模控制] todo 总数建议不超过 10 个；超过时合并细粒度步骤或 delete 掉不再需要的项",
 			"[Not for] 单步操作、简单对话",
 		],
