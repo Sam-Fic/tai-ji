@@ -51,6 +51,10 @@
       "types": "./src/fs-guard-entry.ts",
       "import": "./src/fs-guard-entry.ts"
     },
+    "./pending-entries": {
+      "types": "./src/pending-entries.ts",
+      "import": "./src/pending-entries.ts"
+    },
     "./session-path": {
       "types": "./src/session-path.ts",
       "import": "./src/session-path.ts"

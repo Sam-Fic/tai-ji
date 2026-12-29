@@ -15,7 +15,10 @@ import { getLogger, pumpNdjsonLines } from "@zhushanwen/subagent-engine-sdk";
 import { unregisterActiveChild } from "./active-children.ts";
 import { dispatchControlResponse } from "./control-responses.ts";
 import { toErrorMessage } from "./error-message.ts";
-import { classifyPendingEntryEvent, pendingBashTaskIdsOf } from "@zhushanwen/extension-protocol";
+// 经 leaf 子出口取（不进裸 barrel）：bin 的 workspace src 回退形态由 node 原生
+// type-stripping 直载，barrel 内无后缀相对导入 node ESM 解析不了（ERR_MODULE_NOT_FOUND），
+// leaf 文件零相对导入可安全直载（子出口声明见 extension-protocol package.json，同 main 007edf4ce 形态）。
+import { classifyPendingEntryEvent, pendingBashTaskIdsOf } from "@zhushanwen/extension-protocol/pending-entries";
 import { extractGetStateFields, type GetStateResult } from "./get-state-handshake.ts";
 import type { PromptAckTracker, PromptAckResult } from "./prompt-ack.ts";
 import type { RawMirrorWriter } from "./raw-mirror.ts";
