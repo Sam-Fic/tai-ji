@@ -1022,8 +1022,6 @@ describe("background.reconcile deferred method (Host Bridge provider, same chain
 		const dataDir = mkdtempSync(join(tmpdir(), "bte-bridge-"));
 		dataDirRef.dir = dataDir;
 		vi.stubEnv("TAIJI_AGENT_DATA_DIR", dataDir);
-		const service = { runNotifyReconcileMaintenance: vi.fn() };
-		subagentServiceRef.current = service;
 		const sessionId = "sess-bridge";
 		const writeZombie = (): void =>
 			writeRegistryEntry(getRegistryPath(dataDir, sessionId), {
@@ -1083,7 +1081,9 @@ describe("background.reconcile deferred method (Host Bridge provider, same chain
 			const result = await handler({}, new AbortController().signal);
 
 			expect(result).toEqual({ accepted: true });
-			expect(service.runNotifyReconcileMaintenance).toHaveBeenCalledWith("resume");
+			// subagent 等三域切回转发：A4 收口后不经进程单例服务（runNotifyReconcileMaintenance
+			// 已退役），统一经 delivery-port 注册槽派发（本文件顶部 dispatchResumeReconcileMock 桩）
+			expect(dispatchResumeReconcileMock).toHaveBeenCalledTimes(1);
 			expect(dispatchResumeReconcileMock).toHaveBeenCalledWith(ctx);
 			expect(pi.appendEntry).toHaveBeenCalledWith("pending:unregister", {
 				id: "bt-1700000000-brg001",
@@ -1091,7 +1091,6 @@ describe("background.reconcile deferred method (Host Bridge provider, same chain
 				status: "cancelled",
 			});
 		} finally {
-			subagentServiceRef.current = null;
 			const { _resetDeliveryPortForTest } = await import("@zhushanwen/pi-notify/delivery-port");
 			_resetDeliveryPortForTest();
 			rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });

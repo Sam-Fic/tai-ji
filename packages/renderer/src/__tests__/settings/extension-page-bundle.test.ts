@@ -937,9 +937,17 @@ describe('ExtensionPage 三层权限矩阵 UI', () => {
       props: { extensions: [infraBuiltinExt(), featureBuiltinExt(), userExt_m2()] },
     })
     await flushPromises()
-    expect(findExtRow(wrapper_m2!, '@zhushanwen/pi-notify')).toBeTruthy()
-    expect(findExtRow(wrapper_m2!, '@zhushanwen/pi-goal')).toBeTruthy()
-    expect(findExtRow(wrapper_m2!, 'my-tools')).toBeTruthy()
+    // 每行实内容断言（非仅存在性）：行文本携带扩展名 + fixture 专属 description，
+    // 防「行壳渲染但内容为空」的空转形态
+    const infraRow = findExtRow(wrapper_m2!, '@zhushanwen/pi-notify')
+    expect(infraRow).toBeTruthy()
+    expect(infraRow!.text()).toContain('infra builtin')
+    const featureRow = findExtRow(wrapper_m2!, '@zhushanwen/pi-goal')
+    expect(featureRow).toBeTruthy()
+    expect(featureRow!.text()).toContain('feature builtin')
+    const userRow = findExtRow(wrapper_m2!, 'my-tools')
+    expect(userRow).toBeTruthy()
+    expect(userRow!.text()).toContain('user extension')
   })
 
   it('推荐区为空时不渲染（recommended v-if=false）', async () => {

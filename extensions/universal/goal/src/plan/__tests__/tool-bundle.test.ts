@@ -387,12 +387,12 @@ describe("State persistence", () => {
     expect(state.docs).toEqual([
       { fileName: "design.md", absPath: "/p/design.md", sourceSkill: "tech-design", version: 1 },
     ]);
-    expect(state.state).toBe("dispatching");
+    expect(state.state).toBe("approved"); // wire 旧值 dispatching 在领域边界收窄（applyPlanStateEntry：dispatching→approved，批准事实保留）——内存态只见五值词表
     expect(state.selfReview).toBe("all covered");
     expect(state.resumeHint).toBe("resubmit");
   });
 
-  it("旧 entry 无 state：reviewState 映射（awaiting→reviewing / revising→revising）+ reviewStateSource→resumeHint 同义映射（D2 读方①）", () => {
+  it("旧 entry 无 state：reviewState 映射（awaiting→reviewing / revising→planning）+ reviewStateSource→resumeHint 同义映射（D2 读方①）", () => {
     const entryFor = (data: Record<string, unknown>) => ({
       sessionManager: {
         getEntries: () => [{ type: "custom", customType: "plan-state", data }],
@@ -404,7 +404,7 @@ describe("State persistence", () => {
     ).toBe("reviewing");
     expect(
       reconstructPlanState(entryFor({ isActive: true, planFilePath: "/p/plan.md", requirement: "r", templateName: "", reviewState: "revising" })).state,
-    ).toBe("revising");
+    ).toBe("planning"); // wire revising（读侧透传）在领域边界收窄为 planning（修订归规划期，8→5）
     // reviewStateSource:'resubmit' → resumeHint:'resubmit'（同义映射，consumers.md 二①）
     expect(
       reconstructPlanState(entryFor({ isActive: true, planFilePath: "/p/plan.md", requirement: "r", templateName: "", reviewState: "awaiting", reviewStateSource: "resubmit" })).resumeHint,
@@ -1648,8 +1648,18 @@ describe("registerPlanTool", () => {
       expect(parameters.properties.isolation).toBeUndefined();
     });
 
-    it("does not advance when user picks Not now — later 边（dispatching→approved）+ later 文案，不进解散文案桶（A9 反向）", async () => {
-      const { exec, ctx, pi } = setup();
+    it("does not advance when user picks Not now — later 边（reviewing→approved 入口锚）+ later 文案，不进解散文案桶（A9 反向）", async () => {
+      const { exec, ctx, pi, sessions } = setup();
+      // 首次批准路径（reviewing 种子）：入口 'later' 边落 approved 锚（8→5 收窄后取代旧
+      // dispatching 锚，表单挂起前落盘）；approved 重入场景无此写（setup 默认种即该形态）
+      sessions.set("test-session", {
+        ...DEFAULT_PLAN_STATE,
+        isActive: true,
+        planFilePath: "/tmp/test-project/.tmp/plans/auth/plan.md",
+        requirement: "refactor auth",
+        state: "reviewing",
+        docs: [{ fileName: "design.md", absPath: "/tmp/test-project/.tmp/plans/auth/design.md", sourceSkill: "", version: 1 }],
+      });
       // 有 plan-exec 技能才挂表单（D7②：空集直通，暂不执行档只存在于表单内）
       (detectExecSkills as ReturnType<typeof vi.fn>).mockReturnValue([
         { name: "dev-flow", description: "d", skillEntryPath: "/tmp/skills/dev-flow/SKILL.md" },
@@ -1663,14 +1673,26 @@ describe("registerPlanTool", () => {
       expect(res.content[0].text).toContain("plan(action='complete')");
       expect(res.content[0].text).not.toContain("interrupted");
       expect(res.content[0].text).not.toContain("exited");
-      // later 边落盘：approved（批准事实保留，留在 plan mode）
+      // later 边落盘：approved（批准事实保留，留在 plan mode）——入口锚唯一写，
+      // Not now 选择零写出口（避免同值重复 entry）
       const entries = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[1] as { state?: string });
+      expect(entries).toHaveLength(1);
       expect(entries.at(-1)?.state).toBe("approved");
       expect(pi.setActiveTools).not.toHaveBeenCalled();
     });
 
-    it("turn abort during the pending execution-method select dissolves the dialog → 收尾②外部解散（review_aborted→approved，MF-1-8）", async () => {
-      const { exec, ctx, pi } = setup();
+    it("turn abort during the pending execution-method select dissolves the dialog → 收尾②外部解散（入口 later 锚已落 approved，解散零写保持，MF-1-8）", async () => {
+      const { exec, ctx, pi, sessions } = setup();
+      // reviewing 种子：入口 'later' 边先落 approved 锚（表单挂起前），外部解散不再写
+      //（执行方式表单的解散不消费 review_aborted——那是 submit-review 审批挂起的边）
+      sessions.set("test-session", {
+        ...DEFAULT_PLAN_STATE,
+        isActive: true,
+        planFilePath: "/tmp/test-project/.tmp/plans/auth/plan.md",
+        requirement: "refactor auth",
+        state: "reviewing",
+        docs: [{ fileName: "design.md", absPath: "/tmp/test-project/.tmp/plans/auth/design.md", sourceSkill: "", version: 1 }],
+      });
       (detectExecSkills as ReturnType<typeof vi.fn>).mockReturnValue([
         { name: "dev-flow", description: "d", skillEntryPath: "/tmp/skills/dev-flow/SKILL.md" },
       ]);
@@ -1698,10 +1720,11 @@ describe("registerPlanTool", () => {
       expect(res.content[0].text).toContain("APPROVED");
       expect(pi.setActiveTools).not.toHaveBeenCalled();
       const entries = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[1] as { state?: string });
+      expect(entries).toHaveLength(1);
       expect(entries.at(-1)?.state).toBe("approved");
     });
 
-    it("resets state and restores tools on execute — exec_chosen 边（dispatching→completed 终局）", async () => {
+    it("resets state and restores tools on execute — exec_chosen 边（approved→completed 终局）", async () => {
       const { exec, ctx, pi, planCtx } = setup();
       // 进入前快照（独立 pi 默认激活集——记录侧由 activatePlanMode / session_start 承载，
       // 此处预置模拟「进入时已记录」；enter→退出全链闭环锚在 command.test.ts abort 联动用例）
@@ -1936,7 +1959,16 @@ describe("registerPlanTool", () => {
       // 真实通道注入 = command.ts exitPlanMode 的因果链：markDissolved('self') 与
       // controller.abort() 后 resetPlanState 同步落盘（同步临界段，无让出点）——收尾点
       // 在微任务里运行时来源已置位
-      const { exec, ctx, controllers, pi } = setupGui();
+      const { exec, ctx, controllers, pi, sessions } = setupGui();
+      // reviewing 种子：入口 'later' 边先落 approved 锚（表单挂起前唯一写），收尾点不追加
+      sessions.set("test-session", {
+        ...DEFAULT_PLAN_STATE,
+        isActive: true,
+        planFilePath: "/tmp/test-project/.tmp/plans/auth/plan.md",
+        requirement: "refactor auth",
+        state: "reviewing",
+        docs: [{ fileName: "design.md", absPath: "/tmp/test-project/.tmp/plans/auth/design.md", sourceSkill: "", version: 1 }],
+      });
       (detectExecSkills as ReturnType<typeof vi.fn>).mockReturnValue([
         { name: "dev-flow", description: "d", skillEntryPath: "/tmp/skills/dev-flow/SKILL.md" },
       ]);
@@ -1953,9 +1985,10 @@ describe("registerPlanTool", () => {
       expect(res.details.source).toBe("self");
       expect(res.content[0].text).toContain("has been exited");
       expect(res.content[0].text).toContain("full tool set is restored");
-      // 收尾 no-op：不追加任何落盘（reset 已由命令侧落终态）——最后一条仍是入函数时的 dispatching
+      // 收尾 no-op：不追加任何落盘（reset 已由命令侧落终态）——最后一条仍是入函数时落的入口锚
       const entries = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[1] as { state?: string });
-      expect(entries.at(-1)?.state).toBe("dispatching");
+      expect(entries).toHaveLength(1);
+      expect(entries.at(-1)?.state).toBe("approved");
       expect(pi.setActiveTools).not.toHaveBeenCalled();
     });
 

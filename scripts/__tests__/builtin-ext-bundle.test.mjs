@@ -184,16 +184,21 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 	});
 
 	/**
-	 * 共享 chunk 去重实质断言（2026-11-03 冷启动优化）：subagent-core（最大的共享库，
-	 * 曾被 subagent-workflow / canvas / base-tool-enhance 逐包重复内联）的定义在全部
+	 * 共享 chunk 去重实质断言（2026-11-03 冷启动优化）：跨包共享库的代表符号定义在全部
 	 * staged 产物中恰好出现一次（落在共享 chunk），且引用它的入口 ≥ 2（证明确为
 	 * 跨包共享依赖，去重有意义）。
+	 *
+	 * 锚点选型（跟随包拓扑）：原锚 SubagentService（subagent-core）在本分支后不再被
+	 * ≥2 扩展入口共享（base-tools→subagent-core 依赖已删，仅 pi-subagent-workflow
+	 * 单入口消费），esbuild 按需内联进该入口属正确行为（定义仍全 staged 恰好一份）；
+	 * 现行跨包共享单点 = extension-protocol select 通道 helper callMarkerRpc
+	 * （host-bridge / canvas / session / subagent-workflow 四入口同源）。
 	 *
 	 * 防 splitting 静默失效：有人关掉 splitting / 退回逐包 build 时，本断言红灯
 	 * （定义符会在 ≥2 个入口各出现一次）——其余用例（TC3/TC4）在退化形态下恒绿，
 	 * 无法拦住「优化悄悄丢失」。
 	 */
-	it("TC10: 共享依赖去重（subagent-core 定义全 staged 恰好一份，消费入口 ≥2）", () => {
+	it("TC10: 共享依赖去重（callMarkerRpc 定义全 staged 恰好一份，消费入口 ≥2）", () => {
 		const scopedDirs = readdirSync(STAGED, { withFileTypes: true })
 			.filter((e) => e.isDirectory())
 			.map((e) => e.name);
@@ -207,14 +212,14 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 			: [];
 		expect(chunkFiles.length, "共享 chunk 目录存在且非空（splitting 在场）").toBeGreaterThan(0);
 
-		// 定义锚：esbuild keepNames 保留类名，产物定义形态 `SubagentService = class …`
-		//（源码 class 声明经转换；不含 = 的纯引用行不匹配）
-		const DEFINE_ANCHOR = /SubagentService\s*=/;
+		// 定义锚：esbuild 保留函数声明形态 `async function callMarkerRpc(…)`（不含调用的纯引用
+		// 行与 import 列表不匹配）
+		const DEFINE_ANCHOR = /function callMarkerRpc\s*\(/;
 		const definers = [...pkgIndexes, ...chunkFiles].filter((p) => DEFINE_ANCHOR.test(readFileSync(p, "utf8")));
-		expect(definers.length, "subagent-core 定义在全 staged 产物恰好一份（去重生效）").toBe(1);
+		expect(definers.length, "callMarkerRpc 定义在全 staged 产物恰好一份（去重生效）").toBe(1);
 		expect(definers[0].split(sep).includes("_shared"), "定义落在共享 chunk 目录").toBe(true);
 
-		const consumers = pkgIndexes.filter((p) => readFileSync(p, "utf8").includes("SubagentService"));
+		const consumers = pkgIndexes.filter((p) => readFileSync(p, "utf8").includes("callMarkerRpc"));
 		expect(consumers.length, "引用该依赖的入口 ≥2（确为跨包共享，去重有意义）").toBeGreaterThanOrEqual(2);
 	});
 
