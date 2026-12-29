@@ -24,14 +24,17 @@ const statusArb = fc.constantFrom(...STATUS_VALUES);
 const TERMINAL: ReadonlySet<GoalStatus> = new Set(["complete", "cancelled"]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// 期望合法边表（M3 迁移基线 oracle）：8 条合法边硬编码自领域语义——
-// 用户 pause/resume/cancel、agent report_blocked/complete（D50：预算终态已退役）。
+// 期望合法边表（M3 迁移基线 oracle）：9 条合法边硬编码自领域语义——
+// 用户 pause/resume/cancel、agent report_blocked/complete（D50：预算终态已退役）；
+// paused→complete 为 2026-12 diff-review2 用户裁决补边（paused 下判定已达成可直接
+// 终态化，无需先 resume；blocked 不加此边）。
 const EXPECTED_LEGAL_EDGES: ReadonlyArray<readonly [GoalStatus, GoalStatus]> = [
 	["active", "paused"],
 	["active", "blocked"],
 	["active", "complete"],
 	["active", "cancelled"],
 	["paused", "active"],
+	["paused", "complete"],
 	["paused", "cancelled"],
 	["blocked", "active"],
 	["blocked", "cancelled"],
@@ -93,12 +96,12 @@ describe("transitionStatus (from,target) 5×5 穷举基线（V7 对账矩阵）"
 const generatedCases = generateTableTests(GOAL_MACHINE);
 
 describe("GOAL_MACHINE 穷举覆盖对账", () => {
-	it("全组合 25（5 态 × 5 事件）= 合法 8 + 表外 17 + 不变量破坏 0", () => {
-		// 合法 8 ⟺ 上方 EXPECTED_LEGAL_EDGES 的 8 条 (from,to) 边（本表
+	it("全组合 25（5 态 × 5 事件）= 合法 9 + 表外 16 + 不变量破坏 0", () => {
+		// 合法 9 ⟺ 上方 EXPECTED_LEGAL_EDGES 的 9 条 (from,to) 边（本表
 		// from×event→to 单射，两维度同源对账）；覆盖数对账防生成器静默漏覆盖。
 		expect(generatedCases).toHaveLength(25);
-		expect(generatedCases.filter((c) => c.expectation === "transition")).toHaveLength(8);
-		expect(generatedCases.filter((c) => c.expectation === "rejected")).toHaveLength(17);
+		expect(generatedCases.filter((c) => c.expectation === "transition")).toHaveLength(9);
+		expect(generatedCases.filter((c) => c.expectation === "rejected")).toHaveLength(16);
 		expect(generatedCases.filter((c) => c.expectation === "invariant-broken")).toHaveLength(0);
 	});
 });

@@ -2,7 +2,8 @@
  * goal_control adapter 测试 — handler 用 fake ports
  *
  * 覆盖 #3 验收：
- * - complete: active 检查 + evidence 必填 + finalizeAndPersist（status→complete + history）
+ * - complete: active/paused 检查 + evidence 必填 + finalizeAndPersist（status→complete + history；
+ *   paused→complete 为 2026-12 diff-review2 用户裁决补边：paused 下判定已达成可直接终态化）
  * - report_blocked: active 检查 + reason 必填 + tickState + transitionStatus(active→blocked) + persistState
  *
  * 全解耦后不再测 todo 前置检查（checkCompletePrerequisites / buildProgressInput / findIncompleteTodos 已删）。
@@ -99,11 +100,30 @@ describe("handleComplete — active 检查 + evidence + finalizeAndPersist", () 
 		expect(ports.notifications[0]?.level).toBe("info");
 	});
 
-	it("非 active（blocked）→ throw", () => {
+	it("paused + evidence → complete 成功（paused→complete 边）+ history 落盘", () => {
+		const session = createGoalSession();
+		session.state = activeState({ status: "paused" });
+		const ports = makeFakePorts();
+
+		const details = handleComplete(
+			{ action: "complete", evidence: "objective already met before pause" },
+			session,
+			ports,
+		);
+
+		expect(details).toMatchObject({ action: "complete", status: "complete" });
+		expect(session.state?.status).toBe("complete");
+		// finalizeAndPersist：history 落盘（FR-8.7 所有终态写 history）+ 状态落盘
+		expect(ports.history).toHaveLength(1);
+		expect(ports.states.at(-1)?.status).toBe("complete");
+		expect(ports.notifications[0]?.level).toBe("info");
+	});
+
+	it("blocked → throw（机器无 blocked→complete 边：阻塞态须先 resume 或 cancel）", () => {
 		const session = createGoalSession();
 		session.state = activeState({ status: "blocked" });
 		expect(() => handleComplete({ action: "complete", evidence: "x" }, session, makeFakePorts())).toThrow(
-			/not active/,
+			/Only an active or paused goal can be completed/,
 		);
 	});
 

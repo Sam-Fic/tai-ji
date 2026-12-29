@@ -38,7 +38,7 @@ import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { type Static, Type } from "typebox";
 
 import { SHORT_ID_LENGTH } from "../constants";
-import { isActiveStatus, isTerminalStatus, transitionStatus } from "../engine/goal";
+import { isTerminalStatus, transitionStatus } from "../engine/goal";
 import type { GoalStatus } from "../engine/types";
 import { updateWidget } from "../projection/widget";
 import { createGoal, finalizeAndPersist, persistState, type ServicePorts } from "../service";
@@ -275,7 +275,9 @@ export function handleCreate(
 }
 
 /**
- * complete 业务逻辑：active 检查 + evidence 空串校验 + finalizeAndPersist。
+ * complete 业务逻辑：active/paused 检查（paused→complete 边，2026-12 diff-review2
+ * 用户裁决：paused 下判定已达成可直接终态化，无需先 resume）+ evidence 空串校验 +
+ * finalizeAndPersist。
  *
  * 全解耦后不再做 todo 完成前置检查——todo 是否全完成由 AI 自行判断（prompt 软建议）。
  */
@@ -286,8 +288,8 @@ export function handleComplete(
 ): GoalControlDetails {
 	const state = session.state;
 	if (!state) throw new Error("Goal mode not active.");
-	if (!isActiveStatus(state.status)) {
-		throw new Error(`Goal is not active (status: ${state.status}). Only an active goal can be completed.`);
+	if (state.status !== "active" && state.status !== "paused") {
+		throw new Error(`Goal is ${state.status}. Only an active or paused goal can be completed.`);
 	}
 	if (params.evidence === undefined) {
 		throw new Error("'evidence' required for complete. Correct: {\"action\":\"complete\",\"evidence\":\"...\"}");
@@ -436,12 +438,15 @@ export function registerGoalControlTool(pi: ExtensionAPI, session: GoalSession):
 			// 非终态旧 goal 挡 create——恢复可经 agent resume；/goal clear（清空重置）仍归用户。
 			"create: proactively start a goal for complex, multi-step work (3+ steps, multi-file, or needs completion verification). Do NOT create for trivial single-step tasks, ordinary lookups, or when an active/paused/blocked goal already exists — creating then fails; resume the existing goal via goal_control(resume) if the work should continue, or ask the user to run /goal clear to reset. Test: 'is this worth tracking to completion with verification?' — if yes, create a goal.",
 			// resume：仅 paused/blocked 且确有继续依据（新信息/障碍解除/用户示意）；user pause
-			// 是用户夺回控制权，agent 不得仅因任务未完成而擅自撤销。
-			"resume: call only when a paused/blocked goal has concrete grounds to continue (new information, blocker resolved, or the user signaled to proceed). A user-issued /goal pause is the user reclaiming control — do not resume it merely because the task is unfinished.",
+			// 是用户夺回控制权，agent 不得仅因任务未完成而擅自撤销。resume 仅用于继续推进
+			// 未达成目标——若目标实际已达成，直接 complete 终态化，不走 resume。
+			"resume: call only when a paused/blocked goal has concrete grounds to continue (new information, blocker resolved, or the user signaled to proceed). A user-issued /goal pause is the user reclaiming control — do not resume it merely because the task is unfinished. Resume is only for continuing an unachieved goal: if the objective is already achieved, call complete directly instead (terminalizes the goal, no resume needed).",
 			// cancel：终态持久保留；只在用户明确表示不再继续时调用，不自行放弃目标。
 			"cancel: terminal and persisted. Call only when the user explicitly says the work should stop — never cancel on your own initiative because progress is slow or hard. An optional reason is persisted as the cancellation record.",
-			// 全解耦下 todo 非硬前置——objective 实际达成才算（与 handleComplete「todo 由 AI 自判」一致）
-			"complete: proactively call when the active goal's objective is actually achieved, not merely in progress. Evidence must meet every successCriteria condition — not assumptions, intent, or partial progress. Finishing all todos (incl. verification todos) is the usual readiness signal, but the real bar is the objective being met — you decide.",
+			// 全解耦下 todo 非硬前置——objective 实际达成才算（与 handleComplete「todo 由 AI 自判」一致）。
+			// paused 也可 complete（2026-12 diff-review2 用户裁决）：用户 pause 后判定目标已
+			// 达成 → 直接 complete 终态化，无需先 resume；resume 仅用于继续推进未达成目标。
+			"complete: proactively call when the active goal's objective is actually achieved, not merely in progress. Evidence must meet every successCriteria condition — not assumptions, intent, or partial progress. Finishing all todos (incl. verification todos) is the usual readiness signal, but the real bar is the objective being met — you decide. Also works from paused: if the user paused the goal (/goal pause) but the objective is already achieved, call complete directly to terminalize it — no need to resume first.",
 			// ≥3 distinct approaches 或同一 blocker 跨连续 turns（T7）；达到阈值后报告，不反复报告同一 blocker
 			"report_blocked: proactively call when genuinely blocked after ≥3 distinct alternative approaches or when the same blocker persists across consecutive turns — not for hard/slow work or uncertainty. State the blocker and what you tried. Once the threshold is met, report — do not repeatedly report the same blocker. Do NOT silently stop or leave the goal hanging.",
 		],
