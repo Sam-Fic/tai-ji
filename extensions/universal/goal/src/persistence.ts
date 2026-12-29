@@ -20,7 +20,7 @@ import type { GoalHistoryEntry } from "./ports";
 export const ENTRY_TYPE = "goal-state";
 export const HISTORY_ENTRY_TYPE = "goal-history";
 
-// ── serialize（深拷贝，纯函数）────────────────────────
+// ── serialize（浅拷贝透传，纯函数：序列化面 = 读侧白名单）────────────────────────
 
 export function serializeState(state: GoalRuntimeState): GoalRuntimeState {
 	return { ...state };

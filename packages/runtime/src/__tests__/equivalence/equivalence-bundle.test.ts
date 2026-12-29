@@ -406,7 +406,7 @@ describe('W3 合包 custom entry 回放等价：goal-state / plan-state / todo-c
       timestamp: w3Ts(1000),
       message: { role: 'user', content: [{ type: 'text', text: 'W3 replay fixture' }], timestamp: 1000 },
     } as unknown as PiEntry,
-    w3Custom('goal-state', { goalId: 'g1', objective: 'ship', status: 'active' }, '11', 2000),
+    w3Custom('goal-state', { goalId: 'g1', objective: 'ship', status: 'active', tokensUsed: 0, budget: {}, tokenWarning70Sent: false }, '11', 2000),
     w3Custom('goal-history', { goalId: 'g1', status: 'complete' }, '12', 3000),
     w3Custom('goal:log', { timestamp: 3000, level: 'debug', component: 'goal', message: 'tick' }, '13', 4000),
     w3Custom('plan-state', {

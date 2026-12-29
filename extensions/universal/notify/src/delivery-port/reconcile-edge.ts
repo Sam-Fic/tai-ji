@@ -5,11 +5,13 @@
 // getCommands 时 fire-and-forget 触发，无节流——原 60s per-session 节流窗已随
 // ADR-0122 防御机制清查退役，高频防护由订阅域对账预检判据早退承担；覆盖
 // 「切走切回同进程重挂接、session_start 不重发」场景）的注册方是
-// @zhushanwen/pi-base-tool-enhance，而 session-manager /
-// subagent-workflow 两域的对账编排在各自扩展内装配（deps 需当前 pi / session
-// entries / 域闭包状态，外部无法直构）。subagent 域的同类转发走 SubagentService
-// 进程单例（base-tool-enhance 直依 subagent-core，A5 先例）；两域与
-// base-tool-enhance 无依赖边（跨扩展依赖通道不存在），本槽作为三方共同依赖包
+// @zhushanwen/pi-notify 持有的 `__taiji_bg_reconcile__` 派发器（由
+// base-tools 注册命令后经本槽派发），而 session-manager /
+// subagent-workflow / subagent-core 三域的对账编排在各自扩展内装配（deps 需
+// 当前 pi / session entries / 域闭包状态，外部无法直构）——subagent 域同样经
+// 本槽订阅（"subagent-core" 键，A4 收口后其域自订阅转发进程单例，不再由
+// base-tools 直依 subagent-core 转发）；域与 base-tools 无依赖边（跨扩展依赖
+// 通道不存在），本槽作为共同依赖包
 // 内的进程级转发点补上该通道：两域 extension load 时订阅，切回 handler 派发。
 //
 // 生命周期（与 pi.on 装配期订阅的 RL13 论证同款）：订阅点 = extension load

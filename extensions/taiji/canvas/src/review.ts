@@ -11,10 +11,9 @@
  *   canvas 工具的子 pi，其 extension_ui_request 经引擎 ui-request-queue 落
  *   host/askUser 对话框（packages/pi-subagent-cli/src/spawn-runner.ts:15），
  *   到不了 runtime marker 通道。
- * - 落地形态 = 经 subagent-core 官方访问器 getSubagentService() 调
- *   SubagentService.executeAndAwait（Symbol.for 单例 service 槽，访问器解
- *   {current} 持有者——直读槽值是 D3-A4 实证的断链形态）：workflow agent() 管线
- *   同一 sync-await 派发原语。reviewer = schema 单发、零工具（比设计「工具面只激活
+ * - 落地形态 = 经协议槽 CANVAS_REVIEWER_DISPATCH_SLOT_KEY 调 SubagentService
+ *   executeAndAwait（槽由 subagent-workflow 装配后注入，A4 收口——本包不 import
+ *   subagent-core）：workflow agent() 管线同一 sync-await 派发原语。reviewer = schema 单发、零工具（比设计「工具面只激活
  *   canvas_read + review-append」白名单形态更强的构造保证：reviewer 没有任何改图
  *   通道）；画布数据由本扩展经父通道 marker read 取全量内联进 prompt；报告条目在本
  *   扩展侧校验后经 marker review-append 写回（runtime 按 U1 矩阵把 review-append

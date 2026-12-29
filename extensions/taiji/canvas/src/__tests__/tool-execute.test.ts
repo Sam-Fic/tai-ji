@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CANVAS_MARKER } from "@zhushanwen/extension-protocol";
+import { CANVAS_MARKER, clearCanvasReviewerDispatcher, setCanvasReviewerDispatcher } from "@zhushanwen/extension-protocol";
 
 import {
   lastMarkerCall,
@@ -280,9 +280,10 @@ describe("canvas_review / canvas_export / canvas_list 转译", () => {
           }),
         );
       // service 槽 = 陷阱：停回态下 reviewer 不得被派发（本轮没有开始）
-      const SLOT_KEY = Symbol.for("@zhushanwen/subagent-core.service");
+      // 陷阱挂新协议槽（A4 收口后消费链只读 CANVAS_REVIEWER_DISPATCH_SLOT_KEY——
+      // 旧 subagent-core 槽已是空证明），使「未派发」否定断言有真证明力
       const dispatch = vi.fn();
-      (globalThis as Record<symbol, unknown>)[SLOT_KEY] = { executeAndAwait: dispatch };
+      setCanvasReviewerDispatcher({ executeAndAwait: dispatch });
       try {
         const review = toolOf(harness, "canvas_review");
         const result = (await review.execute("t1", { action: "run", runParams: { canvasId: "c1" } }, undefined, undefined, harness.ctx)) as {
@@ -295,7 +296,7 @@ describe("canvas_review / canvas_export / canvas_list 转译", () => {
         expect(String(payload.recoverHint)).toContain("升级裁决");
         expect(dispatch).not.toHaveBeenCalled();
       } finally {
-        delete (globalThis as Record<symbol, unknown>)[SLOT_KEY];
+        clearCanvasReviewerDispatcher();
       }
     });
   });

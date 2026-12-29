@@ -273,9 +273,9 @@ async function runReconcileMaintenance(
 
 /**
  * 切回对账全量编排（`__taiji_bg_reconcile__` 内部命令与 Host Bridge `background.reconcile`
- * 延迟方法的唯一执行体——两入口必须共用本函数，禁止第二套编排）：① subagent 域经进程
- * 单例转发（V4b 入口③）；② session-manager / subagent-workflow 两域经 delivery-port
- * 注册槽派发（D8②）；③ bash 域维护链收尾。三步顺序与单入口时代逐字一致。
+ * 延迟方法的唯一执行体——两入口必须共用本函数，禁止第二套编排）：① session-manager /
+ * subagent-workflow / subagent-core 三域经 delivery-port 注册槽按订阅序派发（D8②；
+ * subagent 域由其自身扩展订阅承接，A4 收口后本包只发事件）；② bash 域维护链收尾。
  */
 async function runResumeReconcile(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
 	// subagent 域的切回对账由其自身扩展订阅本通道承接（A4 收口：base-tools 只发事件，

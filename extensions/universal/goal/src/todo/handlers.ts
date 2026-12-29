@@ -16,10 +16,6 @@ import type { TodoSessionState } from "./state";
 
 const logger = getLogger("todo");
 
-// ── 常量 ────────────────────────────────────────────
-
-/** 全部完成后保留的轮数，之后再自动 clear */
-
 // ── 辅助函数 ────────────────────────────────────────
 
 export type RefreshDisplayFn = (ctx: ExtensionContext) => void;
