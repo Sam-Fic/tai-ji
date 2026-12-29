@@ -15,7 +15,10 @@
       "packages/mobile-renderer/src/**"
     ],
     "renderer": [
-      "packages/renderer/src/composables/features/settings/useAppUpdate.ts"
+      "packages/renderer/src/composables/features/settings/useAppUpdate.ts",
+      "packages/renderer/src/composables/features/settings/use-app-update-ws.ts",
+      "packages/renderer/src/composables/features/settings/use-app-update-snapshot.ts",
+      "packages/renderer/src/composables/features/settings/use-app-update-status-sync.ts"
     ],
     "runtime": [
       "packages/runtime/src/cli/**",
@@ -89,6 +92,7 @@
     "packages/mobile-renderer/src/features/__tests__/turn-timer.test.ts",
     "packages/mobile-renderer/src/shell/__tests__/app-runtime.test.ts",
     "packages/mobile-renderer/src/views/__tests__/component-render.test.ts",
+    "packages/renderer/src/__tests__/composables/use-app-update-ws-split.test.ts",
     "packages/renderer/src/__tests__/composables/useAppUpdate.test.ts",
     "packages/runtime/src/cli/__tests__/**",
     "packages/runtime/src/infra/system/__tests__/watchers.part2.real.test.ts",
