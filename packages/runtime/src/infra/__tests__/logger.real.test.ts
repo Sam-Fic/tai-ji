@@ -102,6 +102,18 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
   }
 })
 
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// 本文件假数据目录 /mock/home/.taiji 在 fs-guard 白名单外，真写 mkdir ENOENT 被转译成
+// 「pi 未安装」（part5/part3/part4 同族）。快照语义有专属覆盖（extension-features-file.test.ts），
+// 本文件只锁日志生命周期接线——置 no-op（读 fallback 声明文件亦在 tmp 白名单内，无副作用）。
+vi.mock('../pi/extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../pi/extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: () => undefined,
+  }
+})
+
 vi.mock('../pi/pi-paths.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../pi/pi-paths.js')>()
   return {
