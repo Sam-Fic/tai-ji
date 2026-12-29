@@ -220,15 +220,7 @@ export function usePlanDocsBody(options: {
         if (invalid()) return
         applySilentArtifactBody(text)
       } else {
-        const path = doc?.absPath ?? key
-        let result = await fileApi.read(path, sessionId() ?? undefined, reloadEtag(key))
-        if (invalid()) return
-        if (result.notModified && content.value === null) {
-          // 防御：本地正文缺失时不采信 notModified，无 etag 全量重读一次
-          result = await fileApi.read(path, sessionId() ?? undefined, undefined)
-          if (invalid()) return
-        }
-        applySilentReloadBody(result, key)
+        await readFileBranchBody(doc, key, invalid)
       }
     } catch {
       if (invalid()) return
@@ -238,6 +230,24 @@ export function usePlanDocsBody(options: {
       // [wave2 P1-3] 最新重读接替加载态收敛（初始加载 stale 提前 return 不复位）
       if (seq === planDocLoadSeq) isLoading.value = false
     }
+  }
+
+  /** 文件路径分支执行体（artifactId 缺席面）：notModified 回执在本地正文缺失时不采信，
+   * 无 etag 全量重读一次（独立函数拆分满足圈复杂度门槛，语义不变）。 */
+  async function readFileBranchBody(
+    doc: DocTabItem | null,
+    key: string,
+    invalid: () => boolean,
+  ): Promise<void> {
+    const path = doc?.absPath ?? key
+    let result = await fileApi.read(path, sessionId() ?? undefined, reloadEtag(key))
+    if (invalid()) return
+    if (result.notModified && content.value === null) {
+      // 防御：本地正文缺失时不采信 notModified，无 etag 全量重读一次
+      result = await fileApi.read(path, sessionId() ?? undefined, undefined)
+      if (invalid()) return
+    }
+    applySilentReloadBody(result, key)
   }
 
   return { content, loadFailed, isLoading, loadSelected, reloadPlanDoc }
