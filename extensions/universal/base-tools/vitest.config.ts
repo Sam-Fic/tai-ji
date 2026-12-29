@@ -7,10 +7,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default taijiTestConfig({
 	test: {
-		// 单 worker 摊销模块装载 CPU：20 个测试文件共用同一份重装载图（含 typebox 真包），
-		// maxWorkers=3 时每个 worker 各自重复装载使进程树 CPU 波动到 7-9s（逼近 test-growth
-		// 棘轮阈值）；单 worker 实测 ~6.6s 且墙钟不变（同 apps/electron/main 范式）。
-		maxWorkers: 1,
 		// 两子包既有测试统一收集（enhance / structured-output 的 src/__tests__ + tests/）
 		include: ["src/**/__tests__/**/*.test.ts", "tests/**/*.test.ts"],
 		root: __dirname,
