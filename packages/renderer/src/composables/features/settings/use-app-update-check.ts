@@ -136,7 +136,7 @@ export function createCheckAxis(deps: CheckAxisDeps): CheckAxis {
     try {
       if (ws) {
         assertConnectedTargetReady(route)
-        const snapshot = await ws.check()
+        const snapshot = await ws.check(force)
         if (myToken !== renderToken) return
         if (snapshot.rateLimited) {
           handleRateLimited(prevState)

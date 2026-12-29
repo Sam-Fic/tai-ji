@@ -109,9 +109,20 @@ checkEq('重进循环从 1s 起步', oneBeat, 1000)
 disarmUpgradeInFlight()
 await drain()
 await tick()
-check('离开设置页 disarm 后循环停止', scheduled.length === 0, `scheduled=${scheduled.length}`)
+check('改位清位（disarm）后循环停止', scheduled.length === 0, `scheduled=${scheduled.length}`)
 const afterDisarm = await drive([8000])
-checkEq('disarm 后不再发起尝试', afterDisarm.length, 0)
+checkEq('清位后不再发起尝试', afterDisarm.length, 0)
+
+checkEq(
+  'settings-update 卸载编排零 disarm（离开设置页不清位，循环继续直到 connected）',
+  /disarmUpgradeInFlight/.test(read('packages/mobile-renderer/src/features/settings-update.ts')),
+  false,
+)
+checkEq(
+  '升级改位 arm 出口唯一在 install 受理点（settings-update install 编排）',
+  /armUpgradeInFlight\(\)/.test(read('packages/mobile-renderer/src/features/settings-update.ts')),
+  true,
+)
 
 globalThis.setTimeout = realSetTimeout
 

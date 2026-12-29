@@ -1,7 +1,7 @@
 import { onScopeDispose, ref, watch } from 'vue'
 import { getState, update } from '@taiji/core'
 import type { UpdatePhase, UpdateStatusSnapshot } from '@taiji/shared'
-import { armUpgradeInFlight, disarmUpgradeInFlight } from '../shell/upgrade-reconnect'
+import { armUpgradeInFlight } from '../shell/upgrade-reconnect'
 
 export type SettingsUpdateView =
   | 'unsupported'
@@ -160,7 +160,6 @@ export function createSettingsUpdate() {
     offError()
     offReceipt()
     stopConnectedWatch()
-    disarmUpgradeInFlight()
   })
 
   return {

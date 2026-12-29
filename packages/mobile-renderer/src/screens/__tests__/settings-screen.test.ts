@@ -388,7 +388,7 @@ describe('SettingsScreen 升级段（core api WS 域零 IPC）', () => {
     wrapper.unmount()
   })
 
-  it('安装走确认框：确认后 install 受理且升级改位置位（重连循环前置态）', async () => {
+  it('安装走确认框：确认后 install 受理且升级改位置位；离开设置页不清位（循环继续直到 connected）', async () => {
     mockUpdateApi.getStatus.mockResolvedValue(makeSnapshot('downloaded', { preloadedVersion: '9.9.9' }))
     mockUpdateApi.install.mockResolvedValue({ accepted: true, version: '9.9.9' })
     const wrapper = mountScreen()
@@ -400,7 +400,7 @@ describe('SettingsScreen 升级段（core api WS 域零 IPC）', () => {
     expect(mockUpdateApi.install).toHaveBeenCalledTimes(1)
     expect(upgradeInFlight.value).toBe(true)
     wrapper.unmount()
-    expect(upgradeInFlight.value).toBe(false)
+    expect(upgradeInFlight.value).toBe(true)
   })
 
   it('error 快照呈现错误文案与重试入口', async () => {

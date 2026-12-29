@@ -33,7 +33,9 @@ export default {
   retry: 'Retry',
   update: {
     newVersion: 'New version available',
+    newVersionServer: 'Server update available',
     newVersionWithVersion: 'New version v{version} available',
+    newVersionWithVersionServer: 'New server version v{version} available',
     versionTransition: 'Current v{from} → v{to}',
     downloading: 'Downloading {percent}%',
     replacing: 'Replacing',

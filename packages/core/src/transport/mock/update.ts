@@ -78,6 +78,7 @@ export function createMockUpdateDomain() {
     phase: 'idle',
     error: null,
   }
+  let releaseKnown = false
 
   function baseOf(source: UpdateStatusSnapshot): UpdateStatusSnapshotBase {
     return {
@@ -114,11 +115,15 @@ export function createMockUpdateDomain() {
     return snapshot()
   }
 
-  async function check(): Promise<UpdateStatusSnapshot> {
+  async function check(force?: boolean): Promise<UpdateStatusSnapshot> {
+    if (releaseKnown && force !== true) {
+      return snapshot()
+    }
     requireTransition('checkStart')
     state = { ...baseOf(state), latestRelease: mockRelease, phase: 'checking', error: null }
     requireTransition('checkFound')
     state = { ...baseOf(state), latestRelease: mockRelease, phase: 'available', error: null }
+    releaseKnown = true
     return snapshot()
   }
 
@@ -168,6 +173,7 @@ export function createMockUpdateDomain() {
           phase: 'idle',
           error: null,
         }
+        releaseKnown = false
         receiptChannel.broadcast({ accepted: true, version: target.version, piOnly: false })
       },
     ])

@@ -19,8 +19,8 @@ export async function getStatus(): Promise<UpdateStatusSnapshot> {
   return command(UPDATE_STATUS_FRAME_TYPE, {})
 }
 
-export async function check(): Promise<UpdateStatusSnapshot> {
-  return command(UPDATE_CHECK_FRAME_TYPE, {})
+export async function check(force?: boolean): Promise<UpdateStatusSnapshot> {
+  return command(UPDATE_CHECK_FRAME_TYPE, force === undefined ? {} : { force })
 }
 
 export async function download(): Promise<UpdateActionReceipt> {

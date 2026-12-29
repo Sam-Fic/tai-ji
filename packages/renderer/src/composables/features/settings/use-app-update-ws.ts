@@ -19,7 +19,7 @@ import { useRemoteLinkStore } from '@/stores/remote-link'
 
 export interface AppUpdateWsChannel { // oe-exempt:20261228:framework:WS update 域端口契约——core api 对接面与测试假件双消费的缝接口
   getStatus(): Promise<UpdateStatusSnapshot>
-  check(): Promise<UpdateStatusSnapshot>
+  check(force?: boolean): Promise<UpdateStatusSnapshot>
   download(): Promise<UpdateActionReceipt>
   install(): Promise<UpdateActionReceipt>
   onProgress(cb: (frame: UpdateProgressFrame) => void): () => void
@@ -77,7 +77,7 @@ export function assertConnectedTargetReady(route: UpdateRouteSource): void {
 export function createCoreApiWsChannel(): AppUpdateWsChannel {
   return {
     getStatus: () => wsGetStatus(),
-    check: () => wsCheck(),
+    check: (force) => wsCheck(force),
     download: () => wsDownload(),
     install: () => wsInstall(),
     onProgress: (cb) => wsOnProgress(cb),

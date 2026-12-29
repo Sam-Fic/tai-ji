@@ -2,7 +2,7 @@ import { register } from 'tsx/esm/api'
 register()
 
 import { register as registerHook } from 'node:module'
-import { check, finish, walk } from './_assert.mjs'
+import { check, checkEq, finish, walk } from './_assert.mjs'
 
 const stubUrl = (code) => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 
@@ -146,10 +146,11 @@ function makeIpc() {
 }
 
 function makeWs(snapshot) {
-  const calls = { getStatus: 0, check: 0, download: 0, install: 0 }
+  const calls = { getStatus: 0, check: 0, checkForces: [], download: 0, install: 0 }
   let next = snapshot
   let progressCb = null
   let errorCb = null
+  let receiptCb = null
   return {
     calls,
     setSnapshot(s) {
@@ -159,8 +160,9 @@ function makeWs(snapshot) {
       calls.getStatus++
       return next
     },
-    async check() {
+    async check(force) {
       calls.check++
+      calls.checkForces.push(force)
       return next
     },
     async download() {
@@ -183,14 +185,20 @@ function makeWs(snapshot) {
         errorCb = null
       }
     },
-    onReceipt() {
-      return () => {}
+    onReceipt(cb) {
+      receiptCb = cb
+      return () => {
+        receiptCb = null
+      }
     },
     fireProgress(frame) {
       progressCb?.(frame)
     },
     fireError(s) {
       errorCb?.(s)
+    },
+    fireReceipt(receipt) {
+      receiptCb?.(receipt)
     },
   }
 }
@@ -206,8 +214,13 @@ const available = baseSnapshot('available', { latestRelease: makeRelease('0.9.0'
 
 {
   const { ipc, ws, controller } = mountRouteScenario({ remoteActive: false, upstreamReady: true }, available)
+  const scope = effectScope()
+  scope.run(() => {
+    controller.subscribeProgress()
+  })
   await controller.checkForUpdate(true, 'manual')
   check('local 态 check 走 WS update 域', ws.calls.check === 1)
+  checkEq('local 态 check force 透传 WS 通道（手动检查跳缓存）', JSON.stringify(ws.calls.checkForces), JSON.stringify([true]))
   check('local 态 check 不打本机 IPC 面', ipc.calls.checkForUpdate.length === 0)
   check('local 态 check 后 9 态状态机接 WS 快照', controller.state.state === 'available')
   controller.state.latestRelease = makeRelease('0.9.0')
@@ -217,7 +230,10 @@ const available = baseSnapshot('available', { latestRelease: makeRelease('0.9.0'
   await controller.performInstall()
   check('local 态 install 走 WS update 域', ws.calls.install === 1)
   check('local 态 install 不打本机 IPC 面', ipc.calls.updateInstall.length === 0)
-  check('local 态 install 受理后置 restarting', controller.state.state === 'restarting')
+  check('local 态 install 受理后保持 replacing（终态收敛归 onReceipt，无过早 restarting）', controller.state.state === 'replacing')
+  ws.fireReceipt({ accepted: true, version: '0.9.0' })
+  check('local 态 install 终态回执（piOnly 缺省）收敛 restarting', controller.state.state === 'restarting')
+  scope.stop()
 }
 
 {
@@ -231,6 +247,7 @@ const available = baseSnapshot('available', { latestRelease: makeRelease('0.9.0'
   check('remote 就绪：服务端升级不打本机 IPC 面', ipc.calls.checkForUpdate.length === 0 && ipc.calls.updateDownload.length === 0 && ipc.calls.updateInstall.length === 0)
 
   const clientResult = await controller.checkClientForUpdate(true)
+  checkEq('remote 就绪：手动检查 force 透传 WS 通道', JSON.stringify(ws.calls.checkForces), JSON.stringify([true]))
   check('remote 态：客户端检查走本机 update:* IPC 面', ipc.calls.checkForUpdate.length === 1)
   check('remote 态：客户端检查入参照旧（force 透传）', JSON.stringify(ipc.calls.checkForUpdate[0]) === JSON.stringify({ force: true }))
   check('remote 态：客户端检查返回 IPC 原始结果', clientResult.info === null && clientResult.rateLimited === false)

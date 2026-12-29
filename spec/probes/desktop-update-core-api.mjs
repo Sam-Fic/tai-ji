@@ -147,6 +147,27 @@ check(
     rejected = err
   }
   check('失败向：error envelope 按 code 拒绝动作回程', rejected !== null && rejected.code === 'UPDATE_DOWNLOAD_BUSY')
+
+{
+  const before = sentFrames.length
+  const promise = updateApi.check(true)
+  const frame = sentFrames[sentFrames.length - 1]
+  checkEq('force 向：check(true) 出站恰 1 帧', sentFrames.length, before + 1)
+  checkEq('force 向：check(true) 线上载荷携带 force=true', typeof frame.payload === 'object' && frame.payload !== null && frame.payload.force === true, true)
+  check('force 向：check(true) 帧序列化往返形状不变', JSON.stringify(JSON.parse(JSON.stringify(frame))) === JSON.stringify(frame))
+  pendingApi.resolveEnvelope(serverMsg(UPDATE_CHECK_FRAME_TYPE, frame.id, idleSnapshot()))
+  await promise
+}
+
+{
+  const before = sentFrames.length
+  const promise = updateApi.check()
+  const frame = sentFrames[sentFrames.length - 1]
+  checkEq('缺省向：check() 出站恰 1 帧', sentFrames.length, before + 1)
+  checkEq('缺省向：check() 线上载荷为空对象（无 force 字段）', typeof frame.payload === 'object' && frame.payload !== null && Object.keys(frame.payload).length === 0, true)
+  pendingApi.resolveEnvelope(serverMsg(UPDATE_CHECK_FRAME_TYPE, frame.id, idleSnapshot()))
+  await promise
+}
 }
 
 const progressFrames = []
@@ -200,6 +221,22 @@ const errorSnapshots = []
   checkEq('mock 下载中快照阶段为 downloading', mid.phase, 'downloading')
   check('mock 下载中快照带进度值字段（同形状约束）', isUpdateProgress(mid.progress))
   check('mock 下载中进度百分比为数值', typeof mid.progress.percent === 'number')
+}
+
+{
+  const mock = mockModule.createMockUpdateDomain()
+  const first = await mock.check()
+  checkEq('mock check 首查进入 available', first.phase, 'available')
+  await mock.download()
+  const cached = await mock.check()
+  checkEq('mock check 非 force 命中已检缓存直回当前快照（downloading 不重走检查周期）', cached.phase, 'downloading')
+  let forcedThrew = null
+  try {
+    await mock.check(true)
+  } catch (err) {
+    forcedThrew = err
+  }
+  check('mock check force=true 跳过缓存重走检查周期（downloading 态 checkStart 表外转移 fail-fast）', forcedThrew !== null)
 }
 
 {

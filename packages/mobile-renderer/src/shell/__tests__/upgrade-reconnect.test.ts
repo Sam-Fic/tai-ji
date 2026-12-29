@@ -99,7 +99,7 @@ describe('upgrade-reconnect 退避重连循环', () => {
     expect(retryConnection).not.toHaveBeenCalled()
   })
 
-  it('离开设置页 disarm 后循环停止', async () => {
+  it('改位清位（disarm）后循环停止', async () => {
     armUpgradeInFlight()
     await toCoreState('failed')
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_DELAY_MS)

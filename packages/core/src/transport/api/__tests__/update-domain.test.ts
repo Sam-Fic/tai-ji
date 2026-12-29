@@ -115,6 +115,22 @@ describe('update 域四动作出站帧与回程', () => {
     pending.resolveEnvelope(serverMsg('error', frame.id, { code: 'UPDATE_DOWNLOAD_BUSY', message: 'busy' }))
     await expect(promise).rejects.toMatchObject({ code: 'UPDATE_DOWNLOAD_BUSY', message: 'busy' })
   })
+
+  it('check force 语义：check(true) 出站帧载荷 {force:true}，缺省 check() 载荷为空对象无 force 字段', async () => {
+    const forced = updateDomain.check(true)
+    const forcedFrame = sentFrames[0]
+    expect(forcedFrame.type).toBe(UPDATE_CHECK_FRAME_TYPE)
+    expect(forcedFrame.payload).toEqual({ force: true })
+    pending.resolveEnvelope(serverMsg(UPDATE_CHECK_FRAME_TYPE, forcedFrame.id, idleSnapshot()))
+    await forced
+
+    const plain = updateDomain.check()
+    const plainFrame = sentFrames[1]
+    expect(plainFrame.payload).toEqual({})
+    expect(Object.keys(plainFrame.payload as Record<string, unknown>)).toEqual([])
+    pending.resolveEnvelope(serverMsg(UPDATE_CHECK_FRAME_TYPE, plainFrame.id, idleSnapshot()))
+    await plain
+  })
 })
 
 describe('update 域订阅分发（先注册后触发、逐通道双向）', () => {
@@ -223,5 +239,16 @@ describe('mock update 域与真实现同形状', () => {
   it('状态机表外转移 fail-fast：未 check 直接 install 被拒绝', async () => {
     const mock = createMockUpdateDomain()
     await expect(mock.install()).rejects.toThrow()
+  })
+
+  it('mock check 缓存节奏：非 force 命中已检缓存直回当前快照，force=true 跳过缓存重走检查周期', async () => {
+    vi.useFakeTimers()
+    const mock = createMockUpdateDomain()
+    const checked = await mock.check()
+    expect(checked.phase).toBe('available')
+    await mock.download()
+    const cached = await mock.check()
+    expect(cached.phase).toBe('downloading')
+    await expect(mock.check(true)).rejects.toThrow()
   })
 })

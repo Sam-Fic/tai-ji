@@ -26,6 +26,7 @@ beforeEach(() => {
 interface FakeWs extends AppUpdateWsChannel { // oe-exempt:20261228:test:测试假件形状契约，单实现常态
   getStatusCount: number
   checkCount: number
+  checkForces: Array<boolean | undefined>
   downloadCount: number
   installCount: number
   fireProgress(frame: UpdateProgressFrame): void
@@ -82,14 +83,16 @@ function createFakeWs(snapshot: UpdateStatusSnapshot): FakeWs {
   const ws: FakeWs = {
     getStatusCount: 0,
     checkCount: 0,
+    checkForces: [],
     downloadCount: 0,
     installCount: 0,
     getStatus: async () => {
       ws.getStatusCount++
       return nextSnapshot
     },
-    check: async () => {
+    check: async (force?: boolean) => {
       ws.checkCount++
+      ws.checkForces.push(force)
       return nextSnapshot
     },
     download: async (): Promise<UpdateActionReceipt> => {
@@ -150,6 +153,7 @@ describe('useAppUpdate 分流路由（local / remote / 未就绪）', () => {
   it('local 态：升级动作走 WS update 域，本机 IPC 面零调用', async () => {
     await controller.checkForUpdate(true, 'manual')
     expect(ws.checkCount).toBe(1)
+    expect(ws.checkForces).toEqual([true])
     expect(ipc.checkForUpdate).not.toHaveBeenCalled()
 
     await controller.performDownload()
@@ -165,6 +169,7 @@ describe('useAppUpdate 分流路由（local / remote / 未就绪）', () => {
     routeState = { remoteActive: true, upstreamReady: true }
     await controller.checkForUpdate(true, 'manual')
     expect(ws.checkCount).toBe(1)
+    expect(ws.checkForces).toEqual([true])
     expect(ipc.checkForUpdate).not.toHaveBeenCalled()
 
     await controller.performDownload()
@@ -404,5 +409,20 @@ describe('useAppUpdate WS install 收终回执收敛（piOnly）', () => {
   it('piOnly 缺省（全量安装支）收终回执 → restarting', () => {
     ws.fireReceipt({ accepted: true, version: '0.9.0' })
     expect(controller.state.state).toBe('restarting')
+  })
+
+  it('WS install 受理后保持 replacing（无过早 restarting，终态收敛归 onReceipt）', async () => {
+    await controller.performInstall()
+    expect(ws.installCount).toBe(1)
+    expect(controller.state.state).toBe('replacing')
+    ws.fireReceipt({ accepted: true, version: '0.9.0' })
+    expect(controller.state.state).toBe('restarting')
+  })
+
+  it('WS install 受理后 piOnly=true 回执直接收敛 idle（不经过 restarting）', async () => {
+    await controller.performInstall()
+    expect(controller.state.state).toBe('replacing')
+    ws.fireReceipt({ accepted: true, version: '0.9.0', piOnly: true })
+    expect(controller.state.state).toBe('idle')
   })
 })

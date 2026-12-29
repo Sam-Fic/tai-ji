@@ -87,7 +87,6 @@ export function createActionsAxis(deps: ActionsAxisDeps): ActionsAxis {
         ) {
           state.state.latestRelease = { ...state.state.latestRelease, version: receipt.version }
         }
-        state.state.state = 'restarting'
       } else {
         const result = await ipc.updateInstall()
         if (result.triggerRestart) {

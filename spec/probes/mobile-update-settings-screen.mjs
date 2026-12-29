@@ -196,6 +196,12 @@ await drain()
 checkEq('install 受理后升级改位在场（C-UI-3 重连循环前置态）', upgradeInFlight.value, true)
 checkEq('install 受理确认清位', update.pendingConfirm.value, null)
 
+for (const cb of globalThis.__probeScopeDispose ?? []) cb()
+await drain()
+checkEq('离开设置页（scope dispose 编排跑完）改位不清位——循环继续直到 connected', upgradeInFlight.value, true)
+disarmUpgradeInFlight()
+checkEq('改位清位出口（显式清位）仍可用', upgradeInFlight.value, false)
+
 queueStatus(makeSnapshot('error', { message: 'download failed' }))
 await update.refreshStatus()
 await drain()
