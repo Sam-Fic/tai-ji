@@ -22,6 +22,7 @@
   "tests": [
     "extensions/taiji/host-bridge/src/__tests__/reverse-method-surface.test.ts",
     "extensions/taiji/host-bridge/src/bridge/__tests__/client-state-machine.test.ts",
+    "extensions/taiji/host-bridge/src/bridge/__tests__/index-wiring.test.ts",
     "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts",
     "packages/runtime/src/infra/host-bridge/__tests__/method-contract.test.ts",
     "packages/runtime/src/infra/host-bridge/__tests__/router-registry-dialog.test.ts",
