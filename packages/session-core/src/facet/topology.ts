@@ -52,39 +52,53 @@ function endpointOf(session: TopologySession | undefined, fallbackKey: string): 
   return { role: 'managed', harness: 'pi', key: session?.id ?? fallbackKey }
 }
 
-export function deriveSessionRelations(input: TopologyInput): SessionRelation[] {
-  const byId = new Map(input.sessions.map((s) => [s.id, s]))
-  const seen = new Set<string>()
-  const out: SessionRelation[] = []
+/** 关系去重键（(kind, from.key, to.key) 三元组）。 */
+function relationKeyOf(relation: SessionRelation): string {
+  return `${relation.kind}|${relation.from.key}|${relation.to.key}`
+}
 
-  const push = (relation: SessionRelation) => {
-    const key = `${relation.kind}|${relation.from.key}|${relation.to.key}`
-    const existing = out.find((r) => `${r.kind}|${r.from.key}|${r.to.key}` === key)
-    if (existing) {
-      if (relation.dangling === true) existing.dangling = true
-      return
-    }
-    if (seen.has(key)) return
-    seen.add(key)
-    out.push(relation)
+/** 关系登记（(kind, from, to) 去重；重复登记仅降级补 dangling 标记，不重复出边）。 */
+function pushRelation(out: SessionRelation[], seen: Set<string>, relation: SessionRelation): void {
+  const key = relationKeyOf(relation)
+  const existing = out.find((r) => relationKeyOf(r) === key)
+  if (existing !== undefined) {
+    if (relation.dangling === true) existing.dangling = true
+    return
   }
+  if (seen.has(key)) return
+  seen.add(key)
+  out.push(relation)
+}
 
-  // fork：origin.kind === 'fork' 且 sourceSessionId 可解析
+/** fork 边派生：origin.kind === 'fork' 且 sourceSessionId 可解析（空 / 非串跳过）。 */
+function deriveForkRelations(
+  input: TopologyInput,
+  byId: Map<string, TopologySession>,
+  out: SessionRelation[],
+  seen: Set<string>,
+): void {
   for (const session of input.sessions) {
     if (session.origin.kind !== 'fork') continue
     const sourceId = session.origin.sourceSessionId
     if (typeof sourceId !== 'string' || sourceId.length === 0) continue
     const source = byId.get(sourceId)
     const dangling = source === undefined || !source.exists || !session.exists
-    push({
+    pushRelation(out, seen, {
       kind: 'fork',
       from: endpointOf(source, sourceId),
       to: endpointOf(session, session.id),
       ...(dangling ? { dangling: true as const } : {}),
     })
   }
+}
 
-  // workflowCall：workflowRuns[].steps[].subagentId 经 subagents 映射到 sessionId
+/** workflowCall 边派生：workflowRuns[].steps[].subagentId 经 subagents 映射到 sessionId。 */
+function deriveWorkflowCallRelations(
+  input: TopologyInput,
+  byId: Map<string, TopologySession>,
+  out: SessionRelation[],
+  seen: Set<string>,
+): void {
   for (const run of input.workflowRuns) {
     const fromSession = byId.get(run.mainSessionId)
     for (const step of run.steps) {
@@ -94,7 +108,7 @@ export function deriveSessionRelations(input: TopologyInput): SessionRelation[] 
       const toSession = byId.get(sub.sessionId)
       const dangling =
         fromSession === undefined || !fromSession.exists || toSession === undefined || !toSession.exists
-      push({
+      pushRelation(out, seen, {
         kind: 'workflowCall',
         from: endpointOf(fromSession, run.mainSessionId),
         to: endpointOf(toSession, sub.sessionId),
@@ -102,6 +116,13 @@ export function deriveSessionRelations(input: TopologyInput): SessionRelation[] 
       })
     }
   }
+}
 
+export function deriveSessionRelations(input: TopologyInput): SessionRelation[] {
+  const byId = new Map(input.sessions.map((s) => [s.id, s]))
+  const seen = new Set<string>()
+  const out: SessionRelation[] = []
+  deriveForkRelations(input, byId, out, seen)
+  deriveWorkflowCallRelations(input, byId, out, seen)
   return out
 }

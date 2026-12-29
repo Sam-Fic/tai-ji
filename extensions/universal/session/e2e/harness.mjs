@@ -637,6 +637,236 @@ function initAgentDir(agentDir, opts = {}) {
 	return agentDir;
 }
 
+// ── RPC client 域（spawnPi 内嵌闭包提升为模块级，单函数复杂度门禁内聚；行为逐字等价）──
+
+/** 请求登记（request 的 promise executor 体）：超时定时器 + success:false 拒绝（rpc kind，classifyFailure 归并）。 */
+function registerRpcPending(pending, id, cmd, timeoutMs, resolve, reject, isAlive) {
+	const timer = setTimeout(() => {
+		pending.delete(id);
+		reject(new HarnessError("timeout", `RPC 响应超时 ${timeoutMs}ms: ${cmd.type} (id=${id})`));
+	}, timeoutMs);
+	pending.set(id, {
+		resolve: (resp) => {
+			clearTimeout(timer);
+			if (resp.success === false) {
+				reject(new HarnessError("rpc", `RPC ${cmd.type} 失败: ${resp.error ?? "unknown"}`, { resp, piAlive: isAlive() }));
+			} else {
+				resolve(resp);
+			}
+		},
+		reject: (err) => {
+			clearTimeout(timer);
+			reject(err);
+		},
+	});
+}
+
+/** 事件等待登记（waitFor 的 promise executor 体）：超时摘除 + type/filter 匹配。 */
+function registerEventWaiter(eventWaiters, type, { timeoutMs = 60_000, filter } = {}, resolve, reject) {
+	const timer = setTimeout(() => {
+		const i = eventWaiters.indexOf(w);
+		if (i >= 0) eventWaiters.splice(i, 1);
+		reject(new HarnessError("timeout", `waitFor(${type}) 超时 ${timeoutMs}ms`));
+	}, timeoutMs);
+	const w = {
+		match: (ev) => ev?.type === type && (!filter || filter(ev)),
+		resolve: (ev) => resolve(ev),
+		reject,
+		timer,
+	};
+	eventWaiters.push(w);
+}
+
+/** stdout JSON 行解析（非 JSON 仅入时间轴，返回 null——A1 负向断言可能用到）。 */
+function parseStdoutEvent(line) {
+	try {
+		return JSON.parse(line);
+	} catch {
+		return null;
+	}
+}
+
+/** RPC 响应分派：有 id 且在册 → 定向 resolve（吃掉该行，不再给 waiter）；返回是否已消费。 */
+function dispatchRpcResponse(ev, pending) {
+	if (ev?.type === "response" && typeof ev.id === "string" && pending.has(ev.id)) {
+		const { resolve } = pending.get(ev.id);
+		pending.delete(ev.id);
+		resolve(ev);
+		return true;
+	}
+	return false;
+}
+
+/** 事件分派：倒序遍历 waiter，命中即摘除并 resolve（同帧多 waiter 逐个消费）。 */
+function dispatchEventWaiters(ev, eventWaiters) {
+	for (let i = eventWaiters.length - 1; i >= 0; i--) {
+		const w = eventWaiters[i];
+		if (w.match(ev)) {
+			clearTimeout(w.timer);
+			eventWaiters.splice(i, 1);
+			w.resolve(ev);
+		}
+	}
+}
+
+/** pi 退出兜底：拒收全部在途请求与等待（exit 回调路径共用）。 */
+function rejectPendingAll(pending, eventWaiters, err) {
+	for (const { reject } of pending.values()) reject(err);
+	pending.clear();
+	for (const w of eventWaiters) {
+		clearTimeout(w.timer);
+		w.reject(err);
+	}
+	eventWaiters.length = 0;
+}
+
+/** 等待 session JSONL 中出现匹配的 rename-session 日志 entry（extension-logger appendEntry 通道）。
+ *  pattern: string 子串或 RegExp，匹配 entry 的 message（`[rename-session] t=... <文案>`）。
+ *  轮询实现（appendEntry 是 pi 内部同步落盘，无需事件通知）；晚注册不丢早到的 entry
+ *  （每轮全量重读）。返回 { message, t }（t = data.timestamp，间隔计时用）。
+ *  pi 进程退出时按 pi-crash 拒绝（不等满 timeout，保分类正确）。 */
+async function pollSessionLogEntry({ isAlive, exitInfoOf, readLines, pattern, timeoutMs }) {
+	const match = typeof pattern === "string" ? (m) => m.includes(pattern) : (m) => pattern.test(m);
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		if (!isAlive()) {
+			throw new HarnessError(
+				"pi-crash",
+				`pi 进程退出（${JSON.stringify(exitInfoOf())}），waitForSessionLog(${pattern}) 中止`,
+			);
+		}
+		const lines = await readLines();
+		for (const entry of lines ? extractRenameLogEntries(lines) : []) {
+			if (match(entry.message)) return { message: entry.message, t: entry.t };
+		}
+		if (Date.now() >= deadline) {
+			throw new HarnessError("timeout", `waitForSessionLog(${pattern}) 超时 ${timeoutMs}ms`);
+		}
+		await sleep(250);
+	}
+}
+
+/** faux LLM 层 env：响应脚本落 agentDir（pi 对该目录只读特定文件名，faux-responses.json
+ * 不在读侧），env 注入后经 spawn 继承透传给 pi 子进程。 */
+function buildFauxEnv(opts, agentDir) {
+	const fauxEnv = {};
+	if (opts.faux) {
+		const scriptPath = join(agentDir, "faux-responses.json");
+		writeFileSync(scriptPath, JSON.stringify(opts.faux.responses));
+		fauxEnv.TAIJI_FAUX_SCRIPT = scriptPath;
+		if (opts.faux.tps && opts.faux.tps > 0) fauxEnv.TAIJI_FAUX_TPS = String(opts.faux.tps);
+	}
+	return fauxEnv;
+}
+
+/** pi RPC spawn 参数（模型 faux 优先；sessionFile 续跑锚）。 */
+function buildPiSpawnArgs({ piCli, opts, sessionsDir }) {
+	const args = [
+		piCli,
+		"--mode",
+		"rpc",
+		"--session-dir",
+		sessionsDir,
+		"--model",
+		opts.faux ? FAUX_MODEL : opts.model ?? E2E_MODEL,
+		"--approve",
+		"--extension",
+		join(EXT_DIR),
+	];
+	if (opts.faux) args.push("--extension", FAUX_LLM_EXT);
+	if (opts.sessionFile) args.push("--session", opts.sessionFile);
+	return args;
+}
+
+/** 按 PID 精确终止（项目规范：禁止宽泛 pkill）；幂等（killed 标记由调用方状态对象承载）。 */
+function killPiOnce(proc, state, isAlive) {
+	if (!state.killed && isAlive()) {
+		try {
+			proc.kill("SIGKILL");
+		} catch {}
+	}
+	state.killed = true;
+}
+
+/** tmp 现场清理（keepTmp 保留并告警路径）。 */
+function cleanupTmpDir(tmpDir, keepTmp) {
+	if (!keepTmp) {
+		try {
+			rmSync(tmpDir, { recursive: true, force: true });
+		} catch {}
+	} else {
+		console.warn(`[harness] E2E_KEEP_TMP=1，保留现场: ${tmpDir}`);
+	}
+}
+
+/** 读 session JSONL 行数组（文件不存在返回 null——pi 延迟写入契约）。 */
+async function readSessionLinesOf(sessionJsonlPath) {
+	const p = await sessionJsonlPath();
+	if (!p || !existsSync(p)) return null;
+	return readFileSync(p, "utf8").split("\n").filter((l) => l.length > 0);
+}
+
+/** 轮询等待最后一条 session_info 落盘（pi 的 append→flush 存在延迟——固定 sleep
+ * 在模型/IO 慢的日子不够，2026-08-15 A2 实测 renamed to 日志已出但 JSONL 尚无条目）。
+ * 返回最后一条 session_info entry；超时返回 null（调用方 assert 非空）。 */
+async function waitSessionInfoEntryOf(readLines, timeoutMs = 10_000) {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const lines = await readLines();
+		const entry = lines ? lastSessionInfoEntry(lines) : null;
+		if (entry) return entry;
+		if (Date.now() >= deadline) return null;
+		await sleep(300);
+	}
+}
+
+/** RPC client 域装配（spawnPi 的 in-process 桥）：send/request/waitFor + stdout 分派 + 退出兜底。
+ * readLines 延迟注入（spawnPi 内 readSessionLines 依赖 request → getState 链，调用时已初始化）。 */
+function createRpcClient({ proc, timeline, isAlive, exitInfoOf, readLines }) {
+	let reqSeq = 0;
+	const pending = new Map(); // id → {resolve, reject}
+	const eventWaiters = []; // {match(ev), resolve, reject, timer}
+
+	const rejectPending = (err) => rejectPendingAll(pending, eventWaiters, err);
+
+	/** 写一条 RPC 命令。 */
+	const send = (cmd) => {
+		if (!isAlive()) {
+			throw new HarnessError("pi-crash", `pi 已退出（${JSON.stringify(exitInfoOf())}），无法发送命令`);
+		}
+		proc.stdin.write(JSON.stringify(cmd) + "\n");
+	};
+
+	/** 发命令并等对应 id 的响应；success:false 拒绝（rpc kind，classifyFailure 归并）。 */
+	const request = (cmd, timeoutMs = 30_000) => {
+		const id = `req-${++reqSeq}`;
+		return new Promise((resolve, reject) => {
+			registerRpcPending(pending, id, cmd, timeoutMs, resolve, reject, isAlive);
+			send({ ...cmd, id });
+		});
+	};
+
+	/** 等待匹配的 stdout 事件（默认按 type；filter 可加谓词）。 */
+	const waitFor = (type, opts = {}) =>
+		new Promise((resolve, reject) => {
+			registerEventWaiter(eventWaiters, type, opts, resolve, reject);
+		});
+
+	/** 等待 session JSONL rename 日志 entry（轮询实现，见 pollSessionLogEntry）。 */
+	const waitForSessionLog = (pattern, { timeoutMs = RENAME_SETTLE_TIMEOUT_MS } = {}) =>
+		pollSessionLogEntry({ isAlive, exitInfoOf, readLines, pattern, timeoutMs });
+
+	/** stdout JSON 行分派：响应优先，其余进 waiter 匹配。 */
+	const dispatchStdoutLine = (line) => {
+		const ev = parseStdoutEvent(line);
+		if (ev === null) return;
+		if (dispatchRpcResponse(ev, pending)) return;
+		dispatchEventWaiters(ev, eventWaiters);
+	};
+
+	return { send, request, waitFor, waitForSessionLog, rejectPending, dispatchStdoutLine };
+}
+
 /**
  * 起真实 pi（RPC mode）+ rename-session extension。
  *
@@ -674,35 +904,11 @@ export async function spawnPi(opts = {}) {
 		throw err;
 	}
 
-	// faux 层：响应脚本落 agentDir（pi 对该目录只读特定文件名，faux-responses.json
-	// 不在读侧），env 注入后经 spawn 继承透传给 pi 子进程
-	const fauxEnv = {};
-	if (opts.faux) {
-		const scriptPath = join(agentDir, "faux-responses.json");
-		writeFileSync(scriptPath, JSON.stringify(opts.faux.responses));
-		fauxEnv.TAIJI_FAUX_SCRIPT = scriptPath;
-		if (opts.faux.tps && opts.faux.tps > 0) fauxEnv.TAIJI_FAUX_TPS = String(opts.faux.tps);
-	}
-
+	const fauxEnv = buildFauxEnv(opts, agentDir);
 	const timelinePath = join(tmpDir, "timeline.ndjson");
 	const timeline = createTimeline(timelinePath);
 
-	const args = [
-		piCli,
-		"--mode",
-		"rpc",
-		"--session-dir",
-		sessionsDir,
-		"--model",
-		opts.faux ? FAUX_MODEL : opts.model ?? E2E_MODEL,
-		"--approve",
-		"--extension",
-		join(EXT_DIR),
-	];
-	if (opts.faux) args.push("--extension", FAUX_LLM_EXT);
-	if (opts.sessionFile) args.push("--session", opts.sessionFile);
-
-	const proc = spawn(process.execPath, args, {
+	const proc = spawn(process.execPath, buildPiSpawnArgs({ piCli, opts, sessionsDir }), {
 		cwd: opts.cwd ?? tmpDir,
 		env: {
 			...process.env,
@@ -715,27 +921,21 @@ export async function spawnPi(opts = {}) {
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 
-	// ── RPC client 状态 ──
-	let reqSeq = 0;
-	const pending = new Map(); // id → {resolve, reject}
-	const eventWaiters = []; // {match(ev), resolve, reject, timer}
+	// ── RPC client 状态（装配见 createRpcClient）──
 	let piAlive = true;
 	let exitInfo = null;
-
-	const rejectPending = (err) => {
-		for (const { reject } of pending.values()) reject(err);
-		pending.clear();
-		for (const w of eventWaiters) {
-			clearTimeout(w.timer);
-			w.reject(err);
-		}
-		eventWaiters.length = 0;
-	};
+	const rpc = createRpcClient({
+		proc,
+		timeline,
+		isAlive: () => piAlive,
+		exitInfoOf: () => exitInfo,
+		readLines: () => readSessionLines(),
+	});
 
 	proc.on("exit", (code, signal) => {
 		piAlive = false;
 		exitInfo = { code, signal };
-		rejectPending(
+		rpc.rejectPending(
 			new HarnessError("pi-crash", `pi 进程退出 code=${code} signal=${signal}`, { code, signal }),
 		);
 	});
@@ -743,26 +943,7 @@ export async function spawnPi(opts = {}) {
 	// stdout：JSON 行 = RPC 响应（有 id）或事件
 	attachJsonlReader(proc.stdout, (line) => {
 		timeline.push("out", line);
-		let ev;
-		try {
-			ev = JSON.parse(line);
-		} catch {
-			return; // 非 JSON 行仅入时间轴（A1 负向断言可能用到）
-		}
-		if (ev?.type === "response" && typeof ev.id === "string" && pending.has(ev.id)) {
-			const { resolve } = pending.get(ev.id);
-			pending.delete(ev.id);
-			resolve(ev);
-			return;
-		}
-		for (let i = eventWaiters.length - 1; i >= 0; i--) {
-			const w = eventWaiters[i];
-			if (w.match(ev)) {
-				clearTimeout(w.timer);
-				eventWaiters.splice(i, 1);
-				w.resolve(ev);
-			}
-		}
+		rpc.dispatchStdoutLine(line);
 	});
 
 	// stderr：tee 进时间轴（pi 自身输出，崩溃堆栈等排查用）。扩展 rename 日志不走此流
@@ -771,125 +952,20 @@ export async function spawnPi(opts = {}) {
 		timeline.push("err", line);
 	});
 
-	/** 写一条 RPC 命令。 */
-	const send = (cmd) => {
-		if (!piAlive) {
-			throw new HarnessError("pi-crash", `pi 已退出（${JSON.stringify(exitInfo)}），无法发送命令`);
-		}
-		proc.stdin.write(JSON.stringify(cmd) + "\n");
-	};
-
-	/** 发命令并等对应 id 的响应；success:false 拒绝（rpc kind，classifyFailure 归并）。 */
-	const request = (cmd, timeoutMs = 30_000) => {
-		const id = `req-${++reqSeq}`;
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
-				pending.delete(id);
-				reject(new HarnessError("timeout", `RPC 响应超时 ${timeoutMs}ms: ${cmd.type} (id=${id})`));
-			}, timeoutMs);
-			pending.set(id, {
-				resolve: (resp) => {
-					clearTimeout(timer);
-					if (resp.success === false) {
-						reject(new HarnessError("rpc", `RPC ${cmd.type} 失败: ${resp.error ?? "unknown"}`, { resp, piAlive }));
-					} else {
-						resolve(resp);
-					}
-				},
-				reject: (err) => {
-					clearTimeout(timer);
-					reject(err);
-				},
-			});
-			send({ ...cmd, id });
-		});
-	};
-
-	/** 等待匹配的 stdout 事件（默认按 type；filter 可加谓词）。 */
-	const waitFor = (type, { timeoutMs = 60_000, filter } = {}) =>
-		new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
-				const i = eventWaiters.indexOf(w);
-				if (i >= 0) eventWaiters.splice(i, 1);
-				reject(new HarnessError("timeout", `waitFor(${type}) 超时 ${timeoutMs}ms`));
-			}, timeoutMs);
-			const w = {
-				match: (ev) => ev?.type === type && (!filter || filter(ev)),
-				resolve: (ev) => resolve(ev),
-				reject,
-				timer,
-			};
-			eventWaiters.push(w);
-		});
-
-	/** 等待 session JSONL 中出现匹配的 rename-session 日志 entry（extension-logger appendEntry 通道）。
-	 *  pattern: string 子串或 RegExp，匹配 entry 的 message（`[rename-session] t=... <文案>`）。
-	 *  轮询实现（appendEntry 是 pi 内部同步落盘，无需事件通知）；晚注册不丢早到的 entry
-	 *  （每轮全量重读）。返回 { message, t }（t = data.timestamp，间隔计时用）。
-	 *  pi 进程退出时按 pi-crash 拒绝（不等满 timeout，保分类正确）。 */
-	const waitForSessionLog = (pattern, { timeoutMs = RENAME_SETTLE_TIMEOUT_MS } = {}) =>
-		new Promise((resolve, reject) => {
-			const match =
-				typeof pattern === "string" ? (m) => m.includes(pattern) : (m) => pattern.test(m);
-			const deadline = Date.now() + timeoutMs;
-			const poll = async () => {
-				if (!piAlive) {
-					reject(
-						new HarnessError(
-							"pi-crash",
-							`pi 进程退出（${JSON.stringify(exitInfo)}），waitForSessionLog(${pattern}) 中止`,
-						),
-					);
-					return;
-				}
-				try {
-					const lines = await readSessionLines();
-					for (const entry of lines ? extractRenameLogEntries(lines) : []) {
-						if (match(entry.message)) {
-							resolve({ message: entry.message, t: entry.t });
-							return;
-						}
-					}
-				} catch (err) {
-					reject(err);
-					return;
-				}
-				if (Date.now() >= deadline) {
-					reject(new HarnessError("timeout", `waitForSessionLog(${pattern}) 超时 ${timeoutMs}ms`));
-					return;
-				}
-				setTimeout(poll, 250);
-			};
-			void poll();
-		});
-
-	// ── 高层 helper ──
-	// 单参契约：调用方只传 message；旧签名第二参会展开进 RPC 命令体，把 timeoutMs 等控制字段泄漏给 pi
-	const prompt = (message) => request({ type: "prompt", message });
-	const setSessionName = (name) => request({ type: "set_session_name", name });
-	const getState = () => request({ type: "get_state" });
+	// ── 高层 helper（单参契约：调用方只传 message；旧签名第二参会展开进 RPC 命令体，
+	// 把 timeoutMs 等控制字段泄漏给 pi）──
+	const prompt = (message) => rpc.request({ type: "prompt", message });
+	const setSessionName = (name) => rpc.request({ type: "set_session_name", name });
+	const getState = () => rpc.request({ type: "get_state" });
 	/** 等 round 完成（agent_settled；注意 error 轮也发 settled——成败要看 turn_end 的 stopReason）。 */
-	const waitAgentSettled = (timeoutMs = 120_000) => waitFor("agent_settled", { timeoutMs });
+	const waitAgentSettled = (timeoutMs = 120_000) => rpc.waitFor("agent_settled", { timeoutMs });
 
 	// ── 清理 ──
-	let killed = false;
-	const kill = () => {
-		if (!killed && piAlive) {
-			try {
-				proc.kill("SIGKILL"); // 按 PID 精确终止（项目规范：禁止宽泛 pkill）
-			} catch {}
-		}
-		killed = true;
-	};
+	const killState = { killed: false };
+	const kill = () => killPiOnce(proc, killState, () => piAlive);
 	const cleanup = () => {
 		kill();
-		if (!keepTmp) {
-			try {
-				rmSync(tmpDir, { recursive: true, force: true });
-			} catch {}
-		} else {
-			console.warn(`[harness] E2E_KEEP_TMP=1，保留现场: ${tmpDir}`);
-		}
+		cleanupTmpDir(tmpDir, keepTmp);
 	};
 
 	/** session JSONL 文件路径（round 完成且已 flush 后有效；文件可能延迟出现，见项目规则 #6）。 */
@@ -897,27 +973,8 @@ export async function spawnPi(opts = {}) {
 		const resp = await getState();
 		return resp.data?.sessionFile ?? null;
 	};
-	/**
-	 * 轮询等待最后一条 session_info 落盘（pi 的 append→flush 存在延迟——固定 sleep
-	 * 在模型/IO 慢的日子不够，2026-08-15 A2 实测 renamed to 日志已出但 JSONL 尚无条目）。
-	 * 返回最后一条 session_info entry；超时返回 null（调用方 assert 非空）。
-	 */
-	const waitSessionInfoEntry = async (timeoutMs = 10_000) => {
-		const deadline = Date.now() + timeoutMs;
-		for (;;) {
-			const lines = await readSessionLines();
-			const entry = lines ? lastSessionInfoEntry(lines) : null;
-			if (entry) return entry;
-			if (Date.now() >= deadline) return null;
-			await sleep(300);
-		}
-	};
-	/** 读 session JSONL 行数组（文件不存在返回 null——pi 延迟写入契约）。 */
-	const readSessionLines = async () => {
-		const p = await sessionJsonlPath();
-		if (!p || !existsSync(p)) return null;
-		return readFileSync(p, "utf8").split("\n").filter((l) => l.length > 0);
-	};
+	const readSessionLines = () => readSessionLinesOf(sessionJsonlPath);
+	const waitSessionInfoEntry = (timeoutMs) => waitSessionInfoEntryOf(readSessionLines, timeoutMs);
 
 	return {
 		proc,
@@ -933,10 +990,10 @@ export async function spawnPi(opts = {}) {
 			return exitInfo;
 		},
 		rpc: {
-			send,
-			request,
-			waitFor,
-			waitForSessionLog,
+			send: rpc.send,
+			request: rpc.request,
+			waitFor: rpc.waitFor,
+			waitForSessionLog: rpc.waitForSessionLog,
 			prompt,
 			setSessionName,
 			getState,

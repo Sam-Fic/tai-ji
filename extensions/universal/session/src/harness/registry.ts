@@ -7,9 +7,9 @@
  *   不实现 rename，不支持 find / workflow / doctor
  *
  * 执行体注入：两个适配器的 `read` 执行体都指向 reader 的 `executeResolvedAction`
- * （同一执行链，差异只在内容源加载：pi `.jsonl` / zcode sqlite）。`tool-handler.ts` 反过来
- * import 本模块做能力门与端口分派——ESM 模块图存在 reader ↔ harness 环，但本表装配只把
- * `executeResolvedAction` 包在闭包里（调用时才解引用），模块初始化期零跨环读取，环安全。
+ * （同一执行链，差异只在内容源加载：pi `.jsonl` / zcode sqlite）。执行体经 `./executor.ts`
+ * 绑定槽间接引用（tool-handler 模块初始化自注册，调用时才解引用）——本模块不 import
+ * reader，而 reader 经端口分派引用本模块，依赖方向单向（registry / reader → 槽），无环。
  */
 import type {
   HarnessKind,
@@ -23,12 +23,12 @@ import type {
 } from "@zhushanwen/session-core/port";
 import { supportsAction, unsupportedCapabilityError } from "@zhushanwen/session-core/port";
 
-import { executeResolvedAction } from "../reader/tool-handler.ts";
 import { bindPiHarnessHandle, createPiHarnessPort, PI_HARNESS, PI_CAPABILITIES } from "./pi.ts";
 import { createZcodeHarnessPort, ZCODE_CAPABILITIES, ZCODE_HARNESS, ZCODE_UNSUPPORTED_RECOVER } from "./zcode.ts";
+import { boundHarnessExecutor } from "./executor.ts";
 
 const execute = (query: SessionReadQuery, ref: SessionRef, context: SessionReadContext) =>
-  executeResolvedAction(query, ref, context);
+  boundHarnessExecutor()(query, ref, context);
 
 /** 内置 harness 端口静态表。 */
 export const HARNESS_PORTS: Readonly<Record<"pi" | "zcode", SessionHarnessPort>> = {

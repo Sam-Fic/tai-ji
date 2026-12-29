@@ -668,26 +668,13 @@ export class SessionLifecycle implements ISessionRegistry {
     const tempId = randomUuid()
     const sessionCwd = resolveCreateCwd(cwd)
 
-    // 启动 pi 前检查 model 配置,避免 pi 因无 model 直接 exit(1)
-    if (!this.configStore.getDefaultModel()) {
-      throw errorWithCode('No model configured. Please configure a provider and model in Settings before starting a session.', MODEL_NOT_CONFIGURED)
-    }
+    this.requireConfiguredDefaultModel()
 
     const { presetId, resolution, allExtPaths, presetClientOptions } = await this.resolveCreateLaunch(sessionCwd, options)
     // D8-3（perf W29）：迁移完成前 spawn pi 会读到未迁移配置——gate 等待。
     // gate 恒 resolve（迁移失败已 catch），正常迁移 <10ms 不可感知。
     await migrationGate
-    const client = await this.pm.createSession(tempId, sessionCwd, {
-      skillPaths: resolution?.skillPaths ?? this.svc.getSkillPaths(sessionCwd),
-      extensionPaths: allExtPaths,
-      // 模式提示词两通道（设计 §7.2）——replace 走 D3 优先级（模式 > 全局 > pi 默认），
-      // append 只有模式一段（全局追加归 pi-system-prompt 扩展）。
-      systemPrompt: resolveEffectiveSystemPrompt(resolution, this.svc.getReplaceSystemPrompt()),
-      appendSystemPrompt: resolveAppendSystemPrompt(resolution),
-      // F1b（设计 §7.5 E4 trace 披露面）：模式回落事实现随 spawn 出站 env 到达 pi 子进程。
-      env: buildPresetFallbackEnv(resolution),
-      ...presetClientOptions,
-    })
+    const client = await this.spawnCreateClient(tempId, sessionCwd, resolution, allExtPaths, presetClientOptions)
 
     // 从 pi 获取真实 session ID + U2: 顺带读回生效 model+thinkingLevel（D2 设计）。
     // （getState / piSessionId 空值门禁 / 失败 safeDestroy 清理细节见 readBackCreateState；
@@ -701,27 +688,14 @@ export class SessionLifecycle implements ISessionRegistry {
       this.pm.rekey(tempId, id)
     }
 
-    // R2：创建期 origin 一次写死（PR-R2-1 扩权 / PR-R2-2 硬失败：写失败收尸上抛）。
-    // JSONL 未 flush 也写 sidecar（不触碰 .jsonl 本体，规则 #6 不受影响）。
-    const createOrigin = options?.origin ?? deriveCreateOrigin({ spawnSource: options?.spawnSource, btw: options?.surface === 'btw' })
-    if (sessionFilePath) {
-      try {
-        persistCreatedOrigin(sessionFilePath, createOrigin)
-      } catch (e) {
-        await this.safeDestroy(id)
-        throw e
-      }
-    }
+    const createOrigin = this.createOriginOf(options)
+    await this.persistCreateOriginSafely(id, sessionFilePath, createOrigin)
 
     const session = await this.registerCreateSession(
       id, client, sessionCwd, label, sessionFilePath, options, presetClientOptions, createMetaOverride, allExtPaths, createOrigin,
     )
 
-    // W1 → A'：仅语义性命名（options.persistLabel=true：handoff/agent-managed）持久化；
-    // 前端派生 prompt 预览名 display-only（防覆盖守卫恢复，详见 persistExplicitLabel docstring）
-    if (options?.persistLabel) {
-      await this.persistExplicitLabel(client, id, label, 'create')
-    }
+    await this.persistLabelIfRequested(client, id, label, options)
 
     this.persistCreateBindings(session, presetId, options, presetClientOptions, createMetaOverride)
 
@@ -730,13 +704,76 @@ export class SessionLifecycle implements ISessionRegistry {
     // btw 线不经 createNew），读 options 会使全部生产 create 停记工作区历史。
     // 仅 sidebar 会话记录（btw 线的 cwd = 主会话 cwd，记录会污染最近工作区列表）。
     // 谓词取正向（=== 'sidebar'）：未知枚举值不落工作区历史。
-    if (this.get(id)?.surface === 'sidebar') {
-      this.workspaceService.record(sessionCwd)
-    }
+    this.recordWorkspaceHistoryIfSidebar(id, sessionCwd)
     const createdSummary = this.svc.toSummary(session)
     // S3-W2：创建入口收敛点（create 路径）——触发插件 didCreateSession 定向投递。
     this.svc.notifySessionCreated(createdSummary)
     return createdSummary
+  }
+
+  /** 启动 pi 前检查 model 配置（无 model 时 pi 直接 exit(1)，提前 fail-fast）。 */
+  private requireConfiguredDefaultModel(): void {
+    if (!this.configStore.getDefaultModel()) {
+      throw errorWithCode('No model configured. Please configure a provider and model in Settings before starting a session.', MODEL_NOT_CONFIGURED)
+    }
+  }
+
+  /** pi 进程 spawn：模式提示词两通道（设计 §7.2）+ F1b env 披露 + preset 客户端选项。 */
+  private async spawnCreateClient(
+    tempId: string,
+    sessionCwd: string,
+    resolution: PresetResolution | undefined,
+    allExtPaths: string[],
+    presetClientOptions: PresetClientOptions,
+  ): Promise<IPiEngine> {
+    return this.pm.createSession(tempId, sessionCwd, {
+      skillPaths: resolution?.skillPaths ?? this.svc.getSkillPaths(sessionCwd),
+      extensionPaths: allExtPaths,
+      // 模式提示词两通道（设计 §7.2）——replace 走 D3 优先级（模式 > 全局 > pi 默认），
+      // append 只有模式一段（全局追加归 pi-system-prompt 扩展）。
+      systemPrompt: resolveEffectiveSystemPrompt(resolution, this.svc.getReplaceSystemPrompt()),
+      appendSystemPrompt: resolveAppendSystemPrompt(resolution),
+      // F1b（设计 §7.5 E4 trace 披露面）：模式回落事实现随 spawn 出站 env 到达 pi 子进程。
+      env: buildPresetFallbackEnv(resolution),
+      ...presetClientOptions,
+    })
+  }
+
+  /** 创建 origin 派生：显式 origin 优先；spawnSource + btw surface 派生（R2 一次写死）。 */
+  private createOriginOf(options: CreateOptions | undefined): SessionOrigin {
+    return options?.origin ?? deriveCreateOrigin({ spawnSource: options?.spawnSource, btw: options?.surface === 'btw' })
+  }
+
+  /** R2：创建期 origin 一次写死（PR-R2-1 扩权 / PR-R2-2 硬失败：写失败收尸上抛）。
+   * JSONL 未 flush 也写 sidecar（不触碰 .jsonl 本体，规则 #6 不受影响）。 */
+  private async persistCreateOriginSafely(id: string, sessionFilePath: string | undefined, createOrigin: SessionOrigin): Promise<void> {
+    if (!sessionFilePath) return
+    try {
+      persistCreatedOrigin(sessionFilePath, createOrigin)
+    } catch (e) {
+      await this.safeDestroy(id)
+      throw e
+    }
+  }
+
+  /** W1 → A'：仅语义性命名（options.persistLabel=true：handoff/agent-managed）持久化；
+   * 前端派生 prompt 预览名 display-only（防覆盖守卫恢复，详见 persistExplicitLabel docstring）。 */
+  private async persistLabelIfRequested(
+    client: IPiEngine,
+    id: string,
+    label: string | undefined,
+    options: CreateOptions | undefined,
+  ): Promise<void> {
+    if (options?.persistLabel) {
+      await this.persistExplicitLabel(client, id, label, 'create')
+    }
+  }
+
+  /** 工作区历史登记：仅注册后 surface === 'sidebar' 的会话记录（btw 线不落）。 */
+  private recordWorkspaceHistoryIfSidebar(id: string, sessionCwd: string): void {
+    if (this.get(id)?.surface === 'sidebar') {
+      this.workspaceService.record(sessionCwd)
+    }
   }
 
   /**

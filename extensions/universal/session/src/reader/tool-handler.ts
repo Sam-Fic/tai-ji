@@ -87,6 +87,9 @@ import {
   type SessionRef as PortSessionRef,
 } from '@zhushanwen/session-core/port'
 import { getHarnessPort } from '../harness/registry.js'
+// 解环绑定（harness/executor.ts）：本模块初始化时把 executeResolvedAction 注册进绑定槽，
+// registry 装配端口表改从槽取执行体——registry 不再 import 本模块，模块图无环。
+import { bindHarnessExecutor } from '../harness/executor.js'
 
 // result action 主体在 result-action.ts（max-lines 拆分轮机械提取，零行为变更）。
 import {
@@ -1638,6 +1641,9 @@ export async function executeResolvedAction(
     })
   }
 }
+
+// 模块初始化自注册（详见 harness/executor.ts 头注释；函数声明提升，此处引用安全）。
+bindHarnessExecutor(executeResolvedAction)
 
 async function runResolvedAction(
   params: SessionReadParams,

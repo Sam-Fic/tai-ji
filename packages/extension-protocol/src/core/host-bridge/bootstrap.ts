@@ -22,19 +22,41 @@ export type BridgeBootstrapPayload = {
   depth?: number
 }
 
-export function isBridgeBootstrapPayload(v: unknown): v is BridgeBootstrapPayload {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
-  const r = v as Record<string, unknown>
+function isBootstrapRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** 必带字符串字段：四键全为字符串。 */
+function hasBootstrapRequiredStrings(r: Record<string, unknown>): boolean {
   return (
     typeof r.address === 'string' &&
     typeof r.runtimeEpoch === 'string' &&
     typeof r.processInstanceId === 'string' &&
-    typeof r.ticket === 'string' &&
-    (r.kind === 'main' || r.kind === 'subagent') &&
+    typeof r.ticket === 'string'
+  )
+}
+
+/** kind 主体类型：封闭二值。 */
+function hasValidBootstrapKind(r: Record<string, unknown>): boolean {
+  return r.kind === 'main' || r.kind === 'subagent'
+}
+
+/** 可选字符串字段：undefined 或字符串（rootSessionId / subagentId / runId）。 */
+function hasOptionalBootstrapStrings(r: Record<string, unknown>): boolean {
+  return (
     (r.rootSessionId === undefined || typeof r.rootSessionId === 'string') &&
     (r.subagentId === undefined || typeof r.subagentId === 'string') &&
-    (r.runId === undefined || typeof r.runId === 'string') &&
-    (r.depth === undefined || typeof r.depth === 'number')
+    (r.runId === undefined || typeof r.runId === 'string')
+  )
+}
+
+export function isBridgeBootstrapPayload(v: unknown): v is BridgeBootstrapPayload {
+  if (!isBootstrapRecord(v)) return false
+  return (
+    hasBootstrapRequiredStrings(v) &&
+    hasValidBootstrapKind(v) &&
+    hasOptionalBootstrapStrings(v) &&
+    (v.depth === undefined || typeof v.depth === 'number')
   )
 }
 

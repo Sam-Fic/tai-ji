@@ -13,6 +13,7 @@ import {
 import type {
   ChoiceQuestion,
   PlanReviewRequest,
+  PlanReviewResponse,
 } from "@zhushanwen/extension-protocol";
 // 执行方式检测：exec-skills 已随 W3 收编为包内子目录（src/plan/exec-skills/）
 import { detectExecSkills } from "./exec-skills/index.js";
@@ -748,16 +749,15 @@ type SubmitReviewAskResult =
   | { kind: "select"; choice: string | undefined; payload: string }
   | { kind: "text-gate" };
 
-async function executeSubmitReview(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  state: PlanState,
-  planCtx: PlanCtx,
-  sessionId: string,
-  projectDir: string,
-  signal: AbortSignal | undefined,
-  params: Record<string, unknown>,
-): Promise<ActionResult> {
+type ReviseReviewResponse = Extract<PlanReviewResponse, { decision: "revise" }>
+
+/** trimmed selfReview（D9① 存在性门的输入口径：trim 后判空）。 */
+function trimmedSelfReviewOf(params: Record<string, unknown>): string {
+  return typeof params.selfReview === "string" ? params.selfReview.trim() : "";
+}
+
+/** E6 双检查 + D9① 存在性门：任一命中返回纠偏 result，全部通过返回 undefined。 */
+function submitEntryGateResult(state: PlanState, selfReview: string): ActionResult | undefined {
   // E6 双检查：状态门优先于内容门（退出后任何动作都不该发生）。
   // 文本语义按 A9 真机事故收紧：旧文「Wrap up the current task directly」被 LLM
   // 误读为「已批准，开始实施」——未激活 ≠ 批准，必须显式禁止实施并指向等待用户。
@@ -773,53 +773,295 @@ async function executeSubmitReview(
       "No documents registered yet. Call plan(action='register-doc', fileName='...') for each deliverable document first, then call submit-review again.",
     );
   }
-
   // D9① 自审硬门（结构保证层：存在性非空必填，无豁免）：缺失/空 → tool result 错误纠偏
   //（不 throw）——提示词是引导不是门禁（F10 教训），门语义三层边界见设计 D9
-  const selfReview = typeof params.selfReview === "string" ? params.selfReview.trim() : "";
   if (selfReview === "") {
     return reviewErrorResult(
       "no-self-review",
       "submit-review requires a non-empty selfReview. First do a self-review: (1) check every requirement item is covered, (2) audit assumptions ([UNVERIFIED] cleared or explicitly listed), (3) check chapter completeness against the template, (4) verify the acceptance scenarios are truly executable. Fix any document issues found DURING the self-review first, then call plan(action='submit-review', selfReview='<your self-review conclusions>') again.",
     );
   }
+  return undefined;
+}
+
+/** D9① 防照抄门命中判定：文档已变（与上次快照指纹不同）且 selfReview 与上次提交值逐字节相同。 */
+function staleSelfReviewGateHit(state: PlanState, fingerprint: string, boundedSelfReview: string): boolean {
+  return (
+    state.lastSubmitReviewDocsFingerprint !== undefined &&
+    state.lastSubmitReviewDocsFingerprint !== fingerprint &&
+    state.selfReview !== undefined &&
+    boundedSelfReview === state.selfReview
+  );
+}
+
+/** 重提交无变化判定：指纹与上次快照相同 ⇔ 上次 submit-review 后无任何 register-doc（快照缺失 = 无既往提交）。 */
+function unchangedResubmitOf(state: PlanState, fingerprint: string): boolean {
+  return state.lastSubmitReviewDocsFingerprint !== undefined && state.lastSubmitReviewDocsFingerprint === fingerprint;
+}
+
+/** 'submit' 边转移；ok:false = FSM 合法性兜底（out-of-order 纠偏），不落盘。 */
+function submitTransitionError(state: PlanState): ActionResult | undefined {
+  const moved = applyPlanEvent(state, "submit");
+  if (moved.ok) return undefined;
+  return reviewErrorResult(
+    "out-of-order",
+    `The plan is in state '${state.state}' and cannot be submitted for review (it is past the review stage). ` +
+    `To execute, call plan(action='complete') to choose an execution method. ` +
+    `To start a fresh planning round, call plan(action='abort') first, then plan(action='enter'). ` +
+    `Do not implement any changes the user has not approved.`,
+  );
+}
+
+/** E8 文本软门 result（独立 pi / TUI 宿主：不发 marker select，审批退化为自然语言软门）。 */
+function textGateResult(state: PlanState, unchangedResubmit: boolean): ActionResult {
+  return {
+    content: [{
+      type: "text" as const,
+      text: withUnchangedWarning(
+        `Documents are ready for review (${state.docs.length} registered). ` +
+        `Tell the user the documents are ready and ask them to give feedback directly in the conversation. ` +
+        `When they request changes: rewrite the file for each comment, then re-register it via plan(action='register-doc') (version bumps so the UI refreshes) — after ALL comments are addressed, call plan(action='submit-review') again. ` +
+        `When the user is satisfied, they confirm and you call plan(action='complete').`,
+        unchangedResubmit,
+      ),
+    }],
+    details: submitReviewDetails("text", state.docs.length),
+  };
+}
+
+/** gui 分支（D-B4-2 原语 gui 通道）：bridge 直发 plan.review（READY + ui-dialog），否则旧 PLAN_REVIEW_MARKER
+ * select；已发帧后失败不回退（禁止双发）；signal 透传两链（E10）；取消帧折叠为解散。 */
+async function askViaHostBridge(
+  ctx: ExtensionContext,
+  state: PlanState,
+  boundedSelfReview: string,
+  pendingSignal: AbortSignal,
+): Promise<SubmitReviewAskResult> {
+  // selfReview 随 payload 映射（D9③：截断点 = payload 构造单点，透传层不截）
+  const request = { docs: state.docs, selfReview: boundedSelfReview } satisfies PlanReviewRequest;
+  const payload = JSON.stringify(request);
+  // 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 plan.review bridge
+  // 方法（params = request，旧链 options[0] JSON 同形状的对象形态；runtime 盖
+  // planReview 变体键）；否则旧 PLAN_REVIEW_MARKER select。应答同形状：三键审批 JSON 字符串。
+  let choice: string | undefined;
+  try {
+    const raw = await callHostBridgeOrFallback(
+      "ui-dialog",
+      "plan.review",
+      request,
+      () => ctx.ui.select(PLAN_REVIEW_MARKER, [payload], { signal: pendingSignal }),
+      { signal: pendingSignal },
+    );
+    // bridge 终结回填 null 与旧链 undefined（解散）折叠进同一取消分支（非字符串收窄）。
+    choice = typeof raw === "string" ? raw : undefined;
+  } catch (error) {
+    // signal abort（exitPlanMode 解散 / turn abort 级联）→ pi 本地取消帧 reject：旧链
+    // select 同场景 resolve undefined → 解散分支（askInteractively 无 throw 兖底，此处
+    // 不折叠会绕过 PendingSelect 注册表清理并变工具报错）。非 cancelled 通道错误原样抛。
+    if (error instanceof ChannelRpcError && error.code === "cancelled") {
+      choice = undefined;
+    } else {
+      throw error;
+    }
+  }
+  return { kind: "select", choice, payload };
+}
+
+/** 收尾①（审批 select 无选择解散）：解散来源直传判别（D-B1-2）——命令解散 no-op 不落盘；
+ * 外部解散 reviewing --review_aborted--> planning 读-转移-落盘同一同步临界段。 */
+function cancelledChoiceResult(
+  pi: ExtensionAPI,
+  planCtx: PlanCtx,
+  sessionId: string,
+  ctx: ExtensionContext,
+  pending: PendingSelect,
+): ActionResult {
+  if (pending.dissolvedBy === "self") {
+    // 文案按判别分源（A9 教训：文案是行为触发点）
+    return reviewErrorResult(
+      "cancelled",
+      "Plan mode has been exited and the full tool set is restored. This is NOT an approval. Do not implement any changes. Briefly tell the user you have stopped, then wait for further user instructions.",
+    );
+  }
+  // 外部解散：reviewing --review_aborted--> planning。取消 ≠ 批准（A9 收紧）：禁止实施、
+  // 等用户指示（重挂由用户触发——D8 按钮 / 提示词纪律，不再引导 agent 自动重挂）
+  const current = getPlanState(planCtx.states, sessionId, ctx);
+  const aborted = applyPlanEvent(current, "review_aborted");
+  if (aborted.ok) persistPlanState(pi, current);
+  return reviewErrorResult(
+    "review-interrupted",
+    "The review was interrupted — plan mode is still active (planning). This is NOT an approval. Do not implement any changes. Wait for the user's instructions; when they ask to re-submit, call plan(action='submit-review', selfReview='...') again.",
+  );
+}
+
+/** choice → 已解析 JSON；解析失败（E5）返回 bad-response result（垃圾数据不进流）。 */
+type ParsedChoiceResult = { ok: true; parsed: unknown } | { ok: false; result: ActionResult };
+function parseChoiceOrError(choice: string): ParsedChoiceResult {
+  try {
+    return { ok: true, parsed: JSON.parse(choice) };
+  } catch (error) {
+    logger.warn("plan: submit-review select response parse failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return {
+      ok: false,
+      result: reviewErrorResult(
+        "bad-response",
+        "The review response could not be parsed. No action was taken — call plan(action='submit-review', selfReview='...') again to re-hang the review for the user.",
+      ),
+    };
+  }
+}
+
+/** canonical 值域解析（consumers.md ①）：unknown-decision / malformed 双分源降级（文案语义相反），
+ * 同款 bad-response 出口（条目 7 降级：独立 version-mismatch 报错删除——原子发版（Q-4）下
+ * 「新扩展 + 旧宿主」不可达，唯一窗口 = dev-link 版本错开；warn 留痕版本错配信号）。 */
+type ReviewEnvelopeResult = { ok: true; response: PlanReviewResponse } | { ok: false; result: ActionResult };
+function reviewEnvelopeOrError(parsed: unknown): ReviewEnvelopeResult {
+  const envelope = parsePlanReviewResponse(parsed);
+  if (envelope.ok) return { ok: true, response: envelope.response };
+  if (envelope.code === "unknown-decision") {
+    logger.warn(
+      "plan: submit-review response decision out of domain (possible host/extension version mismatch — re-align versions via dev-link, then retry)",
+      { decision: envelope.decision },
+    );
+  } else {
+    // malformed（E5 垃圾数据判据）：形状不合法按解析失败同款处理，引导重挂
+    logger.warn("plan: submit-review select response shape invalid (malformed)");
+  }
+  return {
+    ok: false,
+    result: reviewErrorResult(
+      "bad-response",
+      "The review response does not match the PlanReviewResponse shape. No action was taken — call plan(action='submit-review', selfReview='...') again to re-hang the review for the user.",
+    ),
+  };
+}
+
+/** D3 搁置：reviewing --dismiss--> planning 落盘；转移失败 = 审批已被交错推进 → out-of-order。 */
+function dismissDecisionResult(pi: ExtensionAPI, state: PlanState): ActionResult {
+  // 非收尾分支的交错安全：select settle → 消费 continuation 先于下一消息 handler 执行
+  //（D3 实施注释级固定），闭包 state 此处即现值。转移先于文案：ok:false = 审批已被
+  // 交错操作推进，此时仍报成功会让 agent 拿着与真实状态相反的反馈空跑一轮——
+  // 不落盘，按 out-of-order 返回（与 submit-review 同款出口）
+  const movedDismiss = applyPlanEvent(state, "dismiss");
+  if (!movedDismiss.ok) {
+    return reviewErrorResult(
+      "out-of-order",
+      `The plan is in state '${state.state}' and the review can no longer be set aside (it is not pending). ` +
+        `Check the current plan state and continue from there. Do not implement any changes.`,
+    );
+  }
+  persistPlanState(pi, state);
+  return {
+    content: [{
+      type: "text" as const,
+      text: "The user set this review aside (dismissed). Plan mode stays active and the documents and progress are unchanged. Briefly tell the user the review was set aside and ask what they want next (continue refining / wait for instructions). Do not implement any changes.",
+    }],
+    details: { action: "review-dismissed", docsCount: state.docs.length },
+  };
+}
+
+/** 修订：reviewing --revise--> planning 且先于 comments steer 注入；转移失败 = 交错推进 → out-of-order
+ *（评论不进队、不落盘）；交错安全同 dismiss 分支注释。 */
+function reviseDecisionResult(
+  pi: ExtensionAPI,
+  state: PlanState,
+  response: ReviseReviewResponse,
+  unchangedResubmit: boolean,
+): ActionResult {
+  const movedRevise = applyPlanEvent(state, "revise");
+  if (!movedRevise.ok) {
+    return reviewErrorResult(
+      "out-of-order",
+      `The plan is in state '${state.state}' and revision comments cannot be injected (no review is pending). ` +
+        `Check the current plan state and continue from there. Do not implement any changes.`,
+    );
+  }
+  // custom message 形态注入：streaming 时显式 deliverAs:'steer' 排队至下一次 LLM 调用
+  //（语义登记 PS-58，verifiedWith 以 pi-semantics.json 为准——isStreaming 分支 steer 走
+  // _queueSteer；sendMessage 缺省 deliverAs 同为 steer，显式传保持排队语义自明）；
+  // 非 streaming 由 triggerTurn:true 开轮
+  pi.sendMessage(
+    {
+      customType: PLAN_CONTEXT_CUSTOM_TYPE,
+      content: formatReviewComments(response.comments),
+      display: false,
+    },
+    { deliverAs: "steer", triggerTurn: true },
+  );
+  persistPlanState(pi, state);
+  return {
+    content: [{
+      type: "text" as const,
+      text: withUnchangedWarning(
+        `User requested revision with ${response.comments.length} comment(s) — injected into the conversation. Handle the comments, re-register revised documents, then re-submit for review (with a fresh selfReview for the revised documents).`,
+        unchangedResubmit,
+      ),
+    }],
+    details: submitReviewDetails("gui", state.docs.length),
+  };
+}
+
+/** decision 消费分派（approve / dismiss / revise；default 不可达 = 值域解析已收窄，
+ * 编码期新增 decision 漏改 switch 会被 never 断言在编译期拦截）。 */
+async function consumeReviewDecision(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  state: PlanState,
+  planCtx: PlanCtx,
+  sessionId: string,
+  projectDir: string,
+  signal: AbortSignal | undefined,
+  response: PlanReviewResponse,
+  unchangedResubmit: boolean,
+): Promise<ActionResult> {
+  switch (response.decision) {
+    case "approve":
+      // approve → 走 complete 流程（执行方式 select 同样挂 signal）；approve 边
+      //（表单挂起锚 reviewing --later--> approved）由 executeComplete 入口的 transition 承载
+      return await executeComplete(pi, ctx, {}, state, planCtx, sessionId, projectDir, signal);
+    case "dismiss":
+      return dismissDecisionResult(pi, state);
+    case "revise":
+      return reviseDecisionResult(pi, state, response, unchangedResubmit);
+    default: {
+      const unreachable: never = response;
+      throw new Error(`plan: unhandled review decision: ${JSON.stringify(unreachable)}`);
+    }
+  }
+}
+
+async function executeSubmitReview(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  state: PlanState,
+  planCtx: PlanCtx,
+  sessionId: string,
+  projectDir: string,
+  signal: AbortSignal | undefined,
+  params: Record<string, unknown>,
+): Promise<ActionResult> {
+  const selfReview = trimmedSelfReviewOf(params);
+  const gate = submitEntryGateResult(state, selfReview);
+  if (gate !== undefined) return gate;
 
   const fingerprint = planDocsFingerprint(state.docs);
-  // D9① 防照抄启发式（启发式层：逐字节陈旧拒收，微改文本即绕过不假装能验证思想）：
-  // 文档已变（指纹与上次快照不同）而 selfReview 与上次提交值逐字节相同 → 拒收。比较按
-  // 写侧截断口径（超长输入截断后比，防截断缝隙绕过）。gate 判定先于一切写入、拒收不更新
-  // 任何快照（拒收后重试仍触发——契约测试锁定）；E3 重挂（指纹未变 + 同值）不触本门。
   const boundedSelfReview = truncateSelfReview(selfReview);
-  const docsChangedSinceLastSubmit =
-    state.lastSubmitReviewDocsFingerprint !== undefined &&
-    state.lastSubmitReviewDocsFingerprint !== fingerprint;
-  if (docsChangedSinceLastSubmit && state.selfReview !== undefined && boundedSelfReview === state.selfReview) {
+  if (staleSelfReviewGateHit(state, fingerprint, boundedSelfReview)) {
     return reviewErrorResult(
       "stale-self-review",
       "The documents have changed since the last submit-review, but selfReview is byte-identical to the previous submission. You MUST redo the self-review against the NEW document versions (re-read the revised files first). Fix any issues found, then call plan(action='submit-review', selfReview='<the new self-review>') again.",
     );
   }
-
-  // 重提交无变化检测：指纹与上次快照相同 ⇔ 上次 submit-review 后无任何 register-doc。
-  // 快照缺失 = 无既往提交（首次 / reset 后新轮次 / 旧版 entry 重挂），不警告。
-  const unchangedResubmit =
-    state.lastSubmitReviewDocsFingerprint !== undefined &&
-    state.lastSubmitReviewDocsFingerprint === fingerprint;
+  const unchangedResubmit = unchangedResubmitOf(state, fingerprint);
 
   // 状态写走 transition()（'submit' 边：planning → reviewing；reviewing 重挂
   //（E3 恢复 / D8「重新提交审批」按钮）走 reviewing --submit--> reviewing 自环（D-B1-8
   // 补边——自环前后落盘产物等价：state 值不变、照常落盘重挂；resumeHint 清除与快照更新
   // 同点）。其余 ok:false = FSM 合法性兜底，不落盘直接纠偏
-  const moved = applyPlanEvent(state, "submit");
-  if (!moved.ok) {
-    return reviewErrorResult(
-      "out-of-order",
-      `The plan is in state '${state.state}' and cannot be submitted for review (it is past the review stage). ` +
-      `To execute, call plan(action='complete') to choose an execution method. ` +
-      `To start a fresh planning round, call plan(action='abort') first, then plan(action='enter'). ` +
-      `Do not implement any changes the user has not approved.`,
-    );
-  }
+  const transitionError = submitTransitionError(state);
+  if (transitionError !== undefined) return transitionError;
 
   // 挂起 select 前落盘（单一记录点）：state（reviewing）+ selfReview（E3 回传源 + 防照抄
   // 比较基线——单字段双角色，同值同写点无分歧路径）+ 指纹快照（text/gui 两检测分支共用）+
@@ -848,81 +1090,14 @@ async function executeSubmitReview(
   // pi TUI 会把 \x00 title + JSON options 渲染成乱码对话），审批退化为自然语言软门，
   // 不挂交互。软门路的 PendingSelect 登记、settle、清理由原语瞬时完成（无交互挂起窗口）
   const { value: ask, pending } = await askInteractively(ctx, planCtx, sessionId, signal, {
-    gui: async (pendingSignal): Promise<SubmitReviewAskResult> => {
-      // selfReview 随 payload 映射（D9③：截断点 = payload 构造单点，透传层不截）
-      const request = { docs: state.docs, selfReview: boundedSelfReview } satisfies PlanReviewRequest;
-      const payload = JSON.stringify(request);
-      // 通道选路（仅调用前）：Host Bridge READY 且声明 ui-dialog → 直发 plan.review bridge
-      // 方法（params = request，旧链 options[0] JSON 同形状的对象形态；runtime 盖
-      // planReview 变体键）；否则旧 PLAN_REVIEW_MARKER select。已发帧后失败不回退
-      //（禁止双发）；signal 透传两链（E10）。应答同形状：三键审批 JSON 字符串。
-      let choice: string | undefined;
-      try {
-        const raw = await callHostBridgeOrFallback(
-          "ui-dialog",
-          "plan.review",
-          request,
-          () => ctx.ui.select(PLAN_REVIEW_MARKER, [payload], { signal: pendingSignal }),
-          { signal: pendingSignal },
-        );
-        // bridge 终结回填 null 与旧链 undefined（解散）折叠进同一取消分支（非字符串收窄）。
-        choice = typeof raw === "string" ? raw : undefined;
-      } catch (error) {
-        // signal abort（exitPlanMode 解散 / turn abort 级联）→ pi 本地取消帧 reject：旧链
-        // select 同场景 resolve undefined → 解散分支（askInteractively 无 throw 兖底，此处
-        // 不折叠会绕过 PendingSelect 注册表清理并变工具报错）。非 cancelled 通道错误原样抛。
-        if (error instanceof ChannelRpcError && error.code === "cancelled") {
-          choice = undefined;
-        } else {
-          throw error;
-        }
-      }
-      return { kind: "select", choice, payload };
-    },
+    gui: (pendingSignal) => askViaHostBridge(ctx, state, boundedSelfReview, pendingSignal),
     tui: async (): Promise<SubmitReviewAskResult> => ({ kind: "text-gate" }),
   });
 
-  if (ask.kind === "text-gate") {
-    return {
-      content: [{
-        type: "text" as const,
-        text: withUnchangedWarning(
-          `Documents are ready for review (${state.docs.length} registered). ` +
-          `Tell the user the documents are ready and ask them to give feedback directly in the conversation. ` +
-          `When they request changes: rewrite the file for each comment, then re-register it via plan(action='register-doc') (version bumps so the UI refreshes) — after ALL comments are addressed, call plan(action='submit-review') again. ` +
-          `When the user is satisfied, they confirm and you call plan(action='complete').`,
-          unchangedResubmit,
-        ),
-      }],
-      details: submitReviewDetails("text", state.docs.length),
-    };
-  }
+  if (ask.kind === "text-gate") return textGateResult(state, unchangedResubmit);
   const { choice, payload } = ask;
 
-  if (choice === undefined) {
-    // 收尾①（审批 select 无选择解散，两收尾点之一）：解散来源直传判别（D-B1-2）——
-    // exitPlanMode 入口解散时 markDissolved('self') 已随闭包打标（同步先于 abort、
-    // 收尾在微任务侧运行时必已置位）→ 命令解散，reset 终态已由入口落盘 → 收尾 no-op
-    // 不落盘；非 'self'（undefined——turn abort 级联 / TUI 手动取消不经入口不打标）→
-    // 外部解散。读-转移-落盘同一同步临界段（getPlanState 现值读取，禁闭包快照跨 await
-    // 复用）；状态机检查（transition 合法性，终态上 ok:false 不落盘）保留为结构兜底
-    if (pending.dissolvedBy === "self") {
-      // 文案按判别分源（A9 教训：文案是行为触发点）
-      return reviewErrorResult(
-        "cancelled",
-        "Plan mode has been exited and the full tool set is restored. This is NOT an approval. Do not implement any changes. Briefly tell the user you have stopped, then wait for further user instructions.",
-      );
-    }
-    // 外部解散：reviewing --review_aborted--> planning。取消 ≠ 批准（A9 收紧）：禁止实施、
-    // 等用户指示（重挂由用户触发——D8 按钮 / 提示词纪律，不再引导 agent 自动重挂）
-    const current = getPlanState(planCtx.states, sessionId, ctx);
-    const aborted = applyPlanEvent(current, "review_aborted");
-    if (aborted.ok) persistPlanState(pi, current);
-    return reviewErrorResult(
-      "review-interrupted",
-      "The review was interrupted — plan mode is still active (planning). This is NOT an approval. Do not implement any changes. Wait for the user's instructions; when they ask to re-submit, call plan(action='submit-review', selfReview='...') again.",
-    );
-  }
+  if (choice === undefined) return cancelledChoiceResult(pi, planCtx, sessionId, ctx, pending);
 
   // echo 检测（同 uiFormInteract 先例 extension-protocol ui-form/helpers）：旧 taiji
   // 宿主不识别 PLAN_REVIEW_MARKER 时 select 降级普通单选项，用户点选回显 payload 本身。
@@ -939,121 +1114,12 @@ async function executeSubmitReview(
     );
   }
 
-  // canonical 值域解析（consumers.md ①：本地检查删迁移，值域单一权威不镜像）：JSON 解析
-  // 与形状/值域检查分离，unknown-decision 与 malformed 双分源降级（文案语义相反）
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(choice);
-  } catch (error) {
-    // E5：解析失败 → logger.warn + 提示 agent 重挂审批；
-    // 不把可能损坏的数据按任何 decision 注入对话（垃圾数据不进流）
-    logger.warn("plan: submit-review select response parse failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return reviewErrorResult(
-      "bad-response",
-      "The review response could not be parsed. No action was taken — call plan(action='submit-review', selfReview='...') again to re-hang the review for the user.",
-    );
-  }
-  const envelope = parsePlanReviewResponse(parsed);
-  if (!envelope.ok) {
-    // unknown-decision（已知形状、未知值域）与 malformed 同款 bad-response 出口（条目 7
-    // 降级：独立 version-mismatch 报错删除）——原子发版（Q-4）下「新扩展 + 旧宿主」不可达，
-    // 唯一窗口 = dev-link 版本错开，该窗口恢复动作 = dev-link 重新对齐版本后重试。
-    // warn 留痕版本错配信号：生产环境出现 = 错配组合真实可达的反证，重审本条删除
-    //（候选替代 = 恢复独立 version-mismatch 不引导重挂出口）。
-    if (envelope.code === "unknown-decision") {
-      logger.warn(
-        "plan: submit-review response decision out of domain (possible host/extension version mismatch — re-align versions via dev-link, then retry)",
-        { decision: envelope.decision },
-      );
-    } else {
-      // malformed（E5 垃圾数据判据）：形状不合法按解析失败同款处理，引导重挂
-      logger.warn("plan: submit-review select response shape invalid (malformed)");
-    }
-    return reviewErrorResult(
-      "bad-response",
-      "The review response does not match the PlanReviewResponse shape. No action was taken — call plan(action='submit-review', selfReview='...') again to re-hang the review for the user.",
-    );
-  }
-  const response = envelope.response;
+  const parsedChoice = parseChoiceOrError(choice);
+  if (!parsedChoice.ok) return parsedChoice.result;
+  const envelopeResult = reviewEnvelopeOrError(parsedChoice.parsed);
+  if (!envelopeResult.ok) return envelopeResult.result;
 
-  switch (response.decision) {
-    case "approve":
-      // approve → 走 complete 流程（执行方式 select 同样挂 signal）；approve 边
-      //（表单挂起锚 reviewing --later--> approved）由 executeComplete 入口的 transition 承载
-      return await executeComplete(pi, ctx, {}, state, planCtx, sessionId, projectDir, signal);
-
-    case "dismiss": {
-      // D3 搁置（协议级 dismiss 决策，取代「忽略 = 杀 turn」）：reviewing --dismiss--> planning
-      // 落盘——被搁置的审批不复活（F1/F2/F3 构造性消除）；非破坏动作（不杀 turn、不丢状态），
-      // 不需要确认 Popover（F16 检查倒挂随之消解）。
-      // 非收尾分支的交错安全：select settle → 消费 continuation 先于下一消息 handler 执行
-      //（D3 实施注释级固定），闭包 state 此处即现值。转移先于文案：ok:false = 审批已被
-      // 交错操作推进，此时仍报成功会让 agent 拿着与真实状态相反的反馈空跑一轮——
-      // 不落盘，按 out-of-order 返回（与 submit-review 同款出口）
-      const movedDismiss = applyPlanEvent(state, "dismiss");
-      if (!movedDismiss.ok) {
-        return reviewErrorResult(
-          "out-of-order",
-          `The plan is in state '${state.state}' and the review can no longer be set aside (it is not pending). ` +
-            `Check the current plan state and continue from there. Do not implement any changes.`,
-        );
-      }
-      persistPlanState(pi, state);
-      return {
-        content: [{
-          type: "text" as const,
-          text: "The user set this review aside (dismissed). Plan mode stays active and the documents and progress are unchanged. Briefly tell the user the review was set aside and ask what they want next (continue refining / wait for instructions). Do not implement any changes.",
-        }],
-        details: { action: "review-dismissed", docsCount: state.docs.length },
-      };
-    }
-
-    case "revise": {
-      // custom message 形态注入：streaming 时显式
-      // deliverAs:'steer' 排队至下一次 LLM 调用（语义登记 PS-58，verifiedWith 以
-      // pi-semantics.json 为准——isStreaming 分支 steer 走 _queueSteer；sendMessage 缺省
-      // deliverAs 同为 steer，显式传保持排队语义自明）；非 streaming 由 triggerTurn:true 开轮
-      // 状态写走 transition()（'revise' 边：reviewing → planning，8→5 收窄后修订归规划期）且先于 steer 注入：
-      // ok:false = 审批已被交错操作推进，此时注入评论并报成功会让 agent 空跑一轮——
-      // 评论不进队、不落盘，按 out-of-order 返回（与 submit-review 同款出口）；交错安全同 dismiss 分支注释
-      const movedRevise = applyPlanEvent(state, "revise");
-      if (!movedRevise.ok) {
-        return reviewErrorResult(
-          "out-of-order",
-          `The plan is in state '${state.state}' and revision comments cannot be injected (no review is pending). ` +
-            `Check the current plan state and continue from there. Do not implement any changes.`,
-        );
-      }
-      pi.sendMessage(
-        {
-          customType: PLAN_CONTEXT_CUSTOM_TYPE,
-          content: formatReviewComments(response.comments),
-          display: false,
-        },
-        { deliverAs: "steer", triggerTurn: true },
-      );
-      persistPlanState(pi, state);
-      return {
-        content: [{
-          type: "text" as const,
-          text: withUnchangedWarning(
-            `User requested revision with ${response.comments.length} comment(s) — injected into the conversation. Handle the comments, re-register revised documents, then re-submit for review (with a fresh selfReview for the revised documents).`,
-            unchangedResubmit,
-          ),
-        }],
-        details: submitReviewDetails("gui", state.docs.length),
-      };
-    }
-
-    default: {
-      // 判别联合穷尽性检查：parsePlanReviewResponse 已收窄 decision 值域，此处不可达；
-      // 编码期新增 decision 漏改 switch 会被 never 断言在编译期拦截
-      const unreachable: never = response;
-      throw new Error(`plan: unhandled review decision: ${JSON.stringify(unreachable)}`);
-    }
-  }
+  return consumeReviewDecision(pi, ctx, state, planCtx, sessionId, projectDir, signal, envelopeResult.response, unchangedResubmit);
 }
 
 /**

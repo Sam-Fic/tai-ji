@@ -53,6 +53,86 @@ function isMarkerError(value: unknown): value is MarkerError {
   return rec.ok === false && typeof rec.error === 'object' && rec.error !== null
 }
 
+/** publish 参数子集（路径构造共用的字段面）。 */
+type PublishPathParams = {
+  namespace: 'plan' | 'canvas'
+  subDir?: string
+  fileName: string
+}
+
+type PublishPathResult = { entry: string; subDir: string | undefined } | { error: MarkerError }
+
+/** publish 入口路径构造与校验：fileName 单段文件名 + subDir 树内相对，拼接后仍须整树内合法。 */
+function publishPathOf(params: PublishPathParams): PublishPathResult {
+  const fileName = validateArtifactRelPath(params.fileName)
+  if (fileName === null || fileName.includes('/')) {
+    return { error: markerErr('entry_out_of_scope', `publish fileName 非法：${params.fileName}`, 'fileName 须为单一文件名（无 /、..、绝对路径）') }
+  }
+  let subDir: string | undefined
+  if (params.subDir !== undefined) {
+    const rel = validateArtifactRelPath(params.subDir)
+    if (rel === null) {
+      return { error: markerErr('entry_out_of_scope', `publish subDir 非法：${params.subDir}`, 'subDir 须为 artifacts 树内相对 POSIX 路径（无 .. / 绝对路径）') }
+    }
+    subDir = rel
+  }
+  const entryRaw = subDir !== undefined ? `${params.namespace}/${subDir}/${fileName}` : `${params.namespace}/${fileName}`
+  const entry = validateArtifactRelPath(entryRaw)
+  if (entry === null) {
+    return { error: markerErr('entry_out_of_scope', `publish 目标路径非法：${entryRaw}`, '检查 namespace / subDir / fileName 后重试') }
+  }
+  return { entry, subDir }
+}
+
+/** manifest 枚举字段校验：kind 必带；format / target 缺省放行（register 与 publish 共用同款文案）。 */
+function publishManifestFieldError(kind: string, format?: string, target?: string): MarkerError | undefined {
+  if (!(ARTIFACT_KINDS as readonly string[]).includes(kind)) {
+    return markerErr('manifest_invalid', `manifest kind 非法：${kind}`, `kind 取值须为 ${ARTIFACT_KINDS.join(' / ')} 之一`)
+  }
+  if (format !== undefined && !(ARTIFACT_FORMATS as readonly string[]).includes(format)) {
+    return markerErr('manifest_invalid', `manifest format 非法：${format}`, `format 取值须为 ${ARTIFACT_FORMATS.join(' / ')} 之一`)
+  }
+  if (target !== undefined && !(ARTIFACT_TARGETS as readonly string[]).includes(target)) {
+    return markerErr('manifest_invalid', `manifest target 非法：${target}`, `target 取值须为 ${ARTIFACT_TARGETS.join(' / ')} 之一`)
+  }
+  return undefined
+}
+
+type PublishSupportingFilesResult = { files: string[] } | { error: MarkerError }
+
+/** publish supportingFiles 校验归一（树内相对 POSIX 路径，任一越界即整批拒绝）。 */
+function publishSupportingFilesOf(items: string[] | undefined): PublishSupportingFilesResult {
+  const files: string[] = []
+  for (const item of items ?? []) {
+    const rel = validateArtifactRelPath(item)
+    if (rel === null) {
+      return { error: markerErr('supporting_file_out_of_scope', `supportingFiles 路径越界：${item}`, 'supportingFiles 必须是 artifacts 树内相对 POSIX 路径') }
+    }
+    files.push(rel)
+  }
+  return { files }
+}
+
+/** publish manifest 装配：origin 由 namespace/subDir 派生（refId = subDir），可选字段在场才带 key。 */
+function publishManifestOf(
+  params: { namespace: 'plan' | 'canvas'; kind: string; format?: string; target?: string; title?: string },
+  entry: string,
+  subDir: string | undefined,
+  supportingFiles: string[],
+): ArtifactManifest {
+  const origin: ArtifactOrigin = { kind: params.namespace, ...(subDir !== undefined ? { refId: subDir } : {}) }
+  return {
+    schemaVersion: 1,
+    kind: params.kind as ArtifactManifest['kind'],
+    entry,
+    origin,
+    ...(params.format !== undefined ? { format: params.format as ArtifactManifest['format'] } : {}),
+    ...(params.target !== undefined ? { target: params.target as ArtifactManifest['target'] } : {}),
+    ...(params.title !== undefined ? { title: params.title } : {}),
+    supportingFiles,
+  }
+}
+
 /** 领域动作失败：code 是业务原始错误码（透传，不压成 invalid_params），hint 携带恢复动作。 */
 export class ArtifactActionError extends Error {
   readonly code: string
@@ -220,15 +300,8 @@ export class ArtifactFeatureMessageHandler {
     if (!exists) {
       return markerErr('not_found', `产物文件不存在：${entry}`, '先把产物文件写入会话 artifacts 树（或核对相对路径）后重试')
     }
-    if (!(ARTIFACT_KINDS as readonly string[]).includes(params.kind)) {
-      return markerErr('manifest_invalid', `manifest kind 非法：${params.kind}`, `kind 取值须为 ${ARTIFACT_KINDS.join(' / ')} 之一`)
-    }
-    if (params.format !== undefined && !(ARTIFACT_FORMATS as readonly string[]).includes(params.format)) {
-      return markerErr('manifest_invalid', `manifest format 非法：${params.format}`, `format 取值须为 ${ARTIFACT_FORMATS.join(' / ')} 之一`)
-    }
-    if (params.target !== undefined && !(ARTIFACT_TARGETS as readonly string[]).includes(params.target)) {
-      return markerErr('manifest_invalid', `manifest target 非法：${params.target}`, `target 取值须为 ${ARTIFACT_TARGETS.join(' / ')} 之一`)
-    }
+    const fieldError = publishManifestFieldError(params.kind, params.format, params.target)
+    if (fieldError !== undefined) return fieldError
     const supportingFiles: string[] = []
     for (const item of params.supportingFiles ?? []) {
       const rel = this.ctx.fileProvider.relativeEntryOf(sessionId, item)
@@ -283,52 +356,14 @@ export class ArtifactFeatureMessageHandler {
     if (params.namespace !== 'plan' && params.namespace !== 'canvas') {
       return markerErr('invalid_params', `publish namespace 非法：${String(params.namespace)}`, 'namespace 取值须为 plan / canvas 之一')
     }
-    const fileName = validateArtifactRelPath(params.fileName)
-    if (fileName === null || fileName.includes('/')) {
-      return markerErr('entry_out_of_scope', `publish fileName 非法：${params.fileName}`, 'fileName 须为单一文件名（无 /、..、绝对路径）')
-    }
-    let subDir: string | undefined
-    if (params.subDir !== undefined) {
-      const rel = validateArtifactRelPath(params.subDir)
-      if (rel === null) {
-        return markerErr('entry_out_of_scope', `publish subDir 非法：${params.subDir}`, 'subDir 须为 artifacts 树内相对 POSIX 路径（无 .. / 绝对路径）')
-      }
-      subDir = rel
-    }
-    const entryRaw = subDir !== undefined ? `${params.namespace}/${subDir}/${fileName}` : `${params.namespace}/${fileName}`
-    const entry = validateArtifactRelPath(entryRaw)
-    if (entry === null) {
-      return markerErr('entry_out_of_scope', `publish 目标路径非法：${entryRaw}`, '检查 namespace / subDir / fileName 后重试')
-    }
-    if (!(ARTIFACT_KINDS as readonly string[]).includes(params.kind)) {
-      return markerErr('manifest_invalid', `manifest kind 非法：${params.kind}`, `kind 取值须为 ${ARTIFACT_KINDS.join(' / ')} 之一`)
-    }
-    if (params.format !== undefined && !(ARTIFACT_FORMATS as readonly string[]).includes(params.format)) {
-      return markerErr('manifest_invalid', `manifest format 非法：${params.format}`, `format 取值须为 ${ARTIFACT_FORMATS.join(' / ')} 之一`)
-    }
-    if (params.target !== undefined && !(ARTIFACT_TARGETS as readonly string[]).includes(params.target)) {
-      return markerErr('manifest_invalid', `manifest target 非法：${params.target}`, `target 取值须为 ${ARTIFACT_TARGETS.join(' / ')} 之一`)
-    }
-    const supportingFiles: string[] = []
-    for (const item of params.supportingFiles ?? []) {
-      const rel = validateArtifactRelPath(item)
-      if (rel === null) {
-        return markerErr('supporting_file_out_of_scope', `supportingFiles 路径越界：${item}`, 'supportingFiles 必须是 artifacts 树内相对 POSIX 路径')
-      }
-      supportingFiles.push(rel)
-    }
-    const origin: ArtifactOrigin = { kind: params.namespace, ...(subDir !== undefined ? { refId: subDir } : {}) }
-    const manifest: ArtifactManifest = {
-      schemaVersion: 1,
-      kind: params.kind as ArtifactManifest['kind'],
-      entry,
-      origin,
-      ...(params.format !== undefined ? { format: params.format as ArtifactManifest['format'] } : {}),
-      ...(params.target !== undefined ? { target: params.target as ArtifactManifest['target'] } : {}),
-      ...(params.title !== undefined ? { title: params.title } : {}),
-      supportingFiles,
-    }
-    const published = await this.artifactRepository.publishArtifact({ sessionId, entry, content: params.content, manifest })
+    const path = publishPathOf(params)
+    if ('error' in path) return path.error
+    const fieldError = publishManifestFieldError(params.kind, params.format, params.target)
+    if (fieldError !== undefined) return fieldError
+    const files = publishSupportingFilesOf(params.supportingFiles)
+    if ('error' in files) return files.error
+    const manifest = publishManifestOf(params, path.entry, path.subDir, files.files)
+    const published = await this.artifactRepository.publishArtifact({ sessionId, entry: path.entry, content: params.content, manifest })
     if (!published.ok) {
       return markerErr(published.error.code, published.error.message, published.error.recover)
     }

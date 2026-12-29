@@ -71,40 +71,69 @@ function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string')
 }
 
-/** 运行时 guard：一帧是否合法（version 必须等于当前协议版本）。 */
+/** hello 帧校验：四字段全为字符串。 */
+function isValidHelloFrame(v: Record<string, unknown>): boolean {
+  return (
+    typeof v.connectionId === 'string' &&
+    typeof v.runtimeEpoch === 'string' &&
+    typeof v.processInstanceId === 'string' &&
+    typeof v.ticket === 'string'
+  )
+}
+
+/** hello_ok 帧校验：connectionId + string[] features。 */
+function isValidHelloOkFrame(v: Record<string, unknown>): boolean {
+  return typeof v.connectionId === 'string' && isStringArray(v.features)
+}
+
+/** call 帧校验：id + method 必带，idempotencyKey 可选字符串。 */
+function isValidCallFrame(v: Record<string, unknown>): boolean {
+  return (
+    typeof v.id === 'string' &&
+    typeof v.method === 'string' &&
+    (v.idempotencyKey === undefined || typeof v.idempotencyKey === 'string')
+  )
+}
+
+/** result 帧校验：id + ok 判别；ok=true 带 value，ok=false 带合法 error payload。 */
+function isValidResultFrame(v: Record<string, unknown>): boolean {
+  if (typeof v.id !== 'string' || typeof v.ok !== 'boolean') return false
+  return v.ok === true ? 'value' in v : isBridgeErrorPayload(v.error)
+}
+
+/** cancel 帧校验：id 必带，reason 可选字符串。 */
+function isValidCancelFrame(v: Record<string, unknown>): boolean {
+  return typeof v.id === 'string' && (v.reason === undefined || typeof v.reason === 'string')
+}
+
+/** event 帧校验：stream 必带，seq 可选数字，payload 在场。 */
+function isValidEventFrame(v: Record<string, unknown>): boolean {
+  return (
+    typeof v.stream === 'string' &&
+    (v.seq === undefined || typeof v.seq === 'number') &&
+    'payload' in v
+  )
+}
+
+/**
+ * 帧型 → 校验器查表（Map：普通对象表会被 `constructor` 这类 type 命中原型属性，
+ * 把非法帧误判为合法）。未知 type → undefined（guard 拒绝）。
+ */
+const FRAME_VALIDATORS = new Map<string, (v: Record<string, unknown>) => boolean>([
+  ['hello', isValidHelloFrame],
+  ['hello_ok', isValidHelloOkFrame],
+  ['call', isValidCallFrame],
+  ['result', isValidResultFrame],
+  ['cancel', isValidCancelFrame],
+  ['event', isValidEventFrame],
+])
+
+/** 运行时 guard：一帧是否合法（version 必须等于当前协议版本；type 查表分派逐帧校验）。 */
 export function isBridgeFrame(v: unknown): v is BridgeFrame {
   if (!isRecord(v)) return false
   if (v.v !== HOST_BRIDGE_PROTOCOL_VERSION) return false
-  switch (v.type) {
-    case 'hello':
-      return (
-        typeof v.connectionId === 'string' &&
-        typeof v.runtimeEpoch === 'string' &&
-        typeof v.processInstanceId === 'string' &&
-        typeof v.ticket === 'string'
-      )
-    case 'hello_ok':
-      return typeof v.connectionId === 'string' && isStringArray(v.features)
-    case 'call':
-      return (
-        typeof v.id === 'string' &&
-        typeof v.method === 'string' &&
-        (v.idempotencyKey === undefined || typeof v.idempotencyKey === 'string')
-      )
-    case 'result':
-      if (typeof v.id !== 'string' || typeof v.ok !== 'boolean') return false
-      return v.ok === true ? 'value' in v : isBridgeErrorPayload(v.error)
-    case 'cancel':
-      return typeof v.id === 'string' && (v.reason === undefined || typeof v.reason === 'string')
-    case 'event':
-      return (
-        typeof v.stream === 'string' &&
-        (v.seq === undefined || typeof v.seq === 'number') &&
-        'payload' in v
-      )
-    default:
-      return false
-  }
+  const validator = typeof v.type === 'string' ? FRAME_VALIDATORS.get(v.type) : undefined
+  return validator !== undefined ? validator(v) : false
 }
 
 export function encodeBridgeFrame(frame: BridgeFrame): string {

@@ -124,6 +124,105 @@ export type CanvasExportPublisher = (input: {
   manifest: ArtifactManifest
 }) => Promise<{ ok: true; ref: ArtifactRef } | { ok: false; error: { code: string; message: string; recover: string } }>
 
+/** mutateTransform 前置解析的实例侧依赖（内存镜像索引与守卫方法的最小面；模块级函数不挂
+ * prototype——API 面快照守卫锁定类方法清单，拆分助手不得进类）。 */
+interface TransformTargetPorts {
+  owners: Map<string, string>
+  states: Map<string, CanvasState>
+  assertOwnership(canvasId: string, sessionId: string): void
+  loadCanvas(canvasId: string): CanvasState | undefined
+}
+
+/** 变换前置解析（领域拒绝 → reply 失败腿，mutate 纪律见文件头）：id 格式 → 存在性 → 归属 →
+ * 内容源。判定次序 = 存在性（owners 索引）先行、归属校验后行：未知 id 对任何会话一律
+ * canvas_not_found（跨会话探测不泄漏存在性），已知 id 非 owner 才 forbidden。
+ * 画布集合 = loadAll 启动扫描建立的索引，运行期无懒加载——新布局下单画布定位
+ * 必须经 owner 路径分区，索引 miss = 不在树内。 */
+function resolveTransformTarget(
+  ports: TransformTargetPorts,
+  canvasId: string,
+  sessionId: string,
+): { ok: true; prev: CanvasState; owner: string } | { ok: false; error: ReturnType<typeof canvasError> } {
+  // 领域拒绝 → reply 失败腿（mutate 纪律，文件头）：格式不合法的 id 不触落盘寻址。
+  if (!CANVAS_ID_PATTERN.test(canvasId)) {
+    return { ok: false, error: canvasError('invalid_params', `canvasId「${canvasId}」格式非法（合法形态 cvs-<id>）：使用 canvas_list / canvas.list 返回的 canvasId`) }
+  }
+  if (!ports.owners.has(canvasId)) {
+    return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
+  }
+  try {
+    ports.assertOwnership(canvasId, sessionId)
+  } catch (e: unknown) {
+    if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
+    throw e
+  }
+  const owner = ports.owners.get(canvasId) as string
+  // owner 在册：内存镜像优先，miss（loadAll 损败 / 磁盘被外部清理）经 loadCanvas 以
+  // 事件流为准重建（重建失败抛错上抛——基础设施失败语义不变）。
+  const prev = ports.states.get(canvasId) ?? ports.loadCanvas(canvasId)
+  if (!prev) {
+    return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
+  }
+  return { ok: true, prev, owner }
+}
+
+/** 域规则应用（applyMutation 的领域错误折叠腿）：isCanvasDomainError → reply 失败腿，其余原样上抛。 */
+function applyTransformOrError(
+  prev: CanvasState,
+  request: CanvasTransformRequest,
+  actor: CanvasActor,
+  at: string,
+  idGen: IdGenerator,
+): { ok: true; applied: ReturnType<typeof applyMutation> } | { ok: false; error: ReturnType<typeof canvasError> } {
+  try {
+    return { ok: true, applied: applyMutation(prev, request, actor, at, idGen) }
+  } catch (e: unknown) {
+    if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
+    throw e
+  }
+}
+
+/** export 产物发布（副作用先行：先 publish 成功再 persistEvents——失败则事件未落、内存未提交；
+ * 发布走 ArtifactRepository 唯一写口，落 artifacts/canvas/<canvasId>/ 确定性 entry）。
+ * summary 返回后缀（主流程拼接 applied.summary）。 */
+async function publishExportArtifact(
+  publishArtifact: CanvasExportPublisher | undefined,
+  request: Extract<CanvasTransformRequest, { action: 'export' }>,
+  canvasId: string,
+  owner: string,
+  state: CanvasDomainState,
+  at: string,
+): Promise<{ ok: true; artifact: ArtifactRef; summarySuffix: string } | { ok: false; error: ReturnType<typeof canvasError> }> {
+  const target = request.params.target
+  const fileName = target.target === 'planning-doc' ? 'planning-doc.md' : `requirement-card-${target.leafId}.md`
+  const entry = `canvas/${canvasId}/${fileName}`
+  const content = target.target === 'planning-doc'
+    ? renderPlanningDoc(state, at)
+    : renderRequirementCard(state, target.leafId, at)
+  const manifest: ArtifactManifest = {
+    schemaVersion: 1,
+    kind: 'markdown',
+    format: 'markdown',
+    entry,
+    origin: { kind: 'canvas', refId: canvasId },
+    supportingFiles: [],
+  }
+  if (publishArtifact === undefined) {
+    return {
+      ok: false,
+      error: canvasError('artifact_publish_failed', '导出发布通道未装配：无法写入会话 artifacts 树（检查 runtime 组合根是否注入 ArtifactRepository）'),
+    }
+  }
+  const published = await publishArtifact({ sessionId: owner, entry, content, manifest })
+  if (!published.ok) {
+    return {
+      ok: false,
+      error: canvasError('artifact_publish_failed', `导出产物发布失败 [${published.error.code}]：${published.error.message}（${published.error.recover}）`),
+    }
+  }
+  return { ok: true, artifact: published.ref, summarySuffix: `（产物：${entry}）` }
+}
+
 export interface CanvasServiceDeps { // oe-exempt:20261015:framework:画布域类型契约（数据形状/端口/测试 harness，非抽象接口单实现）
   /**
    * 数据根目录（ext-sessions 树由 getSessionCanvasesDir(owner, dataDir) 推导——
@@ -263,78 +362,34 @@ export class CanvasService {
 
   private async mutateTransform(request: CanvasTransformRequest, actor: CanvasActor, sessionId: string): Promise<CanvasMutateResult> {
     const canvasId = request.params.canvasId
-    // 领域拒绝 → reply 失败腿（mutate 纪律，文件头）：格式不合法的 id 不触落盘寻址。
-    if (!CANVAS_ID_PATTERN.test(canvasId)) {
-      return { ok: false, error: canvasError('invalid_params', `canvasId「${canvasId}」格式非法（合法形态 cvs-<id>）：使用 canvas_list / canvas.list 返回的 canvasId`) }
-    }
-    // 判定次序 = 存在性（owners 索引）先行、归属校验后行：未知 id 对任何会话一律
-    // canvas_not_found（跨会话探测不泄漏存在性），已知 id 非 owner 才 forbidden。
-    // 画布集合 = loadAll 启动扫描建立的索引，运行期无懒加载——新布局下单画布定位
-    // 必须经 owner 路径分区，索引 miss = 不在树内。
-    if (!this.owners.has(canvasId)) {
-      return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
-    }
-    try {
-      this.assertOwnership(canvasId, sessionId)
-    } catch (e: unknown) {
-      if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
-      throw e
-    }
-    const owner = this.owners.get(canvasId) as string
-    // owner 在册：内存镜像优先，miss（loadAll 损败 / 磁盘被外部清理）经 loadCanvas 以
-    // 事件流为准重建（重建失败抛错上抛——基础设施失败语义不变）。
-    const prev = this.states.get(canvasId) ?? this.loadCanvas(canvasId)
-    if (!prev) {
-      return { ok: false, error: canvasError('canvas_not_found', `画布「${canvasId}」不存在`) }
-    }
+    const resolved = resolveTransformTarget(
+      {
+        owners: this.owners,
+        states: this.states,
+        assertOwnership: (cid, sid) => this.assertOwnership(cid, sid),
+        loadCanvas: (cid) => this.loadCanvas(cid),
+      },
+      canvasId,
+      sessionId,
+    )
+    if (!resolved.ok) return { ok: false, error: resolved.error }
     const at = new Date().toISOString()
-    let applied
-    try {
-      applied = applyMutation(prev, request, actor, at, { next: (): string => this.newId() })
-    } catch (e: unknown) {
-      if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
-      throw e
-    }
-    // 导出产物发布（副作用先行：先 publish 成功再 persistEvents——失败则事件未落、内存未提交；
-    // 发布走 ArtifactRepository 唯一写口，落 artifacts/canvas/<canvasId>/ 确定性 entry）。
+    const result = applyTransformOrError(resolved.prev, request, actor, at, { next: (): string => this.newId() })
+    if (!result.ok) return { ok: false, error: result.error }
+    const applied = result.applied
     let artifact: ArtifactRef | undefined
     let summary = applied.summary
     if (request.action === 'export') {
-      const target = request.params.target
-      const fileName = target.target === 'planning-doc' ? 'planning-doc.md' : `requirement-card-${target.leafId}.md`
-      const entry = `canvas/${canvasId}/${fileName}`
-      const content = target.target === 'planning-doc'
-        ? renderPlanningDoc(applied.state, at)
-        : renderRequirementCard(applied.state, target.leafId, at)
-      const manifest: ArtifactManifest = {
-        schemaVersion: 1,
-        kind: 'markdown',
-        format: 'markdown',
-        entry,
-        origin: { kind: 'canvas', refId: canvasId },
-        supportingFiles: [],
-      }
-      if (this.publishArtifact === undefined) {
-        return {
-          ok: false,
-          error: canvasError('artifact_publish_failed', '导出发布通道未装配：无法写入会话 artifacts 树（检查 runtime 组合根是否注入 ArtifactRepository）'),
-        }
-      }
-      const published = await this.publishArtifact({ sessionId: owner, entry, content, manifest })
-      if (!published.ok) {
-        return {
-          ok: false,
-          error: canvasError('artifact_publish_failed', `导出产物发布失败 [${published.error.code}]：${published.error.message}（${published.error.recover}）`),
-        }
-      }
-      artifact = published.ref
-      summary = `${applied.summary}（产物：${entry}）`
+      const published = await publishExportArtifact(this.publishArtifact, request, canvasId, resolved.owner, applied.state, at)
+      if (!published.ok) return { ok: false, error: published.error }
+      artifact = published.artifact
+      summary = `${applied.summary}${published.summarySuffix}`
     }
     const startSeq = this.lastSeq.get(canvasId) ?? 0
-    const persisted = this.persistEvents(owner, canvasId, this.withOwner(applied.state, owner), applied.events, startSeq)
+    const persisted = this.persistEvents(resolved.owner, canvasId, this.withOwner(applied.state, resolved.owner), applied.events, startSeq)
     this.states.set(canvasId, persisted.state)
     this.lastSeq.set(canvasId, persisted.seqEnd)
-    this.broadcast(canvasId, owner, applied.evType, persisted.mainEventId, summary)
+    this.broadcast(canvasId, resolved.owner, applied.evType, persisted.mainEventId, summary)
     return {
       ok: true,
       eventId: persisted.mainEventId,

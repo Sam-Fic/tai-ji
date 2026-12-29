@@ -181,6 +181,9 @@ type PromptPollStep =
   | 'retry'
   | { hit: unknown; delta: unknown[]; newLeafId: string | null }
 
+/** 命中步（'retry' 与未命中收尾后 narrow 出的对象支）。 */
+type PromptPollHit = Exclude<PromptPollStep, 'retry'>
+
 /**
  * get_entries(since) 响应的消费方结构（C-comm-02：pi 协议类型 PiMessage 不出 infra/pi——
  * 本文件是新模块不进 hook 存量 allowlist，消费点只用 entries/leafId 两字段，本别名即
@@ -210,6 +213,49 @@ export interface TraceSyncDeps {
   getSession(sessionId: string): IManagedSessionView | undefined
   /** MessageBus 当前值（Facade setter 晚期注入，未注入时 null → 广播 no-op）。 */
   getMessageBus(): IMessageBus | null
+}
+
+/** busy 预检谓词：生成 / 压缩中命令会排队导致超时；sessions Map 无条目（恢复窗口/测试简化态）不拒——能否执行由 pi 决定。
+ * [chat-flow-consistency D1] 派生布尔读口迁移：occupancy 派生，语义逐字等价。 */
+function isBusyOccupancy(active: IManagedSessionView | undefined): boolean {
+  return isGeneratingTurn(active?.occupancy?.turn) || active?.occupancy?.compacting === true
+}
+
+/** bridge 直调应答形态（callPiBridge 返回值子集）。 */
+type BridgePromptOutcome = { ok: true; value: unknown } | { ok: false } | undefined
+
+/** [Host Bridge C1 · 命令式控制域] system_prompt.get_current 直调；MF-7：空窗挂起后失败（已发帧）= 明确失败——
+ * trace 场景降级 legacy 通道重取（返回 undefined；legacy 自身失败由其调用方上报）。 */
+async function callBridgeSystemPrompt(pm: IProcessManager, sessionId: string): Promise<BridgePromptOutcome> {
+  try {
+    return await pm.callPiBridge?.(sessionId, 'system_prompt.get_current', {})
+  } catch {
+    return undefined
+  }
+}
+
+/** bridge 成功应答 → fullText 收窄（fullText 非字符串 = 形状不符，回退 legacy）。 */
+function bridgedPromptHitOf(
+  bridged: BridgePromptOutcome,
+): { fullText: string; charCount: unknown } | undefined {
+  if (bridged === undefined || !bridged.ok) return undefined
+  const value: unknown = bridged.value
+  const rec = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined
+  if (rec === undefined || typeof rec.fullText !== 'string') return undefined
+  return { fullText: rec.fullText, charCount: rec.charCount }
+}
+
+/** bridge 命中 → 现取应答（charCount 非数字 = fullText 长度兜底）。 */
+function bridgedPromptResponse(
+  sessionId: string,
+  hit: { fullText: string; charCount: unknown },
+): ServerMessageMap['session.currentSystemPrompt'] {
+  return {
+    sessionId,
+    fullText: hit.fullText,
+    charCount: typeof hit.charCount === 'number' ? hit.charCount : hit.fullText.length,
+    fetchedAt: new Date().toISOString(),
+  }
 }
 
 export class TraceSync {
@@ -390,35 +436,14 @@ export class TraceSync {
     if (!client) {
       throw Object.assign(new Error(`Session ${sessionId} not active`), { code: 'session_not_active' })
     }
-    // busy 预检只看明确的 busy 信号（生成/压缩中命令会排队导致超时）；sessions Map 无条目
-    //（恢复窗口/测试简化态）不拒——能否执行由 pi 决定。
-    // [chat-flow-consistency D1] 派生布尔读口迁移：occupancy 派生，语义逐字等价。
     const active = this.deps.getSession(sessionId)
-    if (isGeneratingTurn(active?.occupancy?.turn) || active?.occupancy?.compacting === true) {
+    if (isBusyOccupancy(active)) {
       throw Object.assign(new Error(`Session ${sessionId} is busy`), { code: 'session_busy' })
     }
-    // [Host Bridge C1 · 命令式控制域] system_prompt.get_current 优先直调主 pi 桥方法
-    // （handler 直接返回 fullText，不经 custom entry 落盘 + getEntries 回读）；
-    // 通道未 READY（未登记 handlers）回退旧内部命令路径（仅未发帧前；已发后失败原样抛）。
-    let bridged: { ok: true; value: unknown } | { ok: false } | undefined
-    try {
-      bridged = await this.deps.pm.callPiBridge?.(sessionId, 'system_prompt.get_current', {})
-    } catch {
-      // MF-7：空窗挂起后失败（已发帧）= 明确失败——trace 场景降级 legacy 通道重取
-      //（legacy 自身失败由其调用方上报）。
-      bridged = undefined
-    }
-    if (bridged !== undefined && bridged.ok) {
-      const value: unknown = bridged.value
-      const rec = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined
-      if (rec !== undefined && typeof rec.fullText === 'string') {
-        return {
-          sessionId,
-          fullText: rec.fullText,
-          charCount: typeof rec.charCount === 'number' ? rec.charCount : rec.fullText.length,
-          fetchedAt: new Date().toISOString(),
-        }
-      }
+    const bridged = await callBridgeSystemPrompt(this.deps.pm, sessionId)
+    const bridgedHit = bridgedPromptHitOf(bridged)
+    if (bridgedHit !== undefined) {
+      return bridgedPromptResponse(sessionId, bridgedHit)
     }
     const baseline = await this.ensurePromptBaseline(sessionId, client)
     await client.prompt('/__taiji_get_system_prompt__')
@@ -439,17 +464,21 @@ export class TraceSync {
       )
     }
     // 增量同步给 trace 条目清单（DATA 行留取值痕迹；消费端按 entry.id 去重）
-    if (step.delta.length > 0) {
-      const bus = this.deps.getMessageBus()
-      if (bus) {
-        bus.publish(sessionId, {
-          type: 'session.traceEntryAppended',
-          id: nextTracePushId(),
-          payload: { sessionId, entries: step.delta, leafId: step.newLeafId },
-        })
-      }
-    }
+    this.publishPromptDelta(sessionId, step)
     return extractCurrentPromptHit(sessionId, step.hit)
+  }
+
+  /** 现取命中后的 delta 增量推送（无 bus 注入或空 delta → no-op；session 级消息必带 sessionId）。 */
+  private publishPromptDelta(sessionId: string, step: PromptPollHit): void {
+    if (step.delta.length === 0) return
+    const bus = this.deps.getMessageBus()
+    if (bus) {
+      bus.publish(sessionId, {
+        type: 'session.traceEntryAppended',
+        id: nextTracePushId(),
+        payload: { sessionId, entries: step.delta, leafId: step.newLeafId },
+      })
+    }
   }
 
   /**

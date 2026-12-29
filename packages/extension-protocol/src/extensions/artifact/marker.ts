@@ -9,7 +9,7 @@
 import type { ArtifactFormat, ArtifactKind, ArtifactTarget } from './manifest'
 import { PROVIDER_IDS } from './provider'
 import type { GuiContext } from '../../core/gui-context'
-import { callMarkerRpc, formatChannelErrorText, isChannelErrorResult } from '../../core/select-rpc'
+import { callMarkerRpc, formatChannelErrorText, isChannelErrorResult, type MarkerRpcResult } from '../../core/select-rpc'
 
 export const ARTIFACT_MARKER = '\x00TAIJI_ARTIFACT'
 
@@ -142,6 +142,39 @@ export function isArtifactMarkerPayload(v: unknown): v is ArtifactMarkerRequest 
   return guardParams(v.action, v.params)
 }
 
+/** 通道失败文案（non-json = 协议错配，须同版本重部署；其余 = 取消 / 通道错误）。 */
+function channelFailureError(
+  action: ArtifactMarkerRequest['action'],
+  reason: Extract<MarkerRpcResult, { ok: false }>['reason'],
+): Error {
+  return new Error(
+    reason === 'non-json'
+      ? `artifact ${action}: non-JSON response from runtime (protocol mismatch — redeploy same-version runtime + extension).`
+      : `artifact ${action}: cancelled or channel error.`,
+  )
+}
+
+/** 应答 JSON 解析（非合法 JSON = 协议级错误，透传原因）。 */
+function parseMarkerResponseJson(action: ArtifactMarkerRequest['action'], value: string): unknown {
+  try {
+    return JSON.parse(value)
+  } catch (e) {
+    throw new Error(`artifact ${action}: 应答不是合法 JSON — ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/** 结构化拒绝 → 拒绝 Error（code/message/recover 三键缺省安全；非对象或无 error 键 → undefined 非拒绝）。 */
+function markerRejectionError(action: ArtifactMarkerRequest['action'], parsed: unknown): Error | undefined {
+  if (typeof parsed !== 'object' || parsed === null) return undefined
+  const error = (parsed as Record<string, unknown>).error
+  if (error === undefined) return undefined
+  const err = error as Record<string, unknown>
+  const code = typeof err.code === 'string' ? err.code : 'artifact_error'
+  const msg = typeof err.message === 'string' ? err.message : ''
+  const recover = typeof err.recover === 'string' ? err.recover : ''
+  return new Error(`artifact ${action} 被拒绝 [${code}] ${msg}${recover !== '' ? ` 恢复动作：${recover}` : ''}`)
+}
+
 /**
  * artifact marker 通道客户端（唯一出口）：序列化请求 → callMarkerRpc → 解析 JSON 应答
  * → 折叠通道错误 / 结构化拒绝为带恢复动作的 Error。artifact 工具门面与 plan 发布共用。
@@ -158,26 +191,10 @@ export async function callArtifactMarker(
   const result = await callMarkerRpc(ctx, ARTIFACT_MARKER, JSON.stringify(request), {
     ...(opts?.log !== undefined ? { log: (msg, detail) => opts.log!(msg, { ...detail, action }) } : {}),
   })
-  if (!result.ok) {
-    throw new Error(
-      result.reason === 'non-json'
-        ? `artifact ${action}: non-JSON response from runtime (protocol mismatch — redeploy same-version runtime + extension).`
-        : `artifact ${action}: cancelled or channel error.`,
-    )
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(result.value)
-  } catch (e) {
-    throw new Error(`artifact ${action}: 应答不是合法 JSON — ${e instanceof Error ? e.message : String(e)}`)
-  }
+  if (!result.ok) throw channelFailureError(action, result.reason)
+  const parsed = parseMarkerResponseJson(action, result.value)
   if (isChannelErrorResult(parsed)) throw new Error(formatChannelErrorText(parsed))
-  if (typeof parsed === 'object' && parsed !== null && (parsed as Record<string, unknown>).error !== undefined) {
-    const err = (parsed as Record<string, unknown>).error as Record<string, unknown>
-    const code = typeof err.code === 'string' ? err.code : 'artifact_error'
-    const msg = typeof err.message === 'string' ? err.message : ''
-    const recover = typeof err.recover === 'string' ? err.recover : ''
-    throw new Error(`artifact ${action} 被拒绝 [${code}] ${msg}${recover !== '' ? ` 恢复动作：${recover}` : ''}`)
-  }
+  const rejection = markerRejectionError(action, parsed)
+  if (rejection !== undefined) throw rejection
   return parsed
 }

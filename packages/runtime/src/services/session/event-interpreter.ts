@@ -76,6 +76,9 @@ import type {
   SessionTurnPhase,
   UserStoppedMarkStore,
 } from './types.js'
+
+/** WS 帧翻译事件的消息支（kind='message'，interpreter 直接转发）。 */
+type TranslatedMessageEvent = Extract<PiTranslatedEvent, { kind: 'message' }>
 // pi 事件名经常量表具名出口引用（pi1-disposition-chat-flow U3⑦，D5⑥ 字面量单点化——
 // onPiEvent 派发载荷 / hook 变体判别的字符串完整值 = 扫描词表词，字面量直写即违规）
 import { PI_EVENT, piContentText } from '../../infra/pi/pi-protocol.js'
@@ -725,14 +728,58 @@ export class EventInterpreter {
    * 仅 tool-call-start/end 的 hook 改写是异步的 —— 由各自 handler 内部 await hook 后再 send，
    * 不阻塞本循环（同一 pi-event 不会同时产出 tool-call 与其他需保序的事件）。
    */
+  /** MF-10 双向互斥判定：已挂起 dialog 的 adapter 帧形态（帧由 server 补投，防同 root 双帧）。
+   * dialogRequestEvents 的 ①登记先于 ②帧处理，挂起回执已在本循环前置登记。 */
+  private isDeferredDialogFrame(ev: PiTranslatedEvent): ev is TranslatedMessageEvent {
+    return (
+      this.deferredDialogFrameIds.size > 0 &&
+      ev.kind === 'message' &&
+      ev.message.type === 'extension.dialog'
+    );
+  }
+
+  /** 命中挂起登记的 requestId → 摘除登记（返回 true = 帧已消费，跳过转发）。 */
+  private consumeDeferredDialogFrame(ev: TranslatedMessageEvent): boolean {
+    const rid = (ev.message.payload as { requestId?: unknown } | undefined)?.requestId
+    return typeof rid === 'string' && this.deferredDialogFrameIds.delete(rid)
+  }
+
+  /** 微项 4（wave:perf-w09）高频 delta 快速路径判定：text/thinking delta 且 payload 无 customType。
+   * 等价性依据：两 payload 是 { sessionId, delta, contentIndex? }（event-adapter :99-106），永带 customType 的
+   * 检查函数（handleSubagentBgNotify 首行）对它们恒 early-return；运行时护栏（W09 review 补）要求
+   * payload 无 customType——未来新增带 customType 的 delta 产出点时强制回落完整 handle 路径。 */
+  private isFastPathDeltaEvent(ev: PiTranslatedEvent): ev is TranslatedMessageEvent {
+    if (ev.kind !== 'message') return false
+    const t = ev.message.type
+    return (
+      (t === 'message.text_delta' || t === 'message.thinking_delta') &&
+      !('customType' in (ev.message.payload ?? {}))
+    )
+  }
+
+  /** 快速路径 delta 帧转发：块 delta 累积簿记 + 偏移锚写回帧 payload + 直发。
+   * [chat-log T-b1] 累积必须在快速路径上——否则高频 delta 绕过 handle，块闭合时拿不到全量体；
+   * [chat-log perf-batch] anchor（key + from）写进 payload：legacy 逐条帧由此获得偏移锚
+   *（F-2026-11-30-1），批帧 from 由同一簿记推导（bus 侧 toPendingDelta 直读）；bytes = thinking-liveness
+   * 批帧 progress 条目的累计口径来源。payload 窄化到协议登记的 delta 帧类型（字段名写错即 tsc 报错）。 */
+  private forwardDeltaFrame(ev: TranslatedMessageEvent): void {
+    const t = ev.message.type
+    const anchor = this.blockTracker.accumulate(
+      t === 'message.text_delta' ? 'text' : 'thinking',
+      (ev.message.payload as { contentIndex?: unknown }).contentIndex as number | undefined,
+      (ev.message.payload as { delta?: unknown }).delta as string,
+    )
+    if (anchor !== undefined) {
+      const payload = ev.message.payload as ServerMessageMap['message.thinking_delta']
+      payload.key = anchor.key
+      payload.from = anchor.from
+      payload.bytes = anchor.bytes
+    }
+    this.send(ev.message)
+  }
+
   interpret(events: PiTranslatedEvent[]): void {
     for (const ev of events) {
-      // MF-10 双向互斥：已挂起 dialog 的 adapter 帧跳过（帧由 server 补投，防同 root 双帧）。
-      // dialogRequestEvents 的 ①登记先于 ②帧处理，挂起回执已在本循环前置登记。
-      if (this.deferredDialogFrameIds.size > 0 && ev.kind === 'message' && ev.message.type === 'extension.dialog') {
-        const rid = (ev.message.payload as { requestId?: unknown } | undefined)?.requestId
-        if (typeof rid === 'string' && this.deferredDialogFrameIds.delete(rid)) continue
-      }
       // W1：per-event try-catch —— 对每个事件的编排（hook/diff/WS 转发）单独隔离。
       // 若第 N 个事件触发 handler 抛错（如 send 回调抛、某 details 形状异常），
       // 裸 for 循环会被中断，后续事件（含关键的 turn-end / agent_end）被吞掉，导致：
@@ -740,42 +787,11 @@ export class EventInterpreter {
       //   - message.complete 不送达前端（streaming 永远不停）
       // 故单事件失败仅记日志不中断批次（复用 event-adapter.logInterpretFailure 的隔离思路）。
       try {
-        // 微项 4（wave:perf-w09）：高频 delta 帧快速路径——kind 路由（handle 的大 switch）
-        // 与 subagent-bg-notify / workflow-result 的 payload 检查全部跳过，纯转发。
-        // text_delta / thinking_delta 占 streaming 期事件量绝对大头，等价性依据：
-        // 两者的 payload 是 { sessionId, delta, contentIndex? }（event-adapter :99-106），
-        // 永不带 customType，跳过的检查函数（handleSubagentBgNotify 首行 customType
-        // 检查）对它们恒 early-return，行为与走 handle 完全一致。
-        // 运行时护栏（W09 review 补）：快速路径条件额外要求 payload 无 customType——
-        // 未来若新增带 customType 的 delta 产出点，缺此护栏会静默绕过两个检查函数，
-        // 此处强制其回落完整 handle 路径。
+        if (this.isDeferredDialogFrame(ev) && this.consumeDeferredDialogFrame(ev)) continue
         // 仍在 W1 try 内：send 抛错不中断批次。
-        if (ev.kind === 'message') {
-          const t = ev.message.type
-          if ((t === 'message.text_delta' || t === 'message.thinking_delta')
-            && !('customType' in (ev.message.payload ?? {}))) {
-            // [chat-log T-b1] 块 delta 累积（message.block_end 记录帧的全量体来源）必须落在
-            // 快速路径上——否则高频 delta 绕过 handle，块闭合时拿不到全量体。
-            // [chat-log perf-batch] 累积的返回值是该 delta 的块内绝对偏移锚（key + from），
-            // 写进帧 payload：legacy 逐条帧由此获得偏移锚（F-2026-11-30-1），批帧的 from
-            // 也由同一簿记推导（bus 侧 toPendingDelta 直读）。
-            const anchor = this.blockTracker.accumulate(
-              t === 'message.text_delta' ? 'text' : 'thinking',
-              (ev.message.payload as { contentIndex?: unknown }).contentIndex as number | undefined,
-              (ev.message.payload as { delta?: unknown }).delta as string,
-            )
-            if (anchor !== undefined) {
-              // 窄化到协议登记的 delta 帧 payload（含 key / from / bytes 三附加字段）——
-              // 字段名写错或未登记即 tsc 报错，不再用 Record<string, unknown> 绕开契约。
-              const payload = ev.message.payload as ServerMessageMap['message.thinking_delta']
-              payload.key = anchor.key
-              payload.from = anchor.from
-              // 累计字节数（thinking-liveness）：批帧 progress 条目的 bytes 累计口径来源，与 from 同源同拍。
-              payload.bytes = anchor.bytes
-            }
-            this.send(ev.message)
-            continue
-          }
+        if (this.isFastPathDeltaEvent(ev)) {
+          this.forwardDeltaFrame(ev)
+          continue
         }
         this.handle(ev)
       } catch (err: unknown) {

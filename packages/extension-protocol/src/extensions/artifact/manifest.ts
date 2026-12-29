@@ -79,53 +79,66 @@ function isOptionalString(v: unknown): v is string | undefined {
   return v === undefined || typeof v === 'string'
 }
 
+/** 形态判定：非数组非 null 的对象（manifest / origin 容器门）。 */
+function isRecordShape(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 枚举字符串判定：在集合内的字符串。 */
+function isEnumString(value: unknown, set: ReadonlySet<string>): boolean {
+  return typeof value === 'string' && set.has(value)
+}
+
+/** 可选枚举字段判定：undefined 放行（字段缺省），否则必须是集合内字符串。 */
+function isOptionalEnum(value: unknown, set: ReadonlySet<string>): boolean {
+  return value === undefined || isEnumString(value, set)
+}
+
+/** JSON 字符串 → 已解析值（坏 JSON → null，与后续对象门同归 null 路径）；非字符串原样。 */
+function parsedRawOf(json: unknown): unknown {
+  if (typeof json !== 'string') return json
+  try {
+    return JSON.parse(json)
+  } catch {
+    return null
+  }
+}
+
 /** sidecar 路径：`<entry>.artifact.json`（与 entry 同目录）。 */
 export function sidecarPathFor(entry: string): string {
   return `${entry}.artifact.json`
 }
 
-/**
- * 解析 manifest（非法 JSON / schema 不符 → null；调用方回退推断）。
- * 输入可为 JSON 字符串或已解析对象。
- */
-export function parseArtifactManifest(json: unknown): ArtifactManifest | null {
-  let raw: unknown = json
-  if (typeof json === 'string') {
-    try {
-      raw = JSON.parse(json)
-    } catch {
-      return null
-    }
+/** supportingFiles 解析：undefined → absent；非数组 / 任一项非法 → null；否则归一化数组。 */
+function supportingFilesOf(value: unknown): string[] | null | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) return null
+  const normalized: string[] = []
+  for (const item of value) {
+    const rel = validateArtifactRelPath(item)
+    if (rel === null) return null
+    normalized.push(rel)
   }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
-  const obj = raw as Record<string, unknown>
-  if (obj.schemaVersion !== 1) return null
-  if (typeof obj.kind !== 'string' || !KIND_SET.has(obj.kind)) return null
-  if (obj.format !== undefined && (typeof obj.format !== 'string' || !FORMAT_SET.has(obj.format))) return null
-  if (obj.target !== undefined && (typeof obj.target !== 'string' || !TARGET_SET.has(obj.target))) return null
-  if (!isOptionalString(obj.title)) return null
-  const entry = validateArtifactRelPath(obj.entry)
-  if (entry === null) return null
-  let supportingFiles: string[] | undefined
-  if (obj.supportingFiles !== undefined) {
-    if (!Array.isArray(obj.supportingFiles)) return null
-    const normalized: string[] = []
-    for (const item of obj.supportingFiles) {
-      const rel = validateArtifactRelPath(item)
-      if (rel === null) return null
-      normalized.push(rel)
-    }
-    supportingFiles = normalized
-  }
-  let origin: ArtifactOrigin | undefined
-  if (obj.origin !== undefined) {
-    if (typeof obj.origin !== 'object' || obj.origin === null || Array.isArray(obj.origin)) return null
-    const o = obj.origin as Record<string, unknown>
-    if (typeof o.kind !== 'string' || !ORIGIN_KIND_SET.has(o.kind)) return null
-    if (!isOptionalString(o.refId)) return null
-    origin = { kind: o.kind as ArtifactOriginKind, ...(typeof o.refId === 'string' ? { refId: o.refId } : {}) }
-  }
-  const manifest: ArtifactManifest = {
+  return normalized
+}
+
+/** origin 解析：undefined → absent；容器 / kind / refId 不符 → null。 */
+function originOf(value: unknown): ArtifactOrigin | null | undefined {
+  if (value === undefined) return undefined
+  if (!isRecordShape(value)) return null
+  if (!isEnumString(value.kind, ORIGIN_KIND_SET)) return null
+  if (!isOptionalString(value.refId)) return null
+  return { kind: value.kind as ArtifactOriginKind, ...(typeof value.refId === 'string' ? { refId: value.refId } : {}) }
+}
+
+/** 校验通过后的 manifest 装配（可选字段在场才带 key）。 */
+function manifestOf(
+  obj: Record<string, unknown>,
+  entry: string,
+  supportingFiles: string[] | undefined,
+  origin: ArtifactOrigin | undefined,
+): ArtifactManifest {
+  return {
     schemaVersion: 1,
     kind: obj.kind as ArtifactKind,
     entry,
@@ -135,7 +148,28 @@ export function parseArtifactManifest(json: unknown): ArtifactManifest | null {
     ...(supportingFiles !== undefined ? { supportingFiles } : {}),
     ...(origin !== undefined ? { origin } : {}),
   }
-  return manifest
+}
+
+/**
+ * 解析 manifest（非法 JSON / schema 不符 → null；调用方回退推断）。
+ * 输入可为 JSON 字符串或已解析对象。
+ */
+export function parseArtifactManifest(json: unknown): ArtifactManifest | null {
+  const raw = parsedRawOf(json)
+  if (!isRecordShape(raw)) return null
+  const obj = raw
+  if (obj.schemaVersion !== 1) return null
+  if (!isEnumString(obj.kind, KIND_SET)) return null
+  if (!isOptionalEnum(obj.format, FORMAT_SET)) return null
+  if (!isOptionalEnum(obj.target, TARGET_SET)) return null
+  if (!isOptionalString(obj.title)) return null
+  const entry = validateArtifactRelPath(obj.entry)
+  if (entry === null) return null
+  const supportingFiles = supportingFilesOf(obj.supportingFiles)
+  if (supportingFiles === null) return null
+  const origin = originOf(obj.origin)
+  if (origin === null) return null
+  return manifestOf(obj, entry, supportingFiles, origin)
 }
 
 const EXT_TO_KIND: Readonly<Record<string, { kind: ArtifactKind; format?: ArtifactFormat }>> = {

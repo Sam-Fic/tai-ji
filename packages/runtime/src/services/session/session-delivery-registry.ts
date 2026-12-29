@@ -350,6 +350,33 @@ function laneOf(view: IManagedSessionView | undefined): DeliveryLane {
   return isActiveTurnPhase(view?.occupancy?.turn ?? 'idle') ? 'steer' : 'direct'
 }
 
+/** 撤回成功应答（segments 在场才带 key）。 */
+function recalledOutcomeOf(record: OutboxMessage): DeliveryCancelOutcome {
+  return {
+    cancelled: true,
+    content: record.content,
+    ...(record.segments !== undefined && record.segments.length > 0 ? { segments: record.segments as Segment[] } : {}),
+  }
+}
+
+/** 未入 pi 队列判定（本地直删路径）：从未交 pi / 明确失败 / 内核条目在册但未投递。
+ * attempted 一旦 true 单调不回退，故「不在通道」看内核活跃条目的当前态。 */
+function isLocallyRecallable(record: OutboxMessage, liveEntry: DeliveryEntry | undefined): boolean {
+  const notInChannel = liveEntry !== undefined && liveEntry.attempted !== true
+  return record.attempted !== true || record.lastError !== undefined || notInChannel
+}
+
+/** pi 队列快照命中判定：快照在场且不含目标 = 不在队（不清队列——clear_queue 会连带清掉
+ * 其它排队文本与 extension 直注的 custom 消息且无法回注）。 */
+function isSnapshotMissingTarget(queueTexts: string[] | undefined, id: string): boolean {
+  return queueTexts !== undefined && !queueTexts.some((t) => extractLastMessageId(t) === id)
+}
+
+/** clear_queue 全收文本中是否命中目标（末 message id 匹配）。 */
+function clearedTextsRecallTarget(cleared: { steering: string[]; followUp: string[] }, id: string): boolean {
+  return [...cleared.steering, ...cleared.followUp].some((t) => typeof t === 'string' && extractLastMessageId(t) === id)
+}
+
 function toStreamingBehavior(intent: DeliveryIntent): 'steer' | 'followUp' {
   return intent === 'interrupt-at-turn-boundary' ? 'steer' : 'followUp'
 }
@@ -997,6 +1024,15 @@ export function createSessionDeliveryRegistry(
     rt.handle.flush()
   }
 
+  /** 内核条目回收（取消/撤回共用）：失败仅 warn（in-memory 投影保留，不阻断终态装配）。 */
+  function reclaimKernelEntry(sessionId: string, rt: SessionRuntime, id: string): void {
+    try {
+      rt.handle.cancel(id)
+    } catch (e) {
+      warn('cancel: kernel entry reclaim failed (kept in-memory projection), sid=', sessionId, id, e)
+    }
+  }
+
   async function cancelEntryOf(sessionId: string, clientUuid: string): Promise<DeliveryCancelOutcome> {
     const rt = runtimes.get(sessionId)
     if (!rt) return { cancelled: false, reason: 'session delivery unknown' }
@@ -1005,36 +1041,23 @@ export function createSessionDeliveryRegistry(
     const state = deps.outboxStore.load(sessionId)
     const record = state.pending.find((m) => m.messageId === id)
     if (record === undefined) return { cancelled: false, reason: 'not found' }
-    const recalledOutcome = (): DeliveryCancelOutcome => ({
-      cancelled: true,
-      content: record.content,
-      ...(record.segments !== undefined && record.segments.length > 0 ? { segments: record.segments as Segment[] } : {}),
-    })
-    // 未入队（从未交 pi / 明确失败 / 已收回但尚未重新交通道——attempted 一旦 true 单调
-    // 不回退，故「不在通道」的判定看内核活跃条目的当前态）：本地直删，不碰 pi 队列
+    // 未入队（从未交 pi / 明确失败 / 已收回但尚未重新交通道）：本地直删，不碰 pi 队列
     //（clear_queue 会连带清掉别的消息）
     const liveEntry = rt.handle.entriesFull().active.find((e) => e.id === id)
-    const notInChannel = liveEntry !== undefined && liveEntry.attempted !== true
-    if (record.attempted !== true || record.lastError !== undefined || notInChannel) {
+    if (isLocallyRecallable(record, liveEntry)) {
       applyOutbox(sessionId, state, removePending(state, id))
-      try {
-        rt.handle.cancel(id)
-      } catch (e) {
-        warn('cancel: kernel entry reclaim failed (kept in-memory projection), sid=', sessionId, id, e)
-      }
-      return recalledOutcome()
+      reclaimKernelEntry(sessionId, rt, id)
+      return recalledOutcomeOf(record)
     }
-    // 已交 pi：先按 pi 队列快照（queue_update）判目标是否在队；不在队则不清队列
-    //（clear_queue 会连带清掉其它排队文本与 extension 直注的 custom 消息且无法回注），
+    // 已交 pi：先按 pi 队列快照（queue_update）判目标是否在队；不在队则不清队列，
     // 快照缺席时回落 clear_queue 全收 → 按末标记分拣；未命中 = 不可撤，内核条目与 outbox 均不动
-    const matchesTarget = (t: string): boolean => extractLastMessageId(t) === id
     const primitive = queuePrimitive(rt.client)
     const notRecalled = (): DeliveryCancelOutcome => ({
       cancelled: false,
       reason: 'handed to pi and not recalled — revoke via delivered-layer tree rewind (session.revokeMessage)',
     })
     if (!primitive) return notRecalled()
-    if (rt.queueTexts !== undefined && !rt.queueTexts.some(matchesTarget)) return notRecalled()
+    if (isSnapshotMissingTarget(rt.queueTexts, id)) return notRecalled()
     let cleared: { steering: string[]; followUp: string[] }
     try {
       cleared = await primitive.clearQueue()
@@ -1042,22 +1065,16 @@ export function createSessionDeliveryRegistry(
       warn('cancel: clear_queue failed, sid=', sessionId, e)
       return notRecalled()
     }
-    const recalled = [...cleared.steering, ...cleared.followUp].some(
-      (t) => typeof t === 'string' && matchesTarget(t),
-    )
+    const recalled = clearedTextsRecallTarget(cleared, id)
     if (recalled) {
       // await 后 fresh load（见 applyOutbox 约定）：clearQueue 在途期间可能并发 submit / 送达确认
       const fresh = deps.outboxStore.load(sessionId)
       applyOutbox(sessionId, fresh, removePending(fresh, id))
-      try {
-        rt.handle.cancel(id)
-      } catch (e) {
-        warn('cancel: kernel entry reclaim failed (kept in-memory projection), sid=', sessionId, id, e)
-      }
+      reclaimKernelEntry(sessionId, rt, id)
     }
     // 其余被全收的文本必须重投（否则滞留丢失）；目标命中时排除目标自身
     await reinjectClearedTexts(sessionId, rt, cleared, new Set(recalled ? [id] : []))
-    return recalled ? recalledOutcome() : notRecalled()
+    return recalled ? recalledOutcomeOf(record) : notRecalled()
   }
 
   function editEntryOf(sessionId: string, clientUuid: string, input: DeliveryEditInput): DeliveryEditOutcome {

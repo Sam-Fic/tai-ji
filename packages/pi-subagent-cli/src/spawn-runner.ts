@@ -52,7 +52,7 @@ import {
   type CollectedOutcome,
   type CollectResultArgs,
 } from "./output-collector.ts";
-import { createPromptAckTracker, type PromptAckResult, type PromptAckTracker } from "./prompt-ack.ts";
+import { createPromptAckTracker, type PromptAckDiagnostics, type PromptAckResult, type PromptAckTracker } from "./prompt-ack.ts";
 import { createFd3RawMirrorWriter, setRecordModel, type RawMirrorWriter } from "./raw-mirror.ts";
 import { toErrorMessage } from "./error-message.ts";
 import {
@@ -818,6 +818,66 @@ function hostCancelReasonText(signal: AbortSignal | undefined): string {
   return reason instanceof Error && reason.message !== "" ? reason.message : "cancelled by host";
 }
 
+/** ack 诊断快照（终态应答上报用；lastEventType 在场才带 key）。 */
+function ackDiagnosticsOf(runCounters: PromptRunCounters, pid: number | undefined): PromptAckDiagnostics {
+  return {
+    pid,
+    bytesWritten: runCounters.bytesWritten,
+    stdoutBytes: runCounters.stdoutBytes,
+    stdoutBytesAfterPrompt: runCounters.stdoutBytesAfterPrompt,
+    getStateAnswered: runCounters.getStateAnswered,
+    ...(runCounters.lastEventType !== undefined ? { lastEventType: runCounters.lastEventType } : {}),
+  };
+}
+
+/** run 身份 tracker（stdout pump get_state 应答回填与握手共用同一 tracker）：identity 写入口回调
+ * 把生效模型回写 stamp（[quota-call-refresh §G2] 写点 = applyGetStateFields 单点）。 */
+function createRunIdentity(params: SpawnRunParams, modelRef: SpawnModelRef) {
+  const explicitSessionFile = params.resumeSessionFile ?? params.sessionFile;
+  return createSessionIdentityTracker(
+    params.sessionDir,
+    (fields) => {
+      const ref = modelRefOfSnapshot(fields);
+      if (ref !== undefined) setRecordModel(params.subagentId, ref);
+    },
+    explicitSessionFile,
+  );
+}
+
+/** 7b Host Bridge 孙 bootstrap（独立票据；required 模式下未 READY 不发任务 prompt）：失败置终态事实并杀链。
+ * 触发条件 = 有 pid 且（宿主声明 openHostBridge 或 hostBridgeRequired）。 */
+async function bootstrapBridgeOrTerminate(
+  child: ChildProcess,
+  params: SpawnRunParams,
+  callbacks: SpawnRunCallbacks,
+  identity: ReturnType<typeof createSessionIdentityTracker>,
+  runEnd: RunEndState,
+  killChild: () => void,
+): Promise<void> {
+  const childPid = child.pid;
+  if (childPid === undefined || (callbacks.openHostBridge === undefined && params.hostBridgeRequired !== true)) return;
+  const bootstrap = await bootstrapChildHostBridge({
+    child,
+    subagentId: params.subagentId,
+    runId: params.runId,
+    childPid,
+    callbacks: {
+      ...(callbacks.openHostBridge !== undefined ? { openHostBridge: callbacks.openHostBridge } : {}),
+      ...(callbacks.bridgeReady !== undefined ? { bridgeReady: callbacks.bridgeReady } : {}),
+    },
+    addResponseListener: (id, resolver) => identity.addStateListener(id, resolver),
+    required: params.hostBridgeRequired === true,
+  });
+  if (!bootstrap.ok) {
+    runEnd.terminalErrorFact = {
+      stopReason: "error",
+      errorMessage: `host_bridge_not_ready: ${bootstrap.reason}`,
+      abortSource: "engine",
+    };
+    killChild();
+  }
+}
+
 export async function runSpawnOnce(
   params: SpawnRunParams,
   callbacks: SpawnRunCallbacks,
@@ -922,31 +982,14 @@ export async function runSpawnOnce(
     // 身份写入口先行装配：stdout pump 的 get_state 应答回填与握手共用同一 tracker。
     // [quota-call-refresh §G2] get_state 应答带生效模型时回写 stamp：挂在
     // applyGetStateFields 单点，握手 `.then` 与 stdout 响应行同步路径共用同一写点。
-    const explicitSessionFile = params.resumeSessionFile ?? params.sessionFile;
-    const identity = createSessionIdentityTracker(
-      params.sessionDir,
-      (fields) => {
-        const ref = modelRefOfSnapshot(fields)
-        if (ref !== undefined) setRecordModel(params.subagentId, ref);
-      },
-      explicitSessionFile,
-    );
+    const identity = createRunIdentity(params, modelRef);
     // [M2 D3] prompt 送达回执 tracker + 诊断计数器：prompt response 是唯一成功
     // 回执；onFailure = 记录 runEnd.promptAckFailure + 杀链（SIGKILL 直杀，run 以
     // 失败 outcome 收尾，终态文案带诊断快照）。（原零输出看门狗已随时间机制删除。）
     const runCounters = createPromptRunCounters();
     ackTracker = createPromptAckTracker({
       subagentId: params.subagentId,
-      diagnostics: () => ({
-        pid: child.pid,
-        bytesWritten: runCounters.bytesWritten,
-        stdoutBytes: runCounters.stdoutBytes,
-        stdoutBytesAfterPrompt: runCounters.stdoutBytesAfterPrompt,
-        getStateAnswered: runCounters.getStateAnswered,
-        ...(runCounters.lastEventType !== undefined
-          ? { lastEventType: runCounters.lastEventType }
-          : {}),
-      }),
+      diagnostics: () => ackDiagnosticsOf(runCounters, child.pid),
       onFailure: (result) => {
         runEnd.promptAckFailure = result;
         killChild();
@@ -1017,29 +1060,7 @@ export async function runSpawnOnce(
 
     // 7b. Host Bridge 孙 bootstrap（独立票据；required 模式下未 READY 不发任务 prompt）。
     // 顺序在 stdout pump 之后（get_commands 应答经 pump 分派到 identity 监听表）且先于 prompt。
-    const childPid = child.pid;
-    if (childPid !== undefined && (callbacks.openHostBridge !== undefined || params.hostBridgeRequired === true)) {
-      const bootstrap = await bootstrapChildHostBridge({
-        child,
-        subagentId: params.subagentId,
-        runId: params.runId,
-        childPid,
-        callbacks: {
-          ...(callbacks.openHostBridge !== undefined ? { openHostBridge: callbacks.openHostBridge } : {}),
-          ...(callbacks.bridgeReady !== undefined ? { bridgeReady: callbacks.bridgeReady } : {}),
-        },
-        addResponseListener: (id, resolver) => identity.addStateListener(id, resolver),
-        required: params.hostBridgeRequired === true,
-      });
-      if (!bootstrap.ok) {
-        runEnd.terminalErrorFact = {
-          stopReason: "error",
-          errorMessage: `host_bridge_not_ready: ${bootstrap.reason}`,
-          abortSource: "engine",
-        };
-        killChild();
-      }
-    }
+    await bootstrapBridgeOrTerminate(child, params, callbacks, identity, runEnd, killChild);
 
     // 8. prompt 命令（rpc mode 唯一任务驱动通道）+ [M2 D3] 送达回执装配（见 sendPromptWithAck）。
     // bootstrap 失败已置终态事实并杀链，不发送任务 prompt（required 门禁）。
