@@ -459,10 +459,9 @@ lsof -i :1420 -P | grep node  # 应无输出
 
 # 4. 安装本地 extension（可选，测 GUI 组件渲染需要）
 TAIJI_EXTENSION_PATHS="\
-<path-to>/pi-ask-user:\
+<path-to>/pi-permission:\
 <path-to>/pi-goal:\
-<path-to>/pi-subagent-workflow:\
-<path-to>/pi-goal" \
+<path-to>/pi-subagent-workflow" \
 pnpm run dev
 ```
 
@@ -700,6 +699,8 @@ npx playwright test e2e/workflow-thinkinglevel-real.spec.ts
 以下 5 条是本仓库实测踩坑结论（2026-08-03），直接决定新 real spec 能否跑通：
 
 ### 5.1 registry 的 extension 包可能滞后于分支源码
+
+*[HISTORICAL] pi-ask-user 已并入 @zhushanwen/pi-permission（askUser 子开关）；本节为当时实测记录，方法仍适用，包名以现行表为准。*
 
 `npm:@zhushanwen/pi-ask-user` 3.0.0 是删 comment **之前**发布的旧版（仍带 `allowComment`/`__comment`）——与分支源码同版本号但内容不同（分支未 bump）。**断言"新功能已生效"的 spec 必须让预设目录优先 symlink 分支源码**，否则验证的是旧包。
 

@@ -819,10 +819,10 @@ function infraBuiltinExt(): ExtensionItem {
   return {
     name: '@zhushanwen/pi-notify',
     displayName: '@zhushanwen/pi-notify',
-    dirName: 'pi-pending-notifications',
+    dirName: 'pi-notify',
     version: '1.0.0',
     description: 'infra builtin',
-    path: '/exts/pi-pending-notifications',
+    path: '/exts/pi-notify',
     enabled: true,
     source: 'built-in',
     layer: 'builtin',

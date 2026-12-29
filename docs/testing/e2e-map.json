@@ -727,7 +727,7 @@
     },
     {
       "id": "E2E-SCHED-01",
-      "summary": "pi-scheduler 端到端真实环境实测（真 pi 进程 + 真 scheduler extension + faux LLM 演员，S1-S30 快照任务库轨：任务/调度记账落独立 JSON 快照，按 sessionId 分片、原子替换写；断言快照路径/schema/任务集/恢复/隔离 + 会话流只承载会话事实，ack 合成轮与 event sourcing entry 折叠已退役）",
+      "summary": "scheduler 子扩展（pi-goal）端到端真实环境实测（真 pi 进程 + 真 scheduler extension + faux LLM 演员，S1-S30 快照任务库轨：任务/调度记账落独立 JSON 快照，按 sessionId 分片、原子替换写；断言快照路径/schema/任务集/恢复/隔离 + 会话流只承载会话事实，ack 合成轮与 event sourcing entry 折叠已退役）",
       "scope": [
         "extensions/universal/goal/src/scheduler/**",
         "extensions/universal/goal/scripts/e2e-scheduler-s4.sh",

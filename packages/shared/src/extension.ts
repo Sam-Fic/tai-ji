@@ -143,9 +143,7 @@ export function isInfrastructureExtension(name: string): boolean {
  * 声明是发行版事实；生效状态由 extensionFeaturesOf（声明 + 禁用键集合）派生。
  */
 export function extensionFeatureDeclarationsOf(name: string): ExtensionFeatureDeclaration[] {
-  const entry = mandatoryExtensions.find((e) => e.name === name) as
-    | { features?: ExtensionFeatureDeclaration[] }
-    | undefined
+  const entry = mandatoryExtensions.find((e) => e.name === name)
   return entry?.features ?? []
 }
 

@@ -1,5 +1,5 @@
 /**
- * @zhushanwen/pi-network-proxy 入口：配置驱动的 globalThis.fetch 包装与事件接线。
+ * @zhushanwen/pi-provider networkProxy 子工厂入口：配置驱动的 globalThis.fetch 包装与事件接线。
  *
  * 行为序列（fetch-wrapper.ts 头注有完整设计依据）：
  * - 加载时：读配置校验，enabled 或 ipv4Only 非空且校验过 → 包装 globalThis.fetch

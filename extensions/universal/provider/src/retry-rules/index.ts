@@ -13,9 +13,10 @@
  * 判定管线两层序与双匹配通道见 rules.ts（SSOT = packages/shared/src/retry-rules.ts）；
  * 配置热重载见 config.ts（mtime+size 读时刷新，下一轮判定即生效）。
  *
- * 停用通道：无独立开关——停用复用 pi 原生 retry 配置（enabled=false / maxRetries=0），
- * pi 重试决策点在 errorMessage 词表判定之前先检查该门（agent-session.js:787 实装核实），
- * 停用后改写不触发任何重试，自然回落失败如实分类（档 A）。
+ * 停用通道（两档并存）：子开关 retryRules 关 = 不注册改写（整面停用）；开关开时亦可用
+ * pi 原生 retry 配置（enabled=false / maxRetries=0）按会话停用——pi 重试决策点在
+ * errorMessage 词表判定之前先检查该门（agent-session.js:787 实装核实），停用后改写不
+ * 触发任何重试，自然回落失败如实分类（档 A）。
  *
  * 接线：mandatory-extensions.json 登 infrastructure（structured-output 同链）——infrastructure
  * 包恒载进主进程与孙进程扩展白名单（pi-host resolveGrandchildExtensionPaths argv 通道），

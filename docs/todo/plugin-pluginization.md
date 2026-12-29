@@ -18,10 +18,10 @@ taiji 已完成插件化基础设施（`PluginService` / `ContributionRegistry` 
 
 | 功能域 | pi 侧实装 | renderer 固定实现 | 判定 |
 |---|---|---|---|
-| todo | `pi-todo` 1326 行，`buildGui()` 产 tab-bar + list-tree | 无专属组件 | **A** |
+| todo | `pi-goal` todo 子域 1326 行，`buildGui()` 产 tab-bar + list-tree | 无专属组件 | **A** |
 | goal | `pi-goal` 3825 行，同样产 GuiComponent | 无专属组件 | **A** |
-| scheduler | `pi-scheduler` 5393 行 + builtin plugin `scheduler-manager` 706 行 | `SchedulerQuickCard.vue` 213 行 + overlay scheduler tab 内容渲染（tab 位已开放）+ `HeaderActionsHost` 的 `activation === 'scheduler-overlay'` 特例 | **B** |
-| plan | `pi-plan` 3402 行 | `panel/plan/` 4 组件 1292 行 + 抽屉 `plan` tab + `PLAN_REVIEW_MARKER` 专属分支 | **C** |
+| scheduler | `pi-goal` scheduler 子域 5393 行 + builtin plugin `scheduler-manager` 706 行 | `SchedulerQuickCard.vue` 213 行 + overlay scheduler tab 内容渲染（tab 位已开放）+ `HeaderActionsHost` 的 `activation === 'scheduler-overlay'` 特例 | **B** |
+| plan | `pi-goal` plan 子域 3402 行 | `panel/plan/` 4 组件 1292 行 + 抽屉 `plan` tab + `PLAN_REVIEW_MARKER` 专属分支 | **C** |
 | canvas | `pi-canvas` 1556 行 + **runtime `services/canvas` 2164 行** | `components/canvas/` 19 文件 6065 行 + overlay `canvas` tab | **C（后端双实现）** |
 | subagent | `pi-subagent-workflow` 15501 行 | 前端 28292 行（101 文件）+ 托盘 `TrayTaskKind` 写死 + `SubagentTab.vue` 522 行 | **C** |
 | workflow | 同上（同包） | `panel/workflow-viz/` 4814 行 + 托盘写死 + overlay `runs` tab | **C** |
@@ -29,9 +29,11 @@ taiji 已完成插件化基础设施（`PluginService` / `ContributionRegistry` 
 | trace | 无 pi 扩展 | `panel/trace/` 1573 行 + 卡头写死两段 | **C（纯自建）** |
 | smart-context | `pi-smart-context` 1572 行 | `SmartContextCompactionPage.vue` 291 行 + 专属 RPC handler 56 行 | **C（配置页）** |
 | session（rename） | `@zhushanwen/pi-session` | `RenameSessionPage.vue` 460 行 + handler 73 行 | **C（配置页）** |
-| network-proxy | `pi-network-proxy` | `settings/network/` 4 文件 769 行 + handler 68 行 | **C（配置页）** |
+| network-proxy | `pi-provider` networkProxy 子开关 | `settings/network/` 4 文件 769 行 + handler 68 行 | **C（配置页）** |
 | base-tool-enhance / llm-retry | 各自 ext-config JSON | `SystemLlmRetrySection.vue` 436 行 + handler 50 行 | **C（配置页）** |
 | permission | `pi-permission`（有配置 schema） | **无配置页** | 配置无处可改 |
+
+*注：行数为 24 包时代（合包前）统计，现包拓扑见 docs/plugins/architecture.md。*
 
 ### 结构性观察
 

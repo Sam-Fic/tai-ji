@@ -24,7 +24,7 @@ setupExtensionPageTest()
 }
 
 const GOAL = '@zhushanwen/pi-goal'
-const INFRA = '@zhushanwen/pi-system-prompt'
+const INFRA = '@zhushanwen/pi-host-bridge'
 const CANVAS = '@zhushanwen/pi-canvas'
 
 function goalExt(): ExtensionInfo {

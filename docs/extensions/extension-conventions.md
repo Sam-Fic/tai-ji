@@ -300,7 +300,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 | 包 | 旧路径 | 新路径 |
 |---|---|---|
 | `pi-permission` | `<agentDir>/permission-config.json` | `<agentDir>/config/permission-ext-config.json` |
-| `pi-rename-session` | 已合规 | `<agentDir>/config/rename-session-ext-config.json`（ext-kit/config 派生，无迁移脚本） |
+| `pi-session` | 已合规 | `<agentDir>/config/rename-session-ext-config.json`（ext-kit/config 派生，无迁移脚本） |
 
 #### 启动配置声明 [强制]
 

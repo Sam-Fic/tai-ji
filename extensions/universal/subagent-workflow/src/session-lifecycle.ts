@@ -6,7 +6,7 @@
  * 检查触发对象，偏差 #10）——留在 index.ts，各自独立成条）：
  *   1. identity env→appendEntry 重建（类型 13 字段含 1 个 @deprecated，写入 12）
  *   2. notify ledger host 装配 + 重启恢复（unified-delivery 波 2 退役：投递归
- *      pi-delivery-port 恒装配于 base-tool-enhance，本包零装配义务）
+ *      delivery-port 由 pi-notify session_start 恒装配（W 合包后装配义务自 base-tools 迁入 notify），本包零装配义务）
  *   3. 双 Service 装配 + initSession（createOrReuseServices 封装，单例语义 D8）
  *   4. GC / manifest tmp 清扫（[U4c/D6] promote 退役）/ 索引重建（[U4c/G1] boot 全量路径）/ worktree 恢复 / 保留维护回合兜底（[W1/D5] session_start 触发）
  *   6. SAR + engine 基线（经 SessionLifecycleResult 返回，sessionState 写入留在组合根）

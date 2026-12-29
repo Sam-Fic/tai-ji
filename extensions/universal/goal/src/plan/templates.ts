@@ -19,7 +19,7 @@ export interface TemplateInfo {
  *  - 源码形态（npm 安装 / dev jiti 直接加载 src/plan/templates.ts）：__dirname =
  *    <pkg>/src/plan，模板在 `../../templates`（包根 templates/，随 files 白名单发布）。
  *  - bundle 形态（staged 打包内置，esbuild 把本文件 inline 进包根 index.js）：
- *    __dirname = …/extensions/@zhushanwen/pi-plan，模板由 bundle-extensions.mjs
+ *    __dirname = …/extensions/@zhushanwen/pi-goal，模板由 bundle-extensions.mjs
  *    专项拷贝到同级 `templates/`。若仍按 `../templates` 推导会错位一级解析到
  *    …/@zhushanwen/templates（不存在）→ 打包版模板发现恒空、select-template
  *    恒 null（scanTemplateDir 的 existsSync 防御不崩溃但静默失效）。

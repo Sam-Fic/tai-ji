@@ -253,7 +253,7 @@ rpc-client.ts:128 当前**硬编码** `--no-extensions --approve`，所有 exten
 | `noContextFiles` | **新增维度** | 直接映射到 `--no-context-files`，不影响其他 |
 | `modelOverride` | 见 §5.2 优先级规则 | Landing Chip 覆盖 > preset > 全局默认 |
 | `thinkingLevel` | 见 §5.2 优先级规则 | Landing Chip 覆盖 > preset > 全局默认 |
-| `prompt` | **模式提示词侧**（新增，见 §2.6） | `replace` = 模式 > 全局替换 > pi 默认；`append` = 模式段（全局追加由 pi-system-prompt 扩展独立处理） |
+| `prompt` | **模式提示词侧**（新增，见 §2.6） | `replace` = 模式 > 全局替换 > pi 默认；`append` = 模式段（全局追加由 pi-host-bridge 的 system-prompt 子域独立处理） |
 
 ### 2.3 BUILTIN EXTENSION 强制注入（infrastructure 级不可 exclude）
 

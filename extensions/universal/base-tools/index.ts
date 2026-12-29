@@ -11,7 +11,10 @@
  *
  * 包 = 部署与开关容器 ≠ 限界上下文：bash 增强（bg 任务域 + 工具报错审计）与结构化输出
  * （daily 自报形态 + workflow 门禁变体）同包内分属两个能力面；structured-output 交付门禁
- * 直接 import 包内 enhance/background/task-store 单例表（不经跨包槽；槽键注册保留过渡期）。
+ * 直接 import 包内 enhance/background/task-store 单例表（不经跨包槽；槽键
+ * BACKGROUND_TASK_QUERY_SLOT_KEY 仅剩 enhance 装配侧写侧（setActiveBackgroundTaskQuery），
+ * 包内读方已直 import task-store；退役条件 = 连续一个 minor 无包外读方后删除写侧与
+ * extension-protocol/background-task-query-slot.ts）。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isFeatureEnabled } from "@zhushanwen/pi-ext-kit/config";

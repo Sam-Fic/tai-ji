@@ -1,5 +1,5 @@
 /**
- * @zhushanwen/pi-base-tool-enhance 入口。
+ * @zhushanwen/pi-base-tools bash 增强子工厂入口（W7 合并包，包名已并为 pi-base-tools）。
  *
  * M1：同名 override pi 内置 bash 工具 + 前台委托官方工厂 + 工具报错审计 hook（D11）。
  * M2：background 任务核心生命周期——bash background 分支（spawn 后台 + registry +
@@ -20,7 +20,7 @@
  * 补挂的边沿——subagent 域经自身订阅（subagent-workflow lifecycle "subagent-core" 键）承接
  * （reason="resume"；单例缺席 = 对账不挂，缺席语义非错误）；session-manager /
  * subagent-workflow 两域与 base-tool-enhance 无依赖边（跨扩展依赖通道不存在），
- * 经 pi-delivery-port 进程级注册槽 dispatchResumeReconcile 派发（两域 extension
+ * 经 @zhushanwen/pi-notify/delivery-port 进程级注册槽 dispatchResumeReconcile 派发（两域 extension
  * load 时 subscribeResumeReconcile 订阅；槽内逐域围栏，失败 warn 不阻断）。
  * 收殓下沉（u-bte-remove）：M5 孤儿收殓已移交 taiji runtime（background-task-
  * reaper 双触发点——session 销毁时 + 启动期兜底扫描，设计 file-lock-unification-
@@ -103,7 +103,7 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	installProcessExitGuard();
 	// 后台任务交付门禁查询槽（G3 delivery-gate，D1-1 扩面）：本进程单例任务表按两态投影
 	// 挂进程级槽（契约 = @zhushanwen/extension-protocol/background-task-query-slot，跨
-	// extension 无依赖边，槽先例 = pi-delivery-port）：① 活跃条目（running/killing）；
+	// extension 无依赖边，槽先例 = @zhushanwen/pi-notify/delivery-port）：① 活跃条目（running/killing）；
 	// ② 已结束但结果面从未被处置的条目（终态 ∧ resultSettledAt 缺省；处置事实的写点 =
 	// 完成通知送达（notify.ts）/ bash_output 详情读取 / bash_kill 显式放弃，含对已终态
 	// 任务的放弃）。消费方 structured-output 在 workflow 交付前经槽查询并组合两态判据
@@ -177,7 +177,7 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	// 单例缺席（session_start 前进程形态 / 无 subagent 域宿主）= 对账不挂，非错误。
 	// session-manager / subagent-workflow 两域补挂（D8② 三入口同构的切回边沿，U2
 	// 修复）：两域同样只在服务/扩展内自挂 session_start / agent_settled 两入口，切回
-	// 边沿经 pi-delivery-port 进程级注册槽派发（两域 extension load 时订阅；本扩展
+	// 边沿经 @zhushanwen/pi-notify/delivery-port 进程级注册槽派发（两域 extension load 时订阅；本扩展
 	// 与两域无依赖边，槽是三方共同依赖包内的转发通道）。槽内逐域围栏：失败清单
 	// 逐条 warn（域侧围栏漏网的防御位），不阻断 bash 域维护链；空槽（两域未启用）=
 	// 缺席语义非错误。
