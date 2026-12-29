@@ -30,7 +30,8 @@ const STUBS = {
   '@taiji/core/transport/api/domains/update': stubUrl(
     'const boom = () => { throw new Error("probe stub: core api must not be called without injection") };' +
       'export const getStatus = boom; export const check = boom; export const download = boom;' +
-      'export const install = boom; export const onProgress = boom; export const onError = boom',
+      'export const install = boom; export const onProgress = boom; export const onError = boom;' +
+      'export const onReceipt = boom',
   ),
 }
 
@@ -181,6 +182,9 @@ function makeWs(snapshot) {
       return () => {
         errorCb = null
       }
+    },
+    onReceipt() {
+      return () => {}
     },
     fireProgress(frame) {
       progressCb?.(frame)

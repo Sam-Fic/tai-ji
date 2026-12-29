@@ -79,7 +79,8 @@ const STUBS = {
       'export const download = async () => ({ accepted: true, version: "x" });' +
       'export const install = async () => ({ accepted: true, version: "x" });' +
       'export const onProgress = () => () => {};' +
-      'export const onError = () => () => {}',
+      'export const onError = () => () => {};' +
+      'export const onReceipt = () => () => {}',
   ),
 }
 
@@ -270,6 +271,9 @@ function makeWs(snapshot) {
       }
     },
     onError() {
+      return () => {}
+    },
+    onReceipt() {
       return () => {}
     },
     fireProgress(frame) {

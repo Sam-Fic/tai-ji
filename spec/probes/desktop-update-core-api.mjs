@@ -184,8 +184,8 @@ const errorSnapshots = []
   checkEq('mock 与真实现成员字段集逐键一致', mockKeys.join(','), realKeys.join(','))
   check('mock 成员与真实现成员均为函数', realKeys.every((key) => typeof mockModule.update[key] === 'function'))
   check(
-    '真实现成员恰为四动作加两订阅',
-    realKeys.join(',') === ['check', 'download', 'getStatus', 'install', 'onError', 'onProgress'].join(','),
+    '真实现成员恰为四动作加三订阅',
+    realKeys.join(',') === ['check', 'download', 'getStatus', 'install', 'onError', 'onProgress', 'onReceipt'].join(','),
   )
 }
 

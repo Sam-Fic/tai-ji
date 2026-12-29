@@ -32,6 +32,7 @@ const STUBS = {
       '  install: async () => ({ accepted: true, version: "9.9.9" }),',
       '  onProgress: (cb) => { (globalThis.__probeProgressSubs ||= []).push(cb); return () => {} },',
       '  onError: (cb) => { (globalThis.__probeErrorSubs ||= []).push(cb); return () => {} },',
+      '  onReceipt: (cb) => { (globalThis.__probeReceiptSubs ||= []).push(cb); return () => {} },',
       '}',
       'export const update = api',
     ].join('\n'),
