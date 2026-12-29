@@ -33,6 +33,7 @@ import { TAIJI_NAV_COMMAND } from '@taiji/shared'
 import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 import { MessageDispatcher } from '../message-dispatcher.js'
 import { RevokeOrchestrator, type RevokeOrchestratorDeps } from '../revoke-orchestrator.js'
+import { isStaleNavigateRejection } from '../nav-bridge-rejection.js'
 import {
   createSessionDeliveryRegistry,
   type SessionDeliveryDeps,
@@ -753,6 +754,21 @@ function standardTree(): { entries: unknown[]; leafId: string } {
     leafId: 'e3',
   }
 }
+
+describe('isStaleNavigateRejection 判定面', () => {
+  it('非对象 / 缺 code / 缺标记 → false；method_unavailable + stale 标记 → true', () => {
+    expect(isStaleNavigateRejection(null)).toBe(false)
+    expect(isStaleNavigateRejection('stale after session replacement')).toBe(false)
+    expect(isStaleNavigateRejection({ code: 'internal_error', message: 'stale after session replacement' })).toBe(false)
+    expect(isStaleNavigateRejection({ code: 'method_unavailable', message: 'nav failed' })).toBe(false)
+    expect(
+      isStaleNavigateRejection({
+        code: 'method_unavailable',
+        message: 'navigateTree unavailable: command ctx stale after session replacement or reload',
+      }),
+    ).toBe(true)
+  })
+})
 
 describe('U4 撤回编排：happy path（⑧ 信令不污染 + ⑥ 前置）', () => {
   it('entryId 直用形态：revoked:true + transcript 原文（含裸标记 raw 不剥）+ prompt 只收命令串 + 无内核条目', async () => {
