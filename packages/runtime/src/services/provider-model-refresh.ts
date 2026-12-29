@@ -140,7 +140,6 @@ function minPositiveContextWindow(entries: ReadonlyArray<{ contextWindow?: numbe
 
 function definedPatch(d: DiscoveredModel): Partial<DiscoveredModelDefinition> {
   return {
-    ...(d.name !== undefined ? { name: d.name } : {}),
     ...(d.contextWindow !== undefined ? { contextWindow: d.contextWindow } : {}),
     ...(d.maxTokens !== undefined ? { maxTokens: d.maxTokens } : {}),
     ...(d.input !== undefined ? { input: d.input } : {}),
@@ -158,7 +157,7 @@ function definedPatch(d: DiscoveredModel): Partial<DiscoveredModelDefinition> {
 function buildInstanceDiscoveredEntry(
   baseId: string,
   d: DiscoveredModel,
-  references: ReadonlyArray<{ name?: string; api?: string; baseUrl?: string; contextWindow?: number; input?: Array<'text' | 'image'>; compat?: Record<string, unknown> }>,
+  references: ReadonlyArray<{ contextWindow?: number; input?: Array<'text' | 'image'>; compat?: Record<string, unknown> }>,
   endpointDefaults: { api: string; baseUrl: string },
 ): DiscoveredModelDefinition {
   const inheritFrom = references[0]
