@@ -1,19 +1,19 @@
 /* zcode-workflow
-description: pr-cr-fix 的 PR 全生命周期单 workflow（9 step）：发起前检查 → 静态门禁
-  （typecheck+lint，含条件 skill-yaml 校验）→ PR 标题/描述起草 + changeset 复核（缺失时按
-  Gate-1a.5 原逻辑补起草兜底）→ 开 PR → 约束加载 → 覆盖率+度量聚合门禁（含 PR 规模披露）→
-  条件评审修复循环（cr-fix 代码审查维度默认不派；显式 reviewers 参数是唯一开启方式，
-  流程不读分支名做决策；循环本体 = 内联 review-fix-loop：并行
-  review → 聚合 → 分组修复 → 对账重审）→ code-simplify → 终局三道门禁 → 停在 awaiting-push 等
-  push 授权。单源生成：本文件由 packages/subagent-core/workflows/project-src/
-  pr-lifecycle.shared.ts + 本壳经 packages/subagent-core/scripts/
-  build-project-workflows.mjs 生成（勿手工维护；pi 版同源产物 = 本仓 scripts/workflows/pr-lifecycle.js）。
+description: pr-cr-fix 的 PR 全生命周期单 workflow（3 个粗 step）：prepare（前置检查）→
+  local-verify（本地全部检查与全部 agent 归一：static-gate 静态门禁 → pr-meta 文案/changeset →
+  constraints → gate-suite 覆盖率+度量+预算+增长 → cr-fix 条件评审循环（默认不派）→ simplify
+  → pre-ci-gate CI 前确定性全集（守卫测试族/Invariants 全仓守卫/holder·main typecheck/compat/
+  条件 publish-surface）→ final-gates 终局门禁 + 清扫 → orphan-sweep）→ pr-submit（代码冻结后
+  一次 push 触发唯一一轮 PR CI + 开/更新 PR + 远端 ref 核验），终态返回 awaiting-push（含
+  remoteSynced/headSha）或 failed（含结构化 failure）。单源生成：本文件由 packages/
+  subagent-core/workflows/project-src/pr-lifecycle.shared.ts + 本壳经 packages/subagent-core/
+  scripts/build-project-workflows.mjs 生成（勿手工维护；pi 版同源产物 = 本仓 scripts/workflows/pr-lifecycle.js）。
 whenToUse: zcode 主 agent 执行 pr-cr-fix skill 的完整 PR 生命周期时发起本 workflow（CreateWorkflow
   path 指向本文件 + args）。只跑 review+fix 循环不进门禁时用全局 saved workflow review-fix-loop。
 args:
   base:
     type: string
-    description: 审查/门禁基线 ref 名（git diff base...HEAD；gate 脚本对该值做文本比对，传 ref 名不传 hash）
+    description: 审查/门禁基线 ref 名（必填，如目标 dev 或 main；git diff base...HEAD；传 ref 名不传 hash）
     default: main
   maxRounds:
     type: number
@@ -31,8 +31,12 @@ args:
     default: apply
   skipSteps:
     type: json
-    description: 跳过的 step id 数组（人工接管逃生舱；合法值 preflight/static-gate/pr-meta/pr-submit/constraints/gate-suite/cr-fix/simplify/final-gates，终态逐项披露）
+    description: 跳过的粗 step id 数组（人工接管逃生舱；合法值 prepare/local-verify/pr-submit，终态逐项披露；不建议跳过 local-verify；需人工保留 push 断点时传 ["pr-submit"]）
     default: []
+  skipCrFix:
+    type: boolean
+    description: 仅跳过 local-verify 内的 cr-fix 子阶段（cr-fix 误报/申述经人工裁决后的重发接管逃生舱）
+    default: false
   taskId:
     type: string
     description: 阶段观测任务 id（可选；与 executionId 同时给出才启用观测，缺省零行为差异）

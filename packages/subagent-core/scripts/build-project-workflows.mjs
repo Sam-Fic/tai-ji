@@ -116,10 +116,15 @@ const OBS_STAGES = new Set(["gates+branch-review", "pr-lifecycle", "release"]);
 const OBS_STEPS = new Set([
   "execution", "gates", "branch-review", "review", "aggregate", "fix", "round",
   "preflight", "static-gate", "pr-meta", "pr-submit", "constraints",
-  "gate-suite", "cr-fix", "simplify", "final-gates",
+  "gate-suite", "cr-fix", "simplify", "final-gates", "orphan-sweep",
+  // 粗粒度对外 step 词表（pr-lifecycle：prepare / local-verify / pr-submit；
+  // merge：init / premerge / merge-ci / release / mirror / cleanup）。保留上方细粒度
+  // 历史词表条目兼容子阶段/直发 obsEmit 名称。
+  "prepare", "local-verify",
   "init", "squash-check", "premerge", "prune-devlink", "pr-merge",
   "post-merge-ci", "version-check", "e2e-select", "bump-release", "npm-detect",
   "notes", "verify", "gitcode-sync", "cleanup",
+  "merge-ci", "release", "mirror",
 ]);
 const OBS_SAFE_ID_RULE = "/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/";
 
@@ -549,13 +554,35 @@ function assertPiModuleAndFacadeContract(piOut, name) {
   assertNoLocalPath(piOut, `${name}.js`);
 }
 
-/** 观测 step 调用点提取（字面 obsBegin/withStage 优先，其次 const STEP_IDS 数组）。 */
+/**
+ * 观测 step 调用点提取（字面 step("...") / obsBegin / withStage 优先，其次 const STEP_IDS 数组）。
+ * 内部子阶段统一用 subStage("...") 辅助函数承载，不混进粗 step 字面调用面。
+ */
 function obsStepExtractor(text) {
-  const literal = [...text.matchAll(/\b(?:obsBegin|withStage)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]);
-  if (literal.length > 0) return literal.sort();
+  const literal = [...text.matchAll(/(?:\bstep|\bbeginStep|obsBegin|withStage)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]);
+  if (literal.length > 0) return [...new Set(literal)].sort();
   const arr = text.match(/const STEP_IDS = \[([^\]]*)\]/);
   if (arr !== null) return [...arr[1].matchAll(/"([A-Za-z0-9-]+)"/g)].map((m) => m[1]).sort();
   return [];
+}
+
+/** 粗 step 契约对账：STEP_IDS 数组与字面 step("...") 调用点集合必须完全相等。
+ *  防再出现 orphan-sweep 形态——写了 step("x") 却漏登记 STEP_IDS，导致 skipSteps 拒绝
+ *  合法 step id、观测词表与文档数字不一致（构建期 fail-fast，不静默产出半契约产物）。 */
+function checkStepIdsParity(name, shared, errors) {
+  const arr = shared.match(/const STEP_IDS = \[([^\]]*)\]/);
+  if (arr === null) return;
+  const fromArr = [...new Set([...arr[1].matchAll(/"([A-Za-z0-9-]+)"/g)].map((m) => m[1]))].sort();
+  const fromCalls = [...new Set([...shared.matchAll(/(?:\bstep|\bbeginStep)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]))].sort();
+  const missingInCalls = fromArr.filter((s) => !fromCalls.includes(s));
+  const missingInArr = fromCalls.filter((s) => !fromArr.includes(s));
+  if (missingInCalls.length > 0 || missingInArr.length > 0) {
+    errors.push(
+      `${name}: STEP_IDS 与字面 step("...") 调用点不一致——` +
+        `${missingInCalls.length ? `STEP_IDS 有但无 step() 调用：[${missingInCalls.join(", ")}]` : ""}` +
+        `${missingInArr.length ? ` 有 step() 调用但漏进 STEP_IDS：[${missingInArr.join(", ")}]` : ""}（修 shared 源保持两处集合相等后重建）`,
+    );
+  }
 }
 
 /** 词表核对（stage / step 集合 + skill）。 */
@@ -589,6 +616,7 @@ function checkObservationContractFields(name, shared, obsLayer, sharedSteps, err
 }
 
 function checkObservationContract(name, shared, obsLayer, zcOut, piOut, errors) {
+  checkStepIdsParity(name, shared, errors);
   const stageHits = [...shared.matchAll(/initObservation\("([^"]+)",\s*"([^"]+)"/g)];
   if (stageHits.length === 0) {
     if (name !== "wait-until") errors.push(`${name}: 缺少 initObservation 接入（仅 NO_AGENT 机器检查型 workflow 允许未接入）`);

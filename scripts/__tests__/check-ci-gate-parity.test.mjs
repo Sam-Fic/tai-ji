@@ -165,9 +165,89 @@ describe('真实文件烟测（登记表 ↔ 执行面漂移防线）', () => {
     expect(steps.every((s) => s.key.includes('::'))).toBe(true)
   })
 
-  it('SURFACE_FILES 四个执行面文件全部存在', () => {
+  it('SURFACE_FILES 全部执行面文件（含 pre-ci）存在', () => {
     for (const file of Object.values(SURFACE_FILES)) {
       expect(() => readFileSync(join(REPO_ROOT, file), 'utf-8')).not.toThrow()
     }
+  })
+
+  it('pre-ci surface 中除守卫族锚点外的 ciKey 均与 ci-pre-gate.mjs 实际 ciKey 集合一致', async () => {
+    const { EXTRA_TYPECHECKS, INVARIANT_GUARDS, PUBLISH_SURFACE_KEY } = await import('../ci-pre-gate.mjs')
+    const known = new Set([
+      ...EXTRA_TYPECHECKS.map((x) => x.ciKey),
+      ...INVARIANT_GUARDS.map((x) => x.ciKey),
+      'lint::Compat PR gate',
+      PUBLISH_SURFACE_KEY,
+    ])
+    const reg = JSON.parse(readFileSync(join(REPO_ROOT, 'scripts/ci-gate-parity.json'), 'utf-8'))
+    for (const [key, entry] of Object.entries(reg.steps)) {
+      for (const s of entry.surfaces ?? []) {
+        if (s.surface !== 'pre-ci') continue
+        if (s.anchor === 'quality-gates.mjs') continue
+        expect(known.has(s.anchor), `${key} 的 pre-ci 锚点 ${s.anchor} 未在 ci-pre-gate.mjs 清单中`).toBe(true)
+        expect(key).toBe(s.anchor)
+      }
+    }
+  })
+})
+
+describe('ci-pre-gate 纯逻辑（注入 mock runner，不跑真命令）', () => {
+  it('parseArgs 拒绝缺 --base 与未知参数', async () => {
+    const { parseArgs } = await import('../ci-pre-gate.mjs')
+    expect(parseArgs([]).ok).toBe(false)
+    expect(parseArgs(['--base']).ok).toBe(false)
+    expect(parseArgs(['--base', 'main', '--bogus']).ok).toBe(false)
+    expect(parseArgs(['--base', 'main']).ok).toBe(true)
+  })
+
+  it('publish-surface 仅在 package.json / tsup / publishConfig 变更时触发', async () => {
+    const { shouldRunPublishSurface } = await import('../ci-pre-gate.mjs')
+    expect(shouldRunPublishSurface(['packages/runtime/src/a.ts'])).toBe(false)
+    expect(shouldRunPublishSurface(['packages/extension-protocol/package.json'])).toBe(true)
+    expect(shouldRunPublishSurface(['packages/runtime/tsup.config.ts'])).toBe(true)
+  })
+
+  it('聚合所有失败项不首败即停；git diff 失败归工具错误', async () => {
+    const { runPreCiChecks, formatPreCiReport, PRE_GATE_JSON_PREFIX } = await import('../ci-pre-gate.mjs')
+    let ranCount = 0
+    const runner = (cmd, args) => {
+      ranCount += 1
+      if (cmd === 'git') return { code: 0, stdout: 'packages/runtime/src/a.ts\n', stderr: '' }
+      if (args.some((a) => String(a).includes('quality-gates.mjs'))) {
+        return { code: 1, stdout: JSON.stringify({ verdict: 'FAIL', gates: [{ name: 'test-suite:scripts-guards', status: 'FAIL', detail: 'boom' }, { name: 'test-suite:taste-lint', status: 'PASS' }] }), stderr: '' }
+      }
+      if (args.includes('scripts/ci-pre-gate-never')) return { code: 1, stdout: '', stderr: '' }
+      if (String(args[0]).includes('check-rename-freeze') || args.some((a) => String(a).includes('typecheck:main'))) {
+        return { code: 1, stdout: '', stderr: `ERR in ${args.join(' ')}` }
+      }
+      return { code: 0, stdout: '{}', stderr: '' }
+    }
+    const res = runPreCiChecks({ base: 'main', runner })
+    expect(res.ok).toBe(false)
+    expect(res.failedCount).toBeGreaterThanOrEqual(2)
+    // 失败聚合后仍继续跑完全部检查组（未首败即停）
+    expect(ranCount).toBeGreaterThan(res.total)
+    expect(res.failed.some((f) => f.ciKeys.includes('test-suite:scripts-guards') && !f.ciKeys.includes('test-suite:taste-lint'))).toBe(true)
+    const report = formatPreCiReport(res)
+    const last = report.split('\n').at(-1)
+    expect(last.startsWith(PRE_GATE_JSON_PREFIX)).toBe(true)
+    expect(JSON.parse(last.slice(PRE_GATE_JSON_PREFIX.length)).failedCount).toBe(res.failedCount)
+
+    const toolErr = runPreCiChecks({ base: 'nonexistent', runner: () => ({ code: 128, stdout: '', stderr: 'bad revision' }) })
+    expect(toolErr.toolError).toContain('git diff')
+  })
+
+  it('触及 package.json 时执行 publish-surface 组（含 dist build）', async () => {
+    const { runPreCiChecks } = await import('../ci-pre-gate.mjs')
+    const seen = []
+    const runner = (cmd, args) => {
+      seen.push(args.join(' '))
+      if (cmd === 'git') return { code: 0, stdout: 'packages/extension-protocol/package.json\n', stderr: '' }
+      if (args.some((a) => String(a).includes('quality-gates.mjs'))) return { code: 0, stdout: '{"gates":[]}', stderr: '' }
+      return { code: 0, stdout: 'ok', stderr: '' }
+    }
+    const res = runPreCiChecks({ base: 'main', runner, skipCompat: true })
+    expect(res.ok).toBe(true)
+    expect(seen.some((s) => s.includes('check-publish-surface.mjs'))).toBe(true)
   })
 })
