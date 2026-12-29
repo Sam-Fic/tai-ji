@@ -381,7 +381,8 @@ describe("pi-engine", () => {
       const hostAuthoritative = "/host/agent-dir/subagents/--Users-x-proj--/sessions";
       const runP = engine.run(
         { prompt: "sessionDir priority" },
-        { subagentId: "run-sd-priority", sessionDir: hostAuthoritative },
+        // runId：wire runId 注入为本批必填门禁（buildRunIdentityParams fail-fast）
+        { subagentId: "run-sd-priority", runId: "wire-run-sd-priority", sessionDir: hostAuthoritative },
       );
       // ctx.sessionDir 原样直通（引擎无自推导 fallback——推导目录落宿主扫描根外，
       // 缺失即 fail-fast，见下方缺失用例）
@@ -472,6 +473,7 @@ describe("pi-engine", () => {
         { prompt: "chat turn" },
         {
           subagentId: "run-chat-1",
+          runId: "wire-run-chat-1",
           sessionDir: HOST_SESSION_DIR,
           mainSessionId: "root-sess-f6",
           resume: {
