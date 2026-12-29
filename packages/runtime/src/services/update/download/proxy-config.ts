@@ -218,10 +218,6 @@ export function setProxyHint(hint: { proxyUrl?: string } | null): void {
 }
 
 /** 当前代理提示（诊断/测试用；null = 无提示）。 */
-export function getProxyHint(): { proxyUrl?: string } | null {
-  return proxyHint
-}
-
 export function readProxyConfig(): IProxyConfig {
   if (proxyHint !== null) {
     return proxyHint.proxyUrl === undefined ? { mode: 'disabled' } : { mode: 'manual', httpsProxy: proxyHint.proxyUrl }
