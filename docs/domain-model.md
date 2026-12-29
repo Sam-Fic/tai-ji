@@ -251,9 +251,46 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 1. **`origin?` additive 来源标注**：`{kind:'manual'|'plan'|'canvas'|'import', refId?}`（`ArtifactManifest`/`ArtifactRef` 可选字段）——来源区分靠 origin，**`providerId` 词表三值但生产恒 `file`**（artifact-as-base 裁决：provider 词表不扩、来源不新建 provider）
 2. **确定性 entry 重发布等价**：`plan/<slugDir>/<fileName>` / `canvas/<canvasId>/<name>.md` 重发布时 `artifactId` 稳定、`revision` 随内容递增、评论线程保留（`baseRevision` 标旧版）——manifest sidecar 最后提交点是唯一权威
 3. **评论不改 revision**：CommentThread 与 ArtifactItem 两独立聚合、独立存储（见评审线程域）
-4. **非 GUI 宿主显式拒绝**：deferred 工具不经 select 不进 LLM 工具表（主拒绝面）；execute 门兜底抛 `[unsupported_capability]` 显式错误码（`isTaijiGuiHost` 不满足时，工具报错通道只有 message，code 以文案前缀承载，与 session-core 端口错误同构）
+4. **非 GUI 宿主显式拒绝**：`exposure:'deferred'` 是通用初始工具表精简（经 `tool_search` 或 `--tools` 激活后对 GUI 与非 GUI 宿主同样可见，**不是宿主拒绝门**）；非 GUI 的实际拒绝面 = `execute` 前置 `isTaijiGuiHost` 门抛 `[unsupported_capability]` 前缀错误（工具报错通道只有 message，code 以文案前缀承载，与 session-core 端口错误同构；独立 pi 1.8.0 实测经 `--tools` 激活后调用 `artifact_register` 返回该错误码，不进入 select）
 5. **PlanDocMeta → ArtifactItem 关联**：经 `artifactId` 单向引用（项目草稿 → 发布快照 `artifacts/plan/<slugDir>/<fileName>`，PR-4）
+
+## 会话身份来源（Session.origin，Slice A / 阶段 1–2 登记补齐 2026-12-29）
+
+`SessionOrigin` 六变体：`direct` / `agent` / `fork` / `handoff` / `btw` / `subagent`（codec 单源 `packages/session-core/src/facet/session-origin.ts`）。不变量：
+
+1. `origin.subagent` 只含 `kind:'subagent'`、无 `subagentId`；会话与子代理身份关联固定为 `Subagent.sessionId → Session.id` 单向引用，改 `sessionId` 不需同步改 `origin`
+2. 唯一物理权威 = `<sessionFile>.meta.json` 的 `origin` 键（`{version:1, origin}` 封套）：一旦落盘，旧字段（header.parentSession / `.handoff.json` / `.agent.json` / surface）一律不再判型
+3. `meta.json.origin` 存在但非法 → 抛 `InvalidSessionOriginMetaError`（fail-visible，不 fallback 猜测、不覆写）；fallback 只服务存量缺键并产出惰性回填计划（写盘由调用方执行，codec 侧 `applyOriginBackfill`）
 
 ## session 读端口 harness 能力声明（W5，阶段 6 登记落盘 2026-12-29）
 
 跨 harness 活读端口契约 = `packages/session-core/src/port.ts`（`SessionPort` + `./port` export）。**harness 能力声明**（`SessionCapabilities.actions` + rename 支持）是会话侧维度：pi harness 全 action 支持，zcode harness 只读子集（find/workflow 显式 `unsupported_capability` 结构化拒绝，`unsupportedCapabilityError` 附 recover 指引）。**与宿主能力正交**：`isTaijiGuiHost`（宿主侧，是否 taiji GUI 可编排）≠ harness 能力（会话侧，读/改名）——session-manager 9 个宿主编排工具的门用前者，`session_read` 的 action 门用后者。`doctor` 属宿主层 action，不进 harness 能力面。zcode `SessionRef` 字段解析归属：`file` 装 sqlite 库路径、`anchor` 装 `sa-` 路由 id（与 `Session.transcript.engineSessionRef` 同名不同形，语义对齐）。
+
+## 模型小注登记（阶段 1–9 累计 · 现状层/目标层，2026-12-29 MF-1 主载体落盘）
+
+> 本节是领域模型落地阶段 1–9「模型需补登记」的**仓内权威载体**（现状层 = 代码已对齐事实；目标层 = 代码尚待实装的目标能力，不含文档编辑动作）。工作区 `views/领域模型.md` §7 为本地副本；实施模型 A 的模型级小注已回写数据源（`v2_data.py`：UserMessage attempted 双语义 / Subagent result↔lastTurn.result 口径 / ArtifactItem providerId 恒 file + 重发布评论线程保留；包域 `data/packages/pi-{provider,permission}.json`：RoutingPolicy 别名 / AccessPolicy 真名映射），规模不变（A 7/10/7/11）、双 gate 0 problems。
+
+**已由上方既有节承载的登记**（索引）：`Session.origin` 权威（「会话身份来源」节）· 产物发布域五条（「产物发布域」节）· harness 能力声明与 ref 解析归属（「session 读端口」节）· 评论线程状态机（「评审线程域」节）· 投递四态/attempted 单调（「消息投递域」节）。
+
+**卡名 ↔ 源码真名映射表**（机器可核对锚点 = 各包卡 json `invariants` 尾注）：`RoutingPolicy`=`AggregationRoute`（代码类型别名）· `AccessPolicy`=`PermissionConfig` · `ApprovalRule`=`Rule` · `ClassifierPolicy`=`ClassifierConfig` · `ProblemCanvas`=`CanvasState` · `SubagentTurnFact`=事件层全量 + 内存 9 字段子集双层 · `goal·ScheduledTask` 契约 SSOT 在 extension-protocol `extensions/scheduler/types.ts`（pi-goal 是唯一写者非契约所有者）· `subagentwf·patchFile` 是 worktree 端口瞬态返回值（不进卡/持久 codec）。
+
+**其余小注（未入既有节部分，两列）**：
+
+| 条目 | 现状层 | 目标层 |
+|---|---|---|
+| UserMessage.delivery · attempted | 历史事实单调（已回写 option-a 数据源）；「当前是否在通道」另看通道条目当前态 | 无 |
+| Subagent · result | v2 终态条目全文（末 user 后窗口）；`lastTurn.result` 是轮终摘要（≤200 字）非 legacy fallback（已回写 option-a 数据源） | 无 |
+| ExtensionManagement · 子开关三语义 | 缺失=全开 / 损坏=抛错 / 写失败上抛（代码单源 `readExtensionFeatures` + 测试） | C 宿主扩展域 v5 全景卡不回写（部署机制不属领域核心，裁决留痕） |
+| ExtensionFeatureSwitch | 模型数据无此 VO（option-c.json 全卡核对零命中）；实现侧类型无消费者 | 无 |
+| 人机澄清（FormQuestion/FormAnswers） | 已实装，wire 在 extension-protocol `ui-form/`，一次性无状态机 | 包适配层 VO 不入 A 卡（补卡改 10 卡规模，留待用户裁决） |
+| goal · GoalLink/suspension | 无（paused 单态不区分暂停方）；cancelReason 扁平可选字段已落（阶段 9 MF-3） | GoalLink{source,suspension,reasons}（依赖 Plan 修订机制实装） |
+| goal · Plan 卡 | PlanState 平铺（领域 5 值 + idle 哨兵，wire 8 值冻结透传） | Plan{id,docs,batch.revisions,goalId,steps,criteria} 聚合 |
+| goal · TodoBoard | TodoSessionState 三态自由条目 + 编号单调（auto-GC 已退役） | TodoBoard 快照 + BatchCursor 四态机 + 批次物化 |
+| notify · discarded / collect 世代 / 四窄端口 | 第 8 态缺失、recordedAt 最新回填、13 直连 import（P0 代码债） | PendingClaim 8 态 + p_gen 分世 + 四端口（已入 [todo/phase9-code-backlog.md](todo/phase9-code-backlog.md)） |
+| permission · 审计端口/questionId/AbortSignal | 零实装（paths.ts getSessionLogsDir 已就位） | D50 三项能力（已入 todo 台账） |
+| provider · route() 收口族 | 闭包层四段；recoveredProviders 零实现；resolveEgress 内联 | ObserveInput/ObserveResult/RouteOutput 三件套 + 跨聚合清除（已入 todo 台账） |
+| subagentwf · 读侧三投影 | arbiter/extractor/store-rebuild 并存，缺省口径分歧 | core projectSubagent 单源（已入 todo 台账） |
+| smart-context · 指纹/观测 | 无 policyFingerprint、无 lastFailure | 指纹变化清零双计数 + 观测字段（行为裁决待确认，已入 todo 台账） |
+| Host Bridge · 反向通道/通道状态机/HOST_DIALOG_METHOD_FRAME | 7 条反向通道、unconfigured/connecting/ready/degraded、方法帧单源表（代码实装） | 传输适配带不入领域卡（C1 决议） |
+| canvas · root.confirmed | 独立写入字段 + 渲染 3 文件直读 | 投影合并 converged（领域态 Omit，已入 todo 台账） |
+| 全包 · 行号锚点 | MVP 文档源码行号/合包前路径降级为参考，不作硬一致判据 | 无 |
