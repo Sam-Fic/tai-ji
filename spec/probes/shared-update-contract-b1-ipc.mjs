@@ -6,6 +6,7 @@ import {
   B1_UPDATE_INSTALL_ACCEPTED_TYPE,
   B1_UPDATE_RESULT_TYPE,
   B1_UPDATE_PROGRESS_TYPE,
+  B1_UPDATE_PROXY_HINT_TYPE,
   B1_UPDATE_MESSAGE_TYPES,
   B1_UPDATE_FRAME_DIRECTIONS,
   B1_MAIN_TO_RUNTIME_MESSAGE_TYPES,
@@ -21,6 +22,7 @@ import {
   isB1UpdateInstallRequest,
   isB1UpdateInstallAccepted,
   isB1UpdateProgressFrame,
+  isB1UpdateProxyHint,
   isB1UpdateResultFrame,
   isB1UpdateMessage,
 } from '../../packages/shared/src/update-b1-ipc.ts'
@@ -33,6 +35,7 @@ const TYPE_VALIDATORS = new Map([
   [B1_UPDATE_INSTALL_ACCEPTED_TYPE, isB1UpdateInstallAccepted],
   [B1_UPDATE_RESULT_TYPE, isB1UpdateResultFrame],
   [B1_UPDATE_PROGRESS_TYPE, isB1UpdateProgressFrame],
+  [B1_UPDATE_PROXY_HINT_TYPE, isB1UpdateProxyHint],
 ])
 
 const LEGAL_SAMPLES = new Map([
@@ -41,6 +44,7 @@ const LEGAL_SAMPLES = new Map([
   [B1_UPDATE_INSTALL_REQUEST_TYPE, { type: B1_UPDATE_INSTALL_REQUEST_TYPE }],
   [B1_UPDATE_INSTALL_ACCEPTED_TYPE, { type: B1_UPDATE_INSTALL_ACCEPTED_TYPE, accepted: true, version: '0.14.0', piOnly: false }],
   [B1_UPDATE_PROGRESS_TYPE, { type: B1_UPDATE_PROGRESS_TYPE, phase: 'downloading', progress: { percent: 42 } }],
+  [B1_UPDATE_PROXY_HINT_TYPE, { type: B1_UPDATE_PROXY_HINT_TYPE, proxyUrl: 'http://proxy.test:8080' }],
 ])
 
 function successResult(action) {
@@ -61,6 +65,7 @@ checkEq('b1.update.install 字面量', B1_UPDATE_INSTALL_REQUEST_TYPE, 'b1.updat
 checkEq('b1.update.install.accepted 字面量', B1_UPDATE_INSTALL_ACCEPTED_TYPE, 'b1.update.install.accepted')
 checkEq('b1.update.result 字面量', B1_UPDATE_RESULT_TYPE, 'b1.update.result')
 checkEq('b1.update.progress 字面量', B1_UPDATE_PROGRESS_TYPE, 'b1.update.progress')
+checkEq('b1.update.proxy 字面量', B1_UPDATE_PROXY_HINT_TYPE, 'b1.update.proxy')
 
 checkEq('方向词表恰为两值', B1_UPDATE_FRAME_DIRECTIONS.join(','), 'main-to-runtime,runtime-to-main')
 checkEq('词表 action 恰三值', B1_UPDATE_ACTIONS.join(','), 'check,download,install')
@@ -70,7 +75,7 @@ checkEq('词表 refKind 恰两值', B1_UPDATE_RESULT_REF_KINDS.join(','), 'updat
 const fixed = [...B1_MAIN_TO_RUNTIME_MESSAGE_TYPES, ...B1_RUNTIME_TO_MAIN_MESSAGE_TYPES]
 const all = [...fixed, B1_UPDATE_RESULT_TYPE].sort()
 checkEq('两方向集合 + result 无遗漏无重复覆盖总表', all.join(','), [...B1_UPDATE_MESSAGE_TYPES].sort().join(','))
-checkEq('总表恰六值互异', new Set(B1_UPDATE_MESSAGE_TYPES).size, 6)
+checkEq('总表恰七值互异', new Set(B1_UPDATE_MESSAGE_TYPES).size, 7)
 for (const t of B1_RUNTIME_TO_MAIN_MESSAGE_TYPES) {
   check(`方向集合不相交：${t} 不在 main→runtime 集合`, !B1_MAIN_TO_RUNTIME_MESSAGE_TYPES.includes(t))
 }
@@ -78,6 +83,7 @@ check('check/download 委托请求在 main→runtime 方向集合', B1_MAIN_TO_R
 check('install 受理凭据在 main→runtime 方向集合（main 受理后回执 runtime）', B1_MAIN_TO_RUNTIME_MESSAGE_TYPES.includes(B1_UPDATE_INSTALL_ACCEPTED_TYPE))
 check('install 请求在 runtime→main 方向集合', B1_RUNTIME_TO_MAIN_MESSAGE_TYPES.includes(B1_UPDATE_INSTALL_REQUEST_TYPE))
 check('进度事件在 runtime→main 方向集合', B1_RUNTIME_TO_MAIN_MESSAGE_TYPES.includes(B1_UPDATE_PROGRESS_TYPE))
+check('代理提示帧在 main→runtime 方向集合（main 推送已解析 proxyUrl）', B1_MAIN_TO_RUNTIME_MESSAGE_TYPES.includes(B1_UPDATE_PROXY_HINT_TYPE))
 
 checkEq('result 方向表：check', B1_RESULT_ACTION_DIRECTIONS.check, 'runtime-to-main')
 checkEq('result 方向表：download', B1_RESULT_ACTION_DIRECTIONS.download, 'runtime-to-main')
@@ -105,6 +111,8 @@ const NEGATIVES = [
   ['非对象载荷拒绝', 'b1.update.check'],
   [`${B1_UPDATE_DOWNLOAD_REQUEST_TYPE} 缺 version 拒绝`, { type: B1_UPDATE_DOWNLOAD_REQUEST_TYPE }],
   [`${B1_UPDATE_DOWNLOAD_REQUEST_TYPE} 空 version 拒绝`, { type: B1_UPDATE_DOWNLOAD_REQUEST_TYPE, version: '' }],
+  [`${B1_UPDATE_PROXY_HINT_TYPE} 空 proxyUrl 拒绝`, { type: B1_UPDATE_PROXY_HINT_TYPE, proxyUrl: '' }],
+  [`${B1_UPDATE_CHECK_REQUEST_TYPE} 空 requestId 拒绝`, { type: B1_UPDATE_CHECK_REQUEST_TYPE, requestId: '' }],
   [`${B1_UPDATE_INSTALL_ACCEPTED_TYPE} 缺 piOnly 拒绝`, { type: B1_UPDATE_INSTALL_ACCEPTED_TYPE, accepted: true, version: '0.14.0' }],
   [`${B1_UPDATE_INSTALL_ACCEPTED_TYPE} accepted 非 true 拒绝`, { type: B1_UPDATE_INSTALL_ACCEPTED_TYPE, accepted: false, version: '0.14.0', piOnly: false }],
   [`${B1_UPDATE_PROGRESS_TYPE} 缺 progress 拒绝`, { type: B1_UPDATE_PROGRESS_TYPE, phase: 'downloading' }],
@@ -114,6 +122,7 @@ const NEGATIVES = [
   ['result success 带 error 拒绝', { ...successResult('download'), error: { message: 'x' } }],
   ['result failure 缺 error 拒绝', { ...failureResult('install'), error: null }],
   ['result failure 空 error message 拒绝', { type: B1_UPDATE_RESULT_TYPE, action: 'install', outcome: 'failure', checkResult: null, resultRef: null, error: { message: '' } }],
+  ['result check 空 requestId 拒绝', { ...successResult('check'), requestId: '' }],
   ['check 成功带 resultRef 拒绝', { ...successResult('check'), resultRef: { kind: 'update-result-json', path: '/x' } }],
   ['download 成功带 checkResult 拒绝', { ...successResult('download'), checkResult: { info: null, rateLimited: false } }],
   ['resultRef 未知 kind 拒绝', isB1UpdateResultRef({ kind: 'frobnicate', path: '/x' })],

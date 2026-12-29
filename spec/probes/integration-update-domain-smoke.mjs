@@ -18,6 +18,7 @@ const B1_MESSAGE_LITERALS = [
   'b1.update.install.accepted',
   'b1.update.result',
   'b1.update.progress',
+  'b1.update.proxy',
 ]
 const SCAN_LITERALS = [...WS_FRAME_LITERALS, ...B1_MESSAGE_LITERALS]
 const SCAN_ROOTS = ['packages/shared/src', 'packages/runtime/src', 'packages/core/src', 'apps/electron/main']

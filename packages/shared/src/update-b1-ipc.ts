@@ -9,6 +9,7 @@ export const B1_UPDATE_INSTALL_REQUEST_TYPE = 'b1.update.install' as const
 export const B1_UPDATE_INSTALL_ACCEPTED_TYPE = 'b1.update.install.accepted' as const
 export const B1_UPDATE_RESULT_TYPE = 'b1.update.result' as const
 export const B1_UPDATE_PROGRESS_TYPE = 'b1.update.progress' as const
+export const B1_UPDATE_PROXY_HINT_TYPE = 'b1.update.proxy' as const
 
 export const B1_UPDATE_MESSAGE_TYPES = [
   B1_UPDATE_CHECK_REQUEST_TYPE,
@@ -17,6 +18,7 @@ export const B1_UPDATE_MESSAGE_TYPES = [
   B1_UPDATE_INSTALL_ACCEPTED_TYPE,
   B1_UPDATE_RESULT_TYPE,
   B1_UPDATE_PROGRESS_TYPE,
+  B1_UPDATE_PROXY_HINT_TYPE,
 ] as const
 
 export type B1UpdateMessageType = (typeof B1_UPDATE_MESSAGE_TYPES)[number]
@@ -29,6 +31,7 @@ export const B1_MAIN_TO_RUNTIME_MESSAGE_TYPES = [
   B1_UPDATE_CHECK_REQUEST_TYPE,
   B1_UPDATE_DOWNLOAD_REQUEST_TYPE,
   B1_UPDATE_INSTALL_ACCEPTED_TYPE,
+  B1_UPDATE_PROXY_HINT_TYPE,
 ] as const
 
 export const B1_RUNTIME_TO_MAIN_MESSAGE_TYPES = [
@@ -62,11 +65,18 @@ export interface B1UpdateResultRef { // oe-exempt:20261228:framework:B1 协议�
 export interface B1UpdateCheckRequest { // oe-exempt:20261228:framework:B1 协议载体接口——跨进程/跨包契约形状，接口先立、单实现常态
   type: typeof B1_UPDATE_CHECK_REQUEST_TYPE
   proxyUrl?: string
+  requestId?: string
 }
 
 export interface B1UpdateDownloadRequest { // oe-exempt:20261228:framework:B1 协议载体接口——跨进程/跨包契约形状，接口先立、单实现常态
   type: typeof B1_UPDATE_DOWNLOAD_REQUEST_TYPE
   version: string
+  proxyUrl?: string
+  requestId?: string
+}
+
+export interface B1UpdateProxyHint { // oe-exempt:20261228:framework:B1 协议载体接口——跨进程/跨包契约形状，接口先立、单实现常态
+  type: typeof B1_UPDATE_PROXY_HINT_TYPE
   proxyUrl?: string
 }
 
@@ -86,12 +96,12 @@ export interface B1UpdateProgressFrame { // oe-exempt:20261228:framework:B1 协�
 }
 
 export type B1UpdateResultFrame =
-  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'check'; outcome: 'success'; checkResult: UpdateCheckResult; resultRef: null; error: null }
-  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'check'; outcome: 'failure'; checkResult: null; resultRef: null; error: UpdateErrorInfo }
-  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'download'; outcome: 'success'; checkResult: null; resultRef: B1UpdateResultRef; error: null }
-  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'download'; outcome: 'failure'; checkResult: null; resultRef: null; error: UpdateErrorInfo }
-  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'install'; outcome: 'success'; checkResult: null; resultRef: B1UpdateResultRef; error: null }
-  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'install'; outcome: 'failure'; checkResult: null; resultRef: null; error: UpdateErrorInfo }
+  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'check'; outcome: 'success'; checkResult: UpdateCheckResult; resultRef: null; error: null; requestId?: string }
+  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'check'; outcome: 'failure'; checkResult: null; resultRef: null; error: UpdateErrorInfo; requestId?: string }
+  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'download'; outcome: 'success'; checkResult: null; resultRef: B1UpdateResultRef; error: null; requestId?: string }
+  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'download'; outcome: 'failure'; checkResult: null; resultRef: null; error: UpdateErrorInfo; requestId?: string }
+  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'install'; outcome: 'success'; checkResult: null; resultRef: B1UpdateResultRef; error: null; piOnly?: boolean }
+  | { type: typeof B1_UPDATE_RESULT_TYPE; action: 'install'; outcome: 'failure'; checkResult: null; resultRef: null; error: UpdateErrorInfo; piOnly?: boolean }
 
 export type B1UpdateMessage =
   | B1UpdateCheckRequest
@@ -103,6 +113,14 @@ export type B1UpdateMessage =
 
 function isOptionalProxyUrl(value: unknown): boolean {
   return value === undefined || (typeof value === 'string' && value.length > 0)
+}
+
+function isOptionalRequestId(value: unknown): boolean {
+  return value === undefined || (typeof value === 'string' && value.length > 0)
+}
+
+function isOptionalPiOnly(value: unknown): boolean {
+  return value === undefined || typeof value === 'boolean'
 }
 
 function isUpdateErrorInfoShape(value: unknown): value is UpdateErrorInfo {
@@ -127,7 +145,7 @@ export function isB1UpdateResultRef(value: unknown): value is B1UpdateResultRef 
 }
 
 export function isB1UpdateCheckRequest(value: unknown): value is B1UpdateCheckRequest {
-  return isPlainRecord(value) && value.type === B1_UPDATE_CHECK_REQUEST_TYPE && isOptionalProxyUrl(value.proxyUrl)
+  return isPlainRecord(value) && value.type === B1_UPDATE_CHECK_REQUEST_TYPE && isOptionalProxyUrl(value.proxyUrl) && isOptionalRequestId(value.requestId)
 }
 
 export function isB1UpdateDownloadRequest(value: unknown): value is B1UpdateDownloadRequest {
@@ -136,8 +154,13 @@ export function isB1UpdateDownloadRequest(value: unknown): value is B1UpdateDown
     value.type === B1_UPDATE_DOWNLOAD_REQUEST_TYPE &&
     typeof value.version === 'string' &&
     value.version.length > 0 &&
-    isOptionalProxyUrl(value.proxyUrl)
+    isOptionalProxyUrl(value.proxyUrl) &&
+    isOptionalRequestId(value.requestId)
   )
+}
+
+export function isB1UpdateProxyHint(value: unknown): value is B1UpdateProxyHint {
+  return isPlainRecord(value) && value.type === B1_UPDATE_PROXY_HINT_TYPE && isOptionalProxyUrl(value.proxyUrl)
 }
 
 export function isB1UpdateInstallRequest(value: unknown): value is B1UpdateInstallRequest {
@@ -161,11 +184,14 @@ export function isB1UpdateResultFrame(value: unknown): value is B1UpdateResultFr
   if (!(B1_UPDATE_OUTCOMES as readonly string[]).includes(value.outcome as string)) return false
   const action = value.action as B1UpdateAction
   const outcome = value.outcome as B1UpdateOutcome
+  if (!isOptionalRequestId(value.requestId)) return false
   if (outcome === 'success') {
     if (value.error !== null) return false
+    if (!isOptionalPiOnly(value.piOnly)) return false
     if (action === 'check') return value.resultRef === null && isB1UpdateCheckResult(value.checkResult)
     return value.checkResult === null && isB1UpdateResultRef(value.resultRef)
   }
+  if (!isOptionalPiOnly(value.piOnly)) return false
   return value.checkResult === null && value.resultRef === null && isUpdateErrorInfoShape(value.error)
 }
 
@@ -184,6 +210,8 @@ export function isB1UpdateMessage(value: unknown): value is B1UpdateMessage {
       return isB1UpdateResultFrame(value)
     case B1_UPDATE_PROGRESS_TYPE:
       return isB1UpdateProgressFrame(value)
+    case B1_UPDATE_PROXY_HINT_TYPE:
+      return isB1UpdateProxyHint(value)
     default:
       return false
   }

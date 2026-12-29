@@ -91,6 +91,8 @@ export interface UpdateProgressFrame { // oe-exempt:20261228:framework:WS 协议
 export interface UpdateActionReceipt { // oe-exempt:20261228:framework:WS 协议载体接口——跨进程/跨包契约形状，接口先立、单实现常态
   accepted: true
   version: string
+  /** pi 独立升级支收终信号（仅 install 收终回执携带）：true = 只换 pi 不重启，接收方收敛 idle */
+  piOnly?: boolean
 }
 
 export interface UpdateStatusSnapshotBase { // oe-exempt:20261228:framework:WS 协议载体接口——跨进程/跨包契约形状，接口先立、单实现常态
@@ -155,7 +157,8 @@ export function isUpdateProgressFrame(value: unknown): value is UpdateProgressFr
 
 export function isUpdateActionReceipt(value: unknown): value is UpdateActionReceipt {
   if (!isPlainObject(value)) return false
-  return value.accepted === true && typeof value.version === 'string' && value.version.length > 0
+  if (value.accepted !== true || typeof value.version !== 'string' || value.version.length === 0) return false
+  return value.piOnly === undefined || typeof value.piOnly === 'boolean'
 }
 
 export function isUpdateRpcRequestPayload(value: unknown): value is Record<string, never> {
