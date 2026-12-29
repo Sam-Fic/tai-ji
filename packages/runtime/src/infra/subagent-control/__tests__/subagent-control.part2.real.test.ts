@@ -1831,9 +1831,15 @@ class ControlHost {
         if (parsed.method === 'host/childSpawned') {
           const pid = (parsed.params as { pid?: unknown } | undefined)?.pid
           if (typeof pid === 'number') this.childPids.push(pid)
+          // 反向请求必须应答（未应答的 in-flight 请求会走引擎 30s 自灭计时）
+          this.sendRaw({ id: parsed.id, result: { ok: true } })
+        } else {
+          // 分支引擎的反向方法（host/openHostBridge 等）本测试宿主未实现——按
+          // subagent-engine-sdk 反向通道契约回 {unsupported:true}（宿主不支持时
+          // 的约定形态），引擎 bootstrapChildHostBridge 据此走 legacy-host 优雅
+          // 降级（非 required 不阻断 run）。通用 echo 会被判 malformed grant。
+          this.sendRaw({ id: parsed.id, result: { unsupported: true } })
         }
-        // 反向请求必须应答（未应答的 in-flight 请求会走引擎 30s 自灭计时）
-        this.sendRaw({ id: parsed.id, result: { ok: true } })
       }
     }
   }
