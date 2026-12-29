@@ -30,6 +30,7 @@ interface FakeWs extends AppUpdateWsChannel { // oe-exempt:20261228:test:测试�
   installCount: number
   fireProgress(frame: UpdateProgressFrame): void
   fireError(snapshot: UpdateErrorSnapshot): void
+  fireReceipt(receipt: UpdateActionReceipt): void
 }
 
 function makeRelease(version: string): LatestReleaseInfo {
@@ -76,6 +77,7 @@ function downloadedSnapshot(latestRelease: LatestReleaseInfo): UpdateStatusSnaps
 function createFakeWs(snapshot: UpdateStatusSnapshot): FakeWs {
   let progressCb: ((frame: UpdateProgressFrame) => void) | null = null
   let errorCb: ((snapshot: UpdateErrorSnapshot) => void) | null = null
+  let receiptCb: ((receipt: UpdateActionReceipt) => void) | null = null
   let nextSnapshot = snapshot
   const ws: FakeWs = {
     getStatusCount: 0,
@@ -110,8 +112,15 @@ function createFakeWs(snapshot: UpdateStatusSnapshot): FakeWs {
         errorCb = null
       }
     },
+    onReceipt: (cb) => {
+      receiptCb = cb
+      return () => {
+        receiptCb = null
+      }
+    },
     fireProgress: (frame) => progressCb?.(frame),
     fireError: (snap) => errorCb?.(snap),
+    fireReceipt: (receipt) => receiptCb?.(receipt),
   }
   return ws
 }
@@ -361,5 +370,39 @@ describe('恢复可见即拉 status（autocheck 调度退役）', () => {
     window.dispatchEvent(new Event('pageshow'))
     await vi.advanceTimersByTimeAsync(0)
     expect(ipc.getPreloaded.mock.calls.length).toBe(before)
+  })
+})
+
+
+describe('useAppUpdate WS install 收终回执收敛（piOnly）', () => {
+  let ipc: MemoryAppUpdateIpc
+  let ws: FakeWs
+  let controller: AppUpdateControllerInternal
+  let scope: EffectScope
+
+  beforeEach(() => {
+    ipc = createMemoryAppUpdateIpc()
+    ws = createFakeWs(downloadedSnapshot(makeRelease('0.9.0')))
+    scope = effectScope()
+    scope.run(() => {
+      controller = createAppUpdateController({ ipc, ws, route: () => ({ remoteActive: false, upstreamReady: true }) })
+      controller.subscribeProgress()
+    })
+  })
+
+  afterEach(() => {
+    scope.stop()
+  })
+
+  it('piOnly=true 收终回执 → idle + 清 latestRelease（pi-only 支不卡 restarting）', () => {
+    controller.state.state = 'restarting'
+    ws.fireReceipt({ accepted: true, version: '0.9.0', piOnly: true })
+    expect(controller.state.state).toBe('idle')
+    expect(controller.state.latestRelease).toBeNull()
+  })
+
+  it('piOnly 缺省（全量安装支）收终回执 → restarting', () => {
+    ws.fireReceipt({ accepted: true, version: '0.9.0' })
+    expect(controller.state.state).toBe('restarting')
   })
 })

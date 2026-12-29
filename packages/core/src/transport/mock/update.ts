@@ -68,6 +68,7 @@ type MockState = Exclude<UpdateStatusSnapshot, { phase: 'error' }>
 export function createMockUpdateDomain() {
   const progressChannel = createChannel<UpdateProgressFrame>()
   const errorChannel = createChannel<UpdateErrorSnapshot>()
+  const receiptChannel = createChannel<UpdateActionReceipt>()
 
   let state: MockState = {
     currentVersion: MOCK_CURRENT_VERSION,
@@ -167,6 +168,7 @@ export function createMockUpdateDomain() {
           phase: 'idle',
           error: null,
         }
+        receiptChannel.broadcast({ accepted: true, version: target.version, piOnly: false })
       },
     ])
     return { accepted: true, version: target.version }
@@ -180,6 +182,10 @@ export function createMockUpdateDomain() {
     return errorChannel.subscribe(handler)
   }
 
+  function onReceipt(handler: (receipt: UpdateActionReceipt) => void): () => void {
+    return receiptChannel.subscribe(handler)
+  }
+
   return {
     getStatus,
     check,
@@ -187,6 +193,7 @@ export function createMockUpdateDomain() {
     install,
     onProgress,
     onError,
+    onReceipt,
   }
 }
 

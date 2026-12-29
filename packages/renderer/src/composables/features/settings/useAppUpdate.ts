@@ -135,6 +135,7 @@ export function createAppUpdateController(
    */
   let offProgress: (() => void) | null = null
   let offError: (() => void) | null = null
+  let offReceipt: (() => void) | null = null
 
   /**
    * 订阅 main 进程的进度 + 错误推送（引用计数管理生命周期）。
@@ -152,8 +153,10 @@ export function createAppUpdateController(
       if (refCount === 0) {
         offProgress?.()
         offError?.()
+        offReceipt?.()
         offProgress = null
         offError = null
+        offReceipt = null
       }
     })
     // 已有订阅（第 2/3 消费者）→ 只增计数，不重复注册 listener
@@ -174,6 +177,17 @@ export function createAppUpdateController(
       })
       offError = ws.onError((snapshot) => {
         applyErrorPayload({ stage: 'error', ...snapshot.error })
+      })
+      // install 收终回执（runtime 广播，受理即回 accepted 后的补达信号）：piOnly=true =
+      // 只换 pi 不重启（runtime 已回 idle）→ 复位 idle 并清「可升级」提示；否则收敛
+      // restarting（全量安装，main 即将退出重启）。
+      offReceipt = ws.onReceipt((receipt) => {
+        if (receipt.piOnly === true) {
+          st.state.state = 'idle'
+          st.state.latestRelease = null
+          return
+        }
+        st.state.state = 'restarting'
       })
     } else {
       offProgress = ipc.onUpdateProgress((p) => {

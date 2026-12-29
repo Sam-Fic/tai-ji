@@ -213,6 +213,7 @@ const { mockGetState, mockUpdateApi, progressSink } = vi.hoisted(() => {
       return () => {}
     }),
     onError: vi.fn(() => () => {}),
+    onReceipt: vi.fn(() => () => {}),
   }
   return { mockGetState: vi.fn(), mockUpdateApi: api, progressSink: sink }
 })

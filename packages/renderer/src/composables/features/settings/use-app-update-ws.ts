@@ -12,6 +12,7 @@ import {
   install as wsInstall,
   onProgress as wsOnProgress,
   onError as wsOnError,
+  onReceipt as wsOnReceipt,
 } from '@taiji/core/transport/api/domains/update'
 import { useRemoteLinkStore } from '@/stores/remote-link'
 
@@ -22,6 +23,7 @@ export interface AppUpdateWsChannel { // oe-exempt:20261228:framework:WS update 
   install(): Promise<UpdateActionReceipt>
   onProgress(cb: (frame: UpdateProgressFrame) => void): () => void
   onError(cb: (snapshot: UpdateErrorSnapshot) => void): () => void
+  onReceipt(cb: (receipt: UpdateActionReceipt) => void): () => void
 }
 
 export interface UpdateRouteState { // oe-exempt:20261228:framework:路由信号载体形状——跨模块契约形状，接口先立、单实现常态
@@ -68,5 +70,6 @@ export function createCoreApiWsChannel(): AppUpdateWsChannel {
     install: () => wsInstall(),
     onProgress: (cb) => wsOnProgress(cb),
     onError: (cb) => wsOnError(cb),
+    onReceipt: (cb) => wsOnReceipt(cb),
   }
 }

@@ -270,6 +270,7 @@ function framesOfType(list, type) {
   return list.filter((frame) => frame.type === type)
 }
 function toErrorPhase() {
+  state.transition('installDone')
   state.transition('checkStart')
   state.transition('checkFailed')
 }

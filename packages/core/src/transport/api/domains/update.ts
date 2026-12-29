@@ -31,6 +31,12 @@ export async function install(): Promise<UpdateActionReceipt> {
   return command(UPDATE_INSTALL_FRAME_TYPE, {})
 }
 
+export function onReceipt(handler: (receipt: UpdateActionReceipt) => void): () => void {
+  return events.onGlobalType(UPDATE_INSTALL_FRAME_TYPE, (msg) => {
+    handler(msg.payload)
+  })
+}
+
 export function onProgress(handler: (frame: UpdateProgressFrame) => void): () => void {
   return events.onGlobalType(UPDATE_PROGRESS_FRAME_TYPE, (msg) => {
     handler(msg.payload)

@@ -14,30 +14,6 @@ const t = i18n.global.t
 
 export type CheckSource = 'manual' | 'auto'
 
-const IPC_CHECK_TIMEOUT_MS = 60_000
-
-/**
- * 给 ipc check promise 加墙钟超时：超时 reject（由 checkForUpdate 的 catch 按
- * source 收尾），保证 checkForUpdate 恒在有限时间内落定。原 promise 迟到的
- * resolve/reject 无人消费、自然丢弃——迟到结果视为不可信，等下一次检查取新值。
- * timer 随 settle 清理防泄漏。
- */
-function withIpcTimeout(p: Promise<UpdateCheckResult>, ms: number): Promise<UpdateCheckResult> {
-  return new Promise<UpdateCheckResult>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`update:check timed out after ${ms}ms`)), ms)
-    p.then(
-      (v) => {
-        clearTimeout(timer)
-        resolve(v)
-      },
-      (e) => {
-        clearTimeout(timer)
-        reject(e)
-      },
-    )
-  })
-}
-
 export interface CheckAxisDeps {
   state: UpdateStateContainer
   ipc: Pick<AppUpdateIpc, 'checkForUpdate'>
@@ -169,10 +145,7 @@ export function createCheckAxis(deps: CheckAxisDeps): CheckAxis {
         rateLimitHintShown = false
         applier.applyStatusSnapshot(snapshot)
       } else {
-        const { info, rateLimited } = await withIpcTimeout(
-          ipc.checkForUpdate({ force }),
-          IPC_CHECK_TIMEOUT_MS,
-        )
+        const { info, rateLimited } = await ipc.checkForUpdate({ force })
         // 防陈旧：若期间又发了新 checkForUpdate，丢弃本次结果
         if (myToken !== renderToken) return
         if (rateLimited) {

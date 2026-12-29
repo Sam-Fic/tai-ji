@@ -136,6 +136,7 @@ try {
   if (snapE.phase === 'error') {
     checkEq('非法 JSON errorCode = UPDATE_DISK_FACT_CORRUPT', snapE.error.errorCode, 'UPDATE_DISK_FACT_CORRUPT')
     check('错误信息指向损坏文件', snapE.error.message.includes('update-result.json'))
+    check('回执三段：suggestion 恢复动作在场（card-05）', typeof snapE.error.suggestion === 'string' && snapE.error.suggestion.length > 0)
   }
   checkEq('非法 JSON 显式 onError 事件（fail-visible）', errorEvents.length, 1)
 

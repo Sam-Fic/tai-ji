@@ -51,6 +51,7 @@ const coreUpdateApi = vi.hoisted(() => {
     install: vi.fn(async () => ({ accepted: true, version: 'x' })),
     onProgress: vi.fn(() => () => {}),
     onError: vi.fn(() => () => {}),
+    onReceipt: vi.fn(() => () => {}),
   }
 })
 
@@ -109,6 +110,9 @@ function makeFakeWs(): FakeWs {
       return () => {
         errorCb = null
       }
+    },
+    onReceipt() {
+      return () => {}
     },
     fireProgress(frame) {
       progressCb?.(frame)
