@@ -187,10 +187,9 @@ export type ResolveResult =
       kind: 'ok'
       sessionId: string
       /**
-       * 内容源路径。pi = session .jsonl 绝对路径；zcode 路由命中（非 family）= 会话库
-       * .sqlite 绝对路径（loadParsed 按 zcodeAnchor 分流，safeParse 不会以此路径开
-       * JSONL）；zcode family 路由 = mainSessionId 反查的 .jsonl 路径（反查未命中为
-       * 空串——仅作树构建 sessionFile 用途，buildExecutionTree 侧归一为 undefined）。
+       * 内容源路径。pi = session .jsonl 绝对路径；zcode 路由命中（含 family）= 会话库
+       * .sqlite 绝对路径（契约形态，与 session-core port.ts SessionRef.file 的 zcode
+       * 语义一致；loadParsed 按 zcodeAnchor 分流，safeParse 不会以此路径开 JSONL）。
        */
       fileName: string
       /**
@@ -308,7 +307,7 @@ async function resolveSaIdRoute(
     throw err(formatZcodeAnchorMissing(session))
   }
   if (zm.kind === 'zcode') {
-    return resolveZcodeRoute(session, zm.anchor, agentDir, action, liveSessionDir)
+    return resolveZcodeRoute(session, zm.anchor, agentDir, action)
   }
   // not-zcode：pi manifest 命中 → 现路径（同一 manifests 传入，不二次扫描）
   const manifests = prefetchedManifests ?? (await listRecordManifests(agentDir))
@@ -332,7 +331,7 @@ async function resolveSaIdRoute(
     }
     throw err(formatZcodeRecordNotFound())
   }
-  return resolveZcodeRoute(session, anchor, agentDir, action, liveSessionDir)
+  return resolveZcodeRoute(session, anchor, agentDir, action)
 }
 
 /**
@@ -373,11 +372,9 @@ async function liveSessionCandidateFiles(
  *   文件，buildFamilyFromFs 的 byId 索引查不到锚 sessionId；zcode 节点按 mainSessionId
  *   挂载（D5-1），mainSessionId 视图即「该 subagent 的后代与关联」（§3.4 指引语义）。
  *   mainSessionId 取自 `listZcodeManifests` 枚举（readZcodeManifest 直读信号只携带锚，
- *   不携带 mainSessionId——family 是低频 action，枚举一次可接受）。fileName 按完整
- *   mainSessionId 反查其 .jsonl 路径回填（MF-1 链路：recursive 树 main root 填
- *   sessionFile 后才能读到该 session 自身发起的 workflow run）；反查未命中（文件已
- *   GC）回退空串（buildExecutionTree 侧归一为 undefined，树退化为无 sessionFile
- *   root，不伪造路径）。
+ *   不携带 mainSessionId——family 是低频 action，枚举一次可接受）。fileName = 契约
+ *   形态内容源库路径（锚 dbPath，与 session-core port.ts SessionRef.file 的 zcode
+ *   语义一致）；树构建的 root sessionFile 由执行器按需现查（见 doFamily）。
  * - 其余 action：sessionId = 锚会话 id、fileName = 锚库路径（内容源），zcodeAnchor
  *   在场使 loadParsed 分流到 zcode 读链。
  */
@@ -386,7 +383,6 @@ async function resolveZcodeRoute(
   anchor: ZcodeAnchor,
   agentDir: string,
   action: SessionReadAction,
-  liveSessionDir: string | undefined,
 ): Promise<ResolveResult> {
   if (action === 'family') {
     const zcodeNodes = await listZcodeManifests(agentDir)
@@ -394,10 +390,9 @@ async function resolveZcodeRoute(
     // 枚举未含该 id（直读命中与枚举之间 manifest 被迁移的极端窗口）→ 退回锚 sessionId，
     // 后续 byId 查不到走既有 not-found 错误范围（不静默伪造家族）
     if (mainSessionId === undefined) {
-      return { kind: 'ok', sessionId: anchor.sessionId, fileName: '', harness: 'zcode', anchor: saId }
+      return { kind: 'ok', sessionId: anchor.sessionId, fileName: anchor.dbPath, harness: 'zcode', anchor: saId }
     }
-    const rootFile = await findSessionFileById(mainSessionId, agentDir, liveSessionDir)
-    return { kind: 'ok', sessionId: mainSessionId, fileName: rootFile ?? '', harness: 'zcode', anchor: saId }
+    return { kind: 'ok', sessionId: mainSessionId, fileName: anchor.dbPath, harness: 'zcode', anchor: saId }
   }
   return {
     kind: 'ok',
@@ -410,7 +405,8 @@ async function resolveZcodeRoute(
 }
 
 /**
- * 按完整 session id 反查其 .jsonl 路径（zcode family 路由回填 fileName 用）。
+ * 按完整 session id 反查其 .jsonl 路径（doFamily zcode 分支递归树构建时现查 root
+ * sessionFile 用——zcode family 路由的 fileName 已是契约库路径，不承载树路径）。
  * 单次根扫描建 id→path 索引（u12 既有管线，同 id 多根取 mtime 新者）；未命中
  *（文件已 GC / 根外）→ undefined，调用方自行降级。
  */
@@ -746,9 +742,16 @@ async function doFamily(
   if (params.recursive) {
     let tree: ExecutionTree
     try {
-      // MF-1：传 resolved.fileName 使 main root 填 sessionFile——main session 自身发起的
-      // workflow run（workflow-state-link）进入执行树，与 flat family 行为一致。
-      tree = await buildExecutionTree(resolved.sessionId, agentDir, resolved.fileName)
+      // MF-1：main root 填 sessionFile——main session 自身发起的 workflow run
+      //（workflow-state-link）进入执行树，与 flat family 行为一致。pi 路径 file 即
+      // .jsonl 直通；zcode 路径 fileName 是契约库路径（SessionRef.file zcode 语义），
+      // 树 root sessionFile 执行时现查（反查未命中退化空串 → buildExecutionTree
+      // 归一 undefined，树退化为无 sessionFile root，不伪造路径）。
+      const rootFile =
+        resolved.harness === 'zcode'
+          ? ((await findSessionFileById(resolved.sessionId, agentDir, liveSessionDir)) ?? '')
+          : resolved.fileName
+      tree = await buildExecutionTree(resolved.sessionId, agentDir, rootFile)
     } catch (e) {
       throw err(
         `构建执行树失败：${resolved.sessionId}（${toErrorMessage(e)}）。👉 检查 session 或用 find 重新定位，或改用 recursive:false 看 flat family 兜底。`,
@@ -1454,6 +1457,8 @@ function sessionRefOf(resolved: OkResolve): PortSessionRef {
  * 会话引用 → 解析结果（端口 read 执行器入口）：与 sessionRefOf 互逆。
  * zcode 内容类 action 需要 zcodeAnchor（内容源 = sqlite 库）；family 不携带（家族树由
  * pi JSONL 文件构建——zcode 节点挂在 mainSessionId 下）；pi 路径恒无 anchor。
+ * zcode family 的 file = 库路径（契约形态）；family 执行器不消费它作树 sessionFile
+ *（doFamily 现查）。
  */
 function resolvedFromRef(ref: PortSessionRef, action: SessionReadAction): OkResolve {
   const zcodeAnchor: ZcodeAnchor | undefined =

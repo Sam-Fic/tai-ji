@@ -25,6 +25,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Check } from 'typebox/value'
 import { SQLITE_DRIVER_UNSUPPORTED_MARK, ZCODE_DB_MISSING_MARK, zcodeReadErrorMessage } from '../tool-format.js'
 import { SqliteUnreadableError } from '@zhushanwen/zcode-session-source'
+import { HARNESS_PORTS } from '../../harness/registry.js'
 import sessionReaderExtension from '../index.js'
 import { setPiHandle } from '@zhushanwen/pi-ext-kit/logger'
 import type { AutocompleteProvider } from '@earendil-works/pi-tui'
@@ -861,15 +862,31 @@ describe("zcode-routing", () => {
       expect(node?.cleanedUp).toBe(false) // 库可达态（D5-1：锚可解析 ∧ 库文件存在）
     })
 
-    it('sa-id family recursive=true：mainSessionId 反查回填 fileName → 树 main root 填真实 session 路径（MF-1 链路）', async () => {
+    it('sa-id family recursive=true：树 root sessionFile 执行时现查命中 → main root 填真实 session 路径（MF-1 链路）', async () => {
       const r = await handleSessionRead({ action: 'family', session: SA_M, recursive: true }, signals())
       const tree = (
         r.details as { tree: { root: { type: string; sessionId: string; sessionFile?: string } } }
       ).tree
       expect(tree.root.type).toBe('main')
       expect(tree.root.sessionId).toBe(ROOT_SESSION)
-      // 反查命中默认根的 root session 文件（writeMainSessionFile 落的路径），非空串占位
+      // 现查命中默认根的 root session 文件（writeMainSessionFile 落的路径），非空串占位
       expect(tree.root.sessionFile).toBe(join(agentDir, 'sessions', `1700000000000_${ROOT_SESSION}.jsonl`))
+    })
+
+    it('sa-id family：送达 harness 端口的 ref.file = 契约库路径（SessionRef.file zcode 语义，backlog #8）', async () => {
+      // zcode harness port resolve() 按 .sqlite 白名单校验 ref.file——family 路由若回填
+      // pi .jsonl 路径，接线后 resolve 必失败；契约断言锚定送达端口 read 的 ref 形状。
+      const readSpy = vi.spyOn(HARNESS_PORTS.zcode, 'read')
+      try {
+        const r = await handleSessionRead({ action: 'family', session: SA_M }, signals())
+        expect(r.content[0]?.text).toContain(SA_M)
+        const ref = readSpy.mock.calls[0]?.[1]
+        expect(ref?.harness).toBe('zcode')
+        expect(ref?.sessionId).toBe(ROOT_SESSION)
+        expect(ref?.file).toBe(dbPath)
+      } finally {
+        readSpy.mockRestore()
+      }
     })
 
     it('mainSessionId family：buildFamilyFromFs 接线后 zcode 节点进列表（真实 family action 输出）', async () => {
