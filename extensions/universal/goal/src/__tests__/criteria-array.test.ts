@@ -470,7 +470,8 @@ describe("第 3 层：promptGuidelines create 条目（触发纪律，不复述�
 
 	it("create 条目含禁止场景纪律（琐碎任务/已有目标不建 + 恢复指引）", () => {
 		expect(CREATE_GUIDELINE_LINE).toContain("trivial single-step tasks");
-		expect(CREATE_GUIDELINE_LINE).toContain("/goal resume or /goal clear");
+		expect(CREATE_GUIDELINE_LINE).toContain("goal_control(resume)"); // agent 可恢复（MF-3 对齐）
+		expect(CREATE_GUIDELINE_LINE).toContain("/goal clear to reset");
 	});
 
 	it("create 条目不复述粒度约束（负断言：回填即红）", () => {
