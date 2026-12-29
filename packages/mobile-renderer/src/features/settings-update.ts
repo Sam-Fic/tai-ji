@@ -75,7 +75,7 @@ export function createSettingsUpdate() {
     busy.value = true
     view.value = 'checking'
     try {
-      applySnapshot(await update.check())
+      applySnapshot(await update.check(true))
     } catch (e) {
       view.value = 'error'
       errorMessage.value = e instanceof Error ? e.message : String(e)
