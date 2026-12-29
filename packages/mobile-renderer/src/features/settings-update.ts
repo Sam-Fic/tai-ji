@@ -140,8 +140,6 @@ export function createSettingsUpdate() {
     percent.value = frame.progress.percent
   })
 
-  // install 收终回执（runtime 广播）：pi-only 支只换 pi 不重启（无 WS 断连），拉状态
-  // 收敛 idle；全量安装走断连重连链（armUpgradeInFlight），回执丢失不进本分支。
   const offReceipt = update.onReceipt((receipt) => {
     if (receipt.piOnly === true) void refreshStatus()
   })

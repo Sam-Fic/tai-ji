@@ -371,7 +371,6 @@ describe('T4 update-handlers: update:download / update:install / update:getPrelo
     expect(preloadedMocks.clearPreloadedUpdate).toHaveBeenCalledTimes(1)
   })
 
-  // ── update:install 失败分域排空（P7）───────────────────────
   it('update:install：PiPrefetchError → 保留 preloaded（零下载恢复路径在位）', async () => {
     preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({ release: FIXTURE, filePath: '/tmp/pre.zip' })
     register(

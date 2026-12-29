@@ -21,11 +21,6 @@ function injectedProxyConfig(proxyUrl: string | undefined): IProxyConfig | undef
   return proxyUrl === undefined ? undefined : { mode: 'manual', httpsProxy: proxyUrl }
 }
 
-// 下载互斥（同内容并发写恰好一条）：silentDownload 与显式 download/B1 委托同落
-// downloadAsset，其 temp 名与 resume-state.json 是单例——同 release 的并发双流会写同一
-// .downloading 互踩（rename ENOENT / 字节撕裂）。入路收敛在 downloadReleaseAsset 后按
-// release.version 去重（后来者订阅在途进度并共享同一 promise）；跨版本下载经
-// downloadQueueTail 串行（resume-state.json 单文件只允许单一写流）。
 type InFlightDownload = { promise: Promise<void>; subscribe(cb: (progress: UpdateProgress) => void): () => void }
 const inFlightDownloads = new Map<string, InFlightDownload>()
 let downloadQueueTail: Promise<void> = Promise.resolve()

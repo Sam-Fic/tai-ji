@@ -130,18 +130,11 @@ export function decryptCredential(enc: string): string {
   }
   const decoded = Buffer.from(enc, 'base64').toString('utf-8')
   if (!isPlausibleCredentialText(decoded)) {
-    // safeStorage 密文（main 写入）在本进程不可解（无 safeStorage）：按凭证缺失显式
-    // 处理（withCredential 捕获后回退无凭证 safeUrl），禁止把密文当明文 base64 解出乱
-    // 码拼回 URL（静默乱码 → 代理 407 无归因）。
     throw new Error('credential decrypt unavailable: safeStorage-encrypted credential cannot be decoded in this process')
   }
   return decoded
 }
 
-/**
- * safeStorage 密文按明文 base64 解码几乎必然产生替换字符/控制字符，合法凭证不会——
- * 据此区分「明文 base64 历史形态」与「本进程不可解的 safeStorage 密文」。
- */
 function isPlausibleCredentialText(text: string): boolean {
   return !/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\uFFFD]/.test(text)
 }
@@ -171,12 +164,6 @@ export function stripCredential(urlStr: string): {
   return { safeUrl: u.toString(), credential }
 }
 
-/**
- * 把凭证拼回代理 URL（读取时还原完整 URL，供 ProxyAgent 使用）。
- *
- * 解密失败 = 本进程不可解（safeStorage 密文）：显式降级为无凭证 safeUrl 并 warn
- * 留痕（fail-visible），不静默拼乱码凭证。
- */
 export function withCredential(safeUrl: string, enc: string | undefined): string {
   if (!enc) return safeUrl
   let cred: string
@@ -206,18 +193,12 @@ export function withCredential(safeUrl: string, enc: string | undefined): string
  *
  * 返回完整 {@link IProxyConfig}（凭证已拼回 URL）。
  */
-// main 经 B1 提示帧推送的已解析代理 URL（含已解密凭证）：runtime 进程无 safeStorage，
-// 本地读 proxy-config.json 无法解密 safeStorage 凭据——提示帧是 WS 域检查/下载/autocheck
-// 路径的代理事实源（runtime-ready 后 + 设置变更时推送）；null = 无提示（回退磁盘读），
-// { proxyUrl: undefined } = main 判定直连（禁用/系统无代理）。
 let proxyHint: { proxyUrl?: string } | null = null
 
-/** 记录 main 推送的已解析代理 URL（undefined = 直连）；null 清除提示回退磁盘读。 */
 export function setProxyHint(hint: { proxyUrl?: string } | null): void {
   proxyHint = hint
 }
 
-/** 当前代理提示（诊断/测试用；null = 无提示）。 */
 export function readProxyConfig(): IProxyConfig {
   if (proxyHint !== null) {
     return proxyHint.proxyUrl === undefined ? { mode: 'disabled' } : { mode: 'manual', httpsProxy: proxyHint.proxyUrl }

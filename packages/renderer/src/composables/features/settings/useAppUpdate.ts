@@ -178,9 +178,6 @@ export function createAppUpdateController(
       offError = ws.onError((snapshot) => {
         applyErrorPayload({ stage: 'error', ...snapshot.error })
       })
-      // install 收终回执（runtime 广播，受理即回 accepted 后的补达信号）：piOnly=true =
-      // 只换 pi 不重启（runtime 已回 idle）→ 复位 idle 并清「可升级」提示；否则收敛
-      // restarting（全量安装，main 即将退出重启）。
       offReceipt = ws.onReceipt((receipt) => {
         if (receipt.piOnly === true) {
           st.state.state = 'idle'

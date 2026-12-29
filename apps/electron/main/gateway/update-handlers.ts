@@ -292,9 +292,6 @@ interface PendingDownloadSettler {
   reject: (err: unknown) => void
 }
 
-// 回执关联锚（requestId → pending）：runtime 并发受理下回执乱序（忙拒快速失败先于慢速
-// 成功到达），FIFO shift 配对会错配；断连时按通道死亡事件显式排空（fail-visible 拒绝
-// 回 renderer），不悬挂 IPC Promise。
 const pendingCheckResolvers = new Map<string, PendingCheckResolver>()
 const pendingDownloadSettlers = new Map<string, PendingDownloadSettler>()
 
@@ -426,8 +423,6 @@ async function executeInstallCore(deps: IpcHandlerDeps, compatibleRestartHandler
     }
     return { response, filePath, releaseVersion: release.version }
   } catch (err) {
-    // pi-only 支 restart 失败：不清 preloaded——本支 throw 后跳过下方 clearPreloadedUpdate：
-    // 此刻 pi 已装进 runtime-cache、应用包产物完全有效，清掉会让重试报
     // No preloaded update available，且 pi-only 支因「目标已装」不再触发，同版本应用被迫
     // 全量重下；保留 preloaded 后重试走应用支从本地产物完成恢复（零下载）。
     if (err instanceof PiPrefetchError) {
@@ -637,8 +632,6 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // ── update:check（w2：检测最新版）──────────────────────────────
   // 返回 UpdateCheckResult（RM2.3 信号透传）：info=null 时经 rateLimited 区分
   // 「确认无新版」与「限额退避中」——renderer 据此显示非侵入提示而非假阴性。
-  // 委托失败（B1 通道不可用 / runtime 失败回执）fail-visible 拒绝，不改写为
-  // {info:null} 假阴性——失败是 rateLimited 二元之外的第三种真值，吞掉即伪造输出。
   ipcMain.handle(UPDATE_CHECK, async (_event, _payload?: { force?: boolean }): Promise<UpdateCheckResult> => {
     try {
       return await delegateUpdateCheck()

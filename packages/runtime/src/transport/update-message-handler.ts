@@ -30,11 +30,6 @@ export class UpdateMessageHandler {
 
   readonly handles: ClientMessageType[] = ['update.status', 'update.check', 'update.download', 'update.install']
 
-  /**
-   * orchestrator 绑定 + install 收终回执广播出口（server 侧 broker 封装）：install RPC
-   * 受理即回 accepted（长任务不占往返），piOnly 等收终信号经收终时点的广播回执补达
-   * —— renderer 据此收敛（pi-only → idle；否则 restarting）。
-   */
   attachOrchestrator(api: UpdateOrchestratorApi, broadcastReceipt?: (payload: UpdateActionReceipt) => void): void {
     this.facility = api
     this.broadcastReceipt = broadcastReceipt ?? null

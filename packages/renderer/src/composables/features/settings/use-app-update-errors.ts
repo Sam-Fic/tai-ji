@@ -17,7 +17,6 @@ const t = i18n.global.t
 /** 不支持当前平台的错误码（main 侧 platform-updater 抛出，preload 透传） */
 export const UNSUPPORTED_ERROR_CODE = 'UPDATE_UNSUPPORTED_PLATFORM'
 
-/** 磁盘升级事实文件损坏（runtime refreshFromDisk applyDiskError / WS update.error 帧） */
 export const DISK_CORRUPT_ERROR_CODE = 'UPDATE_DISK_FACT_CORRUPT'
 
 /**
@@ -27,11 +26,6 @@ export const DISK_CORRUPT_ERROR_CODE = 'UPDATE_DISK_FACT_CORRUPT'
  */
 const FERRY_REJECTED_PREFIX = 'COMPAT_FERRY_REJECTED:'
 
-/**
- * 错误 payload → 用户可见文案。errorCode 命中 renderer 映射（渡口拒绝 / 磁盘损坏）时以
- * i18n 文案替代 main 下发 message——main 进程不持 UI 文案（design.md 双语承诺，en-US 用户
- * 不得收到固定中文）；未命中映射的 payload 透传 message（既有行为，网络类错误等）。
- */
 export function resolveErrorMessage(payload: UpdateErrorPayload): string {
   if (payload.errorCode?.startsWith(FERRY_REJECTED_PREFIX)) return t('sidebar.update.upgradeFerryRejected')
   if (payload.errorCode === DISK_CORRUPT_ERROR_CODE) return t('sidebar.update.diskCorruptMessage')
@@ -71,12 +65,6 @@ const MANUAL_HINT_ERROR_CODES: ReadonlySet<string> = new Set([
   'UPDATE_NETWORK_TIMEOUT',
 ])
 
-/**
- * 组装 errorSuggestion：main 下发的 suggestion 为基座；磁盘损坏错误码整体替换为 i18n
- * 恢复指引（runtime 侧 suggestion 是中文固定串，en-US 用户需要本地化版本）；网络/代理类
- * 错误码末尾追加手动下载逃生通道指引（update-network-resilience D9 双入口之一；目录路径
- * 常驻展示在设置页手动通道区）。
- */
 export function resolveErrorSuggestion(payload: UpdateErrorPayload): string {
   if (payload.errorCode === DISK_CORRUPT_ERROR_CODE) return t('sidebar.update.diskCorruptSuggestion')
   const base = payload.suggestion ?? ''

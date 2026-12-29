@@ -68,8 +68,6 @@ export default {
     upgradeFailedInstaller: '安装程序执行失败，请重新下载更新',
     // 升级渡口拒绝（COMPAT_FERRY_REJECTED，main 只发结构化 errorCode；renderer 按 reason 统一一条）
     upgradeFerryRejected: '升级后无法保留会话，已重新启动 pi',
-    // 磁盘升级事实文件损坏（UPDATE_DISK_FACT_CORRUPT，runtime 只发结构化 errorCode；
-    // message/suggestion 均以 i18n 文案替代英文技术串）
     diskCorruptMessage: '升级数据文件损坏，本次升级检查已停止',
     diskCorruptSuggestion: '请删除数据目录 update/ 下提示损坏的文件后重试检查更新',
     // RM2.3：限流退避中的非侵入提示（非错误，不进 error 态；多源后信号泛化为全源限流）

@@ -469,11 +469,6 @@ export function spawnRuntimeProcess(
   })
 
   // listen 就绪信令（IPC 通道）：runtime 在 WS server listen 成功后发
-  // {type:'runtime-ready'}（packages/runtime/src/index.ts）。该类型透传 onReady，并
-  // 同点通知 update/b1-ipc 的 ready 监听者（ready 后推送类帧的触发源）；B1 升级域消息族
-  // （runtime→main 方向：install 请求/进度/检查下载回执）转发 update/b1-ipc 总线
-  // （update-handlers 受理器消费，受理端按 sender child 比对做代际校验）；main→runtime
-  // 方向帧自 runtime 到达属方向漂移（runtime 是发送方），warn 丢弃不静默；其余消息忽略。
   child.on('message', (msg: unknown) => {
     if ((msg as { type?: unknown } | null)?.type === 'runtime-ready') {
       notifyB1RuntimeReady()

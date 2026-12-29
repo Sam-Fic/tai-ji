@@ -67,24 +67,12 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   updateSource: 'auto',
 }
 
-/**
- * 损坏读的保守缺省（fail-closed）：文件在场而读不出时，用户写入的 autoUpdate:false
- * 无法确认——按开处理会静默翻回用户的关闭意图（fail-open）；降级为关，改设置即覆写修复。
- */
 export const CORRUPT_UPDATE_SETTINGS_FALLBACK: UpdateSettings = {
   preDownload: false,
   autoUpdate: false,
   updateSource: 'auto',
 }
 
-/**
- * 读取升级设置。
- *
- * 容错策略：文件不存在 → 默认值（无用户意图在场）；文件在场但读不出（非常规 inode /
- * 读取失败 / JSON 解析失败）→ 保守缺省（autoUpdate=false，fail-closed 不翻回用户关闭
- * 的开关，见 CORRUPT_UPDATE_SETTINGS_FALLBACK）。逐字段校验类型，确保未知/损坏的字段
- * 不污染返回值。
- */
 export function getUpdateSettings(updateDir?: string): UpdateSettings {
   const settingsFile = getUpdateSettingsFile(updateDir)
   const probe = probeRegularFile(settingsFile, 'update-settings')

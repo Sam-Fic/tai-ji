@@ -640,12 +640,6 @@ describe('W4: launch result toast', () => {
 // ═══════════════════════════════════════════════════════════════════
 // 源: useAppUpdate.check-timeout.test.ts（ipc check 超时兜底，fake timers 节）
 //
-// [HISTORICAL] withIpcTimeout 60s 墙钟判死已按 ADR-0190 退役（ipcRenderer.invoke 非
-// 远程网络调用，白名单①不覆盖）：挂死收终改锚 main 侧通道死亡排空（B1 channel cleared
-// → rejectAllPending → invoke reject → checkForUpdate catch 按触发轴收尾，RD-4#5
-// 用例覆盖失败形态）。本节保留的用例 = 判死退役后的语义锚：
-// - check 挂起无墙钟到点放弃（60s fake timers 推进后仍 checking，不自动收终）
-// - 迟到 resolve 经防陈旧令牌丢弃，不覆盖新状态
 // ═══════════════════════════════════════════════════════════════════
 describe('useAppUpdate ipc check 事件收终（墙钟判死已退役）', () => {
   setupAppUpdateLifecycle({
@@ -666,7 +660,6 @@ describe('useAppUpdate ipc check 事件收终（墙钟判死已退役）', () =>
     await vi.advanceTimersByTimeAsync(60_000)
     expect(result.state.state).toBe('checking')
 
-    // 事件收终形态：挂起的 promise 仍由调用方持等待，迟到 resolve 正常落定消费
     resolveLate({ info: null, rateLimited: false })
     await pending
     expect(result.state.state).toBe('idle')
@@ -680,12 +673,10 @@ describe('useAppUpdate ipc check 事件收终（墙钟判死已退役）', () =>
 
     const first = result.checkForUpdate(false)
     await vi.advanceTimersByTimeAsync(0)
-    // 第二次 check 正常完成（拿到「无新版」答案）
     ipc.checkForUpdate.mockResolvedValueOnce({ info: null, rateLimited: false })
     await result.checkForUpdate(false)
     expect(result.state.state).toBe('idle')
 
-    // 首次调用的迟到结果此刻才返回——令牌已变，丢弃
     resolveFirst({
       info: {
         version: '9.9.9',

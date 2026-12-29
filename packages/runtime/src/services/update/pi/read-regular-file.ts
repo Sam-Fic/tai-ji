@@ -62,10 +62,6 @@ export function readRegularFileText(file: string, options: RegularReadOptions): 
 
 export type RegularFileProbe = 'missing' | 'regular' | 'unexpected'
 
-/**
- * open 前的常规文件形态探测：unexpected = FIFO / 设备 / 目录等非常规 inode（同步
- * readFileSync 会挂死事件循环），调用方必须走各自 fail-safe 分支。
- */
 export function probeRegularFile(file: string, label: string): RegularFileProbe {
   let stats: Stats
   try {

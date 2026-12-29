@@ -130,17 +130,11 @@ export function decryptCredential(enc: string): string {
   }
   const decoded = Buffer.from(enc, 'base64').toString('utf-8')
   if (!isPlausibleCredentialText(decoded)) {
-    // safeStorage 密文（safeStorage 可用环境写入）在本进程不可解：按凭证缺失显式处理
-    // （withCredential 捕获后回退无凭证 safeUrl），禁止把密文当明文 base64 解出乱码拼回 URL。
     throw new Error('credential decrypt unavailable: safeStorage-encrypted credential cannot be decoded in this process')
   }
   return decoded
 }
 
-/**
- * safeStorage 密文按明文 base64 解码几乎必然产生替换字符/控制字符，合法凭证不会——
- * 据此区分「明文 base64 历史形态」与「本进程不可解的 safeStorage 密文」。
- */
 function isPlausibleCredentialText(text: string): boolean {
   return !/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\uFFFD]/.test(text)
 }

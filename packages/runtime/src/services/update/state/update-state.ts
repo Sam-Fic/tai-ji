@@ -31,11 +31,6 @@ const AUTO_CHECKABLE_PHASES: readonly UpdatePhase[] = ['idle', 'available', 'err
 const DISK_CORRUPT_ERROR_CODE = 'UPDATE_DISK_FACT_CORRUPT'
 const DISK_CORRUPT_SUGGESTION = '请检查数据目录 update/ 下该文件的读取权限，删除损坏文件后重试检查更新'
 
-// 磁盘事实 → 转移事件的合法通路表：refreshFromDisk 优先走显式转移表（表外转移 fail-fast
-// 纪律），目标相位无通路事件时（磁盘恢复锚定「任意相位 → 磁盘终态」，事件词汇不覆盖）
-// 落 adoptDiskPhase 的 force 通道——取舍：磁盘事实是恢复源（ADR-0122 ③），不应因事件词
-// 汇缺口而丢弃磁盘终态；force 写入仅限本函数，活动保护（replacing/restarting/download
-// ing/checking 在途不采磁盘）阻断它与编排链写路径的交叉。
 const DISK_TARGET_EVENTS: Readonly<Record<UpdatePhase, readonly UpdateTransitionEvent[]>> = {
   idle: ['installDone', 'checkNotFound'],
   checking: [],
