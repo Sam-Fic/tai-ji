@@ -101,13 +101,20 @@ export class ExtensionTimeoutManager {
     }
     set.add(listener)
     return () => {
-      set?.delete(listener)
+      const current = this.settledListeners.get(sessionId)
+      if (current === undefined) return
+      current.delete(listener)
+      if (current.size === 0) this.settledListeners.delete(sessionId)
     }
   }
 
   private notifySettled(sessionId: string): void {
     const set = this.settledListeners.get(sessionId)
     if (set === undefined) return
+    if (set.size === 0) {
+      this.settledListeners.delete(sessionId)
+      return
+    }
     for (const listener of [...set]) {
       try {
         listener(sessionId)
@@ -115,6 +122,7 @@ export class ExtensionTimeoutManager {
         // listener 异常隔离（不影响其他订阅者与摘除主链）
       }
     }
+    if (set.size === 0) this.settledListeners.delete(sessionId)
   }
 
   clearForSession(sessionId: string): void {

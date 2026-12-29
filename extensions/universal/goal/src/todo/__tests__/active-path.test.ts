@@ -91,18 +91,20 @@ describe("reconstructState 活跃路径裁剪（U6b）", () => {
 		expect(state.nextId).toBe(3);
 	});
 
-	it("leafId 防御：null / 指向不存在 entry → 回退文件尾全量回放（不静默清空重建态）", () => {
+	it("leafId===null（树回退复位到无叶子）→ 活跃路径为空，重建态为空；指向不存在 entry → 回退文件尾全量回放", () => {
 		const entries = [
 			todoEntry("e1", null, [{ id: 1, text: "first", status: "pending" }], 2),
 			todoEntry("e2", "e1", [{ id: 1, text: "tail-snapshot", status: "pending" }], 2),
 		];
 
-		for (const leafId of [null, "missing-id"]) {
-			const state = createTodoSessionState();
-			reconstructState(state, makeCtx(entries, leafId));
-			expect(state.todos).toHaveLength(1);
-			expect(state.todos[0]?.text).toBe("tail-snapshot");
-		}
+		const resetState = createTodoSessionState();
+		reconstructState(resetState, makeCtx(entries, null));
+		expect(resetState.todos).toHaveLength(0);
+
+		const state = createTodoSessionState();
+		reconstructState(state, makeCtx(entries, "missing-id"));
+		expect(state.todos).toHaveLength(1);
+		expect(state.todos[0]?.text).toBe("tail-snapshot");
 	});
 });
 

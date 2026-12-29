@@ -5,7 +5,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  clearCanvasReviewerDispatcher,
   setCanvasReviewerDispatcher,
   type CanvasState,
 } from "@zhushanwen/extension-protocol";
@@ -45,7 +44,7 @@ function makeState(overrides: Partial<CanvasState> = {}): CanvasState {
 }
 
 afterEach(() => {
-  clearCanvasReviewerDispatcher();
+  setCanvasReviewerDispatcher(undefined);
 });
 
 describe("resolveReviewerDispatcher（SubagentService 访问器）", () => {

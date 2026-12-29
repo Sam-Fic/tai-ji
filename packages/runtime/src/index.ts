@@ -43,6 +43,7 @@ import { unbindCanvasOnSessionDeleted } from './services/canvas/canvas-service.j
 import { findPiExecutable } from './infra/pi/find-pi-executable.js'
 import { GenStatsService } from './services/session/gen-stats-service.js'
 import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from './services/session/session-delivery-registry.js'
+import { createHostDialogBundle } from './services/host-dialog-queue.js'
 import { createOutboxStore } from './services/session/outbox-store.js'
 import { createMessageManageService } from './services/session/message-manage-service.js'
 // u4（delivery-ownership-kernel D4②）：compaction 掐断 turn 的续跑判定（新模块，无状态单例）。
@@ -2054,7 +2055,12 @@ async function main(): Promise<void> {
   // runStartupBackgroundInit 注入，S-9：迁移写入的 provider 配置不在启动同步快照内，须
   // 触发镜像重跑）。三依赖 = 上方 zcodeProviderSyncDeps 单点（S-12）。
   const zcodeProviderMirrorSync = createZcodeProviderMirrorSync(zcodeProviderSyncDeps)
+  // C1 对话框域装配（hostDialog）：挂起 UI 单表 + bridge dialog 串行队列成对构造注入
+  // （队列跨队列互斥数据源 = 同一挂起单表；runtime-layering §2：transport 不构造状态ful
+  // services 实例）。
+  const hostDialog = createHostDialogBundle()
   server.setServices(sessionService, configService, modelService, {
+    hostDialog,
     extension: extensionService,
     plugin: pluginService,
     git: gitService,

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BridgeCallContext } from '@zhushanwen/extension-protocol/host-bridge'
 import { MethodRouter } from '../method-router'
 import { PrincipalRegistry } from '../principal-registry'
-import { HostDialogQueue, type DialogTask } from '../dialog-queue'
+import { HostDialogQueue, type DialogTask } from '../../../services/host-dialog-queue'
 
 function ctx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
   return {

@@ -1,5 +1,5 @@
 /**
- * SessionManagerHandler 纯查询、分页、历史截断与错误格式化助手。
+ * SessionManagerHandler 纯查询、分页、历史截断、跨请求幂等回放与错误格式化助手。
  *
  * 从 session-manager-handler.ts 拆出以控制文件行数；所有行为、错误文案与边界判定与
  * 原方法保持逐字等价。
@@ -16,6 +16,7 @@ import type {
   SessionManagerErrorResult,
   SessionManagerListParams,
   SessionManagerListResult,
+  SessionManagerSendResult,
   SessionManagerSessionSummary,
 } from '@zhushanwen/extension-protocol'
 
@@ -88,6 +89,53 @@ export function buildCrossSendDetails(
     deliveryId,
     sentAt: new Date().toISOString(),
   })
+}
+
+/**
+ * 跨请求幂等回放表（MF-1-7，bridge 面）：作用域键 `parentSid\0targetSid\0idempotencyKey`
+ * → 首受理结果（含 runtime 生成的裸 uuid messageId）。同键重入 → 回放原受理结果、不
+ * 双投；失败不入表（重试真实执行）；跨进程重启不重放（at-least-once，恢复归 outbox
+ * 启动对账）。键空间与消息身份分离：messageId 恒为 runtime 生成的裸 uuid（isMessageId
+ * 契约），pi 侧幂等键不作条目 id / 交付 id（16-hex 内容派生键既不合形态，又会吞同参重发）。
+ * 表挂 handler 实例（WeakMap 键 = 实例）：不随模块常驻，实例回收即清。
+ */
+const sendIdempotencyTables = new WeakMap<object, Map<string, SessionManagerSendResult>>()
+
+/** 同键已受理 → 回放首受理结果；无注入键 / 首次受理 / 失败后重试 → undefined。 */
+export function sendIdempotent(
+  owner: object,
+  parentSessionId: string,
+  sessionId: string,
+  params: unknown,
+): SessionManagerSendResult | undefined
+/** 首受理结果入表并原样返回（仅带幂等键的请求入表；无键请求直返）。 */
+export function sendIdempotent(
+  owner: object,
+  parentSessionId: string,
+  sessionId: string,
+  params: unknown,
+  result: SessionManagerSendResult,
+): SessionManagerSendResult
+export function sendIdempotent(
+  owner: object,
+  parentSessionId: string,
+  sessionId: string,
+  params: unknown,
+  result?: SessionManagerSendResult,
+): SessionManagerSendResult | undefined {
+  const raw = (params as { __idempotencyKey?: unknown } | null | undefined)?.__idempotencyKey
+  if (typeof raw !== 'string' || raw === '') return result
+  let table = sendIdempotencyTables.get(owner)
+  if (table === undefined) {
+    table = new Map()
+    sendIdempotencyTables.set(owner, table)
+  }
+  const scope = `${parentSessionId}\u0000${sessionId}\u0000${raw}`
+  if (result !== undefined) {
+    table.set(scope, result)
+    return result
+  }
+  return table.get(scope)
 }
 
 /** handle() catch 块错误折叠：ArchiveError 独占透传 code；create 携带 sessionId 走重试指引；内核 not-found 统一映射。 */

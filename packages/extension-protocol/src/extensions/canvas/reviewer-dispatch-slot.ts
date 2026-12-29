@@ -28,7 +28,5 @@ export function readCanvasReviewerDispatcher(): unknown {
   return (globalThis as Record<symbol, unknown>)[CANVAS_REVIEWER_DISPATCH_SLOT_KEY]
 }
 
-/** 清槽（测试隔离用；生产链路无清点——装配幂等覆盖）。 */
-export function clearCanvasReviewerDispatcher(): void {
-  delete (globalThis as Record<symbol, unknown>)[CANVAS_REVIEWER_DISPATCH_SLOT_KEY]
-}
+/** 清槽形态 = setCanvasReviewerDispatcher(undefined)（不另设测试专用清槽导出——
+ *  生产链路无清点，装配幂等覆盖）。 */

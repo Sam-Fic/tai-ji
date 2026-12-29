@@ -25,6 +25,7 @@ import type { CommentThread } from '@zhushanwen/extension-protocol'
 import { ArtifactActionError, ArtifactFeatureMessageHandler, type ArtifactFeatureHandlerContext } from '../../../transport/artifact-feature-message-handler'
 import { FileArtifactProvider, type ArtifactProviderFs } from '../providers/file-artifact-provider'
 import { ArtifactProviderRegistry } from '../artifact-provider-registry'
+import { ArtifactRepository } from '../artifact-repository'
 import { ArtifactService, ArtifactTicketError, type ArtifactFsOps } from '../../artifact-service.js'
 import {
   buildArtifactDocumentCsp,
@@ -120,6 +121,8 @@ function makeCtx(): {
   const ctx: ArtifactFeatureHandlerContext = {
     providerRegistry: { listAll: listAllSpy } as never,
     fileProvider: {} as never,
+    // 发布写口（组合根注入共享实例的测试替身；publish 用例注入真实 ArtifactRepository）
+    artifactRepository: new ArtifactRepository({} as never),
     commentService: {
       list: vi.fn(async () => ({ threads: [makeThread()], views: { 'th-1': { badgeKey: 'pending_send', pendingResponse: false, turnEndedAfterDelivery: false, actions: [] } } })),
       execute: vi.fn(),
@@ -1888,6 +1891,7 @@ describe('ARTIFACT_MARKER publish：ArtifactRepository 唯一发布写口', () =
       ...base.ctx,
       providerRegistry: registry,
       fileProvider: provider,
+      artifactRepository: new ArtifactRepository(provider),
     }
     const handler = new ArtifactFeatureMessageHandler(ctx)
     const publish = async (params: Record<string, unknown>) => {
@@ -1941,7 +1945,7 @@ describe('ARTIFACT_MARKER publish：ArtifactRepository 唯一发布写口', () =
     const registry = new ArtifactProviderRegistry()
     registry.registerProvider(provider)
     const base = makeCtx()
-    const ctx: ArtifactFeatureHandlerContext = { ...base.ctx, providerRegistry: registry, fileProvider: provider }
+    const ctx: ArtifactFeatureHandlerContext = { ...base.ctx, providerRegistry: registry, fileProvider: provider, artifactRepository: new ArtifactRepository(provider) }
     const handler = new ArtifactFeatureMessageHandler(ctx)
     await handler.handleMarker('req-pub', SID_FP, 'publish', {
       namespace: 'canvas',
@@ -1986,6 +1990,7 @@ describe('ARTIFACT_MARKER publish：ArtifactRepository 唯一发布写口', () =
       ...base.ctx,
       providerRegistry: new ArtifactProviderRegistry(),
       fileProvider: provider,
+      artifactRepository: new ArtifactRepository(provider),
     })
     await handler.handleMarker('req-pub', SID_FP, 'publish', {
       namespace: 'plan',

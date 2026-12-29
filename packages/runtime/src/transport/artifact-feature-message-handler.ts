@@ -21,17 +21,25 @@ import {
   type DeliveryReceipt,
 } from '@zhushanwen/extension-protocol'
 import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
-import { ArtifactRepository } from '../services/artifact/artifact-repository.js'
+import type { ArtifactPublishInput, ArtifactPublishResult } from '../services/artifact/artifact-repository.js'
 import type { FileArtifactProvider } from '../services/artifact/providers/file-artifact-provider.js'
 import type { CommentService } from '../services/comment/comment-service.js'
 import type { MessageHandlerContext } from './message-context.js'
 import { toErrorMessage } from '../utils/errors.js'
 
+/**
+ * 产物发布端口（组合根注入 ArtifactRepository 共享实例的最小形状）：transport 不
+ * value import 状态ful IO 服务，只持端口类型；形状对账在 server-routes 组装点。
+ */
+export type ArtifactPublishPort = {
+  publishArtifact: (input: ArtifactPublishInput) => Promise<ArtifactPublishResult>
+}
+
 export type ArtifactFeatureHandlerContext = MessageHandlerContext & {
   providerRegistry: ArtifactProviderRegistry
   fileProvider: FileArtifactProvider
-  /** 发布唯一写口（缺省由 fileProvider 现场构造，生产组合根注入共享实例） */
-  artifactRepository?: ArtifactRepository
+  /** 发布唯一写口（必填：组合根注入共享实例；transport 不兜底构造，避免双套 reconcile 基线） */
+  artifactRepository: ArtifactPublishPort
   commentService: CommentService
   sendExtensionUiResponse: (sessionId: string, requestId: string, response: unknown, method?: string) => boolean | void
   broadcast: (msg: ServerMessage) => void
@@ -147,11 +155,11 @@ export class ArtifactActionError extends Error {
 export class ArtifactFeatureMessageHandler {
   readonly handles: ClientMessageType[]
   private readonly ctx: ArtifactFeatureHandlerContext
-  private readonly artifactRepository: ArtifactRepository
+  private readonly artifactRepository: ArtifactPublishPort
 
   constructor(ctx: ArtifactFeatureHandlerContext) {
     this.ctx = ctx
-    this.artifactRepository = ctx.artifactRepository ?? new ArtifactRepository(ctx.fileProvider)
+    this.artifactRepository = ctx.artifactRepository
     // 测试钩子只在非打包态注册（打包构建无该 handler 登记）
     this.handles = [
       'artifact.list',

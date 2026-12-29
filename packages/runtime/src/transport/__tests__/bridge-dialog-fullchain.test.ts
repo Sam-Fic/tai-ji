@@ -14,6 +14,7 @@ import { RuntimeServer } from '../server'
 import { ExtensionMessageHandler } from '../extension-message-handler'
 import { MethodRouter } from '../../infra/host-bridge/method-router'
 import { ExtensionTimeoutManager } from '../../services/extension-timeout-manager.js'
+import { createHostDialogBundle } from '../../services/host-dialog-queue.js'
 import type { ISessionService } from '../../interfaces.js'
 
 function makeHarness(getRpcClient: (sid: string) => unknown) {
@@ -25,7 +26,7 @@ function makeHarness(getRpcClient: (sid: string) => unknown) {
     setSendMessageHook: vi.fn(),
   } as unknown as ISessionService
   const server = new RuntimeServer(0, undefined, 'tok', {})
-  server.setServices(sessionService as never, {} as never, {} as never, {})
+  server.setServices(sessionService as never, {} as never, {} as never, { hostDialog: createHostDialogBundle() })
   server.setMessageBus({
     publish: busPublish,
     subscribe: vi.fn(),
@@ -106,14 +107,14 @@ describe('bridge dialog 全链（MF-12：MethodRouter → Queue → registerBrid
   it('current 被取消 → cancelBridgeDialogById 联动（present 结算 + 挂起表归零 + 队列推进不堵）', async () => {
     const { server, busPublish, sessionService } = makeHarness(() => ({ sendExtensionUiResponse: vi.fn(() => true) }))
     const router = new MethodRouter()
-    const queue = (server as unknown as { dialogQueue: import('../../infra/host-bridge/dialog-queue.js').HostDialogQueue }).dialogQueue
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
     registerTransportDialogs(router, server, 's1')
     const call = router.dispatch('ui.select', {}, ctxFor('s1'))
     await Promise.resolve()
     const requestId = dialogRequestId(server)
     // pi 侧 cancel 帧 → server 入站表 abort（ctx.signal）→ 队列 cancelItem → onCurrentCancelled
     // pi cancel 帧 → server abort ctx.signal → task.signal listener → cancelItem（真实链）
-    expect((server as unknown as { dialogQueue: import('../../infra/host-bridge/dialog-queue.js').HostDialogQueue }).dialogQueue.cancelItem(requestId, 'pi cancel frame')).toBe(true)
+    expect((server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue.cancelItem(requestId, 'pi cancel frame')).toBe(true)
     await expect(call).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } })
     expect(server.getPendingUiRequests('s1')).toHaveLength(0)
     expect(frameTypes(busPublish)).toContain('extension:requestsInvalidated')
@@ -176,7 +177,7 @@ function routerHasInboundSignal(_router: MethodRouter, _method: string): boolean
 /** 与生产 host-bridge-methods 同构的最小 dialog 注册（经 dialogQueue 串行；四方法）。 */
 function registerTransportDialogs(router: MethodRouter, server: RuntimeServer, sessionId: string): void {
   void sessionId
-  const queue = (server as unknown as { dialogQueue: import('../../infra/host-bridge/dialog-queue.js').HostDialogQueue }).dialogQueue
+  const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
   const methods = ['ui.select', 'ui.confirm', 'ui.input', 'ui.editor'] as const
   for (const method of methods) {
     router.register(method, {

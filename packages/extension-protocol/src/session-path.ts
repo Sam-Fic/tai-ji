@@ -36,11 +36,14 @@ export interface ActivePathSessionView<TEntry extends TreeEntryFields> { // oe-e
  * 撤回（navigateTree 树回退）后被撤子树的 entry 不再进入状态重建输入——被撤内容
  * 不得经压缩摘要 / 面板 / 逐轮注入回到模型上下文。
  *
- * 防御语义（pi buildSessionPath 同构）：leafId 缺失/失效时回退文件尾——取**最后一条
- * 带 string id 的 entry**（正常文件尾即它；回溯需要 id 锚点，无 id 的尾条目当不了
- * 叶子，按线性文件语义保留在输出中）。此为四包收编时统一的回退取值口径：真实 pi
- * SessionEntry 恒有 id，两口径仅在无 id 的 duck-typed fixture 上可分叉，生产行为
- * 逐字节不变。
+ * 防御语义（pi buildSessionPath 同构）：
+ * - leafId === null（pi resolveTreeNavigationTarget 首条 user 的 parentId=null →
+ *   resetLeaf()）：活跃路径为空，返回 []——不得回退文件尾，否则被撤子树经状态重建回流；
+ * - leafId 缺失（视图未携 getLeafId）/ 失效（查不到 entry）→ 回退文件尾：取**最后一条
+ *   带 string id 的 entry**（正常文件尾即它；回溯需要 id 锚点，无 id 的尾条目当不了
+ *   叶子，按线性文件语义保留在输出中）。此为四包收编时统一的回退取值口径：真实 pi
+ *   SessionEntry 恒有 id，两口径仅在无 id 的 duck-typed fixture 上可分叉，生产行为
+ *   逐字节不变。
  *
  * 边界形态：
  * - 无任何树信息（legacy 线性 fixture，全文件无 string id）→ 不过滤，保持裁剪前行为；
@@ -67,6 +70,8 @@ export function filterActivePath<TEntry extends TreeEntryFields>(
   if (byId.size === 0) return entries;
 
   const leafId = view.getLeafId?.();
+  // leafId === null = 叶子被显式复位（撤回后无叶子），与「无叶子信息」不同：不回溯任何 entry
+  if (leafId === null) return [];
   let current =
 		(leafId ? byId.get(leafId) : undefined) ?? lastOfMapValues(byId);
   const activeIds = new Set<string>();

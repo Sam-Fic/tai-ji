@@ -178,13 +178,15 @@ function assembleFeatureHandlers(deps: AssembleRoutableHandlersDeps) {
           connectionIdOf: deps.artifactConnectionId,
         })
         : undefined,
+    // 产物发布唯一写口 artifactRepository 为必填（组合根恒注入与 canvas 导出共用的同一实例；
+    // transport 不兜底构造——本地 new 会与共享实例形成双套 reconcile 基线）。
     artifactFeatureHandler:
-      optional.artifactRegistry && optional.fileArtifactProvider && optional.commentService
+      optional.artifactRegistry && optional.fileArtifactProvider && optional.commentService && optional.artifactRepository
         ? new ArtifactFeatureMessageHandler({
           ...messaging,
           providerRegistry: optional.artifactRegistry,
           fileProvider: optional.fileArtifactProvider,
-          ...(optional.artifactRepository !== undefined ? { artifactRepository: optional.artifactRepository } : {}),
+          artifactRepository: optional.artifactRepository,
           commentService: optional.commentService,
           sendExtensionUiResponse: (sessionId, requestId, response, method) =>
             deps.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false,

@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   EXTENSION_ALIASES,
@@ -21,7 +21,7 @@ import {
   parseExtensionFeaturesFile,
   type ExtensionFeaturesSnapshot,
 } from '@zhushanwen/extension-protocol/extension-features'
-import { _resetExtensionFeaturesCacheForTest, isFeatureEnabled } from '@zhushanwen/pi-ext-kit/config'
+import { isFeatureEnabled } from '@zhushanwen/pi-ext-kit/config'
 import { foldTranscript, readResultWindow, type TranscriptEntryLike } from '@zhushanwen/session-core'
 
 import { buildExtensionFeaturesSnapshot } from '../../infra/pi/extension-features-file.js'
@@ -69,13 +69,10 @@ describe('子开关全链等价（codec → alias → derive → snapshot → pa
     expect(parsed).toEqual(snapshot)
     expect(parseExtensionFeaturesFile({ pkg: { f: 'yes' } })).toBeNull()
 
-    // 读侧：无 env（独立 pi）→ 全开（按 default）
-    vi.stubEnv('TAIJI_AGENT_DATA_DIR', '')
-    _resetExtensionFeaturesCacheForTest()
-    expect(isFeatureEnabled(GOAL, 'plan', true)).toBe(true)
-    expect(isFeatureEnabled(GOAL, 'todo', false)).toBe(false)
-    vi.unstubAllEnvs()
-    _resetExtensionFeaturesCacheForTest()
+    // 读侧：无 env（独立 pi）→ 全开（按 default）——注入面读（不碰进程级缓存）
+    const noEnvDeps = { env: { TAIJI_AGENT_DATA_DIR: '' } }
+    expect(isFeatureEnabled(GOAL, 'plan', true, noEnvDeps)).toBe(true)
+    expect(isFeatureEnabled(GOAL, 'todo', false, noEnvDeps)).toBe(false)
   })
 
   it('快照形状与 reader 语义对照：snapshot 值与派生值逐项一致', () => {

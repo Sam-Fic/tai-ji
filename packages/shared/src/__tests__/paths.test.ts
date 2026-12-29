@@ -52,6 +52,7 @@ import {
   getSubagentSessionsDir,
   getZcodeSessionDbPath,
 } from '../paths'
+import { isSubagentSessionFilePath } from '../session-store-paths'
 
 const DATA = '/tmp/taiji-shared-test-data'
 const SID = '019f9bd8-ee50-779d-a912-4a661683cf69'
@@ -180,6 +181,16 @@ describe('session 存储树各域推导函数', () => {
     expect(getSessionSubagentMessageDir(SID, DATA)).toBe(
       join(DATA, 'ext-sessions', SID, 'subagents', 'message'),
     )
+  })
+
+  it('域 9 嗅探谓词：isSubagentSessionFilePath 认 subagents/sessions 段（两分隔符同构）', () => {
+    expect(isSubagentSessionFilePath(join(DATA, 'ext-sessions', SID, 'subagents', 'sessions', 's-1.jsonl'))).toBe(true)
+    expect(isSubagentSessionFilePath('/d/ext-sessions/main-1/subagents/sessions/s-1.jsonl')).toBe(true)
+    expect(isSubagentSessionFilePath('C:\\d\\ext-sessions\\main-1\\subagents\\sessions\\s-1.jsonl')).toBe(true)
+    // 对照：主会话文件 / subagents 其他子域 / 普通路径均不误判
+    expect(isSubagentSessionFilePath(join(DATA, 'agent', 'sessions', '--ws--', 's-1.jsonl'))).toBe(false)
+    expect(isSubagentSessionFilePath(join(DATA, 'ext-sessions', SID, 'subagents', 'records', 'r.json'))).toBe(false)
+    expect(isSubagentSessionFilePath(join(DATA, 'ext-sessions', SID, 'btw', 'line.jsonl'))).toBe(false)
   })
 
   it('域 10 workflow：getSessionWorkflowDir → <root>/<sid>/workflow + runs / action-replies 子域', () => {

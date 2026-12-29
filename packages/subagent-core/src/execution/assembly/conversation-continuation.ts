@@ -338,6 +338,9 @@ export class ConversationContinuation {
         // 同 clientUuid 历史承诺命中：原承诺的生命周期（已 steer / 留守待补投）独立
         // 运作，本调用不再重复插播（二次 steer = 模型上下文双份注入）。回执 queued +
         // deduped 标记（原承诺若已 steer，形态由其自身 verdict 兑现，与本调用无关）。
+        // 原承诺已兑现（终局，投影态 delivered）：不会再投递，按已送达报 dispatched——
+        // 不把「已投递且不会再投」误报成 queued（stateOf 投影单源）。
+        if (this.queue.stateOf(id) === "delivered") return { delivery: "dispatched", deduped: true };
         return { delivery: "queued", deduped: true };
       }
       const sessionFile = piAnchorSessionFile(record);

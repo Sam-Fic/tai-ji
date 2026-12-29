@@ -2209,8 +2209,9 @@
     },
     {
       "id": "C-ext-21",
-      "summary": "rename-session 的 isSubagentSession 靠嗅探 sessionDir 含 <sep>subagents<sep> 段识别 subagent 会话并跳过重命名，与 subagent-core path-encoding.ts getSubagentSessionDir 的布局互为跨包隐式契约——session-store-layout-inversion（ADR-0151）后布局 = <dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/（分区键 mainSessionId，旧 encodeCwd 层消除），嗅探规则「含 <sep>subagents<sep> 段」对新布局同构命中无需形态分支；改任一端路径形态另一端必同步（改 path-encoding 布局须核对 llm.ts 嗅探仍同构命中；改嗅探须核对实际布局）；三模式入口（turn_end / message_end / rename_session 工具）均复用该检查",
+      "summary": "rename-session 的 isSubagentSession 靠嗅探 sessionDir 含 <sep>subagents<sep> 段识别 subagent 会话并跳过重命名，与 shared 单源谓词 isSubagentSessionFilePath（packages/shared/src/session-store-paths.ts，路径含 subagents/sessions 连续段；runtime 扫描侧同调）及 subagent-core path-encoding.ts getSubagentSessionDir 的布局互为跨包隐式契约——session-store-layout-inversion（ADR-0151）后布局 = <dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/（分区键 mainSessionId，旧 encodeCwd 层消除），嗅探规则「含 <sep>subagents<sep> 段」对新布局同构命中无需形态分支；改任一端路径形态另一端必同步（改布局须同步 shared 谓词与 llm.ts 嗅探；改名/改嗅探须核对实际布局）；三模式入口（turn_end / message_end / rename_session 工具）均复用该检查",
       "scope": [
+        "packages/shared/src/session-store-paths.ts",
         "packages/subagent-core/src/execution/assembly/path-encoding.ts",
         "extensions/universal/session/src/rename/**"
       ],

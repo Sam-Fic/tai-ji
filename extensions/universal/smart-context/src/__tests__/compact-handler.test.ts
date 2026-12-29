@@ -589,6 +589,43 @@ describe("后台触发线判定（U2 验收③）", () => {
 		const ctx = makeBgCtx(sampleEntriesNoCompaction(), { tokens: 990_000, contextWindow: 1_000_000 });
 		expect(manager.maybeStart(ctx)).toBe(false);
 	});
+	it("让位规则：pi compaction.enabled=false 时不让位（原生链不跑，后台早压接管）", async () => {
+		const gen = holdGeneration();
+		const bgState = createBackgroundCompactionState();
+		const pi = {
+			getAllTools: () => [],
+			getSettings: () => ({ compaction: { enabled: false } }),
+		} as unknown as ExtensionAPI;
+		const manager = createBackgroundCompactionManager(pi, () => bgState, () => normalizeSmartContextConfig({}));
+		// 990k 越过 pi 原生线（1M − 16384）：enabled=false → 不让位，启动后台早压
+		const ctx = makeBgCtx(sampleEntriesNoCompaction(), { tokens: 990_000, contextWindow: 1_000_000 });
+		expect(manager.maybeStart(ctx)).toBe(true);
+		gen.release(true);
+		await bgState.active?.done;
+	});
+	it("让位规则：阈值线跟随 pi 生效 compaction.reserveTokens（含模型 override 优先）", async () => {
+		const withPi = (compaction: unknown) => {
+			const pi = {
+				getAllTools: () => [],
+				getSettings: () => ({ compaction }),
+			} as unknown as ExtensionAPI;
+			const bgState = createBackgroundCompactionState();
+			return {
+				bgState,
+				manager: createBackgroundCompactionManager(pi, () => bgState, () => normalizeSmartContextConfig({})),
+			};
+		};
+		// 普通项：reserveTokens=100_000 → 让位线 900_000；950k 已到线 → 让位
+		// （缺省 16384 时让位线 983_616，同用量会启动——证明自定义值生效）
+		const custom = withPi({ reserveTokens: 100_000 });
+		expect(custom.manager.maybeStart(makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE))).toBe(false);
+		// 模型 override（zai/glm）优先于普通项：override 20_000 → 让位线 980_000；950k 未到线 → 启动
+		const gen = holdGeneration();
+		const overridden = withPi({ reserveTokens: 100_000, modelOverrides: { "zai/glm": { reserveTokens: 20_000 } } });
+		expect(overridden.manager.maybeStart(makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE))).toBe(true);
+		gen.release(true);
+		await overridden.bgState.active?.done;
+	});
 });
 
 describe("后台事件取消与独立熔断（U2 验收②：RL1）", () => {

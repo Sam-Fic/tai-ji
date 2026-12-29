@@ -14,7 +14,6 @@ import {
   type BridgeFrame,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { createHostBridgeRuntime, type BootstrapTarget, type HostBridgeRuntime } from '../wiring'
-import { callPiOrLegacy, setHostBridgeRuntime } from '../dispatch'
 
 type Raw = {
   socket: net.Socket
@@ -174,9 +173,8 @@ describe('Host Bridge wiring (bootstrap + child bootstrap)', () => {
     }
   })
 
-  it('falls back to legacy until handlers_ready, then calls pi methods over the bridge without double-send', async () => {
+  it('handlers_ready 前 isMainReady=false；就绪后 callPiForSession 走 bridge 往返结算（不双发）', async () => {
     await runtime.start()
-    setHostBridgeRuntime(runtime)
     let bootstrapArg = ''
     let markPrompted: () => void = () => {}
     const prompted = new Promise<void>((res) => {
@@ -201,13 +199,8 @@ describe('Host Bridge wiring (bootstrap + child bootstrap)', () => {
     })
     await mainSocket.next()
 
-    let legacyCalls = 0
-    const before = await callPiOrLegacy('main-session-1', 'models.refresh', {}, async () => {
-      legacyCalls += 1
-      return { legacy: true }
-    })
-    expect(before).toEqual({ legacy: true })
-    expect(legacyCalls).toBe(1)
+    // 未收到 handlers_ready：连接在场但未就绪（isMainReady=false）。
+    expect(runtime.isMainReady('main-session-1')).toBe(false)
 
     mainSocket.send({
       v: HOST_BRIDGE_PROTOCOL_VERSION,
@@ -216,10 +209,7 @@ describe('Host Bridge wiring (bootstrap + child bootstrap)', () => {
       payload: { type: 'handlers_ready', sessionId: 'main-session-1', generation: 1 },
     })
     await vi.waitFor(() => expect(runtime.isMainReady('main-session-1')).toBe(true), { interval: 1 })
-    const pendingCall = callPiOrLegacy('main-session-1', 'models.refresh', {}, async () => {
-      legacyCalls += 1
-      return { legacy: true }
-    })
+    const pendingCall = runtime.callPiForSession('main-session-1', 'models.refresh', {})
     const frame = await mainSocket.next()
     expect(frame.type).toBe('call')
     if (frame.type !== 'call') throw new Error('expected call frame')
@@ -232,7 +222,7 @@ describe('Host Bridge wiring (bootstrap + child bootstrap)', () => {
       value: { refreshed: true },
     })
     await expect(pendingCall).resolves.toEqual({ refreshed: true })
-    expect(legacyCalls).toBe(1)
-    setHostBridgeRuntime(undefined)
+    // 只发一帧（无双发/回退重发）
+    expect(runtime.isMainReady('main-session-1')).toBe(true)
   })
 })

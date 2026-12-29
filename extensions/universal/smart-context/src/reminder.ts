@@ -63,13 +63,20 @@ export function buildDegradationHintLine(): string {
 }
 
 /**
- * pi 内建自动压缩触发线（window − reserveTokens 默认值，权威值经 pi 包导出直读）。
+ * pi 内建自动压缩触发线（window − reserveTokens）。
  *
  * 单点化（S-4）：downshift 检测与待投复核谓词（index.ts 入队点）都要用这条线，两处各算
  * 一遍就会漂移；算式只在这里出现一次。
+ *
+ * reserveTokens 可传 pi 生效配置（`pi.getSettings().compaction` 的解析值，见 compact-handler
+ * 的 resolveEffectiveCompactionSettings）；缺省回落包根常量 DEFAULT_COMPACTION_SETTINGS
+ * （pi 未配 compaction.reserveTokens 时 getCompactionSettings 的解析结果与之同值）。
  */
-export function compactionTriggerLine(contextWindow: number): number {
-	return contextWindow - DEFAULT_COMPACTION_SETTINGS.reserveTokens;
+export function compactionTriggerLine(
+	contextWindow: number,
+	reserveTokens: number = DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+): number {
+	return contextWindow - reserveTokens;
 }
 
 /**

@@ -9,14 +9,13 @@ export default defineConfig({
   // provider-store-paths / model-tiers / workflow-contract 自足纯模块单列（顶层 exports 语义子入口的 dist 对应物：
   // publishConfig 整体替换后 npm 消费方解析 dist/aggregation.js 等，缺构建条目即
   // ERR_PACKAGE_PATH_NOT_EXPORTED——check-publish-surface 检查项 5 把关）
-  entry: ['src/index.ts', 'src/core/host-bridge/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts', 'src/fs-guard-entry.ts', 'src/aggregation.ts', 'src/provider-store-paths.ts', 'src/model-tiers.ts', 'src/model-ref.ts', 'src/workflow-contract.ts', 'src/session-path.ts', 'src/extension-features.ts'],
+  entry: ['src/index.ts', 'src/core/host-bridge/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts', 'src/fs-guard-entry.ts', 'src/aggregation.ts', 'src/provider-store-paths.ts', 'src/model-tiers.ts', 'src/model-ref.ts', 'src/workflow-contract.ts', 'src/pending-entries.ts', 'src/session-path.ts', 'src/extension-features.ts'],
   format: ['esm'],
   dts: true,
   clean: true,
   sourcemap: false,
-  // 运行时依赖 @zhushanwen/state-machine（M4 起）由 tsup 默认按 package.json
-  // dependencies external 化——dist 产物 import 外部包，npm 安装侧解析（发布位次
-  // 登记见 src/extensions/plan/state-machine.ts 模块头，D7③）
+  // 无 workspace 运行时依赖（typebox 为 npm 依赖，由 tsup 默认按 package.json
+  // dependencies external 化）——发布不要求基建包位次在先
   external: [],
   // package.json "type": "module"（ext-simplify-13）：tsup esm 默认输出 dist/*.js + *.d.ts
   // （此前无 type 声明时 esm 产物为 *.mjs）——publishConfig 指针已同步为 .js/.d.ts

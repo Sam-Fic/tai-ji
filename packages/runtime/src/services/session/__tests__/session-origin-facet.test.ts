@@ -140,4 +140,31 @@ describe('case-a-origin-02: runtime 接入 / 惰性回填 / persistSessionEnd �
     mkdirSync(metaPath)
     expect(() => ensureSessionOrigin(filePath, DIRECT)).toThrow()
   })
+
+  it('扫描路径降级：非法 origin / 回填写失败 → 会话仍在 scan 结果内（originSource=fallback）', () => {
+    const badOriginFile = makeSessionFile({ parentSession: 's-legacy' })
+    writeFileSync(
+      `${badOriginFile}.meta.json`,
+      JSON.stringify({ origin: { version: 1, origin: { kind: 'bogus' } }, x: 1 }),
+    )
+    // 回填写失败：.meta.json 路径被同名目录占据（atomicWrite rename 失败）
+    const backfillFailFile = makeSessionFile()
+    mkdirSync(`${backfillFailFile}.meta.json`, { recursive: true })
+
+    const all = scanPiSessions({ force: true })
+    const bad = all.find((m) => m.filePath === badOriginFile)
+    expect(bad).toBeDefined()
+    // 降级为 legacy 推导（parentSession → fork），且不覆写非法 origin 现场
+    expect(bad?.origin).toEqual({ kind: 'fork', sourceSessionId: 's-legacy' })
+    expect(bad?.originSource).toBe('fallback')
+    expect(JSON.parse(readFileSync(`${badOriginFile}.meta.json`, 'utf-8')).origin).toEqual({
+      version: 1,
+      origin: { kind: 'bogus' },
+    })
+
+    const failed = all.find((m) => m.filePath === backfillFailFile)
+    expect(failed).toBeDefined()
+    expect(failed?.origin).toEqual({ kind: 'direct' })
+    expect(failed?.originSource).toBe('fallback')
+  })
 })

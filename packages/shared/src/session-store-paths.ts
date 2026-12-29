@@ -185,6 +185,21 @@ export function getSessionSubagentSessionsDir(sessionId: string, dataDir: string
   return join(getSessionSubagentsDir(sessionId, dataDir), 'sessions')
 }
 
+/** 子代理会话路径段（`getSessionSubagentSessionsDir` 的末两段，嗅探谓词的事实锚）。 */
+const SUBAGENT_SESSION_PATH_SEGMENTS = ['subagents', 'sessions'] as const
+
+/**
+ * subagent 会话文件路径嗅探（纯谓词，不读盘）：路径含 `subagents/sessions` 连续段即真。
+ *
+ * 跨包路径形态单源：runtime 扫描侧（legacy origin 事实 `isSubagentSession`）与
+ * rename-session 扩展的嗅探（跳过自动改名）均按本谓词消歧——目录布局改名必须同步改
+ * 本函数（约束登记见 docs/constraints.json C-ext-21）。
+ */
+export function isSubagentSessionFilePath(filePath: string): boolean {
+  const normalized = `/${filePath.replace(/\\/g, '/').replace(/^\/+/, '')}`
+  return normalized.includes(`/${SUBAGENT_SESSION_PATH_SEGMENTS.join('/')}/`)
+}
+
 /** 子代理 record 执行状态文件目录（`<root>/<sessionId>/subagents/records/`）。 */
 export function getSessionSubagentRecordsDir(sessionId: string, dataDir: string): string {
   return join(getSessionSubagentsDir(sessionId, dataDir), 'records')

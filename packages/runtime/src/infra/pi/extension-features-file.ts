@@ -2,13 +2,12 @@
  * extension-features.json 写侧（W0 子开关派生快照）。
  *
  * 语义：spawn pi 前（rpc-client.start，紧邻 recordSpawnMarkers）把「已声明 features 的包 ×
- * 生效布尔表」覆盖写进 `<dataDir>/extension-features.json`（tmp + rename 原子写）。
+ * 生效布尔表」覆盖写进 `<dataDir>/extension-features.json`（统一 `atomicWrite`：tmp + rename）。
  * 这是 spawn 期派生快照（非权威、可删可重建）：权威事实 = mandatory-extensions.json（声明）
  * + disabled-packages.json（禁用键）。缺失 = 子开关全开（独立 pi 兼容）。
  *
  * 写失败上抛（调用方 rpc-client.start 不 catch → spawn 拒绝）——不静默全开。
  */
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
@@ -22,6 +21,7 @@ import {
   type ExtensionFeatureDeclaration,
 } from '@taiji/shared'
 
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { PiExtensionSettings } from './pi-extension-settings.js'
 import { getConfigDir, getPiAgentDir } from './pi-paths.js'
 
@@ -54,22 +54,12 @@ export function buildExtensionFeaturesSnapshot(
   return snapshot
 }
 
-/** 原子写快照文件（tmp + rename）；失败上抛（不静默）。 */
+/** 原子写快照文件（统一 atomicWrite 原语：tmp + rename + tmp 清理）；失败上抛（不静默）。 */
 export function writeExtensionFeaturesFile(dataDir: string, snapshot: ExtensionFeaturesSnapshot): void {
   const target = join(dataDir, EXTENSION_FEATURES_FILE_NAME)
-  mkdirSync(dirname(target), { recursive: true })
-  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`
-  try {
-    writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf-8')
-    renameSync(tmp, target)
-  } catch (e) {
-    try {
-      rmSync(tmp, { force: true })
-    } catch {
-      // tmp 清理失败不掩盖原始写错误
-    }
-    throw e
-  }
+  ensureDir(dirname(target))
+  const JSON_INDENT = 2
+  atomicWrite(target, JSON.stringify(snapshot, null, JSON_INDENT))
 }
 
 /**

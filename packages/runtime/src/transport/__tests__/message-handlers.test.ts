@@ -1181,7 +1181,7 @@ describe('SessionManagerHandler', () => {
     // 此处不再重复。
   })
 
-  it('MF-11 跨 active 幂等：__idempotencyKey 注入 → 确定性 deliveryId（sendChecked 同 id，seenId 判重吞重放）；缺省仍随机 id', async () => {
+  it('MF-1-7 幂等键独立键空间：__idempotencyKey 不作 messageId（deliveryId 恒裸 uuid）；同键重入按 processed 表回放首受理结果不双投；异键/无键照常新投', async () => {
     const delivery = makeMockDelivery()
     const sendChecked = vi.fn(async () => undefined)
     delivery.getOrCreateDelivery = vi.fn(() => ({
@@ -1192,18 +1192,25 @@ describe('SessionManagerHandler', () => {
       dispose: vi.fn(),
     }) as unknown as DeliveryHandleV2)
     const handler = new SessionManagerHandler(makeMockOptions({ delivery }))
-    // 同键两次 invokeAction（模拟 pi 重试同参）：条目 id 相同 → delivery 内核 seenId 判重吞第二条
-    const first = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-123' }, '')
+    // 同键两次 invokeAction（桥层重复帧）：首受理入 processed 表，第二次回放同一 messageId，不产生第二条投递
+    const first = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-123' }, '') as { messageId: string; accepted: boolean; willNotify: boolean }
     const second = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-123' }, '')
+    expect(sendChecked).toHaveBeenCalledTimes(1)
+    const firstEntryId = (sendChecked.mock.calls[0] as unknown as [unknown, { id: string }])[1].id
+    expect(firstEntryId).toBe(first.messageId)
+    expect(first.messageId).not.toBe('key-123')
+    expect(first.messageId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(second).toEqual(first)
+    // 同参不同键（两次合法发送）：各自新投、messageId 不同（不再内容派生吞重发）
+    const third = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-456' }, '') as { messageId: string }
     expect(sendChecked).toHaveBeenCalledTimes(2)
-    expect((sendChecked.mock.calls[0] as unknown as [unknown, { id: string }])[1].id).toBe('key-123')
-    expect((sendChecked.mock.calls[1] as unknown as [unknown, { id: string }])[1].id).toBe('key-123')
-    expect(first).toEqual({ messageId: 'key-123', accepted: true, willNotify: false })
-    expect(second).toEqual({ messageId: 'key-123', accepted: true, willNotify: false })
-    // 不带注入键：随机 deliveryId（marker 面现状不变）
-    const third = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello' }, '') as { messageId: string }
-    expect(third.messageId).not.toBe('key-123')
+    expect(third.messageId).not.toBe(first.messageId)
     expect(third.messageId).toMatch(/^[0-9a-f-]{36}$/)
+    // 不带注入键（marker 面）：随机 deliveryId，无幂等回放
+    const fourth = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello' }, '') as { messageId: string }
+    expect(sendChecked).toHaveBeenCalledTimes(3)
+    expect(fourth.messageId).not.toBe('key-123')
+    expect(fourth.messageId).toMatch(/^[0-9a-f-]{36}$/)
   })
 
   it('send → {messageId, accepted: true}（delivery.sendChecked 受理，busy 入队不拒绝）', async () => {

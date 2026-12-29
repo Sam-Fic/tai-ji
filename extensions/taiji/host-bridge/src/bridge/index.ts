@@ -8,6 +8,13 @@
  *   generation）——runtime 空窗调用挂起 pending promise 等此事件结算（不超时、不判死）；
  * - session_shutdown 注销 session 级方法（handler 不捕获失效旧 ctx）；
  * - 重复 bootstrap 且当前 READY 幂等，不重建连接。
+ *
+ * 进程槽（MF-1-11）：全部模块状态存 globalThis[Symbol.for] 槽（与 PiBridgeClient /
+ * deferred-methods 同范式）。pi reload（loader moduleCache:false 重求值）会重建模块级
+ * let，模块级状态复位 → generation 回 1 被 runtime 代际水位拒收 → bridge 永久不可
+ * READY（runtime→pi 控制调用无超时挂死）。槽延续使 generation 跳 reload 单调递增、
+ * currentSession/client 跨 reload 可见（session_shutdown 先注销再清空 unregister，
+ * 重加载后不重复注销不漏注销）。
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import {
@@ -31,13 +38,47 @@ type SessionState = {
   unregister: Array<() => void>
 }
 
-/** 最近一次 bootstrap 命令上下文（navigateTree 能力持有面；重 bootstrap 覆盖）。 */
-let latestCommandCtx: ExtensionCommandContext | undefined
-/** 当前会话态（bootstrap 与 session_start 谁后到都据此发 handlers_ready）。 */
-let currentSession: SessionState | undefined
-let generation = 0
-let client: PiBridgeClient | undefined
-let piRef: ExtensionAPI | undefined
+/** 进程槽内状态形状（generation 跨 reload 单调递增；client / currentSession 跨 reload 可见）。 */
+type BridgeRuntimeState = {
+  version: number
+  latestCommandCtx: ExtensionCommandContext | undefined
+  currentSession: SessionState | undefined
+  generation: number
+  client: PiBridgeClient | undefined
+  piRef: ExtensionAPI | undefined
+}
+
+const PROCESS_STATE_SLOT_KEY = 'taiji.pi-host-bridge.runtime'
+const PROCESS_STATE_SLOT_VERSION = 1
+
+/** 进程级运行时状态槽（Symbol.for 跨 bundle/reload 延续；version 校验防跨版本错配）。 */
+function runtimeState(): BridgeRuntimeState {
+  const holder = globalThis as Record<string | symbol, unknown>
+  const key = Symbol.for(PROCESS_STATE_SLOT_KEY)
+  const existing = holder[key]
+  if (typeof existing === 'object' && existing !== null) {
+    const rec = existing as Partial<BridgeRuntimeState>
+    if (rec.version !== PROCESS_STATE_SLOT_VERSION) {
+      throw new Error(
+        `host bridge runtime slot version mismatch (slot=${String(rec.version)} expected=${PROCESS_STATE_SLOT_VERSION}); ` +
+          'a different pi-host-bridge build already claimed this process slot',
+      )
+    }
+    return existing as BridgeRuntimeState
+  }
+  const fresh: BridgeRuntimeState = {
+    version: PROCESS_STATE_SLOT_VERSION,
+    latestCommandCtx: undefined,
+    currentSession: undefined,
+    generation: 0,
+    client: undefined,
+    piRef: undefined,
+  }
+  holder[key] = fresh
+  return fresh
+}
+
+const state = runtimeState()
 
 function sessionIdOf(ctx: ExtensionContext): string {
   const manager: unknown = ctx.sessionManager
@@ -68,12 +109,12 @@ function readMember(target: unknown, key: string): unknown {
 }
 
 function emitHandlersReady(): void {
-  if (client === undefined || client.state !== 'ready') return
-  generation += 1
-  client.emitEvent('host.lifecycle', {
+  if (state.client === undefined || state.client.state !== 'ready') return
+  state.generation += 1
+  state.client.emitEvent('host.lifecycle', {
     type: 'handlers_ready',
-    sessionId: currentSession?.sessionId ?? '',
-    generation,
+    sessionId: state.currentSession?.sessionId ?? '',
+    generation: state.generation,
     v: HOST_BRIDGE_PROTOCOL_VERSION,
   })
 }
@@ -85,7 +126,7 @@ function registerSessionMethods(ctx: ExtensionContext): Array<() => void> {
   // 延迟方法（其他扩展 mount 期经 registerDeferredMethod 登记的提供者）——bootstrap
   // 后与每次 session_start 都重 flush（channel.registerMethod 同 owner 幂等覆盖）。
   installDeferredMethods(ch)
-  if (piRef !== undefined) offs.push(registerCrossSessionSend(piRef))
+  if (state.piRef !== undefined) offs.push(registerCrossSessionSend(state.piRef))
   offs.push(
     ch.registerMethod(OWNER, 'system_prompt.get_current', async () => {
       const fullText = ctx.getSystemPrompt()
@@ -103,13 +144,13 @@ function registerSessionMethods(ctx: ExtensionContext): Array<() => void> {
       const label = typeof p.label === 'string' && (NAV_LABELS as readonly string[]).includes(p.label)
         ? p.label
         : 'taiji:revoked'
-      const nav: unknown = readMember(latestCommandCtx, 'navigateTree')
+      const nav: unknown = readMember(state.latestCommandCtx, 'navigateTree')
       if (typeof nav !== 'function') {
         throw Object.assign(new Error('navigateTree unavailable in this context'), { code: 'method_unavailable' })
       }
       const result: unknown = await (
         nav as (id: string, opts?: { summarize?: boolean; label?: string }) => Promise<unknown>
-      ).call(latestCommandCtx, p.entryId, { summarize: false, label })
+      ).call(state.latestCommandCtx, p.entryId, { summarize: false, label })
       const cancelled = isRecord(result) && result.cancelled === true
       return { cancelled }
     }),
@@ -153,7 +194,7 @@ function registerCrossSessionSend(pi: ExtensionAPI): () => void {
 }
 
 export function registerHostBridge(pi: ExtensionAPI): void {
-  piRef = pi
+  state.piRef = pi
   pi.registerCommand(HOST_BRIDGE_BOOTSTRAP_COMMAND, {
     description: 'Internal: bootstrap the taiji host bridge connection (ticket delivered by runtime)',
     handler: async (args: string, commandCtx: ExtensionCommandContext) => {
@@ -161,38 +202,38 @@ export function registerHostBridge(pi: ExtensionAPI): void {
       // （runner.js:760，session_start 事件上下文无此成员）——bootstrap 是本扩展唯一
       // 命令入口，其 handler 第二参即 ExtensionCommandContext，长期可用（guarded lazy
       // getters 读时求值）。navigate_tree bridge handler 由此取 navigate 能力。
-      latestCommandCtx = commandCtx
+      state.latestCommandCtx = commandCtx
       const payload: BridgeBootstrapPayload = decodeBootstrapArg(args)
-      const existing = client
+      const existing = state.client
       if (existing !== undefined && existing.state === 'ready' && existing.processInstanceId === payload.processInstanceId) {
         return // 相同 bootstrap 重复到达且当前 READY：幂等，不重建连接
       }
-      client = installPiBridgeClient(payload)
-      await client.connect()
+      state.client = installPiBridgeClient(payload)
+      await state.client.connect()
       // MF-4①：channel 可用即订阅 host.lifecycle 事实缓存——child.ready 先于首次
       // bridgeReady 调用到达不丢失（事件驱动结算，无轮询）。
-      subscribeHostLifecycle(client)
-      installDeferredMethods(client)
-      if (currentSession !== undefined) {
-        registerSessionMethods(currentSession.ctx)
+      subscribeHostLifecycle(state.client)
+      installDeferredMethods(state.client)
+      if (state.currentSession !== undefined) {
+        registerSessionMethods(state.currentSession.ctx)
         emitHandlersReady()
       }
     },
   })
 
   pi.on('session_start', async (_event: unknown, ctx: ExtensionContext) => {
-    for (const off of currentSession?.unregister ?? []) off()
+    for (const off of state.currentSession?.unregister ?? []) off()
     const unregister = registerSessionMethods(ctx)
-    currentSession = { ctx, sessionId: sessionIdOf(ctx), unregister }
+    state.currentSession = { ctx, sessionId: sessionIdOf(ctx), unregister }
     if (getHostBridgeChannel()?.state === 'ready') emitHandlersReady()
   })
 
   pi.on('session_shutdown', async () => {
-    for (const off of currentSession?.unregister ?? []) off()
-    if (currentSession !== undefined) currentSession = { ...currentSession, unregister: [] }
+    for (const off of state.currentSession?.unregister ?? []) off()
+    if (state.currentSession !== undefined) state.currentSession = { ...state.currentSession, unregister: [] }
     // MF-7：注销 session 级 handler 时同步失效 server 端代际（switch_session 空窗可见，
     // isMainReady 转 false；已挂起 waiter 保留等新代际，不失败）。
-    client?.emitEvent('host.lifecycle', { type: 'handlers_unready' })
+    state.client?.emitEvent('host.lifecycle', { type: 'handlers_unready' })
   })
 
 }

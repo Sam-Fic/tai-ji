@@ -175,6 +175,55 @@ export function isAutoCompactTriggered(tokens: number, contextWindow: number, ra
 	return tokens >= contextWindow * ratio;
 }
 
+/** pi 生效压缩设置（让位判定输入）。 */
+interface EffectiveCompactionSettings {
+	/** pi 原生自动压缩开关；false 时原生压缩链不会跑，本包后台早压不得让位。 */
+	enabled: boolean;
+	/** 原生压缩触线的保留预算（window − reserveTokens 即触发线）。 */
+	reserveTokens: number;
+}
+
+/**
+ * 读 pi 生效压缩设置（让位判定输入）：ExtensionContext 无设置读取通道（AS10），但
+ * ExtensionAPI 有 `getSettings()`（pi 实装：loader.js getSettings → agent-session.js:2941
+ * `settingsManager.getSettings()`，返回 global+project 合并后的生效 Settings）；其
+ * `compaction` 段字段逐项按 pi 自身解析序回落（modelOverrides["provider/id"] → 普通项 →
+ * 包根常量，与 settings-manager.js getCompactionSettings 同序）——本函数只复刻回落序，
+ * 不吞异常地沉默：读不到（通道缺失、取设置抛错）回落常量并留日志。
+ */
+function resolveEffectiveCompactionSettings(
+	pi: ExtensionAPI,
+	model: { provider: string; id: string } | undefined,
+): EffectiveCompactionSettings {
+	const fallback: EffectiveCompactionSettings = {
+		enabled: DEFAULT_COMPACTION_SETTINGS.enabled,
+		reserveTokens: DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+	};
+	if (typeof pi.getSettings !== "function") return fallback;
+	let settings: unknown;
+	try {
+		settings = pi.getSettings();
+	} catch (error) {
+		debugLog(`compaction settings read failed, using defaults: ${toErrorMessage(error)}`);
+		return fallback;
+	}
+	const compaction = isRecord(settings) && isRecord(settings.compaction) ? settings.compaction : undefined;
+	if (!compaction) return fallback;
+	const enabled = typeof compaction.enabled === "boolean" ? compaction.enabled : fallback.enabled;
+	const overrides = isRecord(compaction.modelOverrides) ? compaction.modelOverrides : undefined;
+	const modelKey = model ? `${model.provider}/${model.id}` : undefined;
+	const rawModelEntry = overrides && modelKey !== undefined ? overrides[modelKey] : undefined;
+	const modelEntry = isRecord(rawModelEntry) ? rawModelEntry : undefined;
+	const usable = (value: unknown): value is number =>
+		typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+	const reserveTokens = usable(modelEntry?.reserveTokens)
+		? modelEntry.reserveTokens
+		: usable(compaction.reserveTokens)
+			? compaction.reserveTokens
+			: fallback.reserveTokens;
+	return { enabled, reserveTokens };
+}
+
 /**
  * dropped 终局的细分原因（通知文案分派用）：dropped 本身只说明「本次结果未落盘」，不说明
  * 上下文是否被动过——preempted / session-mismatch / branch-diverged 下上下文已被另一轮压缩、
@@ -816,9 +865,14 @@ export function createBackgroundCompactionManager(
 		// reserveTokens）时不启动后台早压——让位给紧随其后的 pi 原生压缩链（该链经
 		// session_before_compact 仍走本包双模式接管，质量不打折），避免同一回合双份
 		// LLM 摘要生成与随后取消丢弃。让位判定用 >=（pi 自身 shouldCompact 用严格 >，
-		// 提前让位无副作用）。仅本自动入口生效；工具/手动路径不查让位线。
-		if (usage.tokens >= compactionTriggerLine(usage.contextWindow)) {
-			debugLog(`background compaction yields to native compaction line (tokens=${usage.tokens} >= ${compactionTriggerLine(usage.contextWindow)})`);
+		// 提前让位无副作用）。阈值线与开关取 pi 生效配置（resolveEffectiveCompactionSettings，
+		// pi 的 compaction.reserveTokens 与每模型 override 均可配）：compaction.enabled=false
+		// 时 pi 原生链不会跑，不让位（否则两侧都不压缩）。仅本自动入口生效；工具/手动路径
+		// 不查让位线。
+		const nativeCompaction = resolveEffectiveCompactionSettings(pi, ctx.model);
+		const nativeTriggerLine = compactionTriggerLine(usage.contextWindow, nativeCompaction.reserveTokens);
+		if (nativeCompaction.enabled && usage.tokens >= nativeTriggerLine) {
+			debugLog(`background compaction yields to native compaction line (tokens=${usage.tokens} >= ${nativeTriggerLine})`);
 			return false;
 		}
 

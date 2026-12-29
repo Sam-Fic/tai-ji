@@ -7,7 +7,8 @@
  *
  * 幂等：`idempotency:'required'` 方法缺 key 即 invalid_params；同主体同方法同 key
  * 的并发请求合并在途 promise（在途合并语义：settle 后删除——跨请求幂等归业务服务
- * 按确定性条目 id 判重（session.send 的 deliveryId = idempotencyKey），跨重启归
+ * 自持键空间判重（session.send 由 handler 的 processed 表按 idempotencyKey 回放首受理
+ * 结果），跨重启归
  * outbox 记录；失败结果不永久缓存，重试真实执行）。主体撤销/断连时
  * purgeProcess 清理该主体全部残留（生命周期封口，内存不单调增长）。
  */
@@ -117,7 +118,7 @@ export class MethodRouter {
       const promise = this.runHandler(method, handle, params, ctx)
       this.idempotency.set(key, promise)
       // 在途合并：settle 后解除缓存（成功不跨请求缓存——重试须真实重放，幂等由业务
-      // 条目 id 判重；失败更不缓存，否则同键重试永远拿到同一失败）。finally 持有
+      // 侧自持键空间判重；失败更不缓存，否则同键重试永远拿到同一失败）。finally 持有
       // promise 引用到 settle，无泄漏窗口。
       void promise.then(
         () => {

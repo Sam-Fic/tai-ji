@@ -12,6 +12,7 @@ import {
   InvalidSessionOriginMetaError,
   applyOriginBackfill,
   buildManagedSessionFacet,
+  deriveLegacyOrigin,
   encodeSessionOrigin,
   parseSessionOrigin,
   readFirstJsonlLineSync,
@@ -26,6 +27,8 @@ import type {
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { parseJsonlWarnOnMalformed, readTailEntries } from '../../utils/jsonl.js'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
+// 子代理会话路径谓词（共享单源，约束登记 C-ext-21）：与 rename-session 拡展嗅探同源
+import { isSubagentSessionFilePath } from '@taiji/shared/session-store-paths'
 // 活跃路径裁剪纯函数（message-revoke U6a 交付的导出 SSOT——runtime 派生读者按 census §4.1
 // 复用，不自含重复实现）
 import { computeActivePathEntries } from './session-entry-mapper.js'
@@ -261,11 +264,6 @@ function readMetaSidecarObject(filePath: string): Record<string, unknown> {
   } catch {
     return {}
   }
-}
-
-/** subagent 会话文件判定（存储树路径：`.../subagents/sessions/<id>.jsonl`）。 */
-function isSubagentSessionPath(filePath: string): boolean {
-  return /[\\/]subagents[\\/]sessions[\\/]/.test(filePath)
 }
 
 /**
@@ -1050,23 +1048,44 @@ function buildScannedMeta(
   const agentBinding = readAgentBinding(filePath)
   // Slice A / R2 读侧 origin 接入：buildManagedSessionFacet 为唯一 facet 构造入口；
   // meta.origin 唯一权威，缺键走 fallback + 惰性回填（写后缓存失效）。
+  // 扫描是发现路径：origin 派生降级为辅助——meta.origin 非法（或在回填写盘失败时）
+  // 不得抛 scanFail 把会话从列表丢成零痕迹（降级为 legacy 推导 + originSource='fallback'
+  // 显式标注未知）。显式写端点（create/restore/fork）仍 fail-fast 抛
+  // InvalidSessionOriginMetaError。
   const legacy: LegacyOriginFacts = {
-    isSubagentSession: isSubagentSessionPath(filePath),
+    isSubagentSession: isSubagentSessionFilePath(filePath),
     spawnSource: agentBinding?.spawnSource,
     parentSession: header.parentSession,
   }
-  const facet = buildManagedSessionFacet({
-    id: header.id,
-    meta: readMetaSidecarObject(filePath),
-    legacy,
-  })
-  let originSource: 'meta' | 'fallback' = facet.originSource
-  if (facet.originSource === 'fallback') {
-    // S-5：回填成功才报 meta（文件消失等未写盘形态保留 fallback 溯源）。
-    originSource = ensureSessionOrigin(filePath, legacy).source
+  let origin: SessionOrigin
+  let originSource: 'meta' | 'fallback'
+  try {
+    const facet = buildManagedSessionFacet({
+      id: header.id,
+      meta: readMetaSidecarObject(filePath),
+      legacy,
+    })
+    origin = facet.origin
+    originSource = facet.originSource
+  } catch (e) {
+    // 降级策略（MF-1-5）：扫描是只读发现路径，origin 派生降级为辅助——非法 meta.origin
+    // 不得抛 scanFail 把会话从列表丢成零痕迹；用 legacy 推导 + fallback 溯源并留痕。
+    console.warn(`[session-file-utils] scan origin degraded to legacy fallback: ${filePath}`, e)
+    origin = deriveLegacyOrigin(legacy)
+    originSource = 'fallback'
+  }
+  if (originSource === 'fallback') {
+    try {
+      // S-5：回填成功才报 meta（文件消失等未写盘形态保留 fallback 溯源）。
+      originSource = ensureSessionOrigin(filePath, legacy).source
+    } catch (e) {
+      // 降级策略（MF-1-5）：回填写盘失败（权限/磁盘）不阻断发现——保留 legacy 推导与
+      // fallback 溯源（§4 ⑤ 登记语义）；显式写端点仍 fail-fast。
+      console.warn(`[session-file-utils] scan origin backfill failed (kept fallback): ${filePath}`, e)
+    }
   }
   return {
-    origin: facet.origin,
+    origin,
     originSource,
     id: header.id,
     filePath,

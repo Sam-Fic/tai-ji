@@ -34,7 +34,6 @@ import { openSync, readSync, closeSync, fstatSync } from "node:fs";
 import {
   attemptedFacts,
   deferralFacts,
-  deliveredFacts,
   factsFromDeliveryRecord,
   initialDeliveryFacts,
   projectDeliveryState,
@@ -216,6 +215,7 @@ export class ChatDeliveryQueue {
    * 投递事实内存态（唯一的四态投影状态机 = session-core facet 的 projectDeliveryState + facts 转移；
    * 与主会话 outbox 共用同一台机）。持久形状不变（记录仍无 attempted/lastError 落盘）：
    * 新实例无内存事实 = 回落到存储事实（终局集 hasTerminal）→ queued（at-least-once 重投）。
+   * 终局兑现即驱逐（markDelivered）——终态事实由 store.hasTerminal 兜底，facts 不无界增长。
    */
   private readonly facts = new Map<string, DeliveryFacts>();
   private readonly fs: ChatDeliveryTailFs;
@@ -322,7 +322,10 @@ export class ChatDeliveryQueue {
   markDelivered(id: string): void {
     try {
       this.store.ack(id);
-      this.facts.set(id, deliveredFacts(this.factsOf(id)));
+      // 终态驱逐：兑现后内存 facts 释放（终局事实由存储终局集 store.hasTerminal 兜底，
+      // factsOf 回退读存储仍是 delivered）——facts 只持未终局承诺的尝试/失败事实，
+      // 不驱逐会随承诺总数无界增长。
+      this.facts.delete(id);
     } catch (err) {
       this.log(`delivery ack persist failed — promise stays queued (at-least-once redelivery)`, err);
     }

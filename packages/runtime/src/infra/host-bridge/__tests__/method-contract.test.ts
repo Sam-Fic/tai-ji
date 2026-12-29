@@ -19,7 +19,7 @@ import {
 import type { ArtifactFeatureMessageHandler } from '../../../transport/artifact-feature-message-handler'
 import type { CanvasMessageHandler } from '../../../transport/canvas-message-handler'
 import type { SessionManagerHandler } from '../../../transport/session-manager-handler'
-import type { HostDialogQueue } from '../dialog-queue'
+import type { HostDialogQueue } from '../../../services/host-dialog-queue'
 
 function ctx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
   return {

@@ -980,7 +980,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 **依据**：五套存量实现的差异全是机制差异而非语义差异（goal≈canvas、plan≈run 简化版的同构关系佐证）；缺的不是规范是共享载体——「抄一份手艺」在最近的新领域（归档单元）重复发生是直接证据。
 
-**登记**：实装 = `packages/state-machine`（define / transition / run-transition / illegal / testing / types + README + vitest 挂 taijiTestConfig 防线）；五域与归档单元机器声明落点见决策 3/4；打包接线 = runtime tsup `noExternal` + subagent-core 档 1 `noExternal`（该包 npm dist 为 ESM-only，CJS require 链断链防御）+ extension-protocol 与 goal 的 package.json dependencies + 仓库根 extension-dependencies.json；发布位次 = 基建包先于依赖它的 extension-protocol / goal 版本进 npm（changeset 依赖图自然保证，发布 PR 人工核对一次——extension-protocol 由零依赖变有依赖，位次断链时 npm 消费者会装到缺依赖版本）。领域登记见 [domain-model.md](../domain-model.md)「状态机基建」节；[ARCHITECTURE.md](../ARCHITECTURE.md) 共享基建节。设计文档为 tech-design 工作流产物（`~/.agents/skill-data/tech-design/<slug>/state-machine-infrastructure.md`，不入库），本条即基建落位与五域迁移决策的现行登记处。
+**登记**：实装 = `packages/state-machine`（define / transition / run-transition / illegal / testing / types + README + vitest 挂 taijiTestConfig 防线）；五域与归档单元机器声明落点见决策 3/4；打包接线 = runtime tsup `noExternal` + subagent-core 档 1 `noExternal`（该包 npm dist 为 ESM-only，CJS require 链断链防御）+ goal 的 package.json dependencies + 仓库根 extension-dependencies.json；发布位次 = 基建包先于依赖它的 goal 版本进 npm（changeset 依赖图自然保证，发布 PR 人工核对一次——位次断链时 npm 消费者会装到缺依赖版本；extension-protocol 已随 plan 机器迁移移除该依赖，不参与位次）。领域登记见 [domain-model.md](../domain-model.md)「状态机基建」节；[ARCHITECTURE.md](../ARCHITECTURE.md) 共享基建节。设计文档为 tech-design 工作流产物（`~/.agents/skill-data/tech-design/<slug>/state-machine-infrastructure.md`，不入库），本条即基建落位与五域迁移决策的现行登记处。
 
 ### ADR-0153 session 归档存储：镜像布局 + 簿记聚合根 + 归档态为文件位置派生态（不进运行时状态机）（2026-10-20 设计落地，session-archive）
 

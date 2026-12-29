@@ -2566,6 +2566,10 @@ describe("ChatDeliveryQueue — 统一投递状态机（facts 转移，与主会
     q.markDelivered(a.id);
     expect(q.stateOf(a.id)).toBe("delivered");
     expect(q.stateOf(b.id)).toBe("queued");
+    // S-1-1 终态驱逐：兑现后内存 facts 不持该 id（终局事实由 store.hasTerminal 兜底）
+    const facts = (q as unknown as { facts: Map<string, unknown> }).facts;
+    expect(facts.has(a.id)).toBe(false);
+    expect(facts.has(b.id)).toBe(true);
     // 重载（宿主重启后的新实例，无内存事实）——终局事实取持久终局集，attempted 不落盘
     const reloaded = new ChatDeliveryQueue("sa-1", store);
     expect(reloaded.stateOf(a.id)).toBe("delivered");
@@ -2782,6 +2786,23 @@ describe("Continuation busy 受理（subagent-message-steer）", () => {
     const second = cont.onMessage("same text", "tc-5");
     expect(second).toEqual({ delivery: "queued", deduped: true });
     // 插播只发一次（第二次受理不重复 issueChatSteer——双份注入防线）。
+    expect(steer.issued).toHaveLength(1);
+    expect(store.lines).toHaveLength(1);
+  });
+
+  it("busy + 已兑现承诺同 clientUuid 重发 → 回执 dispatched+deduped（不误报 queued）", async () => {
+    const store = makeMemoryStore();
+    const queue = new ChatDeliveryQueue("sa-dq", store);
+    const steer: SteerCalls = { issued: [], steerAvailable: true, issuedOutcome: true };
+    const { cont, dispatched } = startBusyTurn(steer, queue);
+    await vi.waitFor(() => expect(dispatched.length).toBe(1), { interval: 1 });
+
+    const first = cont.onMessage("same text", "tc-6");
+    expect(first).toEqual({ delivery: "steer", deduped: false });
+    // 承诺已兑现（终局）：投影态 delivered 由 store.hasTerminal 兜底（facts 已驱逐）。
+    queue.markDelivered(store.lines[0]!.id);
+    const second = cont.onMessage("same text", "tc-6");
+    expect(second).toEqual({ delivery: "dispatched", deduped: true });
     expect(steer.issued).toHaveLength(1);
     expect(store.lines).toHaveLength(1);
   });

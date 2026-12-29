@@ -39,7 +39,7 @@ import type { MessageManageService } from '../services/session/message-manage-se
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import type { PendingUIRequest, PendingUIRequestResolved } from '../services/extension-timeout-manager.js'
-import { HostDialogQueue } from '../infra/host-bridge/dialog-queue.js'
+import type { HostDialogBundle, HostDialogQueue } from '../services/host-dialog-queue.js'
 import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHandler } from './connection-manager.js'
 import type { ArtifactService } from '../services/artifact-service.js'
 import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
@@ -146,7 +146,10 @@ export interface RuntimeServerOptionalServices {
   /** artifacts + preview + comment 基建：provider 注册表 / file provider / comment service（组合根注入）。 */
   artifactRegistry?: ArtifactProviderRegistry
   fileArtifactProvider?: FileArtifactProvider
-  /** 产物发布唯一写口（缺省由 fileArtifactProvider 构造；组合根注入共享实例） */
+  /**
+   * 产物发布唯一写口（组合根注入共享实例；与 canvas 导出共用同一实例）。缺席时
+   * artifactFeatureHandler 不装配（不再由 transport 本地兜底构造）。
+   */
   artifactRepository?: ArtifactRepository
   commentService?: CommentService
   handoff?: HandoffService
@@ -228,6 +231,13 @@ export interface RuntimeServerOptionalServices {
    * workflow_next_unsupported 防御分支（存量测试装配缺省）。
    */
   workflowNext?: WorkflowNextRpcPort
+  /**
+   * C1 对话框域装配件（挂起 UI 单表 + bridge dialog 串行队列，成对实例）：组合根经
+   * createHostDialogBundle() 构造后注入（runtime-layering §2：transport 不 value import
+   * 状态ful services 类，实例由组合根注入）。缺省 = 不装配 bridge 队列（bridge dialog
+   * 编排路径 fail-fast 报错）；生产组合根恒注入。
+   */
+  hostDialog?: HostDialogBundle
 }
 
 /**
@@ -286,15 +296,26 @@ export class RuntimeServer implements IMessageBroker {
   // the `as unknown as XxxHandlerContext` cast the field-initializer needed.
   private extensionTimeoutMgr = new ExtensionTimeoutManager()
   /**
+   * C1 对话框域注入件（optional.hostDialog）：bridge dialog 串行队列 + 配对的挂起 UI
+   * 单表（队列的跨队列互斥数据源 = 同一 manager 实例，故成对注入；注入时覆盖本地
+   * 缺省 manager，两者不混用）。
+   */
+  private hostDialog?: HostDialogBundle
+  /**
    * bridge dialog 串行队列（C1 对话框域）：每 rootSessionId 一条；跨队列互斥数据源 =
    * 同一挂起单表（旧链 marker 请求计入），摘除边沿事件驱动解除等待（无轮询）。
    */
+  private get dialogQueue(): HostDialogQueue {
+    const bundle = this.hostDialog
+    if (bundle === undefined) {
+      throw new Error(
+        'RuntimeServer: C1 对话框域未装配——setServices optional.hostDialog 传 createHostDialogBundle()（transport 不兜底构造 HostDialogQueue）',
+      )
+    }
+    return bundle.dialogQueue
+  }
   /** bridge dialog 的 requestId → origin 映射（MF-5 断连收尸按 origin 批量取消）。 */
   private readonly bridgeDialogOrigins = new Map<string, string>()
-  private readonly dialogQueue = new HostDialogQueue({
-    pendingCountOf: (rootSessionId) => this.extensionTimeoutMgr.sessionRequestCount(rootSessionId),
-    onPendingSettled: (rootSessionId, cb) => this.extensionTimeoutMgr.onSettled(rootSessionId, cb),
-  })
   // ── MF-10 双向互斥（旧链侧）：旧链 dialog 展示期占位与挂起登记 ──
   /** 旧链已展示 dialog 的占位 release（requestId → release 闭包；摘除口释放）。 */
   private readonly legacyDialogReleases = new Map<string, () => void>()
@@ -380,7 +401,13 @@ export class RuntimeServer implements IMessageBroker {
   private assignServices(session: ISessionService, config: IConfigService, model: IModelService, optional: RuntimeServerOptionalServices): void {
     // genStats（composer-gen-stats D4）：恢复路径 RPC 路由依赖（sessionHandler ctx 读
     // this.genStatsService）；其余可选服务由 assembleOptionalHandlers 按域自行解构。
-    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, summaryPublisher, artifact, artifactRepository } = optional
+    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, summaryPublisher, artifact, artifactRepository, hostDialog } = optional
+    // C1 对话框域：成对注入（队列互斥数据源与挂起单表同实例）；未注入时 bridge 队列
+    // 路径 fail-fast（见 dialogQueue getter）。
+    if (hostDialog !== undefined) {
+      this.hostDialog = hostDialog
+      this.extensionTimeoutMgr = hostDialog.extensionTimeoutMgr
+    }
     this.zcodeProviderMirrorSync = zcodeProviderMirrorSync
     this.gitService = git
     this.fileService = file

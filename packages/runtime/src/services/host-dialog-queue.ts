@@ -12,6 +12,7 @@
  */
 import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 import type { BridgeActor } from '@zhushanwen/extension-protocol/host-bridge'
+import { ExtensionTimeoutManager } from './extension-timeout-manager.js'
 
 export type DialogTask = {
   requestId: string
@@ -350,5 +351,26 @@ export class HostDialogQueue {
   private cleanupRoot(rootSessionId: string): void {
     const queue = this.queues.get(rootSessionId)
     if (queue !== undefined && queue.length === 0) this.queues.delete(rootSessionId)
+  }
+}
+
+/** 对话框域装配件：挂起 UI 单表 + bridge 串行队列（队列跨队列互斥数据源绑定同一 manager 实例）。 */
+export type HostDialogBundle = {
+  extensionTimeoutMgr: ExtensionTimeoutManager
+  dialogQueue: HostDialogQueue
+}
+
+/**
+ * 对话框域装配单点（组合根与轻量测试装配共用）：成对构造挂起单表与队列，避免两处
+ * 分别接线导致「队列的互斥数据源」与「server 登记的挂起单表」不是同一实例。
+ */
+export function createHostDialogBundle(): HostDialogBundle {
+  const extensionTimeoutMgr = new ExtensionTimeoutManager()
+  return {
+    extensionTimeoutMgr,
+    dialogQueue: new HostDialogQueue({
+      pendingCountOf: (rootSessionId) => extensionTimeoutMgr.sessionRequestCount(rootSessionId),
+      onPendingSettled: (rootSessionId, cb) => extensionTimeoutMgr.onSettled(rootSessionId, cb),
+    }),
   }
 }

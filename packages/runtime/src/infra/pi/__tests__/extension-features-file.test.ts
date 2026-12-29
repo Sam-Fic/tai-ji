@@ -18,7 +18,6 @@ import {
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../../test-guard/integration-gate.ts'
 import {
   ExtensionFeaturesFileError,
-  _resetExtensionFeaturesCacheForTest,
   isFeatureEnabled,
   readExtensionFeatures,
 } from '@zhushanwen/pi-ext-kit/config'
@@ -29,12 +28,10 @@ let dir: string
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'ext-features-'))
-  _resetExtensionFeaturesCacheForTest()
 })
 
 afterEach(() => {
   vi.unstubAllEnvs()
-  _resetExtensionFeaturesCacheForTest()
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 
@@ -56,35 +53,34 @@ describe('buildExtensionFeaturesSnapshot（纯函数）', () => {
 
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`extension-features.json 读写 round-trip（${INTEGRATION_TESTS_SKIP_REASON}）`, () => {
   it('writeExtensionFeaturesFile → readExtensionFeatures / isFeatureEnabled 一致（tmp+rename 原子写）', () => {
-    vi.stubEnv('TAIJI_AGENT_DATA_DIR', dir)
+    const readDeps = { env: { TAIJI_AGENT_DATA_DIR: dir } }
     const snapshot = { '@zhushanwen/pi-goal': { plan: false, todo: true } }
     writeExtensionFeaturesFile(dir, snapshot)
 
     // 原子写：目录里只剩目标文件（无 tmp 残留），内容是合法快照
     expect(readFileSync(join(dir, EXTENSION_FEATURES_FILE_NAME), 'utf-8')).toContain('"plan": false')
-    expect(readExtensionFeatures()).toEqual(snapshot)
-    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', true)).toBe(false)
-    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'todo', false)).toBe(true)
-    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'missing', true)).toBe(true)
+    expect(readExtensionFeatures(readDeps)).toEqual(snapshot)
+    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', true, readDeps)).toBe(false)
+    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'todo', false, readDeps)).toBe(true)
+    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'missing', true, readDeps)).toBe(true)
   })
 
   it('文件缺失 → readExtensionFeatures null，isFeatureEnabled 按 default', () => {
-    vi.stubEnv('TAIJI_AGENT_DATA_DIR', dir)
-    expect(readExtensionFeatures()).toBeNull()
-    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', true)).toBe(true)
-    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', false)).toBe(false)
+    const readDeps = { env: { TAIJI_AGENT_DATA_DIR: dir } }
+    expect(readExtensionFeatures(readDeps)).toBeNull()
+    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', true, readDeps)).toBe(true)
+    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', false, readDeps)).toBe(false)
   })
 
   it('TAIJI_AGENT_DATA_DIR 缺失（独立 pi）→ 全开', () => {
-    vi.stubEnv('TAIJI_AGENT_DATA_DIR', '')
-    expect(readExtensionFeatures()).toBeNull()
-    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', true)).toBe(true)
+    const readDeps = { env: { TAIJI_AGENT_DATA_DIR: '' } }
+    expect(readExtensionFeatures(readDeps)).toBeNull()
+    expect(isFeatureEnabled('@zhushanwen/pi-goal', 'plan', true, readDeps)).toBe(true)
   })
 
   it('JSON 非法 → 抛 ExtensionFeaturesFileError（fail-visible）', () => {
-    vi.stubEnv('TAIJI_AGENT_DATA_DIR', dir)
     writeFileSync(join(dir, EXTENSION_FEATURES_FILE_NAME), '{ broken', 'utf-8')
-    expect(() => readExtensionFeatures()).toThrow(ExtensionFeaturesFileError)
+    expect(() => readExtensionFeatures({ env: { TAIJI_AGENT_DATA_DIR: dir } })).toThrow(ExtensionFeaturesFileError)
   })
 
   it('写失败上抛（dataDir 是文件不是目录 → mkdir 失败）', () => {

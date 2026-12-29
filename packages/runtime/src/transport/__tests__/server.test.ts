@@ -17,6 +17,7 @@ import type { IProviderCredentialResolver } from '../../services/ports/provider-
 import type { SkillRegistry } from '../../services/skill-registry.js'
 import type { SessionSummaryPublisher } from '../../services/session/session-summary-publisher.js'
 import { ExtensionTimeoutManager } from '../../services/extension-timeout-manager.js'
+import { createHostDialogBundle } from '../../services/host-dialog-queue.js'
 import { ExtensionMessageHandler } from '../extension-message-handler.js'
 import { RuntimeServer } from '../server.js'
 import { subagentVirtualId, VID_RPC_REJECTED_CODE, type ClientMessage } from '@taiji/shared'
@@ -204,6 +205,7 @@ function makeNotifyServer(publisher: SessionSummaryPublisher, rpcClient: { sendE
   const bus = { publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), unsubscribeAll: vi.fn(), clearSession: vi.fn(), forgetSession: vi.fn() }
   server.setMessageBus(bus as unknown as IMessageBus)
   server.setServices(sessionService, configService, modelService, {
+    hostDialog: createHostDialogBundle(),
     skillRegistry: {} as SkillRegistry,
     providerCredentialResolver: {} as IProviderCredentialResolver,
     connectionTester: {} as IModelConnectionTester,
@@ -610,6 +612,7 @@ function makeInvalidationServer(client: { sendExtensionUiResponse: (id: string, 
   const server = new RuntimeServer(0, '/mock-project-root', 'token')
   server.setMessageBus(bus as unknown as IMessageBus)
   server.setServices(sessionService, configService, modelService, {
+    hostDialog: createHostDialogBundle(),
     skillRegistry: {} as SkillRegistry,
     providerCredentialResolver: {} as IProviderCredentialResolver,
     connectionTester: {} as IModelConnectionTester,
@@ -837,7 +840,7 @@ describe('server.handleMessage — vid 兜底守卫（runtime 侧防线）', () 
 describe('MF-10 双向互斥：bridge busy 时旧链 dialog 挂起，root 空闲边沿补投', () => {
   function busyBridgeRoot(server: RuntimeServer, sessionId: string): { resolve: (v: unknown) => void; done: Promise<unknown> } {
     // server 内部 dialogQueue（生产由 host-bridge-methods handler 入队；测试直接占 current）
-    const queue = (server as unknown as { dialogQueue: import('../../infra/host-bridge/dialog-queue.js').HostDialogQueue }).dialogQueue
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
     let resolve!: (v: unknown) => void
     const done = queue.enqueue({
       requestId: 'hb-current-1',
@@ -872,7 +875,7 @@ describe('MF-10 双向互斥：bridge busy 时旧链 dialog 挂起，root 空闲
     expect((dialogFrames[0]?.[1] as { payload?: { requestId?: string } }).payload?.requestId).toBe('req-legacy-1')
 
     // 补投项的占位存在（防 bridge pump 抢弹）；摘除口释放
-    const queue = (server as unknown as { dialogQueue: import('../../infra/host-bridge/dialog-queue.js').HostDialogQueue }).dialogQueue
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
     expect(queue.externalCountOf('s1')).toBe(1)
     expect(server.takePendingUiRequest('req-legacy-1')).toBeDefined()
     expect(queue.externalCountOf('s1')).toBe(0)
@@ -883,7 +886,7 @@ describe('MF-10 双向互斥：bridge busy 时旧链 dialog 挂起，root 空闲
     const { server } = makeNotifyServer(publisher, undefined)
     server.registerExtensionTimeout('s1', 'req-legacy-1', 'select', { dialogKind: 'select' })
 
-    const queue = (server as unknown as { dialogQueue: import('../../infra/host-bridge/dialog-queue.js').HostDialogQueue }).dialogQueue
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
     const shown: string[] = []
     const bridgeCall = queue.enqueue({
       requestId: 'hb-1',

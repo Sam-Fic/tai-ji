@@ -178,7 +178,7 @@ describe('registerTransportHostBridgeMethods（interactive dialog）', () => {
 describe('registerTransportHostBridgeMethods（dialogQueue 串行 + 互斥）', () => {
   it('serializes two calls on the same root through the queue (second registers only after first settles)', async () => {
     const router = new MethodRouter()
-    const { HostDialogQueue } = await import('../dialog-queue')
+    const { HostDialogQueue } = await import('../../../services/host-dialog-queue')
     const registrations: string[] = []
     const resolvers: Array<(v: unknown) => void> = []
     const queue = new HostDialogQueue()
@@ -206,7 +206,7 @@ describe('registerTransportHostBridgeMethods（dialogQueue 串行 + 互斥）', 
 
   it('waits for the pending-table mutual-exclusion edge before presenting (event-driven, no polling)', async () => {
     const router = new MethodRouter()
-    const { HostDialogQueue } = await import('../dialog-queue')
+    const { HostDialogQueue } = await import('../../../services/host-dialog-queue')
     let pendingCount = 1
     const settledCbs: Array<() => void> = []
     const registrations: string[] = []

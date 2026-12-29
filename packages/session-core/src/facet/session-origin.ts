@@ -5,6 +5,9 @@
  * 一旦落盘，读侧只认它，旧字段（header.parentSession / .handoff.json / .agent.json /
  * surface）不参与判型；fallback 只服务存量缺键；meta 里 origin 键存在但非法 =
  * fail-visible（抛错，不 fallback 猜测）。
+ *
+ * 前向兼容例外：封套 `version` 为未知版本（非 1）时不当损坏——按 legacy facts 降级读
+ * （source='fallback'、backfill=null，绝不覆写未知版本的封套）。
  */
 
 export type SessionOrigin =
@@ -95,7 +98,13 @@ export function deriveLegacyOrigin(facts: LegacyOriginFacts): SessionOrigin {
 
 export function readSessionOrigin(meta: unknown, legacy: LegacyOriginFacts): SessionOriginReadResult {
   if (isObject(meta) && Object.prototype.hasOwnProperty.call(meta, 'origin')) {
-    const origin = parseSessionOrigin(meta.origin)
+    const codec: unknown = meta.origin
+    // 前向兼容：未知 schema 版本（非 1）是未来写方的事实，不是损坏——降级读 legacy
+    // facts（source='fallback'）且不给回填计划（回填会覆写未知版本封套）。
+    if (isObject(codec) && typeof codec.version === 'number' && codec.version !== 1) {
+      return { origin: deriveLegacyOrigin(legacy), source: 'fallback', backfill: null }
+    }
+    const origin = parseSessionOrigin(codec)
     if (origin === null) throw new InvalidSessionOriginMetaError()
     return { origin, source: 'meta', backfill: null }
   }

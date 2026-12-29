@@ -403,6 +403,7 @@ const SINGLE_SINK_ROSTER = new Map([
   ['packages/runtime/src/infra/subagent-control/late-stdout-spill.ts', '迟到引擎帧无损外置溢出文件（会话树 logs/ 域诊断副本，帧 params 不进主日志）'],
   ['packages/runtime/src/infra/single-instance-guard.ts', '单实例锁记录'],
   ['packages/runtime/src/infra/pi/spawn-markers.ts', 'pi spawn 标记文件'],
+  ['packages/runtime/src/infra/pi/extension-features-file.ts', 'extension-features.json spawn 期派生快照（子开关生效表，非会话事实）'],
   // pi 会话文件本体产物（fork / 导入 / 迁移 / 归档恢复的产物即新会话文件，非第二副本）
   ['packages/runtime/src/services/session/session-fork.ts', 'fork 产物 = 新 pi 会话文件本体'],
   ['packages/runtime/src/services/session/import-source-zcode.ts', '导入产物 = 新 pi 会话文件本体'],

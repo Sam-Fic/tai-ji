@@ -17,7 +17,7 @@ import { buildRichInteractionFrame } from './rich-interaction-frame.js'
 import type { ArtifactFeatureMessageHandler } from './artifact-feature-message-handler.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
 import type { SessionManagerHandler } from './session-manager-handler.js'
-import type { HostDialogQueue } from '../infra/host-bridge/dialog-queue.js'
+import type { HostDialogQueue } from '../services/host-dialog-queue.js'
 
 export type HostBridgeMethodRegistration = {
   policy?: Partial<MethodPolicy>

@@ -38,6 +38,7 @@ import { PiConfigStore } from '../../infra/pi/pi-config-store.js'
 import { ModelApiDiscoverer } from '../../infra/model-api-discoverer.js'
 import { ModelService } from '../../services/model-service.js'
 import { ExtensionService } from '../../services/extension-service.js'
+import { createHostDialogBundle } from '../../services/host-dialog-queue.js'
 import { NpmGitInstaller } from '../../infra/installers/npm-git-installer.js'
 import { ExtensionResolver } from '../../infra/installers/extension-resolver.js'
 import { PiExtensionSettings } from '../../infra/pi/pi-extension-settings.js'
@@ -3903,6 +3904,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       new ConfigService('/tmp', new PiConfigStore()),
       new ModelService(new ModelApiDiscoverer()),
       {
+        hostDialog: createHostDialogBundle(),
         extension: new ExtensionService({
           settingsDir: new PiConfigStore().getPiAgentDir(),
           installer: new NpmGitInstaller(),
@@ -4401,6 +4403,7 @@ describe('RuntimeServer: extension timeout mechanism', () => {
       new ConfigService('/tmp', new PiConfigStore()),
       new ModelService(new ModelApiDiscoverer()),
       {
+        hostDialog: createHostDialogBundle(),
         extension: new ExtensionService({
           settingsDir: new PiConfigStore().getPiAgentDir(),
           installer: new NpmGitInstaller(),

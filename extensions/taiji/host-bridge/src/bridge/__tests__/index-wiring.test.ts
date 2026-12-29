@@ -2,7 +2,8 @@
  * bridge/index.ts 装配面单测（覆盖率缺口补齐）：bootstrap 命令 handler / session_start
  * / session_shutdown 生命周期 / 三个 runtime-to-pi 方法 handler 的行为级驱动。
  * client 以 fake 形状注入（vi.doMock 替换 installPiBridgeClient），channel 槽走真实
- * setHostBridgeChannel；每用例 vi.resetModules 隔离 index.ts 模块级单例状态。
+ * setHostBridgeChannel；每用例 vi.resetModules + 清进程槽（MF-1-11 起模块状态存
+ * globalThis[Symbol.for] 槽，仅 resetModules 不泄状态）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -105,6 +106,7 @@ function makeHarness(fakeClient: FakeClient, commandCtx: Record<string, unknown>
 
 function cleanupSlot(): void {
   delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)]
+  delete (globalThis as Record<string | symbol, unknown>)[Symbol.for('taiji.pi-host-bridge.runtime')]
 }
 
 async function loadModule() {
@@ -269,6 +271,34 @@ describe('bridge/index.ts 装配面', () => {
     // off 全量执行一次 + MF-7：handlers_unready（server 端代际失效，isMainReady 转 false）
     expect(h.offs.every((off) => off.mock.calls.length === 1)).toBe(true)
     expect(fakeClient.emitEvent).toHaveBeenCalledWith('host.lifecycle', { type: 'handlers_unready' })
+    // MF-1-11：注销后 unregister 置空（跨 reload 延续同一槽）——再次 shutdown 不重复注销
+    await api.sessionShutdown()
+    expect(h.offs.every((off) => off.mock.calls.length === 1)).toBe(true)
+  })
+
+  it('MF-1-11：pi reload（moduleCache:false 重求值）后 handlers_ready generation 继续递增（槽延续）', async () => {
+    const fakeClient = makeFakeClient('ready')
+    const h1 = makeHarness(fakeClient)
+    setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel: fakeClient })
+    const api1 = await h1.load()
+    await api1.bootstrap()
+    await api1.sessionStart({ sessionManager: { getSessionId: () => 's-1' } })
+    expect(fakeClient.emitEvent).toHaveBeenLastCalledWith('host.lifecycle', {
+      type: 'handlers_ready',
+      sessionId: 's-1',
+      generation: 1,
+      v: HOST_BRIDGE_PROTOCOL_VERSION,
+    })
+
+    // 模拟 pi reload：模块重求值（同进程槽仍延续）——bootstrap 幂等命中旧 READY client
+    vi.resetModules()
+    const h2 = makeHarness(fakeClient)
+    const api2 = await h2.load()
+    await api2.bootstrap()
+    expect(h2.installMock).not.toHaveBeenCalled()
+    await api2.sessionStart({ sessionManager: { getSessionId: () => 's-2' } })
+    const last = fakeClient.emitEvent.mock.calls.at(-1) as [string, { type: string; sessionId: string; generation: number }]
+    expect(last[1]).toMatchObject({ type: 'handlers_ready', sessionId: 's-2', generation: 2 })
   })
 
   it('system_prompt.get_current：返回 fullText + charCount', async () => {

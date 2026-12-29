@@ -244,7 +244,7 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 
 ## 产物发布域（artifact 基础层链，阶段 5 登记落盘 2026-12-29）
 
-**聚合根：ArtifactItem**，存储 = `<dataDir>/ext-sessions/<sessionId>/artifacts/`（manifest sidecar + artifact 文件）。**唯一发布写口 = runtime `ArtifactRepository.publishArtifact`**（`packages/runtime/src/services/artifact/artifact-repository.ts`）：canvas 与 plan 两条发布链共用，扩展侧无第二个写点（契约客户端 `callArtifactMarker` 经 ARTIFACT_MARKER select 通道往返）。门面工具 = `@zhushanwen/pi-host-bridge` artifact 子开关（deferred exposure：`artifact_register` / `artifact_present` / `artifact_comments_list` / `artifact_comment_respond`）。
+**聚合根：ArtifactItem**，存储 = `<dataDir>/ext-sessions/<sessionId>/artifacts/`（manifest sidecar + artifact 文件）。**唯一发布写口 = runtime `ArtifactRepository.publishArtifact`**（`packages/runtime/src/services/artifact/artifact-repository.ts`）：canvas 与 plan 两条发布链共用（触发三处 = `artifact_register` marker / artifact publish marker / canvas export，均汇入本口），扩展侧无第二个写点（契约客户端 `callArtifactMarker` 经 ARTIFACT_MARKER select 通道往返）。发布链同时写**确定性 entry 内容**（`persistEntryContent`：tmp+rename 原子写、逐段 lstat 拒符号链接写穿）与 **manifest sidecar**（`persistManifest` = 最后提交点）；agent 手写产物仍走 pi write 工具（非发布链，两写方语义不重叠）。门面工具 = `@zhushanwen/pi-host-bridge` artifact 子开关（deferred exposure：`artifact_register` / `artifact_present` / `artifact_comments_list` / `artifact_comment_respond`）。
 
 字段与不变量（全部可核对）：
 
@@ -260,7 +260,8 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 
 1. `origin.subagent` 只含 `kind:'subagent'`、无 `subagentId`；会话与子代理身份关联固定为 `Subagent.sessionId → Session.id` 单向引用，改 `sessionId` 不需同步改 `origin`
 2. 唯一物理权威 = `<sessionFile>.meta.json` 的 `origin` 键（`{version:1, origin}` 封套）：一旦落盘，旧字段（header.parentSession / `.handoff.json` / `.agent.json` / surface）一律不再判型
-3. `meta.json.origin` 存在但非法 → 抛 `InvalidSessionOriginMetaError`（fail-visible，不 fallback 猜测、不覆写）；fallback 只服务存量缺键并产出惰性回填计划（写盘由调用方执行，codec 侧 `applyOriginBackfill`）
+3. `meta.json.origin` 存在但非法 → 显式写端点（create/restore/fork）与 `ensureSessionOrigin` 抛 `InvalidSessionOriginMetaError`（fail-visible，不 fallback 猜测、不覆写）；**扫描读路径（`buildScannedMeta`）降级**——非法 origin 或回填写盘失败 → warn + 保留会话（origin 用 `deriveLegacyOrigin` 推导、`originSource='fallback'`），不抛 scanFail 丢会话；fallback 服务存量缺键并产出惰性回填计划（写盘由调用方执行，codec 侧 `applyOriginBackfill`）
+4. 未知 schema 版本（`origin.version` 非 1）→ 前向兼容降级：`readSessionOrigin` 按 legacy facts 读（`source='fallback'`、`backfill=null` 不回写，绝不覆写未知版本封套）
 
 ## session 读端口 harness 能力声明（W5，阶段 6 登记落盘 2026-12-29）
 

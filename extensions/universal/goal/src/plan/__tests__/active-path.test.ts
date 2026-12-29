@@ -98,16 +98,14 @@ describe("reconstructPlanState 活跃路径裁剪（U6b）", () => {
     expect(state.isActive).toBe(false);
   });
 
-  it("leafId 防御：null / 指向不存在 entry → 回退文件尾全量逆序（不静默清空重建态）", () => {
+  it("leafId===null（树回退复位到无叶子）→ 活跃路径为空，重建 DEFAULT；指向不存在 entry → 回退文件尾全量逆序", () => {
     const entries = [
       planStateEntry("e1", null, { isActive: true, requirement: "first", templateName: "" }),
       planStateEntry("e2", "e1", { isActive: true, requirement: "tail-snapshot", templateName: "" }),
     ];
 
-    for (const leafId of [null, "missing-id"]) {
-      const state = reconstructPlanState(makeCtx(entries, leafId));
-      expect(state.requirement).toBe("tail-snapshot");
-    }
+    expect(reconstructPlanState(makeCtx(entries, null)).requirement).toBe(DEFAULT_PLAN_STATE.requirement);
+    expect(reconstructPlanState(makeCtx(entries, "missing-id")).requirement).toBe("tail-snapshot");
   });
 });
 

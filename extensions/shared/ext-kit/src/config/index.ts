@@ -5,7 +5,7 @@ export { migrateLegacyConfig } from "./migrate.ts";
 export {
 	readExtensionFeatures,
 	isFeatureEnabled,
-	_resetExtensionFeaturesCacheForTest,
 	ExtensionFeaturesFileError,
 	type ExtensionFeaturesSnapshot,
+	type ExtensionFeaturesReaderDeps,
 } from "./extension-features.ts";

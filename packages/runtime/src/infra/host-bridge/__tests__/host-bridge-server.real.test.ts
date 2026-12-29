@@ -145,7 +145,7 @@ describe('HostBridgeServer (real UDS)', () => {
 
     // idempotency: same key merges in-flight calls（并发同键只执行一次，结果一致）；
     // settle 后缓存删除（不永久占用）——顺序同键重放会重新执行，跨请求去重归业务层
-    //（确定性 deliveryId / notifyId claim）。
+    //（session.send 由 handler 按 idempotencyKey 回放首受理结果 / notifyId claim）。
     c.send({ v: 1, type: 'call', id: 'k1', method: 'session.send', params: {}, idempotencyKey: 'key-1' })
     const k1Promise = c.next()
     c.send({ v: 1, type: 'call', id: 'k2', method: 'session.send', params: {}, idempotencyKey: 'key-1' })

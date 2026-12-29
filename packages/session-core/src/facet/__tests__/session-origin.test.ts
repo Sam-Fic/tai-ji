@@ -97,6 +97,16 @@ describe('case-a-origin-01: origin codec / fallback 优先级 / SessionFacet', (
     expect((caught as InvalidSessionOriginMetaError).code).toBe('session_origin_meta_corrupt')
   })
 
+  it('未知 schema 版本（version 非 1）→ 降级 fallback 且不回填（不覆写未知版本封套）', () => {
+    const result = readSessionOrigin(
+      { origin: { version: 2, origin: { kind: 'direct' } } },
+      { isSubagentSession: false, spawnSource: 'agent' },
+    )
+    expect(result.origin).toEqual({ kind: 'agent' })
+    expect(result.source).toBe('fallback')
+    expect(result.backfill).toBeNull()
+  })
+
   it('缺键走 fallback 并生成 backfill 计划；applyOriginBackfill 幂等且不覆盖已有 origin', () => {
     const result = readSessionOrigin({}, { isSubagentSession: false, parentSession: 'p-1' })
     expect(result.source).toBe('fallback')

@@ -1,6 +1,6 @@
 /**
  * filterActivePath 单测——四包（todo/plan/goal/scheduler）收编后的单一实现。
- * 覆盖：分支裁剪 / 无分支回归 / leafId 防御回退 / 统一后的回退取值口径（无 id
+ * 覆盖：分支裁剪 / 无分支回归 / leafId===null → 空 / leafId 失效回退 / 统一后的回退取值口径（无 id
  * 尾条目）/ legacy 线性 fixture / 环状 parentId 防挂死。
  */
 import { describe, expect, it } from "vitest";
@@ -58,9 +58,15 @@ describe("filterActivePath（活跃路径裁剪单一实现）", () => {
 		expect(idsOf(filterActivePath(view))).toEqual(["e1", "e2"]);
 	});
 
-	it("leafId 防御：null / 指向不存在 entry / 视图不携带 getLeafId → 回退文件尾", () => {
+	it("leafId===null（树回退复位到无叶子）→ 活跃路径为空，不回退文件尾（pi buildSessionPath 同构）", () => {
+		const view = makeView([entry("e1", null), entry("e2", "e1")], null);
+
+		expect(filterActivePath(view)).toEqual([]);
+	});
+
+	it("leafId 防御：指向不存在 entry / 视图不携带 getLeafId → 回退文件尾", () => {
 		const entries = [entry("e1", null), entry("e2", "e1")];
-		for (const leafId of [null, "missing-id", undefined]) {
+		for (const leafId of ["missing-id", undefined]) {
 			const clipped = filterActivePath(makeView(entries, leafId));
 			expect(idsOf(clipped)).toEqual(["e1", "e2"]);
 		}
@@ -72,7 +78,7 @@ describe("filterActivePath（活跃路径裁剪单一实现）", () => {
 		const view = makeView([
 			entry("e1", null, "id-having"),
 			{ type: "custom", customType: "id-less-tail", data: {} },
-		], null);
+		], "missing-id");
 
 		const clipped = filterActivePath(view);
 		expect(clipped).toHaveLength(2);

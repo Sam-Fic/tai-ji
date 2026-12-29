@@ -5,7 +5,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
-  clearCanvasReviewerDispatcher,
   setCanvasReviewerDispatcher,
 } from "@zhushanwen/extension-protocol";
 import {
@@ -190,7 +189,7 @@ describe("execute 组装 details.summary（六工具全路径）", () => {
         )) as { details: { summary: string } };
         expect(result.details.summary).toBe("Review round 1 · +1 entries");
       } finally {
-        clearCanvasReviewerDispatcher();
+        setCanvasReviewerDispatcher(undefined);
       }
     });
   });

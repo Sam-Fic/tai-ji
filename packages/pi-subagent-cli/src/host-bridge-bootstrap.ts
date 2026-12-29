@@ -169,23 +169,28 @@ export async function bootstrapChildHostBridge(args: {
   }
   // MF-4②：等待与子进程 exit 竞态结算（事件驱动，无 timer）——子进程未连 socket 即死
   // 时 runtime 无从发 child.ready_failed，等待永挂；exit 事实在引擎进程侧，race 结算。
+  let onExitOnce!: (code: number | null, signal: NodeJS.Signals | null) => void;
   const exitOnce = new Promise<never>((_, reject) => {
-    args.child.once("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+    onExitOnce = (code, signal) => {
       reject(new Error(`child exited before bridge ready (code=${String(code)}, signal=${String(signal)})`));
-    });
+    };
+    args.child.once("exit", onExitOnce);
   });
+  const detachExitWatcher = (): void => {
+    args.child.removeListener("exit", onExitOnce);
+  };
   try {
     await Promise.race([
       callbacks.bridgeReady({ processInstanceId: grant.processInstanceId }),
       exitOnce,
     ]);
   } catch (err) {
-    args.child.removeAllListeners("exit");
+    detachExitWatcher();
     return {
       ok: false,
       reason: `child bridge not ready: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  args.child.removeAllListeners("exit");
+  detachExitWatcher();
   return { ok: true, bridged: true };
 }

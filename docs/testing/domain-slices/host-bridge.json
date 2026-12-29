@@ -1,6 +1,6 @@
 {
   "name": "host-bridge",
-  "summary": "Host Bridge 传输适配带（runtime infra/host-bridge：IPC server / principal 票据 / method router / HostDialogQueue；pi 侧 PiBridgeClient 与 bootstrap；协议契约在 extension-protocol/src/core/host-bridge，测试归 foundation）",
+  "summary": "Host Bridge 传输适配带（runtime infra/host-bridge：IPC server / principal 票据 / method router；HostDialogQueue 居 services/host-dialog-queue.ts；pi 侧 PiBridgeClient 与 bootstrap；协议契约在 extension-protocol/src/core/host-bridge，测试归 foundation）",
   "layers": [
     "runtime",
     "protocol",
@@ -9,6 +9,7 @@
   "scope": {
     "runtime": [
       "packages/runtime/src/infra/host-bridge/**",
+      "packages/runtime/src/services/host-dialog-queue.ts",
       "packages/runtime/src/transport/host-bridge-methods.ts",
       "packages/runtime/src/transport/rich-interaction-frame.ts"
     ],

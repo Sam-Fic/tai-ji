@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CANVAS_MARKER, clearCanvasReviewerDispatcher, setCanvasReviewerDispatcher } from "@zhushanwen/extension-protocol";
+import { CANVAS_MARKER, setCanvasReviewerDispatcher } from "@zhushanwen/extension-protocol";
 
 import {
   lastMarkerCall,
@@ -296,7 +296,7 @@ describe("canvas_review / canvas_export / canvas_list 转译", () => {
         expect(String(payload.recoverHint)).toContain("升级裁决");
         expect(dispatch).not.toHaveBeenCalled();
       } finally {
-        clearCanvasReviewerDispatcher();
+        setCanvasReviewerDispatcher(undefined);
       }
     });
   });

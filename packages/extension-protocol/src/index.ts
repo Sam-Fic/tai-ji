@@ -142,7 +142,6 @@ export {
   CANVAS_REVIEWER_DISPATCH_SLOT_KEY,
   setCanvasReviewerDispatcher,
   readCanvasReviewerDispatcher,
-  clearCanvasReviewerDispatcher,
 } from './extensions/canvas/reviewer-dispatch-slot'
 export type { PlanReviewResponseEnvelope } from './extensions/plan/review-contract'
 export {

@@ -74,6 +74,7 @@ import {
   rethrowSessionManagerActionError,
   sliceHistoryTailTurns,
   throwIfDeliveryPersistFailedEnvelope,
+  sendIdempotent,
 } from './session-manager-query-helpers.js'
 
 // notify-once 桥接与 settle 读链助手已拆出至 './session-manager-notify-bridge.ts'；
@@ -588,13 +589,13 @@ export class SessionManagerHandler {
   ): Promise<SessionManagerSendResult | SessionManagerErrorResult> {
     const { sessionId, prompt, notifyId } = params
     const sourceLabel = this.resolveSourceLabel(parentSessionId)
-    // MF-11 跨 active 幂等：bridge 面注入的 __idempotencyKey（pi 侧稳定派生，重试同参
-    // 同键）直接作为确定性条目 id——sendChecked 的 seenId 按 id 判重，同键重试天然
-    // swallowed（受理形状返回，不产生第二条投递）；marker 面无注入键 → 每次新 id
-    //（现状不变，跨请求幂等由 notifyId claim 承担）。
-    const idemKey = (params as unknown as Record<string, unknown>)['__idempotencyKey']
-    const deliveryId = typeof idemKey === 'string' && idemKey !== '' ? idemKey : randomUUID()
-    const details = buildCrossSendDetails(parentSessionId, sessionId, deliveryId, sourceLabel)
+    // MF-1-7 幂等键独立键空间：bridge 面注入的 __idempotencyKey（pi 侧每次调用新发）只作
+    // 请求幂等键——同键重入回放首受理结果（不双投）；marker 面无注入键 → 无回放（跨请求
+    // 幂等由 notifyId claim 承担）。messageId/deliveryId 恒为 runtime 生成的裸 uuid
+    //（isMessageId 契约），不作幂等键载体。
+    const replayed = sendIdempotent(this, parentSessionId, sessionId, params)
+    if (replayed !== undefined) return replayed
+    const details = buildCrossSendDetails(parentSessionId, sessionId, randomUUID(), sourceLabel)
     // 存在性门（session-free-interconnect）：内存在册 ‖ 磁盘在册即放行（冷会话经 delivery
     // 的 ensureActive 惰性拉起）；不在册（未知/已删/已归档）统一文案 + re-list hint。
     if (!this.sessionExists(sessionId)) {
@@ -603,7 +604,6 @@ export class SessionManagerHandler {
     const armOutcome = armNotifyClaim(this.opts.claims, parentSessionId, sessionId, notifyId, logNotifyIdAbsence)
     if ('error' in armOutcome) return armOutcome
     const armedNotifyId = armOutcome.armedNotifyId
-    const armed = armedNotifyId !== undefined
     try {
       // D1 申报制：agent 通路出站文本不附裸标记（无回执锚点），申报 'acceptance' = 受理
       // 即落地（缺省 'marker' 会让该条目永挂 in-flight，死锁形态复发——接入义务见 ADR-0074）
@@ -623,13 +623,13 @@ export class SessionManagerHandler {
             // notifyId 穿 envelope additive meta（D2）：delivery 内核 onSettled 回执读 meta
             // 完成 armed→injected 受理锚定；parentSid 同携（回执侧无须反查归属）。
             // rejected 回执 → 投递失败路径 disarm。
-            ...(armed ? { meta: { notifyId: armedNotifyId, parentSid: parentSessionId } } : {}),
+            ...(armedNotifyId !== undefined ? { meta: { notifyId: armedNotifyId, parentSid: parentSessionId } } : {}),
           },
           // 显式条目 id = details.deliveryId（回执/重放判重同源）。receiptAnchor 保持
           // 'acceptance'（受理即送达的口径例外锁定）。onFailure 申报已随 v13.1 D9 失败
           // 政策统一移除：首败承诺留队（custom 缺省 retain → queued 边沿重投）+ 显式
           // 上报，重放以会话记录对账接管——不再「失败即出队」无痕消失。
-          { id: deliveryId, receiptAnchor: 'acceptance' },
+          { id: details.deliveryId, receiptAnchor: 'acceptance' },
         )
       // [session-manager-send-sidecar-stale] 受理成功（含排队：queued 同样是新周期受理）
       // → 清上一回合终态 sidecar，对齐 GUI 通路 message-dispatcher.runAcceptance 受理成功
@@ -637,7 +637,7 @@ export class SessionManagerHandler {
       // agent 在子会话 abort/error 终态后继续 send，新回合终态被旧终态的第一终态优先检查
       // 吞掉，重启后侧栏滞留旧终态。失败路径（catch 分支）不清：被拒的提交不开启新周期。
       this.opts.sessionService.clearSessionOutcome(sessionId)
-      return { messageId: deliveryId, accepted: true, willNotify: armed }
+      return sendIdempotent(this, parentSessionId, sessionId, params, { messageId: details.deliveryId, accepted: true, willNotify: armedNotifyId !== undefined })
     } catch (e) {
       return formatSendDispatchFailure({
         claims: this.opts.claims,
