@@ -199,6 +199,8 @@ export const layers = [
         "spec.json",
         "apps/electron/main/utils/read-regular-file.ts",
         "apps/electron/main/utils/**",
+  "apps/electron/tsconfig.main.json",
+        "apps/electron/tsconfig.main.json",
         "scripts/compat/probe/compat-ingest-build-info.mjs",
         "scripts/compat/probe/compat-ingest-lazy.mjs",
         "packages/dom-core/tsconfig.json",
