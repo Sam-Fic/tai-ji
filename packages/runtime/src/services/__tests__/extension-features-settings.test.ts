@@ -106,16 +106,17 @@ describe('ExtensionService.toggleExtensionFeature（W0 子开关写路径）', (
   })
 
   it('infrastructure 包允许子开关；整包禁用仍抛 infrastructure_cannot_disable', async () => {
+    // 合包后 pi-system-prompt 已并入 pi-host-bridge（infrastructure tier + trace/artifact 子开关）
     const settings = new MemExtensionSettings()
-    const service = makeService(settings, ['pi-system-prompt'])
+    const service = makeService(settings, ['pi-host-bridge'])
 
-    await service.toggleExtensionFeature('@zhushanwen/pi-system-prompt', 'trace', false)
-    expect(settings.disabled).toEqual(['npm:@zhushanwen/pi-system-prompt#trace'])
+    await service.toggleExtensionFeature('@zhushanwen/pi-host-bridge', 'trace', false)
+    expect(settings.disabled).toEqual(['npm:@zhushanwen/pi-host-bridge#trace'])
 
-    await expect(service.toggleExtension('@zhushanwen/pi-system-prompt', false)).rejects.toBeInstanceOf(
+    await expect(service.toggleExtension('@zhushanwen/pi-host-bridge', false)).rejects.toBeInstanceOf(
       ExtensionInstallError,
     )
-    await expect(service.toggleExtension('@zhushanwen/pi-system-prompt', false)).rejects.toMatchObject({
+    await expect(service.toggleExtension('@zhushanwen/pi-host-bridge', false)).rejects.toMatchObject({
       code: 'infrastructure_cannot_disable',
     })
   })
