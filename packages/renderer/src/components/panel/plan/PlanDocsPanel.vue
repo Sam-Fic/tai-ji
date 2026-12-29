@@ -76,16 +76,10 @@
           data-testid="plan-docs-tab-version"
           class="shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-dim"
         >v{{ docItems[index]?.version }}</span>
-        <i
-          v-if="revising"
-          data-testid="plan-docs-tab-revising"
-          class="size-[5px] shrink-0 rounded-full bg-warn"
-          aria-hidden="true"
-        />
       </template>
     </ItabStrip>
     <!-- meta 行（方案 C G7：PaneHead 原语承载，44px = --panel-head-h；旧 pt-2/pb-1 自建行退役）：
-         来源 chip accent + 绝对路径（mono 12 截断）+ 修订中 chip warn + 复制路径钮 -->
+         来源 chip accent + 绝对路径（mono 12 截断）+ 复制路径钮 -->
     <PaneHead v-if="selectedDoc" test-id="plan-docs-meta" class="overflow-hidden whitespace-nowrap">
       <span
         v-if="!selectedDoc.degraded && selectedDoc.sourceSkill"
@@ -98,11 +92,6 @@
         :title="selectedDoc.absPath"
       >{{ selectedDoc.absPath }}</span>
       <template #actions>
-        <span
-          v-if="revising"
-          data-testid="plan-docs-meta-revising"
-          class="inline-flex shrink-0 items-center rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-2xs)] text-warn"
-        >{{ t('plan.docs.revisingBadge') }}</span>
         <Button
           variant="ghost"
           data-testid="plan-docs-meta-copy-path"
@@ -187,9 +176,8 @@
         </div>
       </div>
     </div>
-    <!-- 划选评论浮条（revising 态评论按钮禁用——设计 §3.1 失败路径）。
-         target = 文档内容区（不含草稿列表）：草稿列表区划选不触发评论浮条（D13⑪） -->
-    <PlanCommentPopover :target="docContentEl" :disabled="revising" @submit="addDraft" />
+    <!-- 划选评论浮条。target = 文档内容区（不含草稿列表）：草稿列表区划选不触发评论浮条（D13⑪） -->
+    <PlanCommentPopover :target="docContentEl" @submit="addDraft" />
   </div>
 </template>
 
@@ -203,7 +191,7 @@
  * 落占位错误态——不做无 sessionId 白名单降级（.tmp 不在白名单内，二次必失败）。
  *
  * 修订刷新（G3）：刷新键 = 选中文档 absPath + version + 生命周期状态组合——agent 修订重
- * 登记（version bump）或状态离开 revising（resolvePlanLifecycleState 解析归一 View 的
+ * 登记（version bump）或生命周期状态变化（resolvePlanLifecycleState 解析归一 View 的
  * state）时键变化 → 重新 file.read；tab 切换
  * （absPath 变化）同键承载，单一 watch 收尾三种触发。loadingPath 标记防并发竞态
  * （CommandDocPanel 同款：异步期间切走丢弃旧结果）。
@@ -318,12 +306,6 @@ const pendingIdle = computed(
   () => view.value?.isActive === true && docItems.value.length === 0 && !agentActive.value,
 )
 
-/**
- * 修订中（state=revising：tab 圆点 / meta 提示 / 评论按钮禁用）——归一 View 的 state
- * 直读解析（resolvePlanLifecycleState，与 PlanModeBar 同型判定）。
- */
-const revising = computed(() => resolvePlanLifecycleState(view.value) === 'revising')
-
 /** 选中 tab（docKeyOf 定位；未选/失效回落第一个——docs 渐进增长与重置的自然兜底） */
 const selectedKey = ref<string | null>(null)
 const selectedDoc = computed<DocTabItem | null>(
@@ -423,8 +405,8 @@ async function loadSelected(): Promise<void> {
 }
 
 /**
- * 刷新键单 watch 收尾三种触发：tab 切换（absPath）/ 修订重登记（version bump）/ 修订
- * 收尾（生命周期状态变化含离开 revising，D2③ 解析值）。immediate 承担挂载首次拉取；null 键 = 无选中，
+ * 刷新键单 watch 收尾三种触发：tab 切换（absPath）/ 修订重登记（version bump）/ 生命周期
+ * 状态变化（D2③ 解析值）。immediate 承担挂载首次拉取；null 键 = 无选中，
  * 清空正文。
  */
 watch(

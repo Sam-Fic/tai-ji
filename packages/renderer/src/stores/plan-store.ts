@@ -65,7 +65,7 @@ export type PlanStage =
   | 'approved' // ③ 审阅确认 · 已完成（✓）——approved/dispatching，阶段不倒退（F5）
 
 /** 审批条分支模式（D4 分支公式输出；null = 不渲染）。 */
-export type PlanReviewBarMode = 'ready' | 'revising' | 'degraded'
+export type PlanReviewBarMode = 'ready' | 'degraded'
 
 /**
  * D8「agent 未响应」检测窗相位（显式状态机，dmg-r1-2 开窗时机修正）：
@@ -127,11 +127,12 @@ export function derivePlanStage(view: PlanStateView | null): PlanStage | null {
  * 审批条分支公式（D4 单源——禁止消费方各自拼并集，F1「两个事实源的并集祈祷一致」的反面）：
  * - `ready ⇔ 挂起 planReview 请求存在`（runtime 注册表派生视图，唯一交互权威；**presence 语义
  *   ——ready 恒优先渲染**）
- * - 已应答抑制标记（ackMarked）压制一切 state 判定分支（degraded / revising）
- * - `revising ⇔ state=revising`（无挂起、无压制）
+ * - 已应答抑制标记（ackMarked）压制一切 state 判定分支（degraded）
  * - `degraded ⇔ state=reviewing ∧ 无挂起 ∧ 组合评估放行`（帧到达即时评估——[ADR-0112]
  *   2s 稳定窗已删，双源派生视图时延差的假阳性闪现显式接受，不用时间平抑）
- * - state=dispatching/approved 不进审批条（执行方式表单是其唯一交互入口）；其余不渲染
+ * - state=dispatching/approved 不进审批条（执行方式表单是其唯一交互入口）；其余不渲染——
+ *   含旧 wire 值 `revising`（8→5 领域收窄后 revise 边直接落 planning，修订回环归 planning
+ *   相位不外显；wire 8 值冻结仅为旧会话回放兼容，不再有 renderer 专属分支）
  */
 export interface PlanReviewBarModeInput {
   isActive: boolean
@@ -145,7 +146,6 @@ export function derivePlanReviewBarMode(input: PlanReviewBarModeInput): PlanRevi
   if (!input.isActive) return null
   if (input.hasPending) return 'ready'
   if (input.ackMarked) return null
-  if (input.state === 'revising') return 'revising'
   if (input.state === 'reviewing' && input.degradedGate) return 'degraded'
   return null
 }
@@ -197,7 +197,7 @@ interface PlanPartition {
   draftsRevealConsumed: boolean
   /**
    * 「已应答待帧」标记（D4 抑制标记）：planReview 挂起被摘除（respond 成功 /
-   * requestsInvalidated）即置起，压制 degraded/revising 的 state 判定分支到「预期后态帧」
+   * requestsInvalidated）即置起，压制 degraded 的 state 判定分支到「预期后态帧」
    * （帧内 state ≠ reviewing 的值判定——迟到旧帧值仍是 reviewing 不解除）/ 新 planReview
    * pending 登记到达两路事件驱动解除之一为止。presence 语义不受其压制（ready 恒优先）。
    * [ADR-0112] 10s 兜底冷读路径拉取定时器已删：后态帧丢失（断连窗口）时标记悬挂 = 审批条不渲染
@@ -413,7 +413,7 @@ export const usePlanStore = defineStore('plan', () => {
   /** view 写入共同后置（帧 / 首次拉取 / 冷读路径拉取三路同覆）：预期后态值解除已应答标记 + degraded 组合重估。 */
   function afterViewWrite(p: PlanPartition): void {
     // 解除路径的值判定半边：收到的 state 值 ≠ reviewing = 预期后态帧（dismiss / review_aborted→
-    // planning、approve→dispatching、revise→revising、exit→exited 全命中）；迟到旧帧值仍是
+    // planning、approve→dispatching、revise→planning、exit→exited 全命中）；迟到旧帧值仍是
     // reviewing 不解除（D4②）。
     if (resolvePlanLifecycleState(p.view) !== 'reviewing') clearAckMark(p)
     evalReviewWindow(p)
@@ -545,7 +545,7 @@ export const usePlanStore = defineStore('plan', () => {
 
   /**
    * 已应答标记置起（D4 抑制标记触发：planReview 挂起被 respond 成功 / requestsInvalidated
-   * 摘除的任何路径）：压制 degraded/revising 到两路事件驱动解除之一（预期后态帧值判定 /
+   * 摘除的任何路径）：压制 degraded 到两路事件驱动解除之一（预期后态帧值判定 /
    * 新 pending 登记到达）。[ADR-0112] 原 10s 兜底冷读路径拉取定时器已删：后态帧丢失（WS 帧链无
    * 送达保证，断连窗口高发）时标记悬挂 = 审批条不渲染显式呈现，不自动自愈；重连后
    * stateSnapshot 重派发 / 再次触发自然解除，或由用户重进 session（loadPlanState 冷路径）。

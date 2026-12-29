@@ -7,8 +7,6 @@
     越界钳制在视口内（F-R2-3：按当前态实际尺寸四边钳制——原实现只按浮条估宽钳 x 且
     只钳上边缘，编辑态 320px 右/下出视口）。fixed + Teleport body——drawer 容器
     overflow hidden 会裁剪溢出，Teleport 后浮层脱离文档流不受裁剪。
-    revising 态（disabled）：浮条照常出现、「评论」按钮禁用 + title 提示（§3.1 失败路径
-    「修订中评论禁用」——避免并发修订语义，恢复 = 等修订完成）。
     D13⑪ Esc 关闭：浮条/编辑态均可 Esc 关闭（Esc = 安全选择，不提交即弃）；草稿列表区
     划选不触发本浮条（target = 文档内容区，见 PlanDocsPanel 接线）。
   -->
@@ -27,8 +25,6 @@
         size="sm"
         class="gap-1.5 rounded-full px-3"
         data-testid="plan-comment-trigger"
-        :disabled="disabled"
-        :title="disabled ? t('plan.comment.revisingDisabled') : undefined"
         @click="startEdit"
       >
         <MessageSquare class="size-3 text-accent" aria-hidden="true" />
@@ -83,8 +79,6 @@ import { Button, Textarea } from '@taiji/ui'
 const props = defineProps<{
   /** 划选目标容器（PlanDocsPanel 的正文滚动区；null = 未挂载，监听器内直接忽略） */
   target: HTMLElement | null
-  /** revising 态禁用评论（设计 §3.1 失败路径：修订中评论禁用） */
-  disabled?: boolean
 }>()
 
 const emit = defineEmits<{
