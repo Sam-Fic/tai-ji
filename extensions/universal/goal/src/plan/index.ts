@@ -130,6 +130,13 @@ export default function planExtension(pi: ExtensionAPI, deps?: PlanExtensionDeps
         state.resumeHint = "resubmit";
         persistPlanState(pi, state);
       } else if (lastRawPlanState(ctx) === "revising") {
+        // 修订续接恢复先把磁盘事实迁移落盘一次（wire revising → planning 收窄值，
+        // applyPlanStateEntry 领域边界收窄），再 steer 续接修订——落盘后同 entry 重建
+        // 不再命中旧值分支（与 dispatching 分支同口径：恢复只消费一次，S16 无重复
+        // 打扰——agent 续接后若只回文本未调工具，也不会每次 session_start 重复 steer）。
+        // 判定源 = 最后一条 plan-state entry 的原始 wire 值（一次性现扫，不在 PlanState
+        // 上挂内存影子字段——领域收窄不外溢 wire 事实）。
+        persistPlanState(pi, state);
         pi.sendMessage(
           {
             customType: PLAN_CONTEXT_CUSTOM_TYPE,
@@ -139,10 +146,6 @@ export default function planExtension(pi: ExtensionAPI, deps?: PlanExtensionDeps
           },
           { deliverAs: "steer", triggerTurn: true },
         );
-        // 修订续接恢复不落盘（与旧 revising 分支同语义：steer triggerTurn 立即开轮接续；
-        // agent 续写后 register-doc/submit-review 会落新 entry，恢复事实随之消散）。
-        // 判定源 = 最后一条 plan-state entry 的原始 wire 值（一次性现扫，不在 PlanState
-        // 上挂内存影子字段——领域收窄不外溢 wire 事实）。
       } else if (lastRawPlanState(ctx) === "dispatching") {
         // 表单挂起恢复（旧 dispatching 分支，MF-2 修后口径）：先把磁盘事实迁移到领域态
         // approved（收窄落盘一次），再 steer 恢复执行方式选择——磁盘值从 dispatching 变

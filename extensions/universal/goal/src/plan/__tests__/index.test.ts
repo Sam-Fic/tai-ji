@@ -220,9 +220,65 @@ describe("session_start hook（E3：按 state 查表恢复）", () => {
       },
       { deliverAs: "steer", triggerTurn: true },
     );
-    // revising 恢复不落 resumeHint（'resubmit' 只描述 reviewing 降级等待；revising 由
-    // steer triggerTurn 立即开轮接续，恢复期间显示的 revising 是真实进行中）
-    expect(pi.appendEntry).not.toHaveBeenCalled();
+    // 恢复先把磁盘事实迁移落盘一次（wire revising → planning 收窄值，与 dispatching
+    // 分支同口径）；不落 resumeHint（'resubmit' 只描述 reviewing 降级等待，修订续接
+    // 由 steer triggerTurn 立即开轮接续，不涉及降级等待）
+    expect(pi.appendEntry).toHaveBeenCalledWith(
+      "plan-state",
+      expect.objectContaining({ state: "planning", isActive: true }),
+    );
+    const persistedRevising = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0] === "plan-state",
+    )![1] as Record<string, unknown>;
+    expect(persistedRevising.resumeHint).toBeUndefined();
+  });
+
+  it("revising E3 恢复：首次落 planning 收窄值 + steer 一次；二次 session_start 零 steer 零落盘（恢复只消费一次，与 dispatching MF-2 同口径）", async () => {
+    const { handlers, pi } = setup();
+    const entries = [
+      planStateEntry({
+        isActive: true,
+        planFilePath: "/p/plan.md",
+        requirement: "r",
+        templateName: "",
+        skills: ["tech-design"],
+        docs: [{ fileName: "design.md", absPath: "/p/design.md", sourceSkill: "tech-design", version: 1 }],
+        state: "revising",
+      }),
+    ];
+    const ctx = makeCtx(entries);
+
+    await handlers.get("session_start")!({ type: "session_start" }, ctx);
+
+    expect(pi.appendEntry).toHaveBeenCalledWith(
+      "plan-state",
+      expect.objectContaining({ state: "planning", isActive: true }),
+    );
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(pi.sendMessage).toHaveBeenCalledWith(
+      {
+        customType: PLAN_CONTEXT_CUSTOM_TYPE,
+        content: expect.stringContaining("revision"),
+        display: false,
+      },
+      { deliverAs: "steer", triggerTurn: true },
+    );
+
+    // 落盘事实回流磁盘（fixture entries 数组即 sessionManager.getEntries 返回值），
+    // 二次 session_start 从 planning 尾 entry 重建：零 steer、零 plan-state 新落盘
+    // ——agent 续接后若只回文本未调工具，也不会每次重开重复 steer（S16 无重复打扰）
+    const persisted = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0] === "plan-state",
+    );
+    entries.push(planStateEntry(persisted![1] as Record<string, unknown>));
+    pi.sendMessage.mockClear();
+    (pi.appendEntry as ReturnType<typeof vi.fn>).mockClear();
+    await handlers.get("session_start")!({ type: "session_start" }, ctx);
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.appendEntry).not.toHaveBeenCalledWith(
+      "plan-state",
+      expect.objectContaining({ isActive: true }),
+    );
   });
 
   it("旧 dispatching E3 恢复：首次落 approved + steer 一次；二次 session_start 零 steer 零落盘（MF-2）", async () => {
