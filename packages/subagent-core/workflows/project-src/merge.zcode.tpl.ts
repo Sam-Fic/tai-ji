@@ -1,15 +1,13 @@
 /* zcode-workflow
-description: merge skill 的九阶段合并发布单 workflow（15 step）：preflight → init（阶段 0）
-  → squash-check（0.5，agent 粒度判定，需整理停回批准）→ premerge（1）→ prune-devlink（1.5）
-  → pr-merge（2）→ post-merge-ci（3，no-runs 放行补验）→ version-check（3.5）→ e2e-select
-  （3.7，只圈清单不跑真机）→ bump-release（4，目标版本锚定幂等预检 + 原子 bump + tag/push + verify）
-  → npm-detect（4N 检测移交主 agent）→ notes（5，agent 写双语 + 机器校验）→ verify（6）
-  → gitcode-sync（6.5 四子步）→ cleanup（7，零未决失败机器门禁）。异常三层 = 脚本内韧性
-  复用 + FAILURE_ROUTES 机器分类路由（retry/retry-extended/rescue/escalate）+ rescue 兜底
-  agent（仅 premerge/version-check/bump-release 白名单，修复后重跑原脚本判定）。单源生成：
-  本文件由 packages/subagent-core/workflows/project-src/merge.shared.ts + 本壳经 packages/
-  subagent-core/scripts/build-project-workflows.mjs 生成（勿手工维护；pi 版同源产物 =
-  本仓 scripts/workflows/merge.js）。
+description: merge skill 的九阶段合并发布单 workflow（6 个粗 step：init（preflight + init +
+  squash-check 含 agent）→ premerge（premerge 含 rescue agent + prune-devlink）→ merge-ci（pr-merge
+  + post-merge-ci）→ release（version-check + e2e-select + bump-release + npm-detect + notes
+  agent + verify）→ gitcode-sync（6.5 四子步）→ cleanup（7，零未决失败机器门禁不削弱））。
+  CI runner 未认领取消在脚本内自动 rerun 并继续轮询，真实 CI 失败当场输出失败 job/步骤/日志诊断
+  并经结构化 failure 返回。异常三层 = 脚本内韧性 + FAILURE_ROUTES 机器分类路由 +
+  rescue 兜底 agent（仅 premerge/version-check/bump-release 白名单）。单源生成：本文件由
+  packages/subagent-core/workflows/project-src/merge.shared.ts + 本壳经 packages/subagent-core/
+  scripts/build-project-workflows.mjs 生成（勿手工维护；pi 版同源产物 = 本仓 scripts/workflows/merge.js）。
 whenToUse: zcode 主 agent 执行 merge skill（含 pr-cr-fix-merge 第二段）的合并发布流程时发起
   本 workflow（CreateWorkflow path 指向本文件 + args.worktree）。终态 released/failed/
   needs-squash-approval/needs-human 一律 return 结构化结果，失败带恢复指引。
@@ -30,7 +28,7 @@ args:
     default: 2
   skipSteps:
     type: json
-    description: 跳过的 step id 数组（人工接管逃生舱；合法值 preflight/init/squash-check/premerge/prune-devlink/pr-merge/post-merge-ci/version-check/e2e-select/bump-release/npm-detect/notes/verify/gitcode-sync/cleanup）。注意：squash-check 之外被跳过的 step 会触发清理门禁 needs-human（环节未在流程内验证，禁止带病清理）
+    description: 跳过的粗 step id 数组（人工接管逃生舱；合法值 init/premerge/merge-ci/release/gitcode-sync/cleanup）。警告：任何被 skipSteps 跳过的环节都会触发阶段 7 零未决失败清理门禁 needs-human；人工已完成 commit 整理传 squashMode=skip（不走 skipSteps），正常失败恢复请不带 skipSteps 全链幂等重发
     default: []
   taskId:
     type: string

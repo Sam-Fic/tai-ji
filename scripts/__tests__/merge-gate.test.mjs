@@ -7,7 +7,11 @@
  * 等待编排用注入的假 fetcher + 假时钟（sleep 计数）驱动，不触网。
  */
 import { describe, it, expect } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { judgeRuns, waitForRuns, filterDependabot } from '../merge/lib/gate.mjs'
+import { classifyJob, classifyRunDetail, groupLogByJob, makeCiRecovery, formatFailureReport, FAILURE_JSON_PREFIX } from '../merge/lib/ci-diagnose.mjs'
 
 /** 假时钟 + 可编排的假 fetcher：seq 依次返回，耗尽后重复末项。 */
 function fakeWorld(seq) {
@@ -180,5 +184,136 @@ describe('waitForRuns（等待编排——PR 合并判定与 wait-for-ci 共用�
       const v = await waitForRuns({ fetchRuns: bad, sleep: async () => {}, pollMs: 15_000, deadlineMs: 30_000, notTriggeredGraceMs: 0 })
       expect(v.status).toBe('fetch-error')
     }
+  })
+})
+
+describe('ci-diagnose（job 级归因与自动恢复）', () => {
+  it('0 步未分 runner 的 cancelled 归为 infra-cancelled；已跑步骤的 cancelled 归为 job-cancelled', () => {
+    const infra = classifyJob({ databaseId: 1, name: 'Build / Build mac', conclusion: 'cancelled', runnerName: null, steps: [] })
+    expect(infra.category).toBe('infra-cancelled')
+    const jobTimeout = classifyJob({
+      databaseId: 2, name: 'Test runtime shard 2/2', conclusion: 'cancelled', runnerName: 'gh-runner-1',
+      steps: [{ name: 'Test', status: 'completed', conclusion: 'success' }, { name: 'Slow', conclusion: 'cancelled' }],
+    })
+    expect(jobTimeout.category).toBe('job-cancelled')
+    const failed = classifyJob({
+      databaseId: 3, name: 'Lint', conclusion: 'failure',
+      steps: [{ name: 'ESLint', conclusion: 'failure' }, { name: 'Setup', conclusion: 'success' }],
+    })
+    expect(failed.category).toBe('code-failure')
+    expect(failed.failedSteps).toEqual(['ESLint'])
+  })
+
+  it('run 级整体分类：真实代码失败优先于自动重跑（混合 infra-cancelled + failure 不自动 rerun）', () => {
+    const mixed = classifyRunDetail({
+      databaseId: 10, name: 'CI', conclusion: 'failure',
+      jobs: [
+        { name: 'Build mac', conclusion: 'cancelled', steps: [] },
+        { name: 'Test', conclusion: 'failure', steps: [{ name: 'vitest', conclusion: 'failure' }] },
+      ],
+    })
+    expect(mixed.category).toBe('code-failure')
+  })
+
+  it('groupLogByJob 按首列 job 名分桶并剥前缀；无制表符续行归同桶', () => {
+    const m = groupLogByJob('Lint\tESLint\tError A\n续行详情\nTest\tvitest\tFAIL B\n')
+    expect(m.get('Lint')).toEqual(['ESLint\tError A', '续行详情'])
+    expect(m.get('Test')).toEqual(['vitest\tFAIL B'])
+  })
+
+  it('infra-cancelled 自动触发 gh run rerun 并冷却期内不重复 rerun，恢复后轮询至 pass', async () => {
+    const calls = []
+    let clock = 100_000
+    const fakeRun = (cmd, args) => {
+      calls.push([cmd, ...args].join(' '))
+      if (args[0] === 'run' && args[1] === 'view' && args.includes('--log-failed')) return { ok: true, stdout: '' }
+      if (args[0] === 'run' && args[1] === 'view') {
+        return { ok: true, stdout: JSON.stringify({ databaseId: 77, name: 'CI', jobs: [{ name: 'Build mac', conclusion: 'cancelled', steps: [] }] }) }
+      }
+      if (args[0] === 'run' && args[1] === 'rerun') return { ok: true, stdout: '' }
+      return { ok: false, stdout: '' }
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'ci-diag-'))
+    try {
+      const rec = makeCiRecovery({ repo: 'o/r', logDir: dir, runImpl: fakeRun, now: () => clock })
+      // 第 1 轮全 completed 失败 → 自动 rerun → 第 2 轮仍 completed 但在冷却期（不重复 rerun）→ 第 3 轮转 in_progress → pass
+      const seq = [
+        [{ status: 'completed', conclusion: 'failure', workflowName: 'CI', databaseId: 77 }],
+        [{ status: 'completed', conclusion: 'failure', workflowName: 'CI', databaseId: 77 }],
+        [{ status: 'in_progress', conclusion: null, workflowName: 'CI', databaseId: 77 }],
+        [{ status: 'completed', conclusion: 'success', workflowName: 'CI', databaseId: 77 }],
+      ]
+      let i = 0
+      const v = await waitForRuns({
+        fetchRuns: async () => seq[Math.min(i++, seq.length - 1)],
+        sleep: async () => { clock += 15_000 },
+        pollMs: 15_000,
+        deadlineMs: 600_000,
+        recoverFailed: rec.recoverFailed,
+        collectTimeoutDiagnosis: rec.collectTimeoutDiagnosis,
+      })
+      expect(v.status).toBe('pass')
+      expect(calls.filter((c) => c.includes('rerun'))).toHaveLength(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('真实代码失败不自动 rerun：返回 diagnosis 含失败步骤/日志落盘路径，摘要末行带机器 JSON', async () => {
+    const fakeRun = (cmd, args) => {
+      if (args[0] === 'run' && args[1] === 'rerun') throw new Error('code failure must not rerun')
+      if (args[0] === 'run' && args[1] === 'view' && args.includes('--log-failed')) {
+        return { ok: true, stdout: 'Test\tvitest\nFAIL src/foo.test.ts:12 AssertionError: expected 1 to be 2\n' }
+      }
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          databaseId: 88, name: 'CI',
+          jobs: [{ databaseId: 901, name: 'Test', conclusion: 'failure', steps: [{ name: 'vitest', conclusion: 'failure' }] }],
+        }),
+      }
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'ci-diag-code-'))
+    try {
+      const rec = makeCiRecovery({ repo: 'o/r', logDir: dir, runImpl: fakeRun })
+      const w = fakeWorld([[{ status: 'completed', conclusion: 'failure', workflowName: 'CI', databaseId: 88 }]])
+      const v = await waitForRuns({ fetchRuns: w.fetcher, sleep: w.sleep, recoverFailed: rec.recoverFailed })
+      expect(v.status).toBe('fail')
+      expect(v.diagnosis.kind).toBe('ci-code-failure')
+      const job = v.diagnosis.runs[0].jobs[0]
+      expect(job.failedSteps).toEqual(['vitest'])
+      expect(existsSync(job.logFile)).toBe(true)
+      expect(readFileSync(job.logFile, 'utf8')).toContain('AssertionError')
+      const report = formatFailureReport(v.diagnosis)
+      const lastLine = report.split('\n').at(-1)
+      expect(lastLine.startsWith(FAILURE_JSON_PREFIX)).toBe(true)
+      expect(JSON.parse(lastLine.slice(FAILURE_JSON_PREFIX.length)).runs[0].runId).toBe(88)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('job-cancelled（步骤超时取消）只自动重跑 1 次，再次取消后停回并带诊断', async () => {
+    let reruns = 0
+    const fakeRun = (cmd, args) => {
+      if (args[0] === 'run' && args[1] === 'rerun') { reruns += 1; return { ok: true, stdout: '' } }
+      if (args[0] === 'run' && args[1] === 'view' && args.includes('--log-failed')) return { ok: true, stdout: '' }
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          databaseId: 99, name: 'CI',
+          jobs: [{ databaseId: 902, name: 'Shard 2', conclusion: 'cancelled', runnerName: 'r1', steps: [{ name: 'vitest', conclusion: 'cancelled', startedAt: '2026-01-01T00:00:00Z' }] }],
+        }),
+      }
+    }
+    const rec = makeCiRecovery({ runImpl: fakeRun, cooldownMs: 1000, now: (() => { let t = 1; return () => (t += 10_000) })() })
+    const w = fakeWorld([[{ status: 'completed', conclusion: 'failure', workflowName: 'CI', databaseId: 99 }]])
+    const v = await waitForRuns({
+      fetchRuns: w.fetcher, sleep: async () => {}, pollMs: 1, deadlineMs: 600_000,
+      recoverFailed: rec.recoverFailed,
+    })
+    expect(v.status).toBe('fail')
+    expect(reruns).toBe(1)
+    expect(v.diagnosis.runs[0].jobs[0].category).toBe('job-cancelled')
   })
 })

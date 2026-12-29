@@ -2,11 +2,10 @@
 // 单源在 packages/subagent-core/workflows/project-src/，经 packages/subagent-core/scripts/build-project-workflows.mjs 拼接生成：
 //   zcode = .agents/workflows/merge.dwf.ts（薄壳同步）；pi = 本仓 scripts/workflows/merge.js（勿手工维护产物，不进 npm 包与 <available_workflows>）。
 //
-// 流程（15 step，强串行；编号对应 merge SKILL.md 的阶段）：
-//   preflight → init（阶段 0）→ squash-check（0.5，agent 判定）→ premerge（1）→
-//   prune-devlink（1.5）→ pr-merge（2）→ post-merge-ci（3）→ version-check（3.5）→
-//   e2e-select（3.7，只圈清单不跑真机）→ bump-release（4）→ npm-detect（4N 检测移交）→
-//   notes（5，agent 撰写双语）→ verify（6）→ gitcode-sync（6.5）→ cleanup（7）
+// 流程（6 个粗 step，强串行；内部子阶段顺序对应 merge SKILL.md 阶段号，对外 step/skipSteps 粒度为粗 step）：
+//   init（preflight + 阶段 0 init + 0.5 squash-check agent）→ premerge（1 + 1.5 prune-devlink）→
+//   merge-ci（2 pr-merge + 3 post-merge-ci）→ release（3.5 version-check + 3.7 e2e-select +
+//   4 bump-release + 4N npm-detect + 5 notes agent + 6 verify）→ gitcode-sync（6.5）→ cleanup（7）
 //
 // 异常三层架构：
 //   第 1 层 = 脚本内既有韧性（pr-merge 合并竞态复查 / gitcode 断点续传 / wait-for-ci 抖动
@@ -31,12 +30,12 @@
 //   独立复核——真无 run 披露放行；查到 run（放行判定与事实不符）停回。
 // - 状态机闭环：verify 通过后落 .merge-state 终态 released（对齐人工路径 release 阶段，
 //   终态不再参与 12h 发布互斥；写失败仅告警）。
-// - 阶段 7 零未决失败机器门禁：skipSteps 接管过非 squash-check 的 step = 该环节未在流程
-//   内验证 → needs-human 保留现场，绝不带病清理（SKILL 阶段 7 门禁 [MANDATORY]）。
+// - 阶段 7 零未决失败机器门禁 [HISTORICAL 不削弱]：skipSteps 接管过任何粗 step = 该环节未
+//   在流程内验证 → needs-human 保留现场，绝不带病清理；squashMode="skip" 不占 skipSteps。
 // - 全程 world.run + worktree 包装（bash -c 'cd <wt> && exec "$@"'），免会话 bash 依赖；
 //   cleanup 删除 feature worktree 后流程不受影响（所有命令 cd main 执行）。
-// - 恢复双通道：run 被中断 → ResumeWorkflowRun（journal 重放，已成功步骤零重跑）；
-//   failed 终态处置后 → 重新发起 + args.skipSteps 跳过已完成 step。
+// - 恢复：run 被非终态中断 → 按宿主 resume 恢复；failed 终态处置后 → 默认【不传 skipSteps】
+//   全链幂等重发（premerge 同 HEAD 门收据复用，bump-release 远端 tag 幂等预检），避免踩清理门禁。
 //
 // 已裁决范围（2026-11-09）：0.5 = agent 判定无需整理放行、需整理停回（needs-squash-
 // approval）；4N = 检测到 extensions 改动时记录 npmHandoff 移交主 agent 人工段，主链继续；
@@ -141,10 +140,15 @@ async function failObs(kind: string, msg: string): Promise<never> {
 }
 
 // ── 参数窄化 + 白名单（拼错键静默回落默认值比报错危险，fail-fast）──
+// 粗粒度对外 step（唯一进 skipSteps 与观测 step 词表的粒度；子阶段状态记入 stages 供定位）：
+// - init：preflight + init.sh + squash-check（含整理判定 agent）
+// - premerge：本地验证 premerge（含 rescue agent）+ prune-devlink
+// - merge-ci：pr-merge（PR CI 等待与合并）+ post-merge-ci（主干 CI 等待）
+// - release：version-check + e2e-select + bump-release + npm-detect + notes（notes agent）+ verify
+// - gitcode-sync：GitCode 镜像四子步（附件 / README / 仓库引用 / 直链验证）
+// - cleanup：阶段 7 清理（全流程零未决失败门禁保持不削弱）
 const STEP_IDS = [
-  "preflight", "init", "squash-check", "premerge", "prune-devlink", "pr-merge",
-  "post-merge-ci", "version-check", "e2e-select", "bump-release", "npm-detect",
-  "notes", "verify", "gitcode-sync", "cleanup",
+  "init", "premerge", "merge-ci", "release", "gitcode-sync", "cleanup",
 ] as const;
 const VALID_ARG_KEYS = new Set(["worktree", "prNumber", "squashMode", "maxRescueRounds", "skipSteps", "taskId", "executionId", "sampleType"]);
 for (const key of Object.keys(args)) {
@@ -179,7 +183,7 @@ if (branchName === "main") {
 // → 目标版本 X.Y.Z。dev-* 命名下幂等预检 / bump / notes / verify / gitcode 的版本判定
 // 全部锚定目标版本——main 当前版本在标准流程下恒等于上一发布版本（其 tag 必然已在
 // 远端），不能作为「本轮 bump 已完成」的判定依据。推导只依赖目录名，不依赖 init 产物
-// 与 merge-state——skipSteps 含 init / bump-release 重发时锚点不丢。非 dev-* 命名无
+// 与 merge-state——skipSteps 含 init / release 重发时锚点不丢。非 dev-* 命名无
 // 推导依据，回退 main 当前版本形态（历史行为），WARN 披露该场景无伪 pass 防线
 const devVerMatch = /^dev-(\d+\.\d+\.\d+)$/.exec(branchName);
 const targetVersion = devVerMatch !== null ? devVerMatch[1] : "";
@@ -240,7 +244,11 @@ if (repoSlug === "") {
 // ── 全局状态 ──
 interface Failure {
   step: string;
+  /** 内部子阶段定位（粗 step 下定位到具体失败环节） */
+  subStep?: string;
   error: string;
+  /** 结构化失败详情（CI diagnosis / 日志文件路径 / rerun 指引等） */
+  detail?: Record<string, unknown>;
   /** 缺省 = failed；needs-squash-approval = 整理计划待批准；needs-human = 清理门禁拦截 */
   status?: "needs-squash-approval" | "needs-human";
 }
@@ -275,6 +283,8 @@ interface ExecResult {
   exitCode: number;
   /** 路由与诊断输入：直接 stdout+stderr，或日志文件尾部（logName 形态） */
   text: string;
+  /** 完整日志绝对路径（logName 形态）——失败时随终态 failure 带出供直接读全文 */
+  logFile?: string;
 }
 interface CmdSpec {
   cwd: "main" | "feature";
@@ -292,8 +302,10 @@ async function execCmd(spec: CmdSpec): Promise<ExecResult> {
   const base = spec.rawScript !== undefined ? spec.rawScript : (spec.argv ?? []).map(shq).join(" ");
   const body = base + (logFile !== "" ? ` > ${shq(logFile)} 2>&1` : "");
   const r = await runSh("sh", ["-c", body], { timeoutMs: spec.timeoutMs });
-  const text = logFile !== "" ? await readTailViaNode(logFile, 80) : `${r.stdout}\n${r.stderr}`.trim();
-  return { exitCode: r.exitCode, text };
+  // 读尾窗放宽到 200 行：CI 失败诊断块（摘要 + 每失败 job 尾部 + 末行 CI_FAILURE_JSON）
+  // 不再被 80 行窗口截掉上半段；全文仍在 logFile 无损可读
+  const text = logFile !== "" ? await readTailViaNode(logFile, 200) : `${r.stdout}\n${r.stderr}`.trim();
+  return { exitCode: r.exitCode, text, ...(logFile !== "" ? { logFile } : {}) };
 }
 
 // 失败分类路由表（第 2 层）：match = 脚本固定错误文本（脚本自定义的输出协议，与 exit
@@ -356,7 +368,7 @@ const FAILURE_ROUTES: Record<string, { routes: FailureRoute[]; defaultAction: Ro
     routes: [
       { match: "CI 状态查询持续失败", action: "retry" },
       { match: "CI 超时", action: "retry-extended" },
-      { match: "CI 构建失败", action: "escalate", hint: "release CI 红——gh run view --log-failed 归因；禁止删除重传同版本号 asset（同版本 re-upload 禁令）" },
+      { match: "CI 构建失败", action: "escalate", hint: "release CI 红——失败诊断已在 failure.detail.diagnosis / error 诊断块内给出（按失败 job/步骤与完整日志路径归因，无需主 agent 再跑 gh 查询）；禁止删除重传同版本号 asset（同版本 re-upload 禁令）" },
       { match: "未创建", action: "escalate" },
       { match: "仍为 draft", action: "escalate" },
       { match: "没有任何产物", action: "escalate" },
@@ -381,7 +393,13 @@ interface RoutedSpec extends CmdSpec {
   passCheck?: (r: ExecResult) => Promise<void>;
 }
 
-class Escalation extends Error {}
+class Escalation extends Error {
+  detail?: Record<string, unknown>;
+  constructor(message: string, detail?: Record<string, unknown>) {
+    super(message);
+    if (detail !== undefined) this.detail = detail;
+  }
+}
 
 /** rescue 路由一轮：obsEmit 配对包裹 rescueOnce，回执记入 rescueLog / rescueNotes。 */
 async function runRescueRound(
@@ -405,7 +423,20 @@ async function runRescueRound(
   return report;
 }
 
-/** 失败路由终局：组装带 hint / rescue 历轮 / 失败输出尾部 / 恢复指引的 Escalation。 */
+/** 从脚本输出提取末行 CI_FAILURE_JSON 诊断 JSON（解析失败返回 null，不影响原文返回）。 */
+function extractCiFailureDiagnosis(text: string): Record<string, unknown> | null {
+  const line = text.split("\n").filter((l) => l.includes("CI_FAILURE_JSON:")).pop() ?? "";
+  const idx = line.indexOf("CI_FAILURE_JSON:");
+  if (idx === -1) return null;
+  try {
+    const j = JSON.parse(line.slice(idx + "CI_FAILURE_JSON:".length)) as unknown;
+    return j !== null && typeof j === "object" ? (j as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 失败路由终局：组装带 hint / 内联诊断 / 日志路径 / 失败输出尾部 / 恢复指引的 Escalation（附结构化 detail）。 */
 function routedFailureError(
   spec: RoutedSpec,
   failed: ExecResult,
@@ -415,9 +446,23 @@ function routedFailureError(
   rescueNotes: string[],
 ): Escalation {
   const rescueNote = rescueNotes.length > 0 ? `\nrescue 历轮：${rescueNotes.join("；")}` : "";
-  return new Escalation(
-    `[${spec.routeKey}] 失败（路由=${action}${route === null ? "，未命中分类表按默认" : ""}）${hint !== "" ? `：${hint}` : ""}\n退出码=${failed.exitCode}${rescueNote}\n失败输出尾部：\n${tailLines(failed.text, 50)}\n恢复：${spec.rerunHint}`,
-  );
+  const diag = extractCiFailureDiagnosis(failed.text);
+  // 展示文本剥离长 JSON 行（结构化诊断已放 detail.diagnosis，不重复挤占 error 文本）
+  const displayTail = failed.text.split("\n").filter((l) => !l.includes("CI_FAILURE_JSON:")).join("\n");
+  const diagSummary = diag !== null && typeof diag.summary === "string" && diag.summary !== "" ? `\nCI 诊断摘要：${diag.summary}` : "";
+  const logFileLine = failed.logFile ? `\n完整脚本日志：${failed.logFile}` : "";
+  const message =
+    `[${spec.routeKey}] 失败（路由=${action}${route === null ? "，未命中分类表按默认" : ""}）${hint !== "" ? `：${hint}` : ""}\n` +
+    `退出码=${failed.exitCode}${rescueNote}${diagSummary}${logFileLine}\n失败输出（尾部窗口，完整见脚本日志）：\n${tailLines(displayTail, 70)}\n恢复：${spec.rerunHint}`;
+  const detail: Record<string, unknown> = {
+    routeKey: spec.routeKey,
+    action,
+    exitCode: failed.exitCode,
+    ...(failed.logFile ? { logFile: failed.logFile } : {}),
+    ...(diag !== null ? { diagnosis: diag } : {}),
+    rerunCommand: spec.rerunHint,
+  };
+  return new Escalation(message, detail);
 }
 
 type RouteDecision =
@@ -574,23 +619,70 @@ async function rescueOnce(stage: "premerge" | "version-check" | "bump-release", 
   throw new Escalation(`[rescue-${stage}-r${round}] 两次返回均无效：${lastErr}。恢复：${rerunHint}`);
 }
 
-// ── step wrapper：skipSteps 命中记 skipped；failure 短路后续 step；阶段边界由观测层
-//    withStage 承载（fn 抛异常自动补 script-error end）──
-async function step<T>(id: string, fn: () => Promise<T>): Promise<T | null> {
+// ── 粗 step 包装（beginStep / runSubStage / endStep 顶层顺序三段式）：对外观测与 skipSteps
+//    只认粗 step；子阶段状态同时记 stages[子阶段id]，失败记 failure（带 subStep 与结构化 detail）
+//    并短路后续子阶段；子阶段内部手动置 failure 返回（如 needs-squash-approval）同样短路 ──
+let coarseAbort = false;
+let coarseObsOpen = false;
+let currentCoarseStep = "";
+
+async function beginStep(id: string): Promise<void> {
+  currentCoarseStep = id;
+  coarseAbort = false;
   if (skipSet.has(id)) {
     skippedSteps.push({ step: id, reason: "发起方 skipSteps 显式跳过（人工接管逃生舱）" });
     stages[id] = "skipped";
+    coarseAbort = true;
+    return;
+  }
+  if (failure !== null) {
+    coarseAbort = true;
+    if (stages[id] === undefined) stages[id] = "skipped";
+    return;
+  }
+  await obsBegin(id, null);
+  coarseObsOpen = true;
+}
+
+async function runSubStage<T>(id: string, fn: () => Promise<T>): Promise<T | null> {
+  if (coarseAbort || failure !== null) {
+    if (!(id in stages)) stages[id] = "skipped";
     return null;
   }
-  if (failure !== null) return null;
   try {
-    const r = await withStage(id, null, fn);
-    if (stages[id] === undefined) stages[id] = "pass";
+    const r = await fn();
+    // fn 内可能经 Escalation/手动赋值修改闭包 failure——TS 不把 await 回调视为变量重赋值，需断言回联合类型
+    const failNow = failure as Failure | null;
+    if (failNow !== null) {
+      coarseAbort = true;
+      if (stages[id] === undefined) stages[id] = failNow.status ?? "failed";
+      return null;
+    }
+    if (!(id in stages)) stages[id] = "pass";
     return r;
   } catch (e) {
-    failure = { step: id, error: e instanceof Error ? e.message : String(e) };
+    coarseAbort = true;
+    const detail = e instanceof Error && "detail" in e ? (e as { detail?: Record<string, unknown> }).detail : undefined;
+    failure = {
+      step: currentCoarseStep || id,
+      subStep: id,
+      error: e instanceof Error ? e.message : String(e),
+      ...(detail !== undefined ? { detail } : {}),
+    };
     stages[id] = "failed";
     return null;
+  }
+}
+
+async function endStep(id: string): Promise<void> {
+  if (coarseObsOpen) {
+    await obsEnd(id, null);
+    coarseObsOpen = false;
+  }
+  if (failure !== null) {
+    if (stages[id] === undefined || stages[id] === "pass") stages[id] = failure.status ?? "failed";
+  } else if (stages[id] === undefined) {
+    stages[id] = "pass";
   }
 }
 
@@ -605,15 +697,16 @@ async function readVersion(): Promise<string> {
 // 发布版本锚点取值（bump-release 之后各 step 统一入口）：dev-* 命名恒用目标版本——
 // bump 前读 main 当前版本会把发布链后半段（notes/verify/gitcode）锚到上一发布版本，
 // 对旧 tag 空转伪 pass（v0.12.10 事故形态）；非 dev 命名回退 main 当前版本（历史行为）。
-// 目标版本从 worktree 目录名推导，skipSteps 跳过 init/bump 不影响
+// 目标版本从 worktree 目录名推导，skipSteps 跳过 init/release 不影响
 async function releaseVersion(): Promise<string> {
   return targetVersion !== "" ? targetVersion : await readVersion();
 }
 
-// ══ 15 step 主流程 ══
+// ══ 6 粗 step 主流程 ══
 
+await beginStep("init");
 phase("发起前检查");
-await step("preflight", async () => {
+await runSubStage("preflight", async () => {
   const gh = await execCmd({ cwd: "main", argv: ["gh", "auth", "status"], timeoutMs: 60_000 });
   if (gh.exitCode !== 0) {
     throw new Escalation(`gh 未认证或不可用：${tailLines(gh.text, 10)}\n恢复：gh auth login 后重新发起`);
@@ -632,7 +725,7 @@ await step("preflight", async () => {
 });
 
 phase("初始化与 PR 发现");
-await step("init", async () => {
+await runSubStage("init", async () => {
   const r = await runRouted({
     routeKey: "init", cwd: "main",
     argv: ["bash", ".agents/skills/merge/scripts/init.sh", branchName],
@@ -656,7 +749,7 @@ await step("init", async () => {
 });
 
 phase("commit 整理判定");
-await step("squash-check", async () => {
+await runSubStage("squash-check", async () => {
   if (squashMode === "skip") {
     squashNote = "squashMode=skip，发起方显式跳过 commit 整理";
     stages["squash-check"] = "skipped";
@@ -725,14 +818,14 @@ ${commits.join("\n")}
     vErr = err;
   }
   if (verdict === null) {
-    throw new Escalation(`squash-plan 两次返回均无效：${vErr}\n恢复：人工按 SKILL 阶段 0.5 判定清单完成整理判定后重新发起（无需整理用 squashMode=skip；已人工整理则 skipSteps 含 squash-check）`);
+    throw new Escalation(`squash-plan 两次返回均无效：${vErr}\n恢复：人工按 SKILL 阶段 0.5 判定清单完成整理判定后重新发起（无需整理或已人工整理用 squashMode="skip"）`);
   }
   if (verdict.action === "needs-squash") {
     squashNote = `需整理：${verdict.reason}`;
     failure = {
       step: "squash-check",
       status: "needs-squash-approval",
-      error: `commit 整理计划待批准（${verdict.reason}）：\n${verdict.plan}\n\n批准路径：主 agent 按 SKILL 阶段 0.5 人工段执行整理（路线 A reset --soft / 路线 B 非交互 rebase，机械校验全过），完成后重新发起本 workflow 并在 args.skipSteps 中含 squash-check。rebase 实操提示：① 起点用清单标注的整理起点（最后 merge commit 之后），不要改用 merge-base——git rebase -i 会线性化区间内 merge commit，破坏合并历史；② 非交互 todo 行形态为 pick <hash> # <subject>（hash 后带 # 注释符），sed 改写模式须兼容`,
+      error: `commit 整理计划待批准（${verdict.reason}）：\n${verdict.plan}\n\n批准路径：主 agent 按 SKILL 阶段 0.5 人工段执行整理（路线 A reset --soft / 路线 B 非交互 rebase，机械校验全过），完成后重新发起本 workflow 并传 args.squashMode="skip"（勿用 skipSteps——skipSteps 接管未验证环节会触发阶段 7 零未决失败清理门禁）。rebase 实操提示：① 起点用清单标注的整理起点（最后 merge commit 之后），不要改用 merge-base——git rebase -i 会线性化区间内 merge commit，破坏合并历史；② 非交互 todo 行形态为 pick <hash> # <subject>（hash 后带 # 注释符），sed 改写模式须兼容`,
     };
     stages["squash-check"] = "needs-approval";
     return;
@@ -741,8 +834,11 @@ ${commits.join("\n")}
   log(`[squash-check] ${squashNote}`);
 });
 
+await endStep("init");
+
+await beginStep("premerge");
 phase("本地验证");
-await step("premerge", async () => {
+await runSubStage("premerge", async () => {
   await runRouted({
     routeKey: "premerge", rescueStage: "premerge", cwd: "main",
     argv: ["bash", ".agents/skills/merge/scripts/pre-merge-check.sh", featWt],
@@ -753,7 +849,7 @@ await step("premerge", async () => {
 });
 
 phase("Dev-Link 清理");
-await step("prune-devlink", async () => {
+await runSubStage("prune-devlink", async () => {
   const r = await execCmd({ cwd: "main", argv: ["bash", ".agents/skills/merge/scripts/prune-dev-link.sh", featWt], timeoutMs: 120_000 });
   if (r.exitCode !== 0) {
     throw new Escalation(`prune-dev-link.sh 失败（exit ${r.exitCode}，参数/定位错误）：\n${tailLines(r.text, 15)}\n恢复：cd ${mainWt} && bash .agents/skills/merge/scripts/prune-dev-link.sh ${featWt}`);
@@ -761,8 +857,11 @@ await step("prune-devlink", async () => {
   log(`dev-link 清理：${tailLines(r.text, 3)}`);
 });
 
+await endStep("premerge");
+
+await beginStep("merge-ci");
 phase("PR CI 与合并");
-await step("pr-merge", async () => {
+await runSubStage("pr-merge", async () => {
   await runRouted({
     routeKey: "pr-merge", cwd: "main",
     argv: ["bash", ".agents/skills/merge/scripts/pr-merge.sh", String(prNumber)],
@@ -773,7 +872,7 @@ await step("pr-merge", async () => {
 });
 
 phase("Post-merge CI");
-await step("post-merge-ci", async () => {
+await runSubStage("post-merge-ci", async () => {
   const fetchR = await execCmd({ cwd: "main", argv: ["git", "fetch", "github"], timeoutMs: 180_000 });
   if (fetchR.exitCode !== 0) throw new Escalation(`git fetch 失败：${tailLines(fetchR.text, 10)}`);
   const shaR = await execCmd({ cwd: "main", argv: ["git", "rev-parse", "github/main"], timeoutMs: 60_000 });
@@ -804,8 +903,11 @@ await step("post-merge-ci", async () => {
   log(`post-merge CI 通过（${mergeSha.slice(0, 10)}）`);
 });
 
+await endStep("merge-ci");
+
+await beginStep("release");
 phase("版本校验");
-await step("version-check", async () => {
+await runSubStage("version-check", async () => {
   await runRouted({
     routeKey: "version-check", rescueStage: "version-check", cwd: "main",
     argv: ["bash", "scripts/check-version-bump.sh"],
@@ -816,7 +918,7 @@ await step("version-check", async () => {
 });
 
 phase("e2e 圈定");
-await step("e2e-select", async () => {
+await runSubStage("e2e-select", async () => {
   const r = await runNode(["scripts/select-affected-e2e.mjs", "--release"], { timeoutMs: 120_000, cwd: "main" });
   if (r.exitCode !== 0) {
     throw new Escalation(`select-affected-e2e.mjs --release 失败（发布触发清单圈定失败，不得静默跳过）：\n${tailLines(`${r.stdout}\n${r.stderr}`, 20)}\n恢复：cd ${mainWt} && node scripts/select-affected-e2e.mjs --release 排查后重跑`);
@@ -826,7 +928,7 @@ await step("e2e-select", async () => {
 });
 
 phase("版本 bump 与发布");
-await step("bump-release", async () => {
+await runSubStage("bump-release", async () => {
   const v0 = await readVersion();
   // 幂等预检目标：dev-* 命名锚定目标版本 tag（存在 = 本轮 bump+push 已完成——上次 run
   // 在 verify 或之后中断的续跑形态 → 直接 verify；不存在 = 执行 bump 到目标版本）；非
@@ -938,7 +1040,7 @@ await step("bump-release", async () => {
 });
 
 phase("npm 发布检测");
-await step("npm-detect", async () => {
+await runSubStage("npm-detect", async () => {
   // 4N 移交检测（辅助披露步——失败降级为 unknown 并在终态醒目披露，不阻塞主链；
   // 检测遗漏的代价 = 主 agent 人工核查，不是发布错误）
   const mc = await execCmd({ cwd: "main", argv: ["gh", "pr", "view", String(prNumber), "--repo", repoSlug, "--json", "mergeCommit", "-q", ".mergeCommit.oid"], timeoutMs: 60_000 });
@@ -972,9 +1074,31 @@ await step("npm-detect", async () => {
 });
 
 phase("Release Notes 撰写");
-await step("notes", async () => {
+/** 远端 release 是否已是「含双语言标记 + emoji 门禁过」的定稿——是则返回其 URL，否则返回 null。 */
+async function finalizedReleaseNotesUrl(tag: string, version: string): Promise<string | null> {
+  const curBody = await execCmd({ cwd: "main", argv: ["gh", "release", "view", tag, "--repo", repoSlug, "--json", "body", "-q", ".body"], timeoutMs: 60_000 });
+  if (curBody.exitCode !== 0) return null;
+  if (!curBody.text.includes("<!-- LANG:en -->")) return null;
+  if (!curBody.text.includes("<!-- LANG:zh -->")) return null;
+  const checkFile = `${runLogDir}/existing-notes-${version}.md`;
+  const w = await runNode(["-e", "require('fs').writeFileSync(process.argv[1], process.argv[2], 'utf8')", checkFile, curBody.text], { timeoutMs: 60_000 });
+  if (w.exitCode !== 0) return null;
+  const emoji = await execCmd({ cwd: "main", argv: ["python3", ".githooks/check_doc_emoji.py", checkFile], timeoutMs: 60_000 });
+  if (emoji.exitCode !== 0) return null;
+  const urlR = await execCmd({ cwd: "main", argv: ["gh", "release", "view", tag, "--repo", repoSlug, "--json", "url", "-q", ".url"], timeoutMs: 60_000 });
+  return urlR.exitCode === 0 ? urlR.text.trim() : "";
+}
+
+await runSubStage("notes", async () => {
   const version = await releaseVersion();
   const tag = `v${version}`;
+  // 幂等预检（对齐 SKILL 阶段 5「已定稿 notes 不覆盖重写」语义）：重发或人工 gh release edit 后重跑不冲掉定稿
+  const doneUrl = await finalizedReleaseNotesUrl(tag, version);
+  if (doneUrl !== null) {
+    releaseUrl = doneUrl;
+    log(`Release Notes 幂等预检命中：${tag} 已是含双语言标记的定稿（emoji 校验过）——保留现有 notes 不覆盖重写`);
+    return;
+  }
   // 素材机器取数（agent 只写文）：上一版本 tag（--match 过滤 npm-* tag 空间污染）+ commit 清单
   const prev = await execCmd({ cwd: "main", argv: ["git", "describe", "--tags", "--match", "v[0-9]*", "--abbrev=0", `${tag}^`], timeoutMs: 60_000 });
   const prevTag = prev.exitCode === 0 ? prev.text.trim() : "";
@@ -1030,7 +1154,7 @@ ${commits}
     lastErr = err;
   }
   if (!drafted) {
-    throw new Escalation(`Release Notes 三次产出均未通过机器校验：${lastErr}\n恢复：主 agent 按两级规范手写双语 notes 后 gh release edit ${tag} --notes-file <文件>，然后重新发起 + skipSteps 含 notes`);
+    throw new Escalation(`Release Notes 三次产出均未通过机器校验：${lastErr}\n恢复：主 agent 按两级规范手写双语 notes 后 gh release edit ${tag} --notes-file <文件>，然后不带 skipSteps 重新发起（notes 幂等预检会命中已定稿直接放行）`);
   }
   const edit = await execCmd({ cwd: "main", argv: ["gh", "release", "edit", tag, "--repo", repoSlug, "--notes-file", notesFile], timeoutMs: 120_000 });
   if (edit.exitCode !== 0) {
@@ -1042,7 +1166,7 @@ ${commits}
 });
 
 phase("交付物复核");
-await step("verify", async () => {
+await runSubStage("verify", async () => {
   const version = await releaseVersion();
   // 阶段 6 独立复核（SKILL 硬门禁「不可跳过」——bump-release 内已验一次，此处为终局确认）
   await runRouted({
@@ -1071,8 +1195,11 @@ await step("verify", async () => {
   }
 });
 
+await endStep("release");
+
+await beginStep("gitcode-sync");
 phase("GitCode 镜像同步");
-await step("gitcode-sync", async () => {
+await runSubStage("gitcode-sync", async () => {
   const version = await releaseVersion();
   const tag = `v${version}`;
   // GITCODE_TOKEN 经 zsh 交互式配置链可见（v0.11.4 实测：直接 bash 载荷 exit 2 无日志）
@@ -1122,21 +1249,26 @@ await step("gitcode-sync", async () => {
   const dmgUrl = `https://gitcode.com/qq_18433817/tai-ji/releases/download/v${version}/TaiJi-${version}-mac-arm64.dmg`;
   const curl = await execCmd({ cwd: "main", argv: ["curl", "-sL", "-o", "/dev/null", "-w", "%{http_code}", "-r", "0-1048575", "--max-time", "60", dmgUrl], timeoutMs: 90_000 });
   if (curl.text.trim() !== "206") {
-    throw new Escalation(`GitCode 匿名下载冒烟失败（HTTP ${curl.text.trim() || "无响应"}，期望 206）：${dmgUrl}\n恢复：回 6.5.1 重跑附件镜像（断点续传）后重新验证；重新发起本 workflow 时 skipSteps 跳过已完成 step`);
+    throw new Escalation(`GitCode 匿名下载冒烟失败（HTTP ${curl.text.trim() || "无响应"}，期望 206）：${dmgUrl}\n恢复：不带 skipSteps 重新发起本 workflow（bump/notes 幂等，gitcode 附件断点续传重跑，push-repo 引用集对齐）`);
   }
   log("GitCode 匿名下载冒烟通过（206）");
 });
 
+await endStep("gitcode-sync");
+
+await beginStep("cleanup");
 phase("清理 worktree");
-await step("cleanup", async () => {
-  // 零未决失败机器门禁（SKILL 阶段 7 [MANDATORY]）：skipSteps 接管过 squash-check 以外
-  // 的 step = 该环节未在流程内验证完成 → 禁止清理，保留现场
-  const takenOver = skippedSteps.filter((s) => s.step !== "squash-check");
+await runSubStage("cleanup", async () => {
+  // 零未决失败机器门禁（SKILL 阶段 7 [HISTORICAL] 不削弱）：skipSteps 接管过任何粗 step =
+  // 该环节未在流程内验证完成 → 禁止清理，保留现场（squashMode=skip 只走参数不进 skippedSteps，
+  // 不触发本门禁——人工已完成 commit 整理的正向通道就是 squashMode=skip 而非 skipSteps）
+  const takenOver = skippedSteps;
   if (takenOver.length > 0) {
     failure = {
       step: "cleanup",
+      subStep: "cleanup",
       status: "needs-human",
-      error: `清理门禁拦截：以下 step 被人工接管跳过、未在流程内验证完成——${takenOver.map((s) => s.step).join("、")}。\nworktree 删除不可逆，带病清理 = 永久失去修复现场。恢复：确认这些环节已完成并验证后，按 SKILL 阶段 7 人工执行清理（cd ${mainWt} && bash .agents/skills/merge/scripts/remove-worktree.sh ${branchName} --force --skip-sync），或经用户明确授权带病收尾`,
+      error: `清理门禁拦截：以下粗 step 被 skipSteps 人工接管跳过、未在流程内验证完成——${takenOver.map((s) => s.step).join("、")}。\nworktree 删除不可逆，带病清理 = 永久失去修复现场。恢复：优先不带 skipSteps 重新发起 workflow 让未验证环节在流程内跑完（同 HEAD 有收据复用、幂等步骤秒过）；或确认这些环节已完成并验证后，按 SKILL 阶段 7 人工执行清理（cd ${mainWt} && bash .agents/skills/merge/scripts/remove-worktree.sh ${branchName} --force --skip-sync），或经用户明确授权带病收尾`,
     };
     stages["cleanup"] = "needs-human";
     return;
@@ -1166,6 +1298,7 @@ await step("cleanup", async () => {
   }
   log(`worktree 与分支已清理：${branchName}${kept.length > 0 ? `；保留 backup 分支：${kept.join("、")}` : ""}`);
 });
+await endStep("cleanup");
 
 // ══ 终态 ══
 const fail = failure as Failure | null;
@@ -1178,7 +1311,8 @@ const summaryLines = [
   "",
   `- PR: ${prUrl() || "（未知）"}`,
   `- tag: ${releaseTag || "（未产生）"}${releaseUrl !== "" ? `\n- release: ${releaseUrl}` : ""}${mergeSha !== "" ? `\n- mergeSha: ${mergeSha}` : ""}`,
-  `- 各 step：${STEP_IDS.map((id) => `${id}=${stages[id] ?? "未执行"}`).join("，")}`,
+  `- 各粗 step：${STEP_IDS.map((id) => `${id}=${stages[id] ?? "未执行"}`).join("，")}`,
+  `- 子阶段状态：${Object.entries(stages).filter(([k]) => !(STEP_IDS as readonly string[]).includes(k)).map(([k, v]) => `${k}=${v}`).join("，") || "（无）"}`,
   `- commit 整理：${squashNote}`,
   `- e2e 圈定：真机未执行（默认语义，主 agent 定夺）${e2eNote !== "（未执行）" ? `\n${e2eNote}` : ""}`,
   `- 4N npm 发布线：${npmHandoff.detected ? "移交主 agent 人工段" : npmHandoff.detail}${npmHandoff.detected ? `\n${npmHandoff.detail}` : ""}`,
@@ -1203,13 +1337,22 @@ const nextActionParts: string[] = [];
 if (npmHandoff.detected) nextActionParts.push("执行 4N npm 发布人工段（按 npm-detect 的 check-version-changes 输出人工定 type，走 SKILL 阶段 4N）");
 if (e2eNote !== "（未执行）") nextActionParts.push("定夺是否执行 3.7 圈出的真机 e2e（A2 烧真实 token 须用户当场确认）");
 nextActionParts.push("向用户输出三节合并总结（事故 / 流程偏离 / 遗留债务），README diff 与 rescue 记录随偏离节披露");
-const recoveryText = `处置后重新发起本 workflow（CreateWorkflow path 指向 <workspace>/.agents/workflows/merge.dwf.ts，args.worktree 同前）；已完成的 step 在 args.skipSteps 中跳过（本次已通过：${doneSteps.join("/") || "无"}；squash-check 之外被跳过的 step 会触发清理门禁 needs-human）。run 被中断（非 failed）时优先 ResumeWorkflowRun（journal 重放，已成功步骤零重跑）。`;
+const recoveryText = `处置失败后重新发起本 workflow（pi 用 workflow_run 绝对路径调 merge.js，zcode 用 path 指向 merge.dwf.ts；args.worktree 同前）。默认【不要传 skipSteps】直接全链重发：已通过粗 step（${doneSteps.join("/") || "无"}）中的 init/premerge 幂等且 premerge 有同 HEAD 门收据秒过，bump-release 检测远端目标 tag 已存在即幂等跳过 bump+push 直接 verify；传 skipSteps 跳过环节会触发阶段 7 零未决失败清理门禁（needs-human，保留现场交人工清理）。若本次为 needs-squash-approval，人工整理完成后传 squashMode="skip" 重发（不占 skipSteps）。run 被非终态中断时优先按宿主 resume 恢复。`;
 
 if (fail !== null) {
   return {
     status,
     failedStep: fail.step,
+    failedSubStep: fail.subStep ?? null,
     error: fail.error,
+    failure: {
+      kind: fail.status === "needs-squash-approval" ? "needs-squash-approval" : fail.status === "needs-human" ? "needs-human" : (fail.detail?.diagnosis ? "ci-failure" : "stage-failure"),
+      step: fail.step,
+      subStep: fail.subStep ?? null,
+      summary: `${fail.subStep ?? fail.step}: ${fail.error.split("\n")[0]}`.slice(0, 300),
+      detail: fail.detail ?? {},
+      errorTail: tailLines(fail.error, 40),
+    },
     prUrl: prUrl() || undefined,
     tag: releaseTag || undefined,
     stages,

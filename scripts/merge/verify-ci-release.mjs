@@ -23,7 +23,10 @@
  */
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { run } from './lib/exec.mjs'
+import { findWorkspaceRoot } from './lib/workspace.mjs'
+import { makeCiRecovery, formatFailureReport } from './lib/ci-diagnose.mjs'
 import { RED, GREEN, NC } from './lib/output.mjs'
 import { DEFAULT_REPO } from './lib/repo.mjs'
 
@@ -224,7 +227,20 @@ const defaultLog = () => {}
  * fetch-error；预算耗尽时若全部轮次皆查询失败同样返回 fetch-error——极小预算
  * 下通道故障不得误报「CI 超时」。
  */
-export async function pollRunForTag({ TAG, MAX_POLLS, fetchRuns, sleep: sleepImpl = sleep, log: logImpl = defaultLog }) {
+async function resolveCompletedReleaseRun(found, recoverCompleted) {
+  if (typeof recoverCompleted !== 'function' || String(found.conclusion ?? '').toLowerCase() === 'success') {
+    return { retry: false, passthrough: true }
+  }
+  try {
+    const rec = await recoverCompleted(found)
+    if (rec && rec.retry === true) return { retry: true }
+    return { retry: false, diagnosis: rec && rec.diagnosis !== undefined ? rec.diagnosis : undefined }
+  } catch {
+    return { retry: false }
+  }
+}
+
+export async function pollRunForTag({ TAG, MAX_POLLS, fetchRuns, sleep: sleepImpl = sleep, log: logImpl = defaultLog, recoverCompleted }) {
   let consecutiveFetchFailures = 0
   let fetchFailurePolls = 0
   let polls = 0
@@ -244,7 +260,14 @@ export async function pollRunForTag({ TAG, MAX_POLLS, fetchRuns, sleep: sleepImp
     consecutiveFetchFailures = 0
     const found = findRunForTag(runs, TAG)
     if (found !== null && found.status === 'completed') {
-      return { status: 'completed', run: found }
+      const rec = await resolveCompletedReleaseRun(found, recoverCompleted)
+      if (rec.retry) {
+        logImpl('基础设施取消已自动处理（rerun），继续等待 Release CI 完成...')
+        await sleepImpl(POLL_INTERVAL_S * 1000)
+        continue
+      }
+      if (rec.passthrough) return { status: 'completed', run: found }
+      return { status: 'completed', run: found, ...(rec.diagnosis !== undefined ? { diagnosis: rec.diagnosis } : {}) }
     }
     logImpl(`等待 CI 完成... (${i}/${MAX_POLLS})`)
     await sleepImpl(POLL_INTERVAL_S * 1000)
@@ -258,11 +281,18 @@ export async function pollRunForTag({ TAG, MAX_POLLS, fetchRuns, sleep: sleepImp
 
 /** ── 阶段 1 驱动：轮询等 CI run 完成；success 通过，失败/超时/查询持续失败 fatal ── */
 async function waitForRunCompleted(TAG, REPO, MAX_POLLS) {
+  const wsRoot = findWorkspaceRoot()
+  const ciRecovery = makeCiRecovery({
+    repo: REPO,
+    logDir: wsRoot ? join(wsRoot, '.tmp', 'ci-failures') : '',
+    log: (m) => log(`[CI自动恢复] ${m}`),
+  })
   const verdict = await pollRunForTag({
     TAG,
     MAX_POLLS,
     fetchRuns: makeFetchRuns({ REPO }),
     log,
+    recoverCompleted: ciRecovery.recoverReleaseRun,
   })
   if (verdict.status === 'fetch-error') {
     fatal('CI 状态查询持续失败（gh 网络/限流/登录态），排查: gh auth status / gh run list --workflow Release --limit 5')
@@ -277,6 +307,7 @@ async function waitForRunCompleted(TAG, REPO, MAX_POLLS) {
     log('CI 构建成功')
     return
   }
+  if (verdict.diagnosis) console.log(formatFailureReport(verdict.diagnosis))
   fatal(`CI 构建失败 (conclusion: ${found.conclusion})`)
 }
 

@@ -26,6 +26,12 @@ function norm(conclusion) {
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const defaultLog = () => {}
 
+/** 超时诊断回调容错：诊断采集本身失败绝不改变 timeout 终态语义。 */
+function timeoutDiagnosis(fn, runs) {
+  if (typeof fn !== 'function') return undefined
+  try { return fn(runs) ?? undefined } catch { return undefined }
+}
+
 /** 过滤平台侧依赖机器人（计入判定会让发布恒被与代码无关的机器人红阻塞）。 */
 export function filterDependabot(runs) {
   return (runs ?? []).filter((r) => r.workflowName !== 'Dependabot Updates')
@@ -66,6 +72,28 @@ export function judgeRuns(runs) {
  * 放行合并）。查询失败持续到 deadline 返回 { status: 'fetch-error' }（工具
  * 错误，调用方按不可判定处理，绝不放行）。超时返回 { status: 'timeout' }。
  */
+/**
+ * 全部 run 已完成但有失败项时的处理分支（拆出保持 waitForRuns 低圈复杂度）。
+ * 返回 { action: 'return', value } 或 { action: 'continue' }（auto-rerun 已触发继续等）。
+ */
+async function resolveCompletedFailing(v, opts, runs, elapsedMs) {
+  const { recoverFailed, collectTimeoutDiagnosis, deadlineMs, pollMs, sleep = defaultSleep, log = defaultLog } = opts
+  if (typeof recoverFailed !== 'function') return { action: 'return', value: { status: 'fail', ...v } }
+  let rec = null
+  try { rec = await recoverFailed(v.failing) } catch { rec = { retry: false } }
+  if (rec && rec.retry === true) {
+    if (elapsedMs >= deadlineMs) {
+      const diagnosis = timeoutDiagnosis(collectTimeoutDiagnosis, runs)
+      return { action: 'return', value: { status: 'timeout', ...v, ...(diagnosis !== undefined ? { diagnosis } : {}) } }
+    }
+    log('🔄 基础设施取消已自动处理，继续等待 CI 完成...')
+    await sleep(pollMs)
+    return { action: 'continue' }
+  }
+  const diagnosis = rec && rec.diagnosis !== undefined ? rec.diagnosis : undefined
+  return { action: 'return', value: { status: 'fail', ...v, ...(diagnosis !== undefined ? { diagnosis } : {}) } }
+}
+
 export async function waitForRuns(opts) {
   const {
     fetchRuns,
@@ -74,6 +102,12 @@ export async function waitForRuns(opts) {
     notTriggeredGraceMs = 30_000,
     sleep = defaultSleep,
     log = defaultLog,
+    // 可选 CI 恢复与诊断回调（生产 pr-merge/wait-for-ci 传 ci-diagnose.mjs 实装；
+    // 不传 = 旧纯判定语义逐字节不变）：recoverFailed(failing) 返回 { retry: true } 表示
+    // 已自动处理（如基础设施取消 rerun）继续等待；返回 { retry: false, diagnosis } 或
+    // 缺 diagnosis 时判 fail。collectTimeoutDiagnosis(runs) 超时返回时附带诊断。
+    recoverFailed,
+    collectTimeoutDiagnosis,
   } = opts
 
   let elapsedMs = 0
@@ -127,9 +161,16 @@ export async function waitForRuns(opts) {
       + `${String(v.pending)} pending (${String(Math.round(elapsedMs / 1000))}s/${String(Math.round(deadlineMs / 1000))}s)`,
     )
     if (v.pending === 0) {
-      return v.failing.length > 0 ? { status: 'fail', ...v } : { status: 'pass', ...v }
+      if (v.failing.length === 0) return { status: 'pass', ...v }
+      const outcome = await resolveCompletedFailing(v, opts, runs, elapsedMs)
+      if (outcome.action === 'return') return outcome.value
+      elapsedMs += pollMs
+      continue
     }
-    if (elapsedMs >= deadlineMs) return { status: 'timeout', ...v }
+    if (elapsedMs >= deadlineMs) {
+      const diagnosis = timeoutDiagnosis(collectTimeoutDiagnosis, runs)
+      return { status: 'timeout', ...v, ...(diagnosis !== undefined ? { diagnosis } : {}) }
+    }
     await sleep(pollMs)
     elapsedMs += pollMs
   }

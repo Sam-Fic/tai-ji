@@ -33,12 +33,14 @@
  */
 import { appendFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { run } from './lib/exec.mjs'
 import { RED, GREEN, YELLOW, BOLD, NC } from './lib/output.mjs'
 import { DEFAULT_REPO } from './lib/repo.mjs'
 import { waitForRuns } from './lib/gate.mjs'
 import { makeFetchRuns } from './lib/fetch-runs.mjs'
 import { findWorkspaceRoot } from './lib/workspace.mjs'
+import { makeCiRecovery, formatFailureReport } from './lib/ci-diagnose.mjs'
 import { readMergeState } from './lib/state.mjs'
 
 const USAGE =
@@ -212,6 +214,10 @@ function printCiFailure(verdict, ciLog) {
   console.log(`${RED}${BOLD}⛔ CI 有失败的检查项！${NC}`)
   ciLog(`CI 失败: ${verdict.failing.length} failed, ${verdict.passed} passed`)
   console.log('')
+  if (verdict.diagnosis) {
+    console.log(formatFailureReport(verdict.diagnosis))
+    process.exit(1)
+  }
   console.log('失败的 workflow runs:')
   for (const f of verdict.failing) {
     console.log(`  ❌ ${f.name}: ${f.conclusion}`)
@@ -239,6 +245,7 @@ function printCiTimeout(verdict, TIMEOUT, REF, ciLog) {
   ciLog(`CI 等待超时 (${TIMEOUT}s), ${verdict.pending} pending`)
   console.log(`  仍有 ${verdict.pending} 个 workflow 在运行中`)
   console.log('')
+  if (verdict.diagnosis) console.log(formatFailureReport(verdict.diagnosis))
   console.log('  建议:')
   console.log(`    1. 手动检查: gh run list --commit ${REF}`)
   console.log(`    2. 增加超时: wait-for-ci.mjs ${REF} --timeout 3600`)
@@ -339,10 +346,18 @@ export async function main() {
 
   const fetchRuns = makeFetchRuns({ REF, BRANCH: BRANCH_ARG, WORKFLOW, GH_REPO })
   const waitStartMs = Date.now()
+  const wsRootForLog = findWorkspaceRoot()
+  const ciRecovery = makeCiRecovery({
+    repo: GH_REPO,
+    logDir: wsRootForLog ? join(wsRootForLog, '.tmp', 'ci-failures') : '',
+    log: (m) => { console.log(`  [CI自动恢复] ${m}`); ciLog(m) },
+  })
   const verdict = await waitForRuns({
     fetchRuns,
     deadlineMs: TIMEOUT * 1000,
     log: (m) => console.log(`  ${m}`),
+    recoverFailed: ciRecovery.recoverFailed,
+    collectTimeoutDiagnosis: ciRecovery.collectTimeoutDiagnosis,
   })
   // 耗时用于 CI 通过的日志行（原 bash 为 poll 间隔累计值，此处取墙钟差，语义等价）
   const waitElapsedS = Math.round((Date.now() - waitStartMs) / 1000)

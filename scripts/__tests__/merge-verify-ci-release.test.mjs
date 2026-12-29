@@ -306,4 +306,32 @@ describe('pollRunForTag（阶段 1 轮询编排——查询失败轮与未完成
     expect(v.run.databaseId).toBe(111)
     expect(sleeps.length).toBe(0)
   })
+
+  it('recoverCompleted 返回 retry=true 时继续轮询直至重跑成功；未传 recoverCompleted 保持立即 completed', async () => {
+    let calls = 0
+    const fetcher = async () => {
+      calls += 1
+      return [runItem({ conclusion: calls === 1 ? 'failure' : 'success' })]
+    }
+    const v = await pollRunForTag({
+      TAG: 'v1.2.3', MAX_POLLS: 5, fetchRuns: fetcher, sleep: async () => {},
+      recoverCompleted: async () => ({ retry: true }),
+    })
+    expect(v.status).toBe('completed')
+    expect(v.run.conclusion).toBe('success')
+    expect(calls).toBe(2)
+
+    const noHook = await pollRunForTag({ TAG: 'v1.2.3', MAX_POLLS: 3, fetchRuns: async () => [runItem({ conclusion: 'failure' })], sleep: async () => {} })
+    expect(noHook.status).toBe('completed')
+    expect(noHook.run.conclusion).toBe('failure')
+  })
+
+  it('recoverCompleted 返回 retry=false 时带 diagnosis 返回 completed 供调用方 fatal', async () => {
+    const v = await pollRunForTag({
+      TAG: 'v1.2.3', MAX_POLLS: 3, fetchRuns: async () => [runItem({ conclusion: 'failure' })], sleep: async () => {},
+      recoverCompleted: async () => ({ retry: false, diagnosis: { kind: 'ci-code-failure' } }),
+    })
+    expect(v.status).toBe('completed')
+    expect(v.diagnosis.kind).toBe('ci-code-failure')
+  })
 })
