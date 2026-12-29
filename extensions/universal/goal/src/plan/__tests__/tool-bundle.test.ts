@@ -1115,7 +1115,7 @@ describe("空发现 warn（bundle 布局事故信号）", () => {
     writeTemplate(builtinDir, "fine.md");
 
     listTemplates({ builtinDir, userPlansDir: absentDir("user") });
-    expect(warnSpy).not.toHaveBeenCalled();
+    expect(warnSpy.mock.calls).toEqual([]);
   });
 });
 

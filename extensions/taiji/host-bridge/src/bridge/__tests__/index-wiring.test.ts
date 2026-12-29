@@ -216,7 +216,7 @@ describe('bridge/index.ts 装配面', () => {
 
     // 未 bootstrap：模块级 client undefined → early return
     await api.sessionStart({ sessionManager: { getSessionId: () => 's-1' } })
-    expect(fakeClient.emitEvent).not.toHaveBeenCalled()
+    expect(fakeClient.emitEvent.mock.calls).toEqual([])
   })
 
   it('sessionIdOf 分支：sessionManager 异常形态 → sessionId 空串兜底', async () => {
@@ -250,7 +250,7 @@ describe('bridge/index.ts 装配面', () => {
     fakeClient.emitEvent.mockClear()
 
     await api.sessionStart({ sessionManager: { getSessionId: () => 's-1' } })
-    expect(fakeClient.emitEvent).not.toHaveBeenCalled()
+    expect(fakeClient.emitEvent.mock.calls).toEqual([])
   })
 
   it('session_shutdown：注销 session 级方法 + handlers_unready', async () => {
