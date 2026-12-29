@@ -19,8 +19,10 @@
  * command ctx 生命周期（MF-1-3）：bootstrap 命令 handler 的 ctx 只在当前 session 有效
  * （pi 1.8 在 switch/new/fork/reload 后 invalidate，navigateTree 先 assertActive）；
  * session_shutdown 清 latestCommandCtx，失效时 navigate_tree 抛 method_unavailable
- * （消息含 stale after session replacement），runtime 侧以其 ok:false 回退
- * `/__taiji_nav__` 命令链（每次现场生成 command ctx，天然不 stale）。
+ * （消息含 stale after session replacement）。该错误在调用 navigateTree 之前抛、零副作用：
+ * runtime 侧 callPiBridge 仍然上抛（outcome=answered），由撤回 / 编辑重发两编排的
+ * catch 分支以 isStaleNavigateRejection 识别后回退 `/__taiji_nav__` 命令链（每次现场
+ * 生成 command ctx，天然不 stale）；其余 answered 失败仍按明确失败 nav-failed 处理。
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import {
@@ -114,7 +116,7 @@ function readMember(target: unknown, key: string): unknown {
   return Reflect.get(target, key) as unknown
 }
 
-/** 会话替换/reload 后 command ctx 失效的可识别错误（runtime 以其 ok:false 回退命令链）。 */
+/** 会话替换/reload 后 command ctx 失效的可识别错误（runtime 的 isStaleNavigateRejection 识别后回退命令链）。 */
 function staleCommandCtxError(): Error {
   return Object.assign(
     new Error('navigateTree unavailable: command ctx stale after session replacement or reload'),

@@ -153,7 +153,7 @@ describe('结构化错误（unsupported_capability）', () => {
 })
 
 describe('./port 子路径导出', () => {
-  it('package.json exports 与 publishConfig.exports 均声明 ./port 且目标文件存在', () => {
+  it('package.json exports 与 publishConfig.exports 均声明 ./port 且源入口文件存在', () => {
     const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '../..')
     const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
       exports: Record<string, { types: string; import: string }>
@@ -161,8 +161,8 @@ describe('./port 子路径导出', () => {
     }
     expect(pkg.exports['./port']).toEqual({ types: './src/port.ts', import: './src/port.ts' })
     expect(pkg.publishConfig.exports['./port']).toEqual({
-      types: './dist/port.d.mts',
-      import: './dist/port.mjs',
+      types: './dist/port.d.ts',
+      import: './dist/port.js',
     })
     expect(existsSync(join(pkgDir, 'src/port.ts'))).toBe(true)
   })

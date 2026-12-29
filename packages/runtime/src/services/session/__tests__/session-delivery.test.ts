@@ -26,6 +26,7 @@ import {
   type OutboxStorage,
 } from '@zhushanwen/session-delivery'
 import { TAIJI_NAV_COMMAND, markerLiteral } from '@taiji/shared'
+import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 import type { SessionRevokeMessageReply } from '@taiji/shared'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import type { IManagedSessionView } from '../types.js'
@@ -294,6 +295,8 @@ type EditHarnessOptions = { // oe-exempt:20261201:test:测试夹具选项形状�
   activeIds?: string[]
   /** hasRunningWorkflow 替身的观察缝（在 capture 与清扫之间注入并发受理，证「不扫 hold 后新受理」）。 */
   onWorkflowCheck?: () => void
+  /** Host Bridge 直发端口替身（缺省不注入 = 纯命令链形态）；用于桥接拒绝 → 命令链回退用例。 */
+  callPiBridge?: EditResendOrchestratorDeps['callPiBridge']
 }
 
 function makeEditResendHarness(opts: EditHarnessOptions = {}) {
@@ -379,6 +382,7 @@ function makeEditResendHarness(opts: EditHarnessOptions = {}) {
       return { kind: 'sent' } as const
     }),
     sendMessage,
+    ...(opts.callPiBridge !== undefined ? { callPiBridge: opts.callPiBridge } : {}),
   }
 
   const orchestrator = new EditResendOrchestrator(deps)
@@ -430,6 +434,43 @@ describe('B9 快乐路径：调用序与契约', () => {
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
     expect(h.registry.beginRevokeHold(SID)).toBe(true)
     h.flush()
+  })
+})
+
+describe('MF-1-3 桥接 navigate_tree stale command ctx 拒绝 → 回退命令链', () => {
+  it('stale 拒绝（副作用前，answered）→ 回退 /__taiji_nav__ 命令链，编辑重发成功', async () => {
+    const callPiBridge = vi.fn(async () => {
+      throw new ChannelRpcError({
+        code: 'method_unavailable',
+        message: 'navigateTree unavailable: command ctx stale after session replacement or reload',
+        method: 'session.navigate_tree',
+        requestId: 'r-1',
+        outcome: 'answered',
+      })
+    })
+    const h = makeEditResendHarness({ rewind: { target: 'e2', parent: 'e1' }, callPiBridge })
+    const outcome = await h.run()
+    expect(callPiBridge).toHaveBeenCalledWith(SID, 'session.navigate_tree', { entryId: 'e2', label: 'taiji:edited' })
+    expect(outcome).toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
+    expect(h.promptCalls).toEqual([`/${TAIJI_NAV_COMMAND} e2 taiji:edited`])
+    h.flush()
+  })
+
+  it('非 stale 失败（已发帧后）→ 不回退命令链，nav-failed', async () => {
+    const callPiBridge = vi.fn(async () => {
+      throw new ChannelRpcError({
+        code: 'internal_error',
+        message: 'navigateTree threw mid-way',
+        method: 'session.navigate_tree',
+        requestId: 'r-2',
+        outcome: 'answered',
+      })
+    })
+    const h = makeEditResendHarness({ callPiBridge })
+    const outcome = await h.run()
+    expect(outcome).toEqual({ ok: false, error: 'nav-failed', reason: 'nav bridge call failed' })
+    expect(h.promptCalls).toEqual([])
+    expect(h.sendMessage.mock.calls).toEqual([])
   })
 })
 
