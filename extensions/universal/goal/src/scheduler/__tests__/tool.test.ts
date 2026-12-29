@@ -204,9 +204,12 @@ describe('模块级 AbortController 注册表（session_shutdown 接线）', () 
       const pending = openScheduleFormAsync(ctx, makeService(), SEED, { unavailable: false })
       await Promise.resolve() // 让 run() 跑到 factory（abort listener 注册）
       abortPendingScheduleForms()
-      await pending
+      const resolved = await pending
 
-      expect(abortSpy).toHaveBeenCalled()
+      // abort 被恰好无参调一次；表单 promise 被 cancel 收尾（openScheduleFormAsync 解出 undefined）
+      expect(resolved).toBeUndefined()
+      expect(abortSpy).toHaveBeenCalledTimes(1)
+      expect(abortSpy).toHaveBeenCalledWith()
     } finally {
       abortSpy.mockRestore()
     }

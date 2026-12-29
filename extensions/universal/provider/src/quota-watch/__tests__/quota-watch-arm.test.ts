@@ -1133,7 +1133,8 @@ describe('watch-registry：overlay 文件形态与域 guard（纯核心半边；
 
   it('信封形态（生产写方）：取 data 段为覆盖段', () => {
     const overlay = overlaySectionOf(envelope({ 'e2e-mock-quota': cfg('M') }))
-    expect(overlay?.fetchers?.['e2e-mock-quota']).toBeDefined()
+    // data 段条目按 id 透传，条目体 = cfg 原样
+    expect(overlay?.fetchers?.['e2e-mock-quota']).toEqual(cfg('M'))
   })
 
   it('域 guard 拒绝的段整体不采纳（畸形条目连坐——对比二代价三：整个 overlay 回退基线）', () => {

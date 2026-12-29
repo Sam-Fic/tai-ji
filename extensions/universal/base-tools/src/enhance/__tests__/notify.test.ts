@@ -273,8 +273,9 @@ describe("detached task exit edge (pending-hold)", () => {
 		const host = attachPort();
 		handleTaskExit(finalizedTask({ blocking: false }));
 
-		expect(host.appendEntry).not.toHaveBeenCalled();
-		expect(host.sendMessage).not.toHaveBeenCalled();
+		// detached = exit 边沿跳过通知层：不投注入，不写 entry
+		expect(host.appendEntry.mock.calls).toEqual([]);
+		expect(host.sendMessage.mock.calls).toEqual([]);
 	});
 });
 

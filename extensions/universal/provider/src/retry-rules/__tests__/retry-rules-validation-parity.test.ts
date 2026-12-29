@@ -194,6 +194,9 @@ describe("RETRY_RULES_BASELINE 基线对拍（effectiveRules 恒在场成分，g
 	it("全量基线逐条两侧同判合法（shared 组装前语义下基线本就带 source，两侧同 ok）", () => {
 		expect(RETRY_RULES_BASELINE.length).toBeGreaterThan(0);
 		for (const rule of RETRY_RULES_BASELINE) {
+			// 基线全部条目两侧校验恒合法（ok 同为 true）+ 同判一致性对拍
+			expect(sharedValidateRetryRuleFields(rule).ok).toBe(true);
+			expect(validateRetryRuleFields(rule).ok).toBe(true);
 			expectSameValidation(rule);
 		}
 	});

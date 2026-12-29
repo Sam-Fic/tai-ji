@@ -239,9 +239,12 @@ describe("renameSessionExtension", () => {
 
 		await fire(setup, createMockCtx());
 
-		expect(loadRenameConfig).toHaveBeenCalled();
-		expect(resolveModel).not.toHaveBeenCalled();
-		expect(setup.setSessionNameMock).not.toHaveBeenCalled();
+		// handler 走了配置读取路径（load/两个入口至少各读一次），且 enabled=false 下完全
+		// 不触发：resolveModel / callLLM / setSessionName 三通道零调用
+		expect(vi.mocked(loadRenameConfig).mock.calls.length).toBeGreaterThanOrEqual(1);
+		expect(resolveModel.mock.calls).toEqual([]);
+		expect(callLLM.mock.calls).toEqual([]);
+		expect(setup.setSessionNameMock.mock.calls).toEqual([]);
 	});
 
 	it("TC15: getEntries 抛错时 handler 不抛（catch logger.error）", async () => {
@@ -296,8 +299,9 @@ describe("renameSessionExtension", () => {
 			content: [{ type: "text", text: "回复不该触发" }],
 		});
 
-		expect(resolveModel).not.toHaveBeenCalled();
-		expect(setup.setSessionNameMock).not.toHaveBeenCalled();
+		expect(resolveModel.mock.calls).toEqual([]);
+		expect(callLLM.mock.calls).toEqual([]);
+		expect(setup.setSessionNameMock.mock.calls).toEqual([]);
 	});
 
 	it("TC-M3: first-prompt 模式 entries 已含 user（计数 ≥1，steering/第二条）→ skip: userCount=1，不触发", async () => {
@@ -360,8 +364,8 @@ describe("renameSessionExtension", () => {
 			createMockCtx({ entries: [], sessionDir: "/home/u/.pi/agent/subagents/--proj--/sessions" }),
 		);
 
-		expect(resolveModel).not.toHaveBeenCalled();
-		expect(setup.setSessionNameMock).not.toHaveBeenCalled();
+		expect(resolveModel.mock.calls).toEqual([]);
+		expect(setup.setSessionNameMock.mock.calls).toEqual([]);
 	});
 
 	it("TC-M8: first-prompt 模式 enabled=false → 不触发（开关检查优先于 mode）", async () => {
@@ -370,8 +374,8 @@ describe("renameSessionExtension", () => {
 
 		await fireMessageEnd(setup, createMockCtx({ entries: [] }));
 
-		expect(resolveModel).not.toHaveBeenCalled();
-		expect(setup.setSessionNameMock).not.toHaveBeenCalled();
+		expect(resolveModel.mock.calls).toEqual([]);
+		expect(setup.setSessionNameMock.mock.calls).toEqual([]);
 	});
 
 	it("TC-M9: first-prompt 写入前防覆盖重查——LLM 窗口内已有名 → skip: name exists，不写入", async () => {
@@ -513,8 +517,8 @@ describe("renameSessionExtension", () => {
 			createMockCtx({ sessionDir: "/home/u/.pi/agent/subagents/--proj--/sessions" }),
 		);
 
-		expect(resolveModel).not.toHaveBeenCalled();
-		expect(setup.setSessionNameMock).not.toHaveBeenCalled();
+		expect(resolveModel.mock.calls).toEqual([]);
+		expect(setup.setSessionNameMock.mock.calls).toEqual([]);
 	});
 
 	it("LTC8: callLLM 返回 {ok:false} → callRenameLLM 返回 null，不调 setSessionName", async () => {
@@ -580,8 +584,9 @@ describe("renameSessionExtension", () => {
 		vi.mocked(loadRenameConfig).mockReturnValue(ENABLED_CONFIG);
 		// 0 个成功 assistant
 		await fire(setup, createMockCtx({ entries: [{ type: "message", message: { role: "user" } }] }));
-		expect(resolveModel).not.toHaveBeenCalled();
-		expect(setup.setSessionNameMock).not.toHaveBeenCalled();
+		expect(resolveModel.mock.calls).toEqual([]);
+		expect(callLLM.mock.calls).toEqual([]);
+		expect(setup.setSessionNameMock.mock.calls).toEqual([]);
 	});
 
 	// ────────────────────────────────────────────────────
@@ -837,12 +842,12 @@ describe("rename_session 工具注册与 execute 检查（D3）", () => {
 
 	it("TC-T2: load 时 mode=first-prompt → 工具不注册（三值互斥，工具范围 load 求值）", () => {
 		setupWithMode(FIRST_PROMPT_CONFIG);
-		expect(setup.registerToolMock).not.toHaveBeenCalled();
+		expect(setup.registerToolMock.mock.calls).toEqual([]);
 	});
 
 	it("TC-T3: load 时 mode=first-stop → 工具不注册", () => {
 		setupWithMode(ENABLED_CONFIG);
-		expect(setup.registerToolMock).not.toHaveBeenCalled();
+		expect(setup.registerToolMock.mock.calls).toEqual([]);
 	});
 
 	it("TC-T4: execute 时 live mode 非 agent-tool（load 是 agent-tool、运行中切走）→ isError（经 throw，pi 1.0.0 实装契约），文案含恢复动作指引", async () => {
@@ -964,12 +969,12 @@ describe("inert rename combo 警告（N-4）", () => {
 	it("manual=false × mode=first-stop（自动命名 handler 接管）→ 不 warn", () => {
 		setupWith(ENABLED_CONFIG, { manual: false });
 
-		expect(loggerMock.warn).not.toHaveBeenCalled();
+		expect(loggerMock.warn.mock.calls).toEqual([]);
 	});
 
 	it("manual=false × autoTitle=false（显式全关，工厂直接返回）→ 不 warn", () => {
 		setupWith(AGENT_TOOL_CONFIG, { manual: false, autoTitle: false });
 
-		expect(loggerMock.warn).not.toHaveBeenCalled();
+		expect(loggerMock.warn.mock.calls).toEqual([]);
 	});
 });

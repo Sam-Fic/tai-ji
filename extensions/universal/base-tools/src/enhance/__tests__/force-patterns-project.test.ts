@@ -304,6 +304,9 @@ describe("项目级模式 ⑧：带 --filter 的 exec vitest --coverage 亦命�
 
 	it("单文件 + --coverage 仍转后台（覆盖率收集不是秒级运行）", () => {
 		const patterns = compileForcePatterns([], false, loadRepoProjectPatterns());
-		expect(matchForceBackground("pnpm --filter @taiji/electron exec vitest run --coverage src/foo.test.ts", patterns)).toBeDefined();
+		const result = matchForceBackground("pnpm --filter @taiji/electron exec vitest run --coverage src/foo.test.ts", patterns);
+		expect(result?.source).toBe("project");
+		// 命中的是项目白名单里覆盖 --coverage 的那条（name = 编译前正则源）
+		expect(patterns.some((p) => p.name === result?.name)).toBe(true);
 	});
 });

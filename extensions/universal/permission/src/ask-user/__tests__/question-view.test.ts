@@ -475,7 +475,9 @@ describe("renderQuestionView — context", () => {
 describe("renderQuestionView — edge cases", () => {
 	it("Q-26: very narrow terminal width=20 does not crash", () => {
 		const lines = rv(singleQ, makeState(), stubTheme, 20, true, "");
+		// 窄终端不崩：问题与选项文本仍渲染（折行），行数非空
 		expect(lines.length).toBeGreaterThan(0);
+		expect(text(lines)).toContain("Which database?");
 	});
 
 	it("Q-27: long option label gets truncated", () => {

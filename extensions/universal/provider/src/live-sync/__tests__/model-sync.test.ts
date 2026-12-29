@@ -62,7 +62,7 @@ describe('session_start 加载时同步', () => {
 
     const { refresh } = await start()
 
-    expect(refresh).not.toHaveBeenCalled()
+    expect(refresh.mock.calls).toEqual([])
   })
 
   it('models.json 读出非 ENOENT 错误（EISDIR 目录位）→ 按存在处理，刷新照常', async () => {
@@ -196,7 +196,7 @@ describe('按需刷新内部命令', () => {
 
     await handler('', { modelRegistry: { refresh, getError: () => null } })
 
-    expect(refresh).not.toHaveBeenCalled()
+    expect(refresh.mock.calls).toEqual([])
   })
 
   it('与 session_start 同一同步链：引擎拒绝配置时落同一 error 日志', async () => {

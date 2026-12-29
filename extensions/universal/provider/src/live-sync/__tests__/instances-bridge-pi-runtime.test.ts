@@ -236,7 +236,8 @@ describe('附加段实例（模板快照 ⊕ 远程元数据，pi 侧无 base �
     const rt = await newRuntime()
     const plan = planOrFail({ id: OPENDESIGN.id, instanceOf: OPENDESIGN.id, apiKey: 'sk-test' }, memoryTaijiExtraSource().source)
     rt.registerProvider(plan.id, plan.config)
-    expect(rt.getError()).toBeFalsy()
+    // 无错时 pi modelRegistry.getError() 返回 undefined（错误可见性契约：非空即落 ERROR 日志）
+    expect(rt.getError()).toBeUndefined()
     expectVisibleIds(rt, plan.id, templateIds)
   })
 

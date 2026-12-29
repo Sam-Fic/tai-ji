@@ -125,7 +125,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     await pi.emit("tool_execution_end", FAILED_TOOL_END);
     await pi.emit("turn_end", turnEndPayload());
 
-    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.sendMessage.mock.calls).toEqual([]);
   });
 
   // ── U3（审查项#8/#9/#1）新增基线 ─────────────────────────────

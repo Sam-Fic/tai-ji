@@ -748,19 +748,17 @@ describe("AskUserComponent — new behavior (post-refactor)", () => {
 		c.handleInput(RIGHT); // Q1→Q2
 		c.handleInput(RIGHT); // Q2→Q3
 		c.handleInput(RIGHT); // Q3→Submit
-		// Submit tab 默认 focus=Submit。验证渲染中 Submit 高亮（accent）
+		// Submit tab 默认 focus=Submit。验证渲染中 Submit 高亮（选中括号形态）
 		let lines = c.render(80);
-		const focusedLineInitial = lines.find((l) => l.match(/[\[\(]\s*Submit\s*[\]\)]/));
-		expect(focusedLineInitial).toBeDefined();
+		expect(lines.some((l) => /[\[\(]\s*Submit\s*[\]\)]/.test(l))).toBe(true);
 		// 按 Tab → focus 切到 Cancel（单键双向循环）
 		c.handleInput(TAB);
 		lines = c.render(80);
-		const focusedLineAfter = lines.find((l) => l.match(/[\[\(]\s*Cancel\s*[\]\)]/));
-		expect(focusedLineAfter).toBeDefined();
+		expect(lines.some((l) => /[\[\(]\s*Cancel\s*[\]\)]/.test(l))).toBe(true);
 		// 再按 Tab → focus 回 Submit
 		c.handleInput(TAB);
 		lines = c.render(80);
-		expect(lines.find((l) => l.match(/[\[\(]\s*Submit\s*[\]\)]/))).toBeDefined();
+		expect(lines.some((l) => /[\[\(]\s*Submit\s*[\]\)]/.test(l))).toBe(true);
 	});
 
 	it("C-NEW-4: Submit tab Enter on Submit focus (all confirmed) submits", () => {

@@ -1109,10 +1109,10 @@ describe("find", () => {
       const provider = vi.fn(async () => [])
       // 精确子串层命中
       await findSessions('019cafe00001', agentDir, { metadataProvider: provider })
-      expect(provider).not.toHaveBeenCalled()
+      expect(provider.mock.calls).toEqual([])
       // 归一化层命中（大写变体：精确层大小写敏感 0 命中，norm 层命中后短路）
       await findSessions('019CAFE00001', agentDir, { metadataProvider: provider })
-      expect(provider).not.toHaveBeenCalled()
+      expect(provider.mock.calls).toEqual([])
     })
 
     it('② keyword 路径调用 provider 且标题进匹配（name 命中，preview 取元数据首消息免深读）', async () => {
@@ -2288,8 +2288,10 @@ describe("tool-handler", () => {
 
     it('普通正则仍按正则匹配', async () => {
       const r = await handleSessionRead({ action: 'search', session: SID, pattern: 'a+' }, { agentDir: dir })
-      const d = r.details as { hits: unknown[] }
-      expect(d.hits.length).toBeGreaterThan(0)
+      const d = r.details as { hits: Array<{ matchSnippet: string }> }
+      expect(d.hits.length).toBeGreaterThanOrEqual(1)
+      // 正则执行命中连续 a（fixture 内容 'aaa plugin 内容'）
+      expect(d.hits[0].matchSnippet).toContain('aaa')
     })
 
     it('范围量词 {m,n} 形态 → 降级字面子串（(a{1,3})*、(a{0,2})*、(a{1,3}){2,}，MF-1 回归）', async () => {
@@ -2314,9 +2316,10 @@ describe("tool-handler", () => {
         { action: 'search', session: SID, pattern: '(a{1,3})' },
         { agentDir: dir },
       )
-      const d = r.details as { hits: unknown[] }
-      // 按正则执行命中 'aaa' → >0 命中（若被降级为字面量则 0 命中）
-      expect(d.hits.length).toBeGreaterThan(0)
+      const d = r.details as { hits: Array<{ matchSnippet: string }> }
+      // 按正则执行命中 'aaa'（matchSnippet 含连续 a；若被降级为字面量则 0 命中）
+      expect(d.hits.length).toBeGreaterThanOrEqual(1)
+      expect(d.hits[0].matchSnippet).toContain('aaa')
     })
 
     it('降级标注：header 含「已降级为字面子串匹配」（S-3）', async () => {
@@ -3105,13 +3108,20 @@ describe("tool-handler", () => {
 
     it('TC14: completed subagent sa-id outline 成功（场景 1，sessionId=header 真实 id）', async () => {
       const r = await handleSessionRead({ action: 'outline', session: 'sa-tc14' }, { agentDir: dir })
-      const d = r.details as { turns: unknown[] }
-      expect(d.turns.length).toBeGreaterThan(0)
+      const d = r.details as { turns: Array<{ index: number; userBrief: string }> }
+      expect(d.turns.length).toBeGreaterThanOrEqual(1)
+      // header 真实 id 命中 → fixture 首条 user 文本进 outline 的 userBrief
+      expect(d.turns[0]).toMatchObject({ index: 0 })
+      expect(d.turns[0].userBrief).toContain('subagent task')
     })
 
     it('TC15: worktree 编码目录 subagent 读取（场景 1b，递归扫描覆盖）', async () => {
       const r = await handleSessionRead({ action: 'outline', session: 'sa-tc15' }, { agentDir: dir })
-      expect(((r.details as { turns: unknown[] }).turns).length).toBeGreaterThan(0)
+      const d = r.details as { turns: Array<{ index: number; userBrief: string }> }
+      expect(d.turns.length).toBeGreaterThanOrEqual(1)
+      // 递归扫描命中编码目录下 manifest → fixture 首条 user 文本可读
+      expect(d.turns[0]).toMatchObject({ index: 0 })
+      expect(d.turns[0].userBrief).toContain('worktree subagent task')
     })
 
     it('TC16: 嵌套后代直接 outline（场景 1c，绝对路径形态读任意节点）', async () => {
@@ -3123,7 +3133,8 @@ describe("tool-handler", () => {
         },
         { agentDir: dir },
       )
-      expect(((r.details as { turns: unknown[] }).turns).length).toBeGreaterThan(0)
+      expect(((r.details as { turns: Array<{ index: number; userBrief: string }> }).turns).length).toBeGreaterThanOrEqual(1)
+      expect(((r.details as { turns: Array<{ userBrief: string }> }).turns)[0].userBrief).toContain('subagent task')
     })
 
     it('TC17: GC/failed manifest → ES1（场景 4，sessionFile 不存在）', async () => {

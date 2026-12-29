@@ -382,9 +382,10 @@ describe("session_start hook（E3：按 state 查表恢复）", () => {
 
     await handlers.get("session_start")!({ type: "session_start" }, ctx);
 
-    expect(pi.setActiveTools).toHaveBeenCalled();
-    expect(pi.sendMessage).not.toHaveBeenCalled();
-    expect(pi.appendEntry).not.toHaveBeenCalled();
+    expect(pi.setActiveTools).toHaveBeenCalledWith(["read", "bash", "grep", "find", "ls", "plan", "ask_user"]);
+    expect(captured.planCtx!.toolSnapshots.get("test-session")).toEqual(["read", "bash", "grep"]);
+    expect(pi.sendMessage.mock.calls).toEqual([]);
+    expect(pi.appendEntry.mock.calls).toEqual([]);
   });
 
   it("inactive plan → no reminder, no tool restriction", async () => {
@@ -393,8 +394,9 @@ describe("session_start hook（E3：按 state 查表恢复）", () => {
 
     await handlers.get("session_start")!({ type: "session_start" }, ctx);
 
-    expect(pi.setActiveTools).not.toHaveBeenCalled();
-    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.setActiveTools.mock.calls).toEqual([]);
+    expect(pi.sendMessage.mock.calls).toEqual([]);
+    expect(captured.planCtx!.toolSnapshots.has("test-session")).toBe(false);
   });
 });
 

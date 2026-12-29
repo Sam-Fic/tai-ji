@@ -230,7 +230,12 @@ describe('detectEnvironment evidence', () => {
   it('各场景 evidence 恒非空', () => {
     for (const [name, s] of scenarios) {
       const r = detectEnvironment(s)
-      expect(r.evidence.length, `${name} 场景 evidence 不应为空`).toBeGreaterThan(0)
+      expect(r.evidence.length, `${name} 场景 evidence 不应为空`).toBeGreaterThanOrEqual(1)
+      // 每条 evidence 都是非空字符串（evidence 是人读诊断行，空串条目无信息量）
+      expect(
+        r.evidence.every((line) => typeof line === 'string' && line.length > 0),
+        `${name} 场景 evidence 条目均为非空字符串`,
+      ).toBe(true)
     }
   })
 

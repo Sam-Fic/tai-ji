@@ -134,7 +134,10 @@ describe("extension-logger", () => {
 		it("debug 不调 appendEntry（即使 pi 已注入）", () => {
 			const logger = createLogger("test", pi);
 			logger.debug("streaming intermediate state");
-			expect(appendSpy).not.toHaveBeenCalled();
+			expect(appendSpy.mock.calls).toEqual([]);
+			// debug 返回 void，不产生任何日志副作用
+			expect(logger.debug("again")).toBeUndefined();
+			expect(appendSpy.mock.calls).toEqual([]);
 		});
 	});
 

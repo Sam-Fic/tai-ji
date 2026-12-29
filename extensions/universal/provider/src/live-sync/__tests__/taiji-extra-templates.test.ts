@@ -42,9 +42,9 @@ describe('taiji-extra-templates 镜像对账', () => {
 
   it('模板 provider 级 api 与每条模型的 api 都在 pi-ai compat 注册表内', () => {
     for (const template of TAIJI_EXTRA_TEMPLATES) {
-      expect(getApiProvider(template.api), `template ${template.id} api`).toBeDefined()
+      expect(getApiProvider(template.api), `template ${template.id} api`).toEqual(expect.anything())
       for (const model of template.models) {
-        expect(getApiProvider(model.api ?? template.api), `${template.id}/${model.id} api`).toBeDefined()
+        expect(getApiProvider(model.api ?? template.api), `${template.id}/${model.id} api`).toEqual(expect.anything())
       }
     }
   })

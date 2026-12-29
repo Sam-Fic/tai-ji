@@ -193,7 +193,9 @@ describe("内置 force-longrun 组命中样例（M4 定稿清单）", () => {
 			source: "builtin-test",
 			name: "vitest",
 		};
-		expect(match("NPX vitest run src/a.test.ts && NPX vitest run", [flagged])).toBeDefined();
+		const result = match("NPX vitest run src/a.test.ts && NPX vitest run", [flagged]);
+		expect(result?.source).toBe("builtin-test");
+		expect(result?.name).toBe("vitest");
 	});
 
 	// 已含 g 的条目传播时去重，不因重复 flag 构造抛 SyntaxError
@@ -203,7 +205,9 @@ describe("内置 force-longrun 组命中样例（M4 定稿清单）", () => {
 			source: "builtin-test",
 			name: "vitest",
 		};
-		expect(match("npx vitest run src/a.test.ts && npx vitest run", [flagged])).toBeDefined();
+		const result = match("npx vitest run src/a.test.ts && npx vitest run", [flagged]);
+		expect(result?.source).toBe("builtin-test");
+		expect(result?.name).toBe("vitest");
 	});
 
 	it("单文件段内带管道 tee 仍留在前台", () => {
@@ -211,7 +215,10 @@ describe("内置 force-longrun 组命中样例（M4 定稿清单）", () => {
 	});
 
 	it("glob 形态不是具体单文件（展开可为全量套）→ 仍转后台", () => {
-		expect(match("npx vitest run src/*.test.ts", DEFAULT_PATTERNS)).toBeDefined();
+		const result = match("npx vitest run src/*.test.ts", DEFAULT_PATTERNS);
+		expect(result?.source).toBe("builtin-test");
+		expect(result?.name).toBe("test");
+		expect(result?.label).toBe("vitest");
 	});
 });
 

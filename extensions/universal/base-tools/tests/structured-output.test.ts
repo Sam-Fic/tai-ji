@@ -306,7 +306,7 @@ describe("Workflow hook: structured-output failure retry", () => {
     await pi.emit("tool_execution_end", SUCCESS_TOOL_END);
     await pi.emit("turn_end", turnEndPayload());
 
-    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.sendMessage.mock.calls).toEqual([]);
   });
 
   it("nested success (codemode tools.xxx, toolCallId contains '/') does NOT count — still steers", async () => {
@@ -346,7 +346,7 @@ describe("Workflow hook: structured-output failure retry", () => {
     await pi.emit("tool_execution_end", FAILED_TOOL_END);
     await pi.emit("turn_end", turnEndPayload("toolUse"));
 
-    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.sendMessage.mock.calls).toEqual([]);
   });
 });
 
@@ -446,7 +446,10 @@ describe("Tool execute (real call via executeStructuredOutput)", () => {
         schema: { type: "object", properties: { score: { type: "number" } }, required: ["score"] },
         data: { score: 8 },
       }),
-    ).resolves.toBeDefined();
+    ).resolves.toEqual({
+      content: [{ type: "text", text: "Structured output recorded successfully." }],
+      details: { score: 8 },
+    });
   });
 
   it("throws 'Schema validation failed' when data does not match schema", async () => {
@@ -918,7 +921,7 @@ describe("schema size visibility (SO-DATA-4)", () => {
   it("阈值内不提示", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     createWorkflowToolDefinition(SCHEMA);
-    expect(stderrSpy).not.toHaveBeenCalled();
+    expect(stderrSpy.mock.calls).toEqual([]);
   });
 });
 

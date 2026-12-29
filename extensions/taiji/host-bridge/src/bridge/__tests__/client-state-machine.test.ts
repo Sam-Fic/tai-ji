@@ -183,7 +183,12 @@ describe('PiBridgeClient 状态机（MF-12 直接单测，fake socket）', () =>
     // 非 READY（connecting 卡死 / degraded）槽实例上（S-1：替换前 close 不泄漏旧 socket）。
     harness.closeServerSide()
     const destroySpy = vi.spyOn(first, 'close')
-    mod.installPiBridgeClient({ ...payload(), processInstanceId: 'main-test-2' })
-    expect(destroySpy).toHaveBeenCalled()
+    const second = mod.installPiBridgeClient({ ...payload(), processInstanceId: 'main-test-2' })
+    // 替换前旧实例被无参 close 恰好一次；槽内装入新实例；旧实例 close 后停在 degraded
+    expect(destroySpy).toHaveBeenCalledTimes(1)
+    expect(destroySpy).toHaveBeenCalledWith()
+    expect(second).not.toBe(first)
+    expect(first.state).toBe('degraded')
+    expect(second.state).not.toBe('ready')
   })
 })

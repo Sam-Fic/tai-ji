@@ -90,7 +90,7 @@ describe("ask-user SDK contract", () => {
 				{ question: "Same?", options: [{ label: "A" }, { label: "B" }] },
 				{ question: "Same?", header: "Dup", options: [{ label: "X" }, { label: "Y" }] },
 			] as import("../types").Question[]),
-		).toBeTruthy();
+		).toContain('Duplicate question: "Same?"');
 	});
 
 	it("validateInput rejects empty option label", () => {
@@ -98,7 +98,7 @@ describe("ask-user SDK contract", () => {
 			validateInput([
 				{ question: "Q?", options: [{ label: "" }, { label: "B" }] },
 			] as import("../types").Question[]),
-		).toBeTruthy();
+		).toContain('Option label must not be empty in question "Q?"');
 	});
 
 	it("validateInput accepts a valid single question", () => {

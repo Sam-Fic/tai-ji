@@ -469,12 +469,14 @@ describe("parsePlanArgs (--template 整段取值语义, D5)", () => {
 
   it("both flags present (either order): both parsed — caller fail-fasts mutual exclusion", () => {
     const templateFirst = parsePlanArgs("req --template a.md --skills b");
-    expect(templateFirst.templatePath).toBeDefined();
-    expect(templateFirst.skills).toBeDefined();
+    // --template 取值 = flag 后剩余全部（到行尾，含后续 flag 字样）；--skills 按逗号切分
+    expect(templateFirst.templatePath).toBe("a.md --skills b");
+    expect(templateFirst.skills).toEqual(["b"]);
 
     const skillsFirst = parsePlanArgs("req --skills b --template a.md");
-    expect(skillsFirst.templatePath).toBeDefined();
-    expect(skillsFirst.skills).toBeDefined();
+    expect(skillsFirst.templatePath).toBe("a.md");
+    // --skills 同样取剩余全部按逗号切（不截断到后续 flag 字样）
+    expect(skillsFirst.skills).toEqual(["b --template a.md"]);
   });
 });
 

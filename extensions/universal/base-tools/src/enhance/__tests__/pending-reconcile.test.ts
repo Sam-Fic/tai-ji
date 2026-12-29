@@ -727,7 +727,7 @@ describe("RL3: triple-fact judgement truth table (four states, each owned by its
 		// 受理已发生（投递日志有条目）未送达 = port 差集重放的职责——补投与重放职责
 		// 不重叠（D2 采用段；重投被幂等吞并徒增 swallowed warn 噪音）
 		const deliver = await runTruthTable([deliveryLogOutboxEntry("bt-1700000000-rl3001")]);
-		expect(deliver).not.toHaveBeenCalled();
+		expect(deliver.mock.calls).toEqual([]);
 	});
 
 	it("state③ main path delivered-and-terminal (outbox + ack) → NOT re-notified", async () => {
@@ -735,12 +735,12 @@ describe("RL3: triple-fact judgement truth table (four states, each owned by its
 			deliveryLogOutboxEntry("bt-1700000000-rl3001"),
 			deliveryLogAckEntry("bt-1700000000-rl3001"),
 		]);
-		expect(deliver).not.toHaveBeenCalled();
+		expect(deliver.mock.calls).toEqual([]);
 	});
 
 	it("state④ delivered trace present (notify message in entries) → NOT re-notified", async () => {
 		const deliver = await runTruthTable([deliveredEntry("bt-1700000000-rl3001")]);
-		expect(deliver).not.toHaveBeenCalled();
+		expect(deliver.mock.calls).toEqual([]);
 	});
 });
 

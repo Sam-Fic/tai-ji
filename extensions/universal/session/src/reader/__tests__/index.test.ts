@@ -253,9 +253,10 @@ describe('sessionReaderExtension - session_start TUI 注册', () => {
   it('mode !== tui → 不注册 command/provider', () => {
     const fake = makeFakePi()
     sessionReaderExtension(fake.pi as unknown as ExtensionAPI)
-    const { ctx } = makeFakeCtx({ mode: 'rpc', withUi: true })
+    const { ctx, addAutocompleteProvider } = makeFakeCtx({ mode: 'rpc', withUi: true })
     fireSessionStart(fake.on, ctx)
-    expect(fake.registerCommand).not.toHaveBeenCalled()
+    expect(fake.registerCommand.mock.calls).toEqual([])
+    expect(addAutocompleteProvider.mock.calls).toEqual([])
   })
 
   it('tui 模式 → registerCommand(session-pick) + addAutocompleteProvider 各一次', () => {
@@ -292,7 +293,7 @@ describe('sessionReaderExtension - session_start TUI 注册', () => {
     sessionReaderExtension(fake.pi as unknown as ExtensionAPI)
     const { ctx } = makeFakeCtx({ withUi: false })
     fireSessionStart(fake.on, ctx)
-    expect(fake.registerCommand).not.toHaveBeenCalled()
+    expect(fake.registerCommand.mock.calls).toEqual([])
   })
 })
 

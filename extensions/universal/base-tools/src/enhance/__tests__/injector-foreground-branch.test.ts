@@ -46,7 +46,7 @@ import {
 	registerConvertedTask,
 	resolveFgWrapScriptPath,
 } from "../bash-tool.ts";
-import { clearExitWatchesForTest } from "../background/exit-watch.ts";
+import { clearExitWatchesForTest, EXIT_WATCH_INTERVAL_MS } from "../background/exit-watch.ts";
 import { refreshPiReference, resetNotifyForTest } from "../background/notify.ts";
 import { getRegistryPath, readRegistry } from "../background/registry.ts";
 import {
@@ -800,8 +800,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("registerConvertedTask (断言 #11)"
 			timeoutSec: 60,
 		});
 
-		// 矩阵 C2 接线：漏接则转后台任务不受后台超时约束
-		expect(task.timeoutTimer).toBeDefined();
+		// 矩阵 C2 接线：漏接则转后台任务不受后台超时约束。timer 已挂到任务（unref 形态）。
+		// 测试 pid 不存在：守望首轮（2s）ESRCH 先收尾为终态；60s 超时到点时 isActiveState
+		// 门生效，终态不被超时改写 killing（宁不杀勿误杀）
+		expect(typeof task.timeoutTimer?.unref).toBe("function");
+		vi.advanceTimersByTime(EXIT_WATCH_INTERVAL_MS);
+		expect(task.state).toBe("exited");
+		vi.advanceTimersByTime(60 * 1000);
+		expect(task.state).toBe("exited");
+		const entryAfterTimeout = readRegistry(getRegistryPath(DATA_DIR, SESSION_ID)).get(task.taskId);
+		expect(entryAfterTimeout?.state).toBe("exited");
 	});
 
 	it("D4R-3: state dir passed at registration is reclaimed when the task hits a terminal state", () => {

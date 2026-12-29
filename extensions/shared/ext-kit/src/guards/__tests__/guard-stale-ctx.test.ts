@@ -162,6 +162,6 @@ describe("guardStaleCtx onStale 缺省（默认 debug 日志）", () => {
 			throw new Error(PI_STALE_ERROR);
 		});
 
-		expect(stderr).not.toHaveBeenCalled();
+		expect(stderr.mock.calls).toEqual([]);
 	});
 });

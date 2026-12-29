@@ -87,7 +87,7 @@ describe("setupToolErrorAudit", () => {
 
 		await handler({ isError: false, toolName: "bash", toolCallId: "call-3", result: { content: [] } });
 
-		expect(pi.appendEntry).not.toHaveBeenCalled();
+		expect(pi.appendEntry.mock.calls).toEqual([]);
 	});
 
 	// D13②：嵌套子调用失败不单独记账（父工具的 tool_execution_end 是记账终点）
@@ -105,7 +105,7 @@ describe("setupToolErrorAudit", () => {
 			result: { content: [{ type: "text", text: "child failed" }] },
 		});
 
-		expect(pi.appendEntry).not.toHaveBeenCalled();
+		expect(pi.appendEntry.mock.calls).toEqual([]);
 	});
 
 	it("empty-string parentToolCallId is treated as top-level call — entry still recorded", async () => {

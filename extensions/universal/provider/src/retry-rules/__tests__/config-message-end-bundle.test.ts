@@ -257,8 +257,11 @@ describe("rewriteMessageForRetry（message_end 钩子判定壳）", () => {
 		writeConfig([RPM_RULE]);
 		// 判定层在配置任意外形下均只认 verdict 字段：不存在任何「扩展侧停用开关」输入位；
 		// pi 侧停用（enabled=false / maxRetries=0）时本扩展的改写结果不会进入重试循环——
-		// 该上游门控行为的运行时断言归真机剧本（L3），本处锁扩展侧结构前提。
-		expect(rewriteMessageForRetry(ERROR_MESSAGE)).toBeDefined();
+		// 该上游门控行为的运行时断言归真机剧本（L3），本处锁扩展侧结构前提：
+		// 命中 RPM_RULE → 改写发生（标记前缀 + 原文保留的具体形态）
+		const rewritten = rewriteMessageForRetry(ERROR_MESSAGE);
+		expect(rewritten?.message.errorMessage).toContain("[taiji-retry:");
+		expect(rewritten?.message.errorMessage?.startsWith(ERROR_MESSAGE.errorMessage)).toBe(true);
 	});
 });
 
@@ -335,7 +338,8 @@ describe("非法配置降级告警（loadRetryRulesConfig onWarning 接线）", 
 		writeConfig([RPM_RULE]);
 		const logger = getLogger("retry-rules");
 		const warnSpy = vi.spyOn(logger, "warn");
-		expect(rewriteMessageForRetry(ERROR_MESSAGE)).toBeDefined();
-		expect(warnSpy).not.toHaveBeenCalled();
+		const rewritten = rewriteMessageForRetry(ERROR_MESSAGE);
+		expect(rewritten?.message.errorMessage).toContain("[taiji-retry:");
+		expect(warnSpy.mock.calls).toEqual([]);
 	});
 });

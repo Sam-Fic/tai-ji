@@ -220,7 +220,8 @@ describe('pi-scheduler SDK contract', () => {
 
     // 传全 5 参，signal/onUpdate 为 undefined，不应抛
     const result = await tools[0]!.execute('call-full', { prompt: 'x', schedule: '1h' }, undefined, undefined, fakeCtx)
-    expect(result.isError).toBeFalsy()
+    expect(result.isError).toBeUndefined()
+    expect(result.content[0].text).toContain('Task "x"')
   })
 
   it('handler 业务失败 throw（W4：返回值 isError 被 pi 丢弃，throw 才被采信）', async () => {
