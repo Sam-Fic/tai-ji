@@ -147,7 +147,8 @@ function connectClient(port, label) {
       return ack
     },
     close() {
-      return new Promise((resolve) => ws.close(() => resolve()))
+      ws.terminate()
+      return Promise.resolve()
     },
   }
   return new Promise((resolve, reject) => {
