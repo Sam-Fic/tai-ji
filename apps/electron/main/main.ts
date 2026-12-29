@@ -76,17 +76,13 @@ import { WindowManager } from './window/window-manager.js'
 import { createWindow } from './window/window-factory.js'
 import { ShortcutRegistry } from './shortcuts/shortcut-registry.js'
 import { BrowserViewManager } from './browser/browser-view-manager.js'
-import { ReleaseChecker } from './release-checker.js'
-import { resolveSourceOrder } from './update/source-resolver.js'
 import { createStartupErrorQueue } from './update/startup-error-queue.js'
 import { HolderSupervisor } from './holder/supervisor.js'
 import { setHolderStdinFdProvider } from './update/platform-updater.js'
 import { createPiStartupGate, hydratePiFromInstaller, predownloadPi } from './update/pi-guidance.js'
 import { hasInstalledPi, removeStalePiStaging } from './update/pi-runtime-cache.js'
-import { MockReleaseChecker, DEV_MOCK_UPDATE_ENABLED } from './dev/mock-release-checker.js'
 import { updateOrchestrator } from './update/orchestrator.js'
 import { maybeRollbackInterruptedUpdate, cleanupCompletedUpdate } from './update/update-self-healer.js'
-import { killActiveCurlDownloads } from './update/curl-download.js'
 import { registerIpcHandlers } from './gateway/ipc-handlers.js'
 import { startArtifactLoopbackServer } from './artifact/loopback-server.js'
 import { getAllowedLocalFilePrefixes, getSessionTmpEncodeCwdDirs } from './gateway/local-file-handlers.js'
@@ -406,13 +402,6 @@ const createWindowFn = (options?: { windowId?: string; sessionId?: string; isMai
     })
 
 // ── 注册 IPC ─────────────────────────────────────────────────────
-// Release 检测器（自动升级检测后端）：多源逐源检查（update-multi-source §4.2①-⑥）
-// dev mock 注入（TAIJI_DEV_MOCK_UPDATE=1）：P2 半 E2E 验证用。
-// 返回伪造 LatestReleaseInfo，让前端 UpdateButton 显示「可升级」态供 Playwright 截图。
-// isDev && 双重保护：prod 构建即使环境变量被误设也永不实例化 mock（MockReleaseChecker 永不实例化）。
-const releaseChecker = isDev && DEV_MOCK_UPDATE_ENABLED
-  ? new MockReleaseChecker()
-  : new ReleaseChecker({ resolveSourceOrder })
 registerIpcHandlers({
   getMainWindow: () => ctx.mainWindow,
   runtime: ctx.runtime,
@@ -420,7 +409,6 @@ registerIpcHandlers({
   createWindow: createWindowFn,
   windowManager: ctx.windows,
   browserViewManager,
-  releaseChecker,
   updateOrchestrator,
   remoteLink,
   holder,
@@ -668,9 +656,6 @@ app.on('before-quit', (event) => {
   // （runtimeStopInitiatedOutsideAppExit 为假，排除 window-all-closed 的 killed 短路）
   // 且 child 在场（isRunning，mock 模式 / 已崩死 / 第二实例形态无「关闭」可确认）。
   const ownsRuntimeShutdown = runtime.isRunning && !runtimeStopInitiatedOutsideAppExit
-  // D6：curl 子进程非 detached，退出前同步清杀防孤儿进程继续占用带宽
-  // （无活跃下载时 no-op；半下载产物由 .downloading 后缀 + sha256 校验兜底）
-  killActiveCurlDownloads()
   event.preventDefault()
   // 远程互连清场（desktop-remote-connect M1）：断上游 + 停本地代理 + 清退避/心跳定时器。
   // best-effort 不阻塞退出链（socket 随进程消亡；dispose 置 idle 不广播——退出上下文无消费方）

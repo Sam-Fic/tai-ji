@@ -1,7 +1,7 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-29T13:26:00.388Z",
+    "generatedAt": "2026-12-29T13:58:28.443Z",
     "totalFiles": 337
   },
   "packages": {
@@ -133,6 +133,10 @@
       "src/services/session/__tests__/session-origin-create.test.ts",
       "src/services/session/__tests__/session-scan.part2.real.test.ts",
       "src/services/session/__tests__/session-scan.real.test.ts",
+      "src/services/update/__tests__/download-asset.test.ts",
+      "src/services/update/__tests__/preloaded.test.ts",
+      "src/services/update/__tests__/update-settings.test.ts",
+      "src/services/update/__tests__/update-state.test.ts",
       "src/transport/__tests__/extension-toggle-feature.test.ts",
       "src/transport/__tests__/transport.part4.real.test.ts",
       "src/transport/__tests__/transport.part5.real.test.ts",
@@ -265,7 +269,6 @@
       "main/sessions/__tests__/session-export-ipc.test.ts",
       "main/test/artifact-loopback-server.test.ts",
       "main/test/atomic-write-json.test.ts",
-      "main/test/download-asset.test.ts",
       "main/test/html-cache.test.ts",
       "main/test/local-file.test.ts",
       "main/test/orchestrator.test.ts",
@@ -277,7 +280,6 @@
       "main/test/process-control-stderr-sink.test.ts",
       "main/test/proxy-config.test.ts",
       "main/test/proxy-handlers.test.ts",
-      "main/test/release-checker-upgrade-fetch.test.ts",
       "main/test/remote-access-handlers.test.ts",
       "main/test/remote-access-merged.test.ts",
       "main/test/remote-access.test.ts",
@@ -294,8 +296,6 @@
       "main/test/w2-main-integration.test.ts",
       "main/test/window-state.test.ts",
       "main/update/__tests__/constants-lazy-path.test.ts",
-      "main/update/__tests__/curl-download.test.ts",
-      "main/update/__tests__/download-asset-fallback.test.ts",
       "main/update/__tests__/pi-runtime-cache.test.ts",
       "main/update/__tests__/release-sources.test.ts",
       "main/update/__tests__/update-handlers-local.test.ts",

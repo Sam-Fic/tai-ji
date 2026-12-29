@@ -28,11 +28,13 @@
     "@zhushanwen/subagent-engine-sdk": "workspace:*",
     "@zhushanwen/zcode-session-source": "workspace:*",
     "chokidar": "^4.0.1",
+    "compare-versions": "6.1.1",
     "fast-glob": "^3.3.3",
     "node-pty": "^1.0.0",
     "semver": "^6.3.1",
     "taiji-plugin-sdk": "workspace:*",
     "tar": "^7.5.16",
+    "undici": "7.28.0",
     "ws": "^8"
   },
   "devDependencies": {

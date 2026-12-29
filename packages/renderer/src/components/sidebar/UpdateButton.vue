@@ -21,7 +21,7 @@
           size="sm"
           class="relative size-[32px] shrink-0 rounded-sm p-0 text-neutral-dim transition-colors hover:bg-surface-hover hover:text-neutral-fg"
           data-testid="update-available"
-          :title="t('sidebar.update.newVersion')"
+          :title="remoteActive ? t('sidebar.update.newVersionServer') : t('sidebar.update.newVersion')"
           @click="onPerformUpdate"
         >
           <ArrowUp class="size-[15px]" :stroke-width="1.8" />
@@ -30,7 +30,7 @@
         </Button>
       </HoverCardTrigger>
       <HoverCardContent side="top" class="release-notes-content max-h-[360px] w-[360px] overflow-auto p-4 text-[length:var(--text-xs)] text-neutral-fg">
-        <div class="mb-2 text-[length:var(--text-sm)] font-semibold text-accent">{{ t('sidebar.update.newVersionWithVersion', { version: state.latestRelease?.version }) }}</div>
+        <div class="mb-2 text-[length:var(--text-sm)] font-semibold text-accent">{{ t(remoteActive ? 'sidebar.update.newVersionWithVersionServer' : 'sidebar.update.newVersionWithVersion', { version: state.latestRelease?.version }) }}</div>
         <div class="mb-3 text-[length:var(--text-2xs)] text-neutral-mid">{{ t('sidebar.update.versionTransition', { from: appVersion, to: state.latestRelease?.version }) }}</div>
         <!--
           不复用 MarkdownRenderer 组件：该组件位于 panel/message-stream 下，强依赖 fileSearch/fileTree/
@@ -195,10 +195,12 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { useAppUpdate } from '@/composables/features/settings/useAppUpdate'
 import { useUpdateInstallActions } from '@/composables/features/settings/useUpdateInstallActions'
+import { useRemoteActive } from '@/composables/features/settings/use-app-update-ws'
 import { getCompatibleRestartCapability } from '@/lib/ipc'
 
 const { t } = useI18n()
 const { state, performDownload, performInstall, openFallbackUrl } = useAppUpdate()
+const remoteActive = useRemoteActive()
 
 /** 确认重启安装 Dialog 三路编排（showConfirmDialog/onInstallClick/onConfirmInstall/onLater） */
 const { showConfirmDialog, onInstallClick, onConfirmInstall, onLater } =

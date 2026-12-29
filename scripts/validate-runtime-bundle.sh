@@ -250,6 +250,12 @@ const optionalNative = new Set(["bufferutil", "utf-8-validate"]);
 // 文本形态误报（非真实调用，前缀匹配）：注释/错误消息里的 require 文本、
 // 内联包编译产物残留的模块 id 元数据字符串（ajv 的 equal.code 即此形态）
 const textualOnly = ["electron", "ajv/dist/runtime/"];
+// [HISTORICAL] 内联包内部的死分支 lazy loader（非真实调用，全库零消费点）：
+// undici 顶面 re-export 全库 → util/runtime-features.js 的 lazyLoaders 表含
+// require('node:sqlite')，esbuild 对 require 的 node: 前缀剥除输出
+// require("sqlite")；undici 全库无 runtimeFeatures.has('sqlite') 调用点，
+// 运行期不可达（产物启动 health check 实测无影响）。
+const deadBranchLazyLoaders = new Set(["sqlite"]);
 const files = fs.readdirSync(dir).filter((f) => f.endsWith(".cjs")).sort();
 if (files.length === 0) { console.error("[ERROR] bundle 目录无 .cjs 产物: " + dir); process.exit(1); }
 const bad = [];
@@ -264,6 +270,7 @@ for (const f of files) {
     if (spec.startsWith("node:") || builtins.has(spec)) continue;
     if (external.some((e) => spec === e || spec.startsWith(e + "/"))) continue;
     if (optionalNative.has(spec)) continue;
+    if (deadBranchLazyLoaders.has(spec)) continue;
     if (textualOnly.some((p) => spec === p || spec.startsWith(p))) continue;
     bad.push(f + ": require(\"" + spec + "\")");
   }
@@ -287,8 +294,15 @@ check_cjs_source_bans
 echo ""
 echo -e "${BLUE}[4/6] 检查产物是否包含所有依赖...${NC}"
 
+# 未接线依赖豁免：l1-update-download 节点先装依赖（package.json + noExternal），
+# 使用点由 l1-update-orchestrator 节点接线进 index.ts 入口图——接线前产物不含其
+# 字样属预期（真风险「未内联残留」由 2b 裸 require 白名单结构性兜住）。
+# 退役条件：l1-update-orchestrator 接线完成后清空本清单——已于 L1 层末集成清空（接线落地）。
+UNWIRED_DEPS=""
+
 for dep in $DEPS; do
     if [ -z "$dep" ]; then continue; fi
+    case " $UNWIRED_DEPS " in *" $dep "*) continue ;; esac
     # native module 保持 external，bundle 里是 require("dep") 而非打包源码；
     # 且 runtime 源码当前可能还没 import 它（无 require 字样），grep 不到属正常。
     DEP_DIR="$PROJECT_ROOT/node_modules/$dep"

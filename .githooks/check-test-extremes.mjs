@@ -66,7 +66,6 @@ const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
  * 结果侧兜底。从本表移除条目 = 该文件已处置。
  */
 const STOCK = {
-  'apps/electron/main/test/download-asset.test.ts': null,
   'extensions/universal/base-tools/src/enhance/__tests__/notify.test.ts': null,
   'extensions/universal/base-tools/src/enhance/__tests__/pending-reconcile.test.ts': null,
   'packages/extension-protocol/src/background-task-process.test.ts': null,

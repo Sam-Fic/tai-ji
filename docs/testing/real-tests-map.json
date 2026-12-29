@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-29T13:25:59.462Z",
+  "generatedAt": "2026-12-29T13:58:27.298Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -1735,6 +1735,39 @@
       "impl": [
         "packages/runtime/src/services/message-bus/message-bus.ts",
         "packages/runtime/src/services/terminal/terminal-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/download-asset.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/download/atomic-write-json.ts",
+        "packages/runtime/src/services/update/download/curl-download.ts",
+        "packages/runtime/src/services/update/download/download-asset.ts",
+        "packages/runtime/src/services/update/download/error-log.ts",
+        "packages/runtime/src/services/update/download/hash.ts",
+        "packages/runtime/src/services/update/download/proxy-config.ts",
+        "packages/runtime/src/services/update/download/upgrade-fetch.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/preloaded.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/download/atomic-write-json.ts",
+        "packages/runtime/src/services/update/download/hash.ts",
+        "packages/runtime/src/services/update/preloaded/preloaded-update.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/update-settings.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/net/update-settings.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/update-state.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/state/disk-facts.ts",
+        "packages/runtime/src/services/update/state/update-state.ts"
       ]
     },
     {

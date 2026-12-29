@@ -23,6 +23,7 @@ import { compare } from 'compare-versions'
 import type { LatestReleaseInfo } from '@taiji/shared'
 import { getPendingUpdateFile } from './constants.js'
 import { atomicWriteJsonFile } from '../utils/atomic-write-json.js'
+import { probeRegularFile } from '../utils/read-regular-file.js'
 
 /**
  * pending-update.json 落盘结构。
@@ -99,11 +100,12 @@ export function writePendingUpdate(release: LatestReleaseInfo): void {
  * @returns 仍有效的 pending release（有新版待升级），否则 null
  */
 export function readPendingUpdate(currentVersion: string): LatestReleaseInfo | null {
-  if (!existsSync(getPendingUpdateFile())) return null
+  const pendingFile = getPendingUpdateFile()
+  if (probeRegularFile(pendingFile, 'pending-update') !== 'regular') return null
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(getPendingUpdateFile(), 'utf-8')) as unknown
+    parsed = JSON.parse(readFileSync(pendingFile, 'utf-8')) as unknown
   } catch (err) {
     // 文件损坏：清除残留避免每次启动都尝试解析失败
     console.warn('[pending-update] parse failed, clearing:', err)

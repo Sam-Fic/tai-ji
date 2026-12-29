@@ -16,7 +16,7 @@ import { toErrorMessage } from '../utils/error-message'
 import { appendUpdateError } from './error-log.js'
 import { ensurePiInstalled } from './pi-guidance.js'
 import { hasInstalledPi, type PiProgress } from './pi-runtime-cache.js'
-import { readProxyConfig, resolveProxyUrl } from './proxy-config.js'
+import { readProxyConfig, resolveProxyUrl, stripCredential } from './proxy-config.js'
 import { UPDATE_ERROR_MESSAGES, type UpdateErrorCode } from './types.js'
 
 // pi 下载进度回调形态单点定义在 pi-runtime-cache.ts（与 PiCacheOptions 同文件）；此处 re-export
@@ -105,6 +105,29 @@ export async function restartRuntimeOntoCachedPi(deps: IpcHandlerDeps): Promise<
  * 点全仓已达 4 处），扩 payload 字段漏改任意一处即静默丢字段——三件套统一从本 helper 走。
  * 既有 download/install catch 构造点（errorCode 可选、stage 随错误分类）形状不同，后续跟进。
  */
+export class ReportedUpdateFailure {
+  readonly stage: UpdateStage
+  readonly message: string
+  readonly errorCode: string | undefined
+  readonly suggestion: string | undefined
+
+  constructor(payload: { stage: UpdateStage; message: string; errorCode?: string; suggestion?: string }) {
+    this.stage = payload.stage
+    this.message = payload.message
+    this.errorCode = payload.errorCode
+    this.suggestion = payload.suggestion
+  }
+}
+
+export function isReportedUpdateFailure(value: unknown): value is ReportedUpdateFailure {
+  return value instanceof ReportedUpdateFailure
+}
+
+function sanitizedProxyUrlForLog(): string | undefined {
+  const url = resolveProxyUrl(readProxyConfig())
+  return url === undefined ? undefined : stripCredential(url).safeUrl
+}
+
 export function reportUpdateErrorAndThrow(
   deps: IpcHandlerDeps,
   params: { source: string; stage: UpdateStage; errorCode: UpdateErrorCode; message: string; suggestion: string; rawCause: string },
@@ -121,13 +144,13 @@ export function reportUpdateErrorAndThrow(
     stage: params.stage,
     errorCode: errorPayload.errorCode,
     rawCause: params.rawCause,
-    proxyUrl: resolveProxyUrl(readProxyConfig()),
+    proxyUrl: sanitizedProxyUrlForLog(),
   })
   const win = deps.getMainWindow()
   if (win && !win.isDestroyed()) {
     win.webContents.send(UPDATE_ERROR, errorPayload)
   }
-  throw { message: errorPayload.message, stage: errorPayload.stage, errorCode: errorPayload.errorCode, suggestion: errorPayload.suggestion }
+  throw new ReportedUpdateFailure(errorPayload)
 }
 
 /**

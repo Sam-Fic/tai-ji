@@ -1,13 +1,3 @@
-/**
- * useAppUpdate 的 ipc 依赖缝（seam）。
- *
- * 本接口是 useAppUpdate 控制器对升级 IPC 的全部依赖范围（10 个方法：9 个升级专用导出与
- * @/api/domains/settings 一一对齐 + openExternal 取自 @/lib/ipc 通用外链通道——升级备用
- * 下载页与 BrowserPane 外链共用同一 OPEN_EXTERNAL 通道，不再设升级专属别名）。
- * 控制器与各轴工厂只认本接口：
- * 生产装配传 createRealAppUpdateIpc()（逐函数转发 @/api/domains/settings 与 @/lib/ipc），
- * 测试注入内存 adapter——依赖方向反转后测试无需 vi.mock @/api 层。
- */
 import type {
   LatestReleaseInfo,
   LaunchResult,

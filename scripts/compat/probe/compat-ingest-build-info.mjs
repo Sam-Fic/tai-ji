@@ -2,7 +2,7 @@ import { tsImport } from 'tsx/esm/api'
 
 import { assert } from './probe-lib.mjs'
 
-const moduleUrl = new URL('../../../apps/electron/main/update/compat-ingest.ts', import.meta.url)
+const moduleUrl = new URL('../../../packages/runtime/src/services/update/check/compat-ingest.ts', import.meta.url)
 const { buildLatestReleaseInfo } = await tsImport(moduleUrl.href, import.meta.url)
 const compat = {
   schemaVersion: 1,

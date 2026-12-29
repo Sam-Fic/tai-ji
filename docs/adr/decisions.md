@@ -1425,6 +1425,15 @@ watchdog 更全（旧只覆盖「装配器存活但被收养」；probe 覆盖�
 树的管理者，管理者死亡才是需要接管的准确事件）。形态合规：事件驱动 + 确定性事实 = ADR-0122
 事实驱动与 ADR-0190 事件驱动保留通道的本形，白名单零扩。真机三场景验证：SIGKILL 装配器 /
 正常退出 / 无探针残留 全过（2026-12-14）。
+
+**例外登记（2026-12-29 用户裁决，unified-update-domain 交付）⑨：移动端升级触发改位后的断线退避重连**（编号对齐
+AGENTS.md「时间阈值判死/等待机制禁令」保留白名单 ①-⑧ 序列）：移动端发起升级（install 受理凭据 arm 升级触发
+会话态改位）后 WS 断线的退避重连循环——1s 起步倍增 8s 封顶（`packages/mobile-renderer/src/shell/upgrade-reconnect.ts`
+RECONNECT_BASE_DELAY_MS=1000 / RECONNECT_MAX_DELAY_MS=8000 / 倍增因子 2，与白名单⑥ remote-link controller.ts
+常量同族），任意断连形态都进循环（connected→非 connected 迁移沿，不依赖 close code 可读性），循环无超时上限、
+无判死分支。仅升级触发会话态生效：改位不在场（未发起升级）断线不进循环；唯一退出 = 改位清位（用户离开升级态/
+手动停止）或 connected 到达（清位并重拉 status 确认新版本），退出收终归人不变。与⑥远程互连会话保活同族：
+服务对象是升级重启窗口的长连接闪断恢复，不是失败操作的静默重跑。退役条件 = 升级链不再需要客户端自动恢复时移除。
 ### ADR-0191 字体成为可配置维度：两层结构（核心只认家族名 / 来源层可插拔）+ 槽位变量回落链（2026-11-04 设计裁决，font-system；合并时自 ADR-0182 重编号）
 
 **决策**：把「用哪个字体」从构建期常量变成用户可配置项。四条核心拍板：**D1**——`--font-mono` 的权威从 Tailwind preset 硬编码收回 CSS 变量（preset `mono` 键改 `['var(--font-mono)']`），使 493 处 `class="font-mono"` 与 11 处 `var(--font-mono)` 同源；**D4**——定义 `FontSource` 接口（`list(): Promise<FontEntry[]>`），v1 实现两个真实变体（`SystemFontSource` 走 `queryLocalFonts`、`FileFontSource` 走 `pickFile → font:read-bytes → FontFace`），**不预留 `RemoteFontSource` 占位**（为零实现方的来源预留枚举值会让每处 switch 拖着不可达分支；远程源的「列表」是可下载目录≠已可用字体，`list()` 承载不了下载→落盘→注册→降级这条链）；**D8**——终值变量改「用户槽位 + 构建期栈」两层形态，槽位**必须不声明**（`--font-ui: ;` 是「已声明但值为空 token 流」，不触发 `var()` 缺省参数，会代入空 token——mono 侧前导逗号让整条声明非法，默认态就击穿全站字体栈，真机实测），只写槽位绝不写终值（写终值会以内联样式击穿回落链），清除走 `removeProperty`；**D12**——v1 不做远程下载（探查实测：npm 上不存在「中文 + 四档字重 + 体积可控」的包；英文字体即便只有一个 130KB 文件，配套的仍是多源降级、落域白名单校验、sha256、断点续传、进度与重试一整套机制，与「核心层只认字体名」这条主线无关）。

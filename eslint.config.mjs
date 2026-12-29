@@ -993,7 +993,7 @@ export default [
   // [2026-09-06 U03 复杂度重构] 断点续传/校验链/错误分类阶段化提取后 806 代码行——
   // cyclo 已全降 ≤12，按行数再拆属独立任务，对齐 subagent-service 等大文件豁免水平放宽至 1000。
   {
-    files: ['apps/electron/main/update/download-asset.ts'],
+    files: ['packages/runtime/src/services/update/download/download-asset.ts'],
     rules: {
       'max-lines': ['warn', { max: 1000, skipBlankLines: true, skipComments: true }],
     },

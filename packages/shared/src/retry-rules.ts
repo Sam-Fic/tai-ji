@@ -676,10 +676,23 @@ export const RETRY_RULES_BASELINE: readonly RetryableErrorRule[] = [
     id: 'generic-5xx',
     name: 'HTTP 5xx 服务端瞬态',
     verdict: 'retryable',
-    match: [{ kind: 'pattern', pattern: '\\b(?:500|502|503)\\b' }],
+    // 520/524/525 为 Cloudflare 网关族（未知错误 / 源站超时 / TLS 握手失败），同为瞬态可重试；
+    // pi 原生词表码表含同六值（session 采集 520/524 各 10+ 次），登记保证分类数据链不依赖原生。
+    match: [{ kind: 'pattern', pattern: '\\b(?:500|502|503|520|524|525)\\b' }],
     class: 'provider',
     httpStatusClass: 500,
-    waitHint: '服务端瞬态故障，等待后自动重发可恢复',
+    waitHint: '服务端瞬态故障（含 Cloudflare 网关 520/524/525），等待后自动重发可恢复',
+    source: 'builtin',
+  },
+  {
+    id: 'generic-upstream-error',
+    name: '上游网关 upstream_error（聚合渠道上游瞬时失败）',
+    verdict: 'retryable',
+    // OpenDesign 等聚合渠道把上游失败包装成 `[code=upstream_error] Upstream model service failed...`，
+    // pi 原生词表的具体 upstream 形态（upstream request/sse stream failed 等）均不命中裸 upstream_error。
+    match: [{ kind: 'pattern', pattern: 'upstream_error' }],
+    class: 'provider',
+    waitHint: '上游网关瞬时失败，等待后自动重发可恢复',
     source: 'builtin',
   },
   {
@@ -690,6 +703,18 @@ export const RETRY_RULES_BASELINE: readonly RetryableErrorRule[] = [
     class: 'provider',
     httpStatusClass: 402,
     waitHint: '需充值或账户授权动作，重试无效',
+    source: 'builtin',
+  },
+  {
+    id: 'generic-aborted',
+    name: '请求被显式中止（The operation was aborted）',
+    verdict: 'non_retryable',
+    // AbortError 文本（AbortSignal 触发 = 用户停止/显式中止意图）；登记进第一层排除，
+    // 防用户自定义宽泛 retryable 规则击穿显式中止语义（原生词表本判 false，纯登记位）。
+    match: [{ kind: 'pattern', pattern: 'The operation was aborted\\.' }],
+    class: 'user',
+    kind: 'cancelled',
+    waitHint: '请求被显式中止，重试违背停止意图',
     source: 'builtin',
   },
   // ── Kimi（anthropic 信封 error.type）──
@@ -742,6 +767,29 @@ export const RETRY_RULES_BASELINE: readonly RetryableErrorRule[] = [
     class: 'provider',
     httpStatusClass: 429,
     waitHint: '订阅/账户限额，需等待周期重置或账户动作',
+    source: 'builtin',
+  },
+  // ── 小米 MiMo Token Plan（429 信封内中文配额文案，裸 429 会被 generic-429 误判重试）──
+  {
+    id: 'mimo-token-plan-quota',
+    name: 'MiMo Token Plan 用量上限（2056）',
+    verdict: 'non_retryable',
+    match: [{ kind: 'pattern', pattern: 'Token Plan 用量上限|购买积分补充用量' }],
+    class: 'provider',
+    httpStatusClass: 429,
+    waitHint: '配额耗尽，需升级套餐或购买积分，不自动重试',
+    source: 'builtin',
+  },
+  // ── OpenDesign（顶层 code JSON 信封 + [code=xxx] 文本前缀，聚合渠道自成语系）──
+  {
+    id: 'opendesign-insufficient-balance',
+    name: 'OpenDesign 余额不足（insufficient_balance）',
+    verdict: 'non_retryable',
+    // body 顶层 code 字段（非 error.code 信封）；语义化登记不依赖裸 402 码碰巧命中。
+    match: [{ kind: 'jsonPath', path: 'code', operator: 'equals', value: 'insufficient_balance' }],
+    class: 'provider',
+    httpStatusClass: 402,
+    waitHint: '余额不足需充值，重试无效',
     source: 'builtin',
   },
   // ── 成员限流文本（探针实测 pi 词表 0 命中的高价值形态）──

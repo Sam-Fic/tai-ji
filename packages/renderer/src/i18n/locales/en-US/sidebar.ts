@@ -33,7 +33,9 @@ export default {
   retry: 'Retry',
   update: {
     newVersion: 'New version available',
+    newVersionServer: 'Server update available',
     newVersionWithVersion: 'New version v{version} available',
+    newVersionWithVersionServer: 'New server version v{version} available',
     versionTransition: 'Current v{from} → v{to}',
     downloading: 'Downloading {percent}%',
     replacing: 'Replacing',
@@ -71,6 +73,8 @@ export default {
     upgradeFailedInstaller: 'The installer failed. Please download the update again',
     // Update ferry rejection (COMPAT_FERRY_REJECTED, main sends structured errorCode only; one unified copy across reasons)
     upgradeFerryRejected: 'Sessions could not be kept across the upgrade; pi has been restarted',
+    diskCorruptMessage: 'An update data file is corrupted; the update check was stopped',
+    diskCorruptSuggestion: 'Delete the corrupted file reported under the data directory update/ folder, then check for updates again',
     // RM2.3: non-intrusive hint while rate-limit backoff is active (not an error state; generalized to all-source rate limiting with multi-source)
     rateLimited: 'Update check service is rate limited; auto-check paused for about 2 hours',
     staleRelease: 'A newer version was detected; update info refreshed',

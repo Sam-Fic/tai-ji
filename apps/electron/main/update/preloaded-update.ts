@@ -27,6 +27,7 @@ import { getPreloadedUpdateFile, getUpdateDir } from './constants.js'
 import { pickPlatformAsset, pickPlatformAssetName } from './pick-platform-asset.js'
 import { hashFileSha256 } from './hash.js'
 import { atomicWriteJsonFile } from '../utils/atomic-write-json.js'
+import { probeRegularFile } from '../utils/read-regular-file.js'
 
 /**
  * 预载安装包版本封顶保留个数（2026-10-12 用户裁决，缺口 3）：
@@ -205,11 +206,12 @@ function sweepStaleInstallers(keepFilePath: string): void {
  * @returns 有效的产物文件路径；无效或不存在返回 null
  */
 export async function readPreloadedUpdate(release: LatestReleaseInfo): Promise<string | null> {
-  if (!existsSync(getPreloadedUpdateFile())) return null
+  const preloadedFile = getPreloadedUpdateFile()
+  if (probeRegularFile(preloadedFile, 'preloaded-update') !== 'regular') return null
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(getPreloadedUpdateFile(), 'utf-8')) as unknown
+    parsed = JSON.parse(readFileSync(preloadedFile, 'utf-8')) as unknown
   } catch (err) {
     console.warn('[preloaded-update] parse failed, clearing:', err)
     clearPreloadedUpdate()
@@ -286,11 +288,12 @@ export async function readPreloadedUpdate(release: LatestReleaseInfo): Promise<s
 export async function readPreloadedUpdateRaw(
   currentVersion: string,
 ): Promise<{ release: LatestReleaseInfo; filePath: string } | null> {
-  if (!existsSync(getPreloadedUpdateFile())) return null
+  const preloadedFile = getPreloadedUpdateFile()
+  if (probeRegularFile(preloadedFile, 'preloaded-update') !== 'regular') return null
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(getPreloadedUpdateFile(), 'utf-8')) as unknown
+    parsed = JSON.parse(readFileSync(preloadedFile, 'utf-8')) as unknown
   } catch (err) {
     console.warn('[preloaded-update] parse failed, clearing:', err)
     clearPreloadedUpdate()

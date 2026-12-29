@@ -396,6 +396,34 @@
 - **判定**：`CwdWatcher` 的 `normalizeWatchRelPath(filename, platform = process.platform)` 仅在 win32 把反斜杠归一为 `/`；POSIX 保持原字符不进改写（否则 `a\b.txt` 被压平成不存在的 `a/b.txt`，树父目录计算与预览 tab 路径比对失配——prune-attacks card04 P4-1）。平台分支收敛在该单一纯函数入口（可注入 platform 单测三平台）。
 - **退役条件**：`fs.watch` 跨平台 filename 语义统一（上游变更）或不再以 `filename` 字符串作路径（改由消费方各自解析）时删除本条与白名单条目。
 
+### 8.7 pi 分发宿主目标解析（platform-kind）
+
+- **差异**：pi 二进制按 OS × 架构分包（darwin/win32/linux × arm64/x64），宿主解析必须读 `process.platform` 与 `process.arch` 三分支映射到 `PiPlatform`/`PiArch` 词表。
+- **根因**：pi 上游按平台分发预编译二进制，包名矩阵（`piBinaryName`/`piPackageName`）是分发特性的领域事实；宿主侧安装器（runtime update/pi 域）必须解析自身运行平台才能选对包。
+- **判定**：`packages/runtime/src/services/update/pi/pi-runtime-cache.ts` 的 `resolvePiHostTarget()` 平台分支收敛在该单一纯函数入口；词表与矩阵本体单源在 `packages/shared/src/pi-distribution.ts`（本函数是其运行时消费端，与该文件的既有白名单条目同族）。
+- **退役条件**：pi 上游改用单包多平台形态（如 universal binary 或安装器自带平台探测）时删除本条与白名单条目。
+
+### 8.8 curl 可执行文件路径解析（platform-kind）
+
+- **差异**：升级下载双引擎的 curl 路径 macOS 固定 `/usr/bin/curl`，win/linux 走 PATH 解析（`curl`）。
+- **根因**：macOS 系统 curl 由 Apple 签名——ad-hoc 授权失效场景的绕行依据（不依赖 PATH 防用户环境注入）；win/linux 无同款系统 curl 保证。
+- **判定**：`upgrade-fetch.ts` 的 `curlExecutable()` 与 `curl-download.ts` 的 `getCurlPath()` 按同款 D6 规格解析（update download 域内聚，自 main update/ 整迁）。
+- **退役条件**：双引擎退役或 macOS 系统 curl 路径策略变更（Apple 变更签名/路径）时删除本条与白名单条目。
+
+### 8.9 macOS 本地网络权限的代理不可达分类（os-capability）
+
+- **差异**：`EHOSTUNREACH` 在 macOS 上常见于「本地网络」权限未授予（代理在局域网时），win/linux 无同款权限模型。
+- **根因**：macOS 的本地网络权限是系统级门控，代理不可达的用户指引完全不同（系统设置路径）。
+- **判定**：`net-errors.ts` 的 `classifyProxyUnreachable()` 仅在 darwin 且私网代理（RFC1918 + ULA + loopback）时归 `UPDATE_PROXY_UNREACHABLE`（精确恢复指引），其余平台/公网代理落通用网络失败分类。
+- **退役条件**：macOS 移除本地网络权限门控或代理配置不再走局域网场景时删除本条与白名单条目。
+
+### 8.10 平台资产槽位选择（platform-kind）
+
+- **差异**：release 安装包按 OS × 架构分发四个 asset 槽位（macArm64Dmg/macX64Dmg/winX64Exe/linuxX64AppImage），宿主侧必须按 `process.platform` + `process.arch` 选槽。
+- **根因**：升级安装包本身就是按平台分发的领域事实（electron-builder artifactName 矩阵），与 pi 二进制分发同族。
+- **判定**：`pick-platform-asset.ts` 的 `resolvePlatformAssetKey()` 平台分支收敛在该单一纯函数入口（platform/arch 均可注入供三平台单测）。
+- **退役条件**：升级产物改用单包多平台形态（如 app-installer 自选包）时删除本条与白名单条目。
+
 ---
 
 ## 九、产品范围边界（非缺陷）

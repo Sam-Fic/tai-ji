@@ -329,7 +329,11 @@ async function installPiRuntime({ options, version, target, metadata, fetchImpl,
     renameSync(tarball, join(extracted, PACKAGE))
     chmodSync(binary, EXECUTABLE_MODE)
     if (existsSync(target)) rmSync(target, { recursive: true, force: true })
-    renameSync(extracted, target)
+    try {
+      renameSync(extracted, target)
+    } catch {
+      if (!isPiCacheValid(target, metadata.integrity)) throw new Error('pi-cache-install-race')
+    }
     prunePiRuntimeCache(options.dataDir)
     return { path: target, executable: join(target, executableName(options)), version, downloaded: true }
   } finally {

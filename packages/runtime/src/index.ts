@@ -181,6 +181,13 @@ import { createWorkflowNextProjectionIo } from './infra/workflow-next/projection
 import { createWorkflowNextActionReplyIo } from './infra/workflow-next/action-reply-io.js'
 import type { WorkflowNextRpcPort } from './transport/session-message-handler.js'
 import { getAppVersion } from './services/plugin-service/plugin-version-checker.js'
+import { ReleaseChecker } from './services/update/check/release-checker.js'
+import { createB1UpdateBridge, channelFromProcess } from './services/update/b1-bridge.js'
+import { createUpdateOrchestrator } from './services/update/orchestrator.js'
+import { createUpdateState } from './services/update/state/update-state.js'
+import { createUpdateAutoCheck } from './services/update/state/autocheck.js'
+import { resolveUpdateDir } from './services/update/download/update-paths.js'
+import { setProxyHint } from './services/update/download/proxy-config.js'
 import { FsExecutor } from './infra/fs-executor.js'
 import { RecentWorkspacesStore } from './services/workspace/recent-workspaces-store.js'
 import { ProjectStore } from './services/project/project-store.js'
@@ -2318,6 +2325,32 @@ async function main(): Promise<void> {
   // 独立运行（无 IPC 通道，如 CLI/测试直跑组合根）时 process.send 为 undefined，
   // 判空跳过。
   process.send?.({ type: 'runtime-ready' })
+
+  // ── update 域装配（升级编排 + B1 收发，process.send({type:'runtime-ready'}) 同位）──
+  // B1 发送端与受理端同位接线：受理 main 的 check/download 委托转发内核并回推结果/进度；
+  // install 请求经 B1 交 main 执行，收终三态（回执 / 断连信号 / 磁盘 update-result.json）。
+  // 独立运行（无 IPC 通道，如 CLI/测试直跑组合根）时 channel 为 null：bridge 收发降级
+  // no-op，install 走 fail-visible 拒绝（UPDATE_B1_CHANNEL_UNAVAILABLE）。
+  const updateAppVersion = getAppVersion()
+  const updateDir = resolveUpdateDir(getDataDir())
+  const updateBridge = createB1UpdateBridge({ channel: process.connected ? channelFromProcess(process) : null })
+  const updateState = createUpdateState({ currentVersion: updateAppVersion, updateDir })
+  const updateOrchestrator = createUpdateOrchestrator({
+    currentVersion: updateAppVersion,
+    state: updateState,
+    bridge: updateBridge,
+    checker: new ReleaseChecker(),
+    updateDir,
+  })
+  const updateAutoCheck = createUpdateAutoCheck({
+    state: updateState,
+    check: () => updateOrchestrator.checkOutcome(),
+    silentDownload: (release) => updateOrchestrator.silentDownload(release),
+  })
+  updateBridge.onProxyHint((hint) => setProxyHint({ proxyUrl: hint.proxyUrl }))
+  updateBridge.start()
+  updateAutoCheck.start()
+  server.attachUpdateOrchestrator({ orchestrator: updateOrchestrator, state: updateState })
   // B2 subagent-stream-chunk §4.1：session.getSubagentStreamState 数据源组合根接线。
   // [M3 relay-spawn-transport] 数据源 = control 镜像 tee（runtime transport 的实际
   //  供数面，degraded 标注随 tee 状态）。句柄归 index.ts（services 层不 value import

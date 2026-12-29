@@ -1,476 +1,423 @@
-// 消息域整体重构：层级、任务根、禁改路径、设计锁定文件（tree-plant 7.0 唯一权威源）。
+// 统一升级域交付：层级、任务根、禁改路径、设计锁定文件（tree-plant 7.0 唯一权威源）。
 // 层序 = 执行顺序（L0 契约骨架 → L7 集成收尾）；同层并发；每节点一个可派发任务。
-// 目标与排除项来自 run/evidence/design-decisions.md（宿主定稿）；用户原话锚点见 sourceRefs。
+// ── 目标架构一句话（设计依据 = .tmp/runtime-update/upstream-findings.md §5，事实锚点均已在本 worktree 源码核实）──
+// 升级入口统一到 runtime：新增 WS update 域（status/check/download/install RPC + progress/error 广播），
+// 检查/下载/preloaded/状态机/autocheck 单源迁入 runtime 纯 Node；main 收缩为薄安装执行器（换装 + app.quit
+// + pi-only 分支 + self-healer 留 main），经既有 Node IPC 通道（spawn stdio 第 4 项 'ipc'，runtime-ready
+// 同通道）扩展 B1 消息族。语义矩阵：update 域 = 「升级你连着的这个 app」——移动端→服务端、桌面直连→本机、
+// 桌面 remote→WS 域升级服务端 + IPC 面升级本机（分流范式先例 = remote-link/controller.ts:395-403
+// restartRuntime 的 local/remote 路由）。
+// ── ADR-0190 合规锚（最高优先级）──
+// 升级链路禁止任何「等 N 时间就判死/终止/放弃」：安装请求发出后 runtime 的收终依据 = main 回执（加速路径）
+// / WS 断连信号 / <dataDir>/update/ 磁盘状态（update-result.json 跨进程 SSOT，apps/electron/main/update/
+// constants.ts:34 注释明示），三者为确定性事实，无超时判死分支。移动端升级触发改位后的退避重连
+// （1s 起步倍增 8s 封顶）= 白名单⑥「远程互连会话保活」同族，l5-docs-sync 节点同批登记。
+// ── probe 测试壳协调契约（给 tests.mjs 环节：case 命令形态 node spec/probes/<name>.mjs 或 verify-taiji 入口）──
+// 前缀按节点域认领：shared 契约 → shared-update-contract-*.mjs；runtime 升级域 → runtime-update-*.mjs；
+// main/B1 → b1-install-*.mjs；桌面 renderer → desktop-update-*.mjs；移动端 → mobile-update-*.mjs；
+// 集成层 → trunk-*.mjs（端到端主路径，G12 先行登记）与 integration-*.mjs；docs 节点通常无 probe。
+// 层首注释的 branch 标签 = case 关联层标签（一层一个，与 layers 下标无机器绑定，宿主保持一致）。
 
 export const layers = [
-  // ── L0 契约骨架（设计锁定，实现期不改） ──────────────────────────────
+  // ── L0 branch:shared-contract（契约骨架，probe 前缀 shared-update-contract-*）────────
+  // 契约先行：WS 域帧与 B1 IPC 消息族是全部后续节点的接口锚，实现期不改（类型 + 常量 + 字段注释
+  // 即代码单源，不新建规约文档——AGENTS.md「约定优先落在代码里」）。
   [
     {
-      id: "l0-identity-contract",
-      goal: "定消息身份契约：shared 单形态 marker 构造/提取/剥离（含 legacy 只读）与 isMessageId 形态校验",
-      writes: ["packages/shared/src/message-identity.ts"],
-      sourceRefs: ["intent-07", "intent-11", "intent-17"],
-    },
-    {
-      id: "l0-outbox-contract",
-      goal: "定 outbox 契约：OutboxMessage/OutboxState 形状、存储端口与纯函数（upsertPending/markDeliveredSlot/takeStartupPlan）",
-      writes: ["packages/session-delivery/src/outbox.ts"],
-      sourceRefs: ["intent-07", "intent-17", "intent-20"],
-    },
-  ],
-  // ── L1 身份与读取链 ─────────────────────────────────────────────────
-  [
-    {
-      id: "l1-shared-identity",
-      goal: "承接 l0-identity-contract：shared 单源 marker 落地（message.ts/index.ts 改导出、revoke-restore 单一剥离函数、message-metadata 主键 messageId 并保留旧键只读兼容）",
+      // WS 域走业务路由：runtime.restart 是传输层拦截（进程退出码语义归连接生命周期，
+      // protocol.ts:536-544 + connection-manager.ts:484 拦截位），update 域是业务职责
+      // （升级编排不涉进程生死——换装与 quit 由 main 执行），故走 server.ts 业务 handler
+      // 注册（24 域同形），不新增拦截位。
+      id: "l0-ws-update-contract",
+      goal: "定 WS update 域契约：status/check/download/install 四 RPC 与 progress/error 广播帧的字面量常量、payload/reply 形状、升级状态枚举（status 快照含当前版本/远端最新/preloaded 在场/阶段/错误，下载中阶段快照含进度值——百分比必需、字节量可选，页面重载/重连后经 status 拉取仍可见，progress 广播与快照同源；download 受理即返——后台进行，进度经广播与 status 双通道可见；SSOT = shared 单文件，帧登记先例 protocol.ts:536-544 runtime.restart）",
       writes: [
-        "packages/shared/src/message-identity-last.ts",
-        "packages/shared/src/message.ts",
-        "packages/shared/src/index.ts",
-        "packages/shared/src/revoke-restore.ts",
-        "packages/shared/src/message-metadata.ts",
-      ],
-      sourceRefs: ["intent-07", "intent-11", "intent-19"],
-    },
-    {
-      id: "l1-host-internals-filter",
-      goal: "承接 l0-identity-contract：host-internals 删 msg-id-mapper 换 context 钩子过滤 marker，quota-watch 窄镜像与 extension-protocol 契约同步",
-      writes: [
-        "extensions/taiji/host-bridge/src/internals/**",
-        "extensions/universal/provider/src/quota-watch/command.ts",
-        "packages/extension-protocol/src/contracts/**",
-        "packages/extension-protocol/src/system-notices/registry.ts",
-        "packages/core/probes/chat-log/**",
-      ],
-      sourceRefs: ["intent-11", "intent-19"],
-    },
-    {
-      id: "l1-deletion-ledger",
-      goal: "承接 l0-identity-contract：L1 删除台账（已删除文件的范围认领与删除语义登记：user-key-registry、reattach-delivery-trigger、msg-id-mapper 及其测试与契约衍生文件）",
-      resources: ["deletion-ledger"],
-      sourceRefs: ["intent-19"],
-    },
-    {
-      id: "l1-concurrent-changeset-ledger",
-      goal: "承接 l0-outbox-contract：并发会话 changeset 草稿与 pi-protocol/state-marker/container-navigation 的范围认领与观察（同文件双方改动整体提交纪律的载体节点，不实现只登记）",
-      resources: ["deletion-ledger"],
-      sourceRefs: ["intent-20"],
-    },
-    {
-      id: "l1-runtime-identity-readchain",
-      goal: "承接 l0-identity-contract 与 l0-outbox-contract：runtime 身份读取链——event-interpreter live key 改 marker 提取、skill-notice 锚、session-tree-snapshot 单通道、entry-tree-builder/tail-reader 身份索引清理、删 user-key-registry 与 reattach 包装",
-      writes: [
-        "packages/runtime/src/services/session/event-interpreter.ts",
-        "packages/runtime/src/services/session/user-key-registry.ts",
-        "packages/runtime/src/services/session/reattach-delivery-trigger.ts",
-        "packages/runtime/src/services/session/skill-notice-publisher.ts",
-        "packages/runtime/src/services/session/session-tree-snapshot.ts",
-        "packages/runtime/src/services/session/session-pi-entries.ts",
-        "packages/runtime/src/infra/pi/entry-tree-builder.ts",
-        "packages/runtime/src/services/session/tail-reader-file.ts",
-        "packages/runtime/src/services/session/tail-reader-file-index.ts",
-        "packages/runtime/src/services/session/tail-reader-snapshot.ts",
-        "packages/runtime/src/services/ports/session.ts",
-        "packages/runtime/src/infra/pi/session-store.ts",
-        "packages/runtime/src/__tests__/services/**",
-        "packages/runtime/src/services/session/__tests__/tail-reader-*.test.ts",
-        "packages/runtime/src/infra/pi/__tests__/entry-tree-builder.test.ts",
-        "packages/runtime/src/services/session/__tests__/message-dispatcher.test.ts",
-        "packages/runtime/src/services/session/__tests__/session-tree.test.ts",
-        "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts",
-        "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts",
-      ],
-      sourceRefs: ["intent-07", "intent-17", "intent-19"],
-    },
-  ],
-  // ── L2 存储与内核 ───────────────────────────────────────────────────
-  [
-    {
-      id: "l2-outbox-store",
-      goal: "承接 l0-outbox-contract 与 l1-runtime-identity-readchain：outbox 存储（每 session outbox.json 原子写）与单槽启动校验接线（takeStartupPlan）",
-      writes: [
-        "packages/runtime/src/services/session/outbox-store.ts",
-        "packages/runtime/src/services/session/outbox-*.ts",
-      ],
-      sourceRefs: ["intent-07", "intent-17", "intent-20"],
-    },
-    {
-      id: "l2-session-delivery-kernel",
-      goal: "承接 l1-shared-identity 与 l0-outbox-contract：session-delivery 内核收敛（删合批/五态/磁盘行族/corrupt-quarantine，导出 outbox 契约）",
-      writes: [
-        "packages/session-delivery/src/**",
-        "packages/session-delivery/tests/**",
-        "packages/session-delivery/tsup.config.ts",
-        "packages/session-delivery/package.json",
-        "packages/session-delivery/README.md",
-        "packages/session-delivery/src/corrupt-quarantine.ts",
-        "packages/session-delivery/src/lru.ts",
-        "packages/session-delivery/tests/delivery-command-lane.test.ts",
-        "packages/session-delivery/tests/delivery-dedup-v3.test.ts",
-        "packages/session-delivery/tests/delivery-dispatch.test.ts",
-        "packages/session-delivery/tests/delivery-edit.test.ts",
-        "packages/session-delivery/tests/delivery-envelope-meta.test.ts",
-        "packages/session-delivery/tests/delivery-inflight.test.ts",
-        "packages/session-delivery/tests/delivery-intent.test.ts",
-        "packages/session-delivery/tests/delivery-migration.test.ts",
-        "packages/session-delivery/tests/delivery-on-failure.test.ts",
-        "packages/session-delivery/tests/delivery-ownership-adopt.test.ts",
-        "packages/session-delivery/tests/delivery-ownership-api.test.ts",
-        "packages/session-delivery/tests/delivery-ownership-state.test.ts",
-        "packages/session-delivery/tests/delivery-ownership-view.test.ts",
-        "packages/session-delivery/tests/delivery-payload.test.ts",
-        "packages/session-delivery/tests/delivery-proof-details-id.test.ts",
-        "packages/session-delivery/tests/delivery-receipt-anchor.test.ts",
-        "packages/session-delivery/tests/delivery-receipt.test.ts",
-        "packages/session-delivery/tests/delivery-settled-per-message.test.ts",
-        "packages/session-delivery/tests/delivery-settled.test.ts",
-        "packages/session-delivery/tests/delivery-store.test.ts",
-        "packages/session-delivery/tests/delivery-warn.test.ts",
-        "packages/session-delivery/tests/lru.test.ts",
-        "packages/session-delivery/tests/s5-kernel-anchor.test.ts",
-        "extensions/universal/goal/src/scheduler/backend.ts",
-      ],
-      sourceRefs: ["intent-17", "intent-19", "intent-20"],
-    },
-    {
-      id: "l2-consumer-adapt",
-      goal: "承接 l1-runtime-identity-readchain 与 l1-host-internals-filter 与 l1-deletion-ledger 与 l1-concurrent-changeset-ledger：消费面适配（message-dispatcher 去 userKeyRegistry、subagent-workflow chat store/count、subagent-core 结构镜像）",
-      writes: [
-        "packages/runtime/src/services/session/message-dispatcher.ts",
-        "extensions/universal/subagent-workflow/src/chat-delivery-store.ts",
-        "extensions/universal/subagent-workflow/src/delivery-records-count.ts",
-        "extensions/universal/subagent-workflow/src/session-lifecycle.ts",
-        "packages/subagent-core/src/execution/service/chat-delivery-queue.ts",
-        "packages/subagent-core/src/execution/service/service-bootstrap.ts",
-        "packages/subagent-core/src/core/notify-ports.ts",
-      ],
-      sourceRefs: ["intent-19", "intent-20"],
-    },
-  ],
-  // ── L3 runtime 投递主链 ─────────────────────────────────────────────
-  [
-    {
-      id: "l3-registry-rewrite",
-      goal: "承接 l2-outbox-store 与 l2-session-delivery-kernel：session-delivery-registry 重写（outbox + message_end delivered + 单槽 + 压缩瞬态，删 reconcile/replay/200ms/holdEdgeTick/平行表）；同 id 重发/重试前按 messageId 查 pi entries 判重（幂等，新 id 即新消息）；输入/失败/瞬态穷举与伪造标记只认在册 id，以 lifecycle 穷举表为验收锚",
-      writes: ["packages/runtime/src/services/session/session-delivery-registry.ts"],
-      sourceRefs: ["intent-01", "intent-09", "intent-13", "intent-17", "intent-19", "intent-20"],
-    },
-    {
-      id: "l3-dispatcher-transport",
-      goal: "承接 l2-consumer-adapt 与 l2-session-delivery-kernel：message-dispatcher 命令短路/提示模板展开/segments 直写、session-message-handler 6 RPC 与 transport 帧映射（输入情况穷举与失败重试穷举以 lifecycle 穷举表为验收锚）",
-      writes: [
-        "packages/runtime/src/services/session/message-dispatcher.ts",
-        "packages/runtime/src/infra/pi/prompt-template.ts",
-        "packages/runtime/src/services/session/skill-injector.ts",
-        "packages/runtime/src/transport/session-message-handler.ts",
-        "packages/runtime/src/transport/session-delivery-topic.ts",
-        "packages/runtime/src/transport/session-manager-query-helpers.ts",
-      ],
-      sourceRefs: ["intent-11", "intent-17", "intent-20"],
-    },
-    {
-      id: "l3-edit-revoke-simplify",
-      goal: "承接 l2-session-delivery-kernel：edit/revoke/leaf-verify 简化（删盘面尾读验证、8 跳回溯、合流撤销收回）",
-      writes: [
-        "packages/runtime/src/services/session/edit-resend-orchestrator.ts",
-        "packages/runtime/src/services/session/revoke-orchestrator.ts",
-        "packages/runtime/src/services/session/session-leaf-verify.ts",
-        "packages/runtime/src/services/session/message-manage-service.ts",
-      ],
-      sourceRefs: ["intent-19", "intent-20"],
-    },
-    {
-      id: "l3-startup-wiring",
-      goal: "承接 l2-outbox-store：启动/attach 接线（runtime index 装配 outbox 存储与 takeStartupPlan 单槽校验、session-service 接线、删除 reattach reconcile 调用）",
-      writes: [
-        "packages/runtime/src/index.ts",
-        "packages/runtime/src/services/session/session-service.ts",
-      ],
-      sourceRefs: ["intent-17", "intent-20"],
-    },
-  ],
-  // ── L4 renderer / core / mobile ─────────────────────────────────────
-  [
-    {
-      id: "l4-protocol-transport",
-      goal: "承接 l3-edit-revoke-simplify 与 l3-dispatcher-transport：协议 DTO clientUuid→messageId、core transport/mock、useChat 提交链（runtime messageId、删 u- 发号器/writeSegments/handled targets）",
-      writes: [
+        "packages/shared/src/update-domain.ts",
         "packages/shared/src/protocol.ts",
-        "packages/core/src/domain/chat/useChat.ts",
-        "packages/core/src/domain/chat/api-port.ts",
-        "packages/core/src/domain/chat/use-chat-types.ts",
-        "packages/core/src/domain/chat/message-client-uuid.ts",
-        "packages/core/src/domain/chat/index.ts",
-        "packages/core/src/domain/chat/queue-projection.ts",
-        "packages/core/src/domain/composer/queue-edit-anchor.ts",
-        "packages/core/src/transport/api/domains/chat.ts",
-        "packages/core/src/transport/api/domains/session.ts",
-        "packages/core/src/transport/mock/index.ts",
-        "packages/core/src/transport/mock/run-send-stream.ts",
+        "packages/shared/src/index.ts",
+        "packages/shared/src/__tests__/update-domain.test.ts",
+        "spec/probes/shared-update-contract-ws-frame.mjs",
+        "scripts/shared-module-registry.json",
+        "scripts/check-session-hidden-surface.mjs",
+        "packages/runtime/test/route-coverage.test.ts",
       ],
-      sourceRefs: ["intent-07", "intent-09", "intent-20"],
+      tests: ["packages/shared/src/__tests__/update-domain.test.ts"],
+      sourceRefs: ["intent-02", "intent-20"],
     },
     {
-      id: "l4-core-fold",
-      goal: "承接 l3-registry-rewrite 与 l3-startup-wiring：core store/effects 对账收敛（user-delivery 收缩、删 morph/foreign/inflight、filelog key=messageId、apply-entry 剥离统一）与 segments sidecar 主键 messageId（runtime 受理直写、attachment-store 旧键只读兼容）",
+      // B1 通道载体已存在：process-control.ts:438 spawn stdio 第 4 项 'ipc'（runtime-ready
+      // 通知在用），:470-476 child.on('message') 当前仅透传 'runtime-ready' 其余忽略——
+      // 扩展受理消息族即可，不新建通道。方向说明：check/download 是 main→runtime 委托
+      // （remote 态桌面本机升级时 renderer 只有 IPC 面可达 main，而检查下载单源在 runtime），
+      // install 是 runtime→main 请求（换装 + quit 是 main 独有能力）。
+      id: "l0-b1-ipc-contract",
+      goal: "定 B1 Node IPC 消息契约：main→runtime 的 check/download 委托请求、runtime→main 的 install 请求/受理凭据/终态回执/进度事件（消息类型常量与形状 SSOT = shared 单文件，通道先例 process-control.ts:438/:470-476）；同节点在 ipc-channels.ts update:* 族（:263-269）登记通道分工语义注释——WS 域 = 升级所连 app、IPC 面 = remote 态本机升级",
       writes: [
-        "packages/core/src/domain/chat/effects/user-delivery.ts",
-        "packages/core/src/domain/chat/effects/registry.ts",
-        "packages/core/src/domain/chat/effects/notice-record.ts",
-        "packages/core/src/domain/chat/store.ts",
-        "packages/core/src/domain/chat/store-types.ts",
-        "packages/core/src/domain/chat/apply-entry-convert.ts",
-        "packages/core/src/domain/chat/apply-entry.ts",
-        "packages/runtime/src/services/session/attachment-store.ts",
-        "packages/runtime/src/services/session/history-reader.ts",
-        "packages/runtime/src/services/session-history.ts",
+        "packages/shared/src/update-b1-ipc.ts",
+        "packages/shared/src/ipc-channels.ts",
+        "packages/shared/src/index.ts",
+        "packages/shared/src/__tests__/update-b1-ipc.test.ts",
+        "spec/probes/shared-update-contract-b1-ipc.mjs",
+        "scripts/shared-module-registry.json",
+        "scripts/check-session-hidden-surface.mjs",
       ],
-      sourceRefs: ["intent-07", "intent-17", "intent-20"],
-    },
-    {
-      id: "l4-renderer-mobile-ui",
-      goal: "承接 l3-dispatcher-transport 与 l3-edit-revoke-simplify：renderer 队列/技能提示/侧栏 + 移动壳 + ui/i18n 同步（字段 messageId、删 writeSegments 注入与旧状态词表残留）",
-      writes: [
-        "packages/renderer/src/**",
-        "packages/mobile-renderer/src/**",
-        "packages/ui/src/**",
-      ],
-      sourceRefs: ["intent-07", "intent-09", "intent-20"],
+      tests: ["packages/shared/src/__tests__/update-b1-ipc.test.ts"],
+      sourceRefs: ["intent-02", "intent-20"],
     },
   ],
-  // ── L5 通知域 ───────────────────────────────────────────────────────
+  // ── L1 branch:runtime-update-domain（runtime 升级域内核，纯 Node，probe 前缀 runtime-update-*）──
+  // 迁移语义：release-checker 族自 apps/electron/main/ 迁入 packages/runtime/src/services/update/，
+  // 剥 electron 依赖（纯 Node：undici ProxyAgent + node:crypto sha256 + spawn curl 兜底 +
+  // buildOutboundChildEnv 出站契约——upgrade-fetch.ts:27 现行同契约）。迁移后 main 侧删除
+  // （l2-b1-main-side 节点执行删除），单源 = runtime。
   [
     {
-      id: "l5-delivery-port",
-      goal: "承接 l4-protocol-transport 与 l4-core-fold：delivery-port 日志单状态机（通知域去通用内核适配、删 no-op store 与平行索引、bind 幂等复用 + 稳定代理句柄、删交接/单次重提）",
+      id: "l1-update-check",
+      goal: "承接 l0-ws-update-contract：多源版本检查迁入 runtime 纯 Node（release-checker.ts + update/ 的 release-sources/source-resolver/registry-sources/validate-release 迁移；15min 正/负缓存 + 403/429 per-source 2h 退避语义保持；检查结果形状 = l0 status payload，检查触发供 RPC 与 autocheck 与 B1 委托三路复用）",
       writes: [
-        "extensions/universal/notify/src/delivery-port/**",
-        "extensions/universal/session/src/manager/notify-delivery.ts",
+        "packages/runtime/src/services/update/check/**",
+        "packages/runtime/src/services/update/net/**",
+        "packages/runtime/src/services/update/__tests__/**",
+        "spec/probes/runtime-update-check-sources.mjs",
+        "scripts/check-real-tests-map.mjs",
+        "test-guard/integration-fs-pool.json",
+        ".githooks/check_pi_type_leak.py",
+        ".githooks/check_platform_divergences.py",
       ],
-      sourceRefs: ["intent-19", "intent-20"],
+      tests: ["packages/runtime/src/services/update/__tests__/check-sources.test.ts"],
+      sourceRefs: ["intent-20"],
     },
     {
-      id: "l5-notify-reconcile-claims",
-      goal: "承接 l4-core-fold 与 l4-renderer-mobile-ui：notify-reconcile 重写（删三重判据/死亡对/5 遍扫描、意图先落盘）、ClaimLedger 缩为传输映射、deathSlots 持久键（pending:register 扩 deathSeq）与 session-manager 接线",
+      // pi 预取联动：pi-prefetch/pi-runtime-cache 迁 runtime（缓存目录 <dataDir> 树，
+      // shared/paths 单源两端可达）；disposition 判定与换 pi 执行留 main（l2-b1-main-side）。
+      id: "l1-update-download",
+      goal: "承接 l0-ws-update-contract：下载与 preloaded 管理迁入 runtime（download-asset 断点续传 + undici ProxyAgent 代理 + sha256 校验 + curl 兜底引擎 + pick-platform-asset + preloaded 保留最新 3 份（现行 PRELOADED_INSTALLER_KEEP_COUNT 语义）+ pi 预取联动（pi-prefetch/pi-runtime-cache 迁移）；产物落 <dataDir>/update/——getUpdateDir 现行即 shared/paths getDataDir 单源（update/constants.ts:29），跨进程磁盘 SSOT 无迁移问题；进度事件形状 = l0 progress 帧）",
       writes: [
-        "extensions/universal/session/**",
-        "extensions/universal/notify/**",
-        "packages/runtime/src/services/session/notify-claims.ts",
-        "packages/runtime/src/transport/session-manager-notify-bridge.ts",
-        "packages/runtime/src/transport/session-manager-handler.ts",
-        "packages/runtime/src/transport/server.ts",
-        "packages/extension-protocol/src/contracts/pending__register.ts",
+        "packages/runtime/src/services/update/download/**",
+        "packages/runtime/src/services/update/preloaded/**",
+        "packages/runtime/src/services/update/pi/**",
+        "packages/runtime/src/services/update/__tests__/**",
+        "spec/probes/runtime-update-download-preloaded.mjs",
+        "scripts/check-real-tests-map.mjs",
+        "test-guard/integration-fs-pool.json",
+        ".githooks/check_pi_type_leak.py",
+        ".githooks/check_platform_divergences.py",
+        "packages/runtime/package.json",
+        "packages/runtime/tsup.config.ts",
+        "pnpm-lock.yaml",
       ],
-      sourceRefs: ["intent-19", "intent-20"],
-    },
-  ],
-  // ── L6 周边与收尾 ───────────────────────────────────────────────────
-  [
-    {
-      id: "l6-replicated-state",
-      goal: "承接 l5-delivery-port：replicated-state 合并 modelId+thinkingLevel 单快照 + onApplied 同步发布（删 300ms 防抖与 setTimeout(0)）",
-      writes: [
-        "packages/runtime/src/services/session/replicated-state.ts",
-        "packages/runtime/src/services/session/replicated-states.config.ts",
-        "packages/runtime/src/services/session/session-state-projection.ts",
-        "packages/runtime/src/services/session/session-state-query.ts",
-        "packages/runtime/src/services/session/session-model-control.ts",
-      ],
-      sourceRefs: ["intent-19"],
-    },
-    {
-      id: "l6-tail-reader-primitives",
-      goal: "承接 l5-notify-reconcile-claims：tail-reader 坏行两拍跳过删除 + 共享 JSONL 尾读原语收敛（notify-bridge / edit-resend 两处尾读）",
-      writes: [
-        "packages/runtime/src/services/session/tail-reader.ts",
-        "packages/runtime/src/services/session/tail-reader-frame.ts",
-        "packages/runtime/src/infra/pi/jsonl-tail-read.ts",
-        "packages/runtime/src/transport/session-manager-notify-bridge.ts",
-      ],
-      sourceRefs: ["intent-19"],
-    },
-    {
-      id: "l6-docs-registry-sync",
-      goal: "承接 l5-delivery-port 与 l5-notify-reconcile-claims：docs/constraints/data-source-registry/pi-semantics/e2e-map/test-guard/scripts 与扩展打包登记同步",
-      writes: [
-        "docs/**",
-        "scripts/**",
-        ".githooks/**",
-        "extension-dependencies.json",
-        "packages/shared/src/mandatory-extensions.json",
-        "test-guard/**",
-        "AGENTS.md",
+      tests: [
+        "packages/runtime/src/services/update/__tests__/download-asset.test.ts",
+        "packages/runtime/src/services/update/__tests__/preloaded.test.ts",
       ],
       sourceRefs: ["intent-20"],
     },
+    {
+      // autocheck 宿主迁移是「入口挪 runtime」的直接推论：调度在 runtime 才能让移动端
+      // （无 renderer 调度层）吃到自动检查。30s 首查 + 15min 周期是产品功能定时
+      // （ADR-0190 白名单④类目，use-app-update-autocheck.ts 头注释既有例外登记），迁移
+      // 不改语义只换宿主；visibility 补查不迁（visibility 是客户端事件，runtime 无对应物），
+      // 客户端恢复可见即拉 status（拉为主 ADR-0097），15min 服务端缓存兜底防频刷。
+      id: "l1-update-state",
+      goal: "承接 l0-ws-update-contract：升级状态机与 autocheck 调度（状态判定以磁盘为事实源：preloaded-update.json / pending-update.json / update-result.json 读取与快照推导，形状 = l0 status 快照；快照推导含下载中阶段进度值——源 = runtime 内存下载状态，与 progress 广播同源推进，页面重载后进度可见的承载点；autocheck 宿主自 renderer 迁入：30s 首查 + 15min 周期 + 静默预下载（下载成功写 preloaded 不推 progress 的现行语义保持））",
+      writes: [
+        "packages/runtime/src/services/update/state/**",
+        "packages/runtime/src/services/update/__tests__/**",
+        "spec/probes/runtime-update-state-disk-recovery.mjs",
+        "spec/probes/runtime-update-autocheck.mjs",
+      ],
+      tests: [
+        "packages/runtime/src/services/update/__tests__/update-state.test.ts",
+        "packages/runtime/src/services/update/__tests__/autocheck.test.ts",
+      ],
+      sourceRefs: ["intent-20"],
+    },
+    {
+      // 收终纪律（ADR-0190）：install 请求发出后 runtime 等三态——main 回执（加速路径）/
+      // WS 断连信号（main quit 连带）/ 磁盘 update-result.json——任何一条到达即可收终并
+      // 广播客户端，无超时判死分支；main 崩溃 = 客户端断线重连后重查磁盘。
+      id: "l1-update-orchestrator",
+      goal: "承接 l0-ws-update-contract 与 l0-b1-ipc-contract：升级编排与 B1 runtime 侧（install 编排：状态迁移 → process.send 请求 main → 以回执/断连信号/磁盘终态三态收终并广播，禁超时判死；受理 main 的 check/download 委托转发内核并向 main 推进度事件；装配点 = runtime index.ts process.send({type:'runtime-ready'}) 同位（index.ts:2219），B1 发送端与受理端同节点内聚）",
+      writes: [
+        "packages/runtime/src/services/update/orchestrator.ts",
+        "packages/runtime/src/services/update/b1-bridge.ts",
+        "packages/runtime/src/index.ts",
+        "packages/runtime/src/services/update/__tests__/**",
+      ],
+      tests: [
+        "packages/runtime/src/services/update/__tests__/update-orchestrator.test.ts",
+        "packages/runtime/src/services/update/__tests__/b1-bridge.test.ts",
+      ],
+      sourceRefs: ["intent-02", "intent-20"],
+    },
   ],
-  // ── L7 集成收尾 ─────────────────────────────────────────────────────
+  // ── L2 branch:main-b1（出口面装配：WS RPC 门面 + B1 main 侧，probe 前缀 runtime-update-* / b1-install-*）──
+  // 本层是 runtime 域对外出口的收口：RPC 门面（runtime 侧）与 IPC 面缩薄（main 侧）并行，
+  // 接口锚 = L0 契约 + L1 内核导出面。
   [
     {
-      id: "l7-tests-and-probes",
-      goal: "承接 l6-replicated-state 与 l6-tail-reader-primitives 与 l6-docs-registry-sync：测试/探针/e2e 资产更新（删旧机制测试、补新契约单测、探针与 e2e-map 同步）",
+      id: "l2-update-rpc",
+      goal: "承接 l1-update-orchestrator 与 l1-update-state 与 l1-update-check 与 l1-update-download：WS RPC 门面与广播（transport/update-message-handler.ts 新建，形态对齐 quota-message-handler.ts 的 handles/switch + HandlerContext 注入；server.ts 装配注册；progress/error 广播发全员 WS 客户端——桌面 renderer 与移动端是直连 runtime 的平级客户端（server.ts:786 注释），服务端升级进度双端同见）",
       writes: [
-        "packages/core/src/domain/chat/__tests__/message-client-uuid.test.ts",
-        "packages/core/src/domain/chat/__tests__/use-chat-sidecar-eviction.test.ts",
-        "packages/core/src/domain/chat/message-client-uuid.ts",
-        "packages/core/src/transport/api/__tests__/errors.test.ts",
-        "packages/core/src/domain/chat/effect-types.ts",
-        "packages/core/src/domain/chat/effects/__tests__/effect-types.test.ts",
-        "packages/core/src/domain/chat/effects/complete-streaming.ts",
-        "packages/core/src/domain/session/create-session-flow.ts",
-        "packages/core/src/domain/session/index.ts",
-        "scripts/check-session-hidden-surface.mjs",
-        "taste-lint/rules/no-chat-ops-in-components.mjs",
-        "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts",
-        "packages/runtime/src/transport/__tests__/message-handlers.test.ts",
-        "packages/runtime/src/services/__tests__/quota-model.test.ts",
-        "packages/runtime/src/interfaces.ts",
-        "packages/runtime/src/__tests__/**",
-        "packages/runtime/src/services/session/__tests__/**",
+        "packages/runtime/src/transport/update-message-handler.ts",
+        "packages/runtime/src/transport/server.ts",
         "packages/runtime/src/transport/__tests__/**",
-        "packages/runtime/src/infra/pi/__tests__/**",
-        "packages/runtime/test/**",
-        "packages/runtime/probes/**",
-        "packages/shared/src/__tests__/**",
-        "packages/session-delivery/tests/**",
-        "packages/core/src/domain/chat/__tests__/**",
-        "packages/core/src/transport/mock/__tests__/**",
-        "packages/core/probes/**",
-        "extensions/**/__tests__/**",
-        "e2e/**",
-        "scripts/probes/**",
+        "spec/probes/runtime-update-rpc-facade.mjs",
+        "packages/runtime/test/route-coverage.test.ts",
+        "packages/runtime/src/services/update/__tests__/**",
+        "packages/runtime/src/services/update/b1-bridge.ts",
+        "packages/runtime/src/services/update/orchestrator.ts",
       ],
-      sourceRefs: ["intent-19", "intent-20"],
+      tests: ["packages/runtime/src/transport/__tests__/update-message-handler.test.ts"],
+      sourceRefs: ["intent-02", "intent-20"],
     },
+    {
+      // main 缩薄边界：删除 release-checker.ts 与 update/ 的检查下载源文件族（单源已迁
+      // runtime），保留安装执行面（platform-updater/updater-script/win-updater-cmd/
+      // orchestrator 的 installUpdate/compat-ingest/compat-restart/pi-upgrade-disposition/
+      // manual-claim/startup-error-queue/update-self-healer/error-log）——换装与 app.quit
+      // 与 pi-only 分支（update-handlers.ts:626 triggerRestart:false）与 self-healer
+      // （app 启动序绑定）是 main 独有能力。旧 main/test/ 的 release-checker*.test.ts
+      // 随源删除，检查逻辑测试由 L1 runtime 侧新测承接。
+      id: "l2-b1-main-side",
+      goal: "承接 l0-b1-ipc-contract 与 l1-update-state：B1 main 侧受理与桌面 IPC 面缩薄（process-control.ts child.on('message') 扩展消息族受理、runtime-ready 单类型语义保持；update-handlers.ts 缩薄：check/download IPC → B1 委托 runtime、install IPC → 本地执行器（orchestrator.installUpdate + pi-only 分支 + scheduleQuit=setImmediate(app.quit()) 现行编排 :649 保持）、self-healer 与 compat-restart 留 main、换装复用 platform-updater.ts（设计锁定不改）；旧 release-checker.ts 与 update/ 检查下载源删除（迁 runtime）+ 对应 main/test 旧测试删除；委托请求契约演化：check/download 委托请求携带 main 解析的 proxyUrl（safeStorage 加密凭证在 runtime 读不可解的跨进程解决通道——runtime 检查/下载链 options.proxyUrl 注入覆盖内部读取，不发明第二通道））",
+      writes: [
+        "apps/electron/main/supervisor/process-control.ts",
+        "apps/electron/main/gateway/update-handlers.ts",
+        "apps/electron/main/update/**",
+        "apps/electron/main/release-checker.ts",
+        "apps/electron/main/test/**",
+        "apps/electron/main/main.ts",
+        "spec/probes/b1-install-message-family.mjs",
+        "packages/shared/src/update-b1-ipc.ts",
+        "packages/runtime/src/services/update/b1-bridge.ts",
+        "packages/runtime/src/services/update/orchestrator.ts",
+        "packages/runtime/src/services/update/check/release-checker.ts",
+        "scripts/validate-runtime-bundle.sh",
+        ".githooks/check_path_ref_drift.py",
+        ".githooks/check-test-extremes.mjs",
+        "eslint.config.mjs",
+        "spec.json",
+        "apps/electron/main/utils/read-regular-file.ts",
+        "apps/electron/main/utils/**",
+        "apps/electron/tsconfig.main.json",
+        "scripts/compat/probe/compat-ingest-build-info.mjs",
+        "scripts/compat/probe/compat-ingest-lazy.mjs",
+        "packages/dom-core/tsconfig.json",
+      ],
+      tests: ["apps/electron/main/test/update-b1-handlers.test.ts"],
+      sourceRefs: ["intent-20"],
+    },
+  ],
+  // ── L3 branch:desktop-renderer（桌面客户端接入，probe 前缀 desktop-update-*）────────
+  // core api 面与 useAppUpdate 改造并行：前者按 L0 帧契约写客户端域 API，后者按 L2 出口
+  // 语义写分流。两节点文件不相交。
+  [
+    {
+      id: "l3-update-client-api",
+      goal: "承接 l2-update-rpc：core transport api update 域消费面（api/domains/update.ts 新建（形态对齐 config.ts 请求 + 订阅分类：getStatus/check/download/install 动作 + onProgress/onError 订阅）、api/index.ts 导出、mock update 域实现；@taiji/core 消费面是桌面 renderer 与移动端共用的唯一客户端入口——移动端不经 renderer composables 直消费此层）",
+      writes: [
+        "packages/core/src/transport/api/**",
+        "packages/core/src/transport/mock/**",
+        "packages/core/src/index.ts",
+        "spec/probes/desktop-update-core-api.mjs",
+      ],
+      tests: ["packages/core/src/transport/api/__tests__/update-domain.test.ts"],
+      sourceRefs: ["intent-02", "intent-20"],
+    },
+    {
+      // 分流判据照抄 restartRuntime 先例（remote-link/controller.ts:395-411）：「remote
+      // 活跃」先行，活跃但上游未就绪（重连中）不能回落本机——同款判据防止「远端升级中
+      // 误打本机」镜像错误。local 态全走 WS 域（本机 runtime 即所连 app，install 经 B1
+      // 到 main 执行）；remote 态双路并存：WS 域 = 服务端、IPC 面 = 本机（preload 面
+      // RL_*/update:* 通道不变）。
+      id: "l3-use-app-update-rewire",
+      goal: "承接 l2-update-rpc 与 l2-b1-main-side：useAppUpdate 改造（WS update 域为主数据源 + remote 态本机 IPC 分流——路由判据照 controller.ts:395-403 restartRuntime 的「remote 活跃先行，上游未就绪不回落本机」范式；9 轴文件改造，9 态状态机导出面保持；autocheck 轴退役换「恢复可见即拉 status」；进度/错误消费走 WS 广播；本机 IPC 轴保留为 remote 态客户端升级通路）",
+      writes: [
+        "packages/renderer/src/composables/features/settings/**",
+        "packages/renderer/src/lib/ipc.ts",
+        "packages/renderer/src/__tests__/composables/**",
+        "spec/probes/desktop-update-composable-split.mjs",
+      ],
+      tests: ["packages/renderer/src/__tests__/composables/useAppUpdate.test.ts"],
+      sourceRefs: ["intent-20"],
+    },
+  ],
+  // ── L4 branch:client-uis（多端 UI 接入：桌面 UpdatePage + 移动端，probe 前缀 desktop-update-* / mobile-update-*）──
+  // UI 层并行：桌面双按钮按 L3 分流语义写，移动端按 L3 core api 写。probe 前缀仍按节点域
+  // （desktop-update-*/mobile-update-*），与层标签独立。
+  [
+    {
+      id: "l4-update-page-remote",
+      goal: "承接 l3-use-app-update-rewire：桌面升级 UI（UpdatePage remote 模式双版本双按钮——客户端版本对本机 IPC 面、服务端版本对 WS 域，语义区分「升级本机 app」vs「升级所连服务端」；UpdateCheckCard 9 态适配 WS 域数据源与确认 Dialog、UpdateButton 侧栏入口；i18n zh-CN/en-US 双侧文案同批）",
+      writes: [
+        "packages/renderer/src/components/settings/update/**",
+        "packages/renderer/src/components/settings/UpdateCheckCard.vue",
+        "packages/renderer/src/components/sidebar/UpdateButton.vue",
+        "packages/renderer/src/i18n/locales/**",
+        "packages/renderer/src/__tests__/components/**",
+        "spec/probes/desktop-update-page-dual-button.mjs",
+      ],
+      tests: ["packages/renderer/src/__tests__/wave3/happy-dom-13-submit-firstmessage-createflow-useappupdate-manual-channel.test.ts"],
+      sourceRefs: ["intent-20"],
+    },
+    {
+      // 退避重连形态（ADR-0190 白名单⑥同族，登记由 l5-docs-sync 承接）：只在「本页发起过
+      // 升级 install 且未离开设置页」的改位在场时，onclose 任何形态启动退避循环（1s 起步
+      // 倍增 8s 封顶，与 remote-link 会话保活同参数族）调 retryConnection（connection-view.ts:195
+      // 编排骨架复用）；connected 即清位并拉 status 确认新版本。不依赖 close 1001 可读性
+      // （ws-client.ts:184 已登记其为条件形态），任何断连形态都进循环；循环无超时上限
+      // （重连直至成功或用户离开页面，无判死）。core ws-client 的 failed 终态设计不动
+      // （退避循环在壳层编排，非 core 自动重连）。
+      id: "l4-mobile-update",
+      goal: "承接 l3-update-client-api：移动端一键升级（SettingsScreen 升级段：版本展示 + 检查/下载/安装触发与确认框 + 进度/错误状态展示——现无入口（r2-s3 G5 刻意不留假入口），本次以真实能力面接入；升级触发改位 + 断线退避重连：1s 起步倍增 8s 封顶循环调 retryConnection、connected 清位拉 status 确认（不按用户原话字面 10s 单次实现——升级全程 15-65s 单次 10s 不满足恢复，意图 = 升级后自动恢复连接）；与 onGoingAway restarting 文案态协同（connection-view.ts:77-106）；mobile locales 双侧文案）",
+      writes: ["packages/mobile-renderer/src/**", "spec/probes/mobile-update-settings-screen.mjs", "spec/probes/mobile-update-backoff-reconnect.mjs"],
+      tests: ["packages/mobile-renderer/src/screens/__tests__/settings-screen.test.ts"],
+      sourceRefs: ["intent-02"],
+    },
+  ],
+  // ── L5 branch:docs-sync（文档同步，通常无 probe）──────────────────────────────────
+  [
+    {
+      // ADR-0190 登记位置：docs/adr/decisions.md 的白名单段（⑥「远程互连会话保活」扩展
+      // scope 或并列新条目，裁决措辞归实现期，登记义务由本节点锁定）；AGENTS.md 对应段
+      // 同批（「时间阈值判死/等待机制禁令」白名单清单）。升级域若引入新架构级约束
+      // （如 B1 通道单向语义），先登记 docs/constraints.json 再写代码（AGENTS.md 架构约束
+      // 登记表纪律），登记后跑 node scripts/validate-constraints.mjs 结构校验。
+      id: "l5-docs-sync",
+      goal: "承接 l4-update-page-remote 与 l4-mobile-update：ADR-0190 白名单登记与文档同步（docs/adr/decisions.md：移动端升级触发改位后退避重连 1s 起步倍增 8s 封顶——仅升级触发会话态生效、退出收终归人，与 desktop-remote-connect 会话保活⑥同族；AGENTS.md 禁令段白名单清单同步；docs/constraints.json 按需登记升级域新架构约束并过 validate-constraints）",
+      writes: ["docs/**", "AGENTS.md", "spec/probes/integration-adr-whitelist-registry.mjs"],
+      sourceRefs: ["intent-02", "intent-20"],
+    },
+  ],
+  // ── L6 branch:tests-probes（测试与探针资产收口，probe 壳本体在本节点落地）────────────
+  [
+    {
+      id: "l6-tests-probes",
+      goal: "承接 l5-docs-sync 与 l4-update-page-remote 与 l4-mobile-update：测试与探针资产收口（spec/probes/*.mjs 测试壳按前缀契约落地并核对全域认领无缺口：shared-update-contract-*/runtime-update-*/b1-install-*/desktop-update-*/mobile-update-*/trunk-*/integration-*；各包单测补齐与旧测试清理的对账（含 ADR 登记在场核对）；测试分层判据按 docs/TEST-STRATEGY.md——mock 型逻辑进单测，真进程/真 IO 进 case 与 gated 真测）",
+      writes: [
+        "spec/probes/**",
+        "packages/shared/src/__tests__/**",
+        "packages/runtime/src/services/update/__tests__/**",
+        "packages/runtime/src/transport/__tests__/**",
+        "packages/core/src/transport/api/__tests__/**",
+        "packages/renderer/src/__tests__/**",
+        "packages/mobile-renderer/src/screens/__tests__/**",
+        "apps/electron/main/test/**",
+      ],
+      sourceRefs: ["intent-02", "intent-20"],
+    },
+  ],
+  // ── L7 branch:integration（全量收口与真实集成，probe 前缀 trunk-*.mjs 端到端主路径）────
+  [
     {
       id: "l7-integration-closeout",
-      goal: "承接 l7-tests-and-probes 与 l6-docs-registry-sync：全量单测/类型检查/验证脚本收口与层末真实集成（validate-runtime-bundle、bundle-extensions、跨进程字面量、doc-symbol-drift）",
-      sourceRefs: ["intent-20"],
+      goal: "承接 l6-tests-probes：全量收口与真实集成（全仓单测 node scripts/run-unit-tests.mjs + pnpm -r run --if-present typecheck + bash scripts/validate-runtime-bundle.sh——runtime 新增依赖 undici 已进 tsup noExternal 后的 bundle 深度验证；跨进程契约单源核对：shared/update-domain.ts 与 update-b1-ipc.ts 常量被 runtime/main/core 三端同源 import 无字面量复制；verify-taiji 真机场景由 tests.mjs case 承载不在本节点内）",
+      writes: ["scripts/validate-runtime-bundle.sh"],
+      sourceRefs: ["intent-02", "intent-20"],
     },
   ],
 ];
 
-// 改动范围白名单（路径段级；规格目录自动计入，此处显式列出便于范围呈报）
-// 为什么不是整个 packages/ 与 scripts/：tree-plant 注释基线扫描器不解析正则字面量，仓库既有若干
-// 含引号正则的文件（services/scanners/skill-scanner.ts、pi-store.part3.real.test.ts、scripts/check-*.mjs
-// 等）会被误报「字符串字面量未终止」使 root 红；任务根收窄到本次真实改动面，排除这些无关文件。
-// 规格目录 spec 由门禁自动计入，不在此重复声明（声明了会被要求节点 writes 认领）。
-export const taskRoots = [ // oe-exempt:20261220:framework:tree-plant 规格导出由外部 gate.mjs 动态加载
-  "packages/shared/",
-  "packages/session-delivery/",
-  "packages/runtime/src/services/session/",
-  "packages/runtime/src/services/ports/",
-  "packages/runtime/src/services/__tests__/",
-  "packages/runtime/src/services/session-history.ts",
+// 改动范围白名单（路径段级；规格目录 spec/ 由门禁自动计入，不重复声明）。
+// 收窄原因同上一交付：tree-plant 注释基线扫描器不解析正则字面量，任务根收窄到本次真实
+// 改动面，排除含引号正则的无关文件（apps/electron/main 下只圈六个真实改动子面）。
+// pnpm-lock.yaml：l1-update-download 迁移使 runtime 新增 undici 依赖，install 后 lock 的
+// 机械变更须在范围内，否则范围核对红。
+export const taskRoots = [ // oe-exempt:20261228:framework:tree-plant 规格导出由外部 gate.mjs 动态加载
+  "packages/shared/src/",
+  "packages/runtime/src/services/update/",
   "packages/runtime/src/transport/",
-  "packages/runtime/src/__tests__/",
-  "packages/runtime/src/infra/pi/entry-tree-builder.ts",
-  "packages/runtime/src/infra/pi/session-store.ts",
-  "packages/runtime/src/infra/pi/session-model-tail-read.ts",
-  "packages/runtime/src/infra/pi/jsonl-tail-read.ts",
-  "packages/runtime/src/infra/pi/pi-rejection.ts",
-  "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts",
-  "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts",
   "packages/runtime/src/index.ts",
-  "packages/runtime/src/interfaces.ts",
-  "packages/runtime/test/",
-  "packages/runtime/probes/",
-  "packages/core/src/domain/chat/",
-  "packages/core/src/domain/composer/",
-  "packages/core/src/domain/session/",
-  "taste-lint/",
-  "packages/core/src/extension-host/container-navigation.ts",
+  "packages/runtime/tsup.config.ts",
+  "packages/runtime/package.json",
+  "packages/runtime/test/route-coverage.test.ts",
   "packages/core/src/transport/",
-  "packages/core/probes/",
-  "packages/renderer/src/",
+  "packages/core/src/index.ts",
+  "packages/renderer/src/composables/",
+  "packages/renderer/src/components/",
+  "packages/renderer/src/i18n/locales/",
+  "packages/renderer/src/lib/ipc.ts",
+  "packages/renderer/src/__tests__/",
   "packages/mobile-renderer/src/",
-  "packages/ui/src/",
-  "packages/extension-protocol/src/",
-  "packages/subagent-core/src/execution/service/",
-  "packages/subagent-core/src/core/",
-  "extensions/",
+  "apps/electron/main/supervisor/",
+  "apps/electron/main/gateway/",
+  "apps/electron/main/update/",
+  "apps/electron/main/release-checker.ts",
+  "apps/electron/main/test/",
+  "apps/electron/main/main.ts",
+  "apps/electron/main/utils/read-regular-file.ts",
+  "apps/electron/tsconfig.main.json",
   "docs/",
-  "e2e/",
-  "test-guard/",
-  ".githooks/",
-  "scripts/shared-module-registry.json",
-  "scripts/check-session-hidden-surface.mjs",
-  "scripts/check-cross-process-literals.mjs",
-  "scripts/check-chat-log-completeness.mjs",
-  "scripts/check-pi-semantics.mjs",
-  "scripts/check-domain-slices.mjs",
-  "scripts/check-system-notice-contract.mjs",
-  "scripts/check-record-write-surface.mjs",
-  "scripts/check-extension-dependencies.mjs",
-  "scripts/check-extension-files.mjs",
-  "scripts/check-doc-symbol-drift.mjs",
-  "scripts/validate-constraints.mjs",
-  "scripts/validate-e2e-map.mjs",
-  "scripts/gen-integration-fs-pool.mjs",
-  "scripts/check-integration-fs-pool.mjs",
-  "scripts/__tests__/",
-  "scripts/probes/edit-resend/",
-  "scripts/perf-probes/",
-  "scripts/perf/",
-  "extension-dependencies.json",
-  ".changeset/",
-  "packages/runtime/src/infra/pi/pi-protocol.ts",
-  "packages/subagent-core/src/execution/persistence/",
   "AGENTS.md",
+  "scripts/shared-module-registry.json",
+  "scripts/validate-runtime-bundle.sh",
+  "scripts/check-session-hidden-surface.mjs",
+  "scripts/check-real-tests-map.mjs",
+  "test-guard/integration-fs-pool.json",
+  ".githooks/check_pi_type_leak.py",
+  ".githooks/check_platform_divergences.py",
+  ".githooks/check_path_ref_drift.py",
+  ".githooks/check-test-extremes.mjs",
+  "eslint.config.mjs",
+  "spec.json",
+  "scripts/compat/probe/compat-ingest-build-info.mjs",
+  "scripts/compat/probe/compat-ingest-lazy.mjs",
+  "packages/dom-core/tsconfig.json",
+  "pnpm-lock.yaml",
 ];
 
-// 禁改路径：staged 打包产物 / 依赖树 / bare 仓
-export const forbiddenPaths = [ // oe-exempt:20261220:framework:tree-plant 规格导出由外部 gate.mjs 动态加载
+// 禁改路径：extensions 本交付不触（升级域不涉 pi extension）；resources 是打包产物目录；
+// pi 源码不在仓内（node_modules 已禁）。任务根与禁改路径交集必须为空——已核对无交叠。
+// 注意：protocol.ts / ipc-channels.ts / server.ts / process-control.ts / update-handlers.ts
+// / ws-client 邻接面等契约落点都是实现期必然要改的文件，不得进本清单（锁了会造成 root
+// 重跑循环）；ws-client.ts 本身零改动（帧透传）但也不锁不禁——留实现期自由度。
+export const forbiddenPaths = [ // oe-exempt:20261228:framework:tree-plant 规格导出由外部 gate.mjs 动态加载
+  "extensions/",
   "apps/electron/resources/",
   "node_modules/",
   "dist/",
   ".bare/",
 ];
 
-// 设计锁定文件：契约骨架与测试探针壳，实现期不改（root 逐文件哈希冻结）
-export const lockedGlobs = [ // oe-exempt:20261220:framework:tree-plant 规格导出由外部 gate.mjs 动态加载
-  "packages/shared/src/message-identity.ts",
-  "packages/session-delivery/src/outbox.ts",
-  "spec/probes/*.mjs",
+// 设计锁定文件：实现期复用不改的既有机制件（root 逐文件哈希冻结，每条已核实命中现存文件）。
+// 不锁契约落点（protocol.ts / ipc-channels.ts / update-domain.ts 等 L0 写入面）。
+export const lockedGlobs = [ // oe-exempt:20261228:framework:tree-plant 规格导出由外部 gate.mjs 动态加载
+  // 换装脚本生成器：mac detached bash（hdiutil attach → ditto → backup mv → rename 原子换装
+  // → 后台 spawn 新 .app）——安装执行器复用其产物，本交付只改调用方不改生成器本体。
+  "apps/electron/main/update/platform-updater.ts",
+  // remote-link 本地代理纯透传（头注释明示「不做协议理解」）：update 域帧经它天然送达
+  // 远端 runtime，remote 服务端升级零新增通道——锁住防止实现期顺手改透传层。
+  "apps/electron/main/remote-link/proxy-server.ts",
+  // mobile token 每握手热读（免重启）：升级换装重启后移动端重连即拿新 token 的既有机制，
+  // 本交付不改。
+  "packages/runtime/src/infra/remote-access.ts",
+  // ENV SSOT（ENV_WHITELIST_PREFIXES 等）：升级域不新增 env，锁住防实现期绕 SSOT 加键。
+  "packages/shared/src/constants.ts",
 ];
 
-// 整份规格对应的 intent 消息标识（run/intent.json 全集）
+// 整份规格对应的 intent 消息标识（run/intent.json 全集；intent-25 tree-plant 承载方式、
+// intent-44 独立会话承接为执行方式约束，节点级不逐条挂）。
 export const sourceRefs = [
-  "intent-01",
   "intent-02",
-  "intent-03",
-  "intent-04",
-  "intent-05",
-  "intent-06",
-  "intent-07",
-  "intent-08",
-  "intent-09",
-  "intent-11",
-  "intent-12",
-  "intent-13",
-  "intent-14",
-  "intent-15",
-  "intent-16",
-  "intent-17",
-  "intent-19",
   "intent-20",
+  "intent-25",
+  "intent-44",
 ];
 
 export const goals = [
-  "消息身份由 runtime 生成、单形态 messageId，renderer 不生成领域 id（intent-07）",
-  "最小原型 + 唯一权威源：未送达存 outbox、已送达归 pi sessionFile，已送达不留副本（intent-07/08/17）",
-  "message_end(user) 即 delivered，不做每条消息查持久化层；残余不一致靠启动单槽校验（intent-17/20）",
-  "采纳审计全部简化项：删旧补偿层（合批/五态/对账器/重放/msg-id-mapper/user-key-registry 等）（intent-19/20）",
-  "按副作用报告联动全链同批同步：协议/核心/渲染/移动/通知/周边与文档门禁（intent-20）",
+  "升级入口统一到 runtime：新增 WS update 域（status/check/download/install RPC + progress/error 广播），检查/下载/preloaded/状态机/autocheck 单源迁入 runtime 纯 Node 实现（intent-20 入口挪 runtime + intent-02 移动端触发）",
+  "main 收缩为薄安装执行器：经既有 Node IPC 通道（runtime-ready 同通道）扩展 B1 消息族双向委托——安装/换装/pi-only 分支/self-healer 留 main，检查下载单源在 runtime（intent-20）",
+  "remote 模式桌面双版本双按钮：客户端升级走本机 update:* IPC 面、服务端升级走 WS update 域，分流判据照 rl:restart-runtime 的「remote 活跃先行，上游未就绪不回落本机」范式（intent-20）",
+  "移动端一键升级：SettingsScreen 升级入口 + 确认框 + 状态展示 + 升级触发后断线退避重连（1s 起步倍增 8s 封顶，与 remote-link 会话保活同族，ADR-0190 白名单⑥同批登记；不按字面 10s 单次实现——升级全程 15-65s，单次 10s 不满足恢复，用户意图 = 升级后自动恢复连接）（intent-02）",
+  "升级状态以磁盘为事实源（<dataDir>/update/ 下 preloaded-update.json / pending-update.json / update-result.json，shared/paths 单源推导），失败显式上报回执帧，无超时判死；autocheck 唯一宿主 = runtime（30s 首查 + 15min 周期沿用现行产品参数，ADR-0190 白名单④类目），客户端恢复可见即拉 status、visibility 7.5min 阈值逻辑退役（intent-02/20）",
 ];
 
 export const exclusions = [
-  "events-projection 双源删源与水位合层不做（本期只收敛补读入口，单源化另立设计包）；代价：双源与三水位并存期继续存在，投影维护成本未降。",
-  "tail-reader assistant/toolResult/custom 摘要配对全量删除不做（本期只删坏行两拍跳过并清理 deferId/clientUuid 索引）；代价：非 user 消息的摘要配对逻辑保留。",
-  "session-journal-read 并入 runtime 共享读原语不做（跨包红线，保持两份登记实现）；代价：两处 JSONL 读实现并存需同步维护。",
-  "SCALAR_STATE_DEBOUNCE_MS 的 record-entry 失效防抖退役不做（独立机制，不随本次删）；代价：该防抖与标量快照改造并存。",
-  "命令在对话流持久可见（taiji.command custom entry）不做（新产品需求，非投递正确性）；代价：命令执行结果仍不持久展示。",
-  "旧 delivery-records/*.jsonl 启动一次性迁移不做（旧在途忽略 + warn，旧会话只读兼容）；代价：升级瞬间未落盘的旧在途消息丢失需用户重发。",
-  "移动端传输层 requestKey 不做（runtime 生成 messageId 且 runtime 恢复路径按 messageId 幂等；仅 renderer 回执丢失后人为重发按新消息处理）；代价：极少数回执丢失场景下用户手动重发会产生一条重复消息。",
-  "单槽只护最后一条：接受写盘失败 + 继续发新消息双重故障下前一条丢失（用户裁决）；代价：极端双重故障下前一条消息不可恢复。",
+  "真实安装包换装（DMG/NSIS/AppImage 落盘换装）的端到端自动验证不做——case 断言边界 = 安装请求受理 + 执行器入参正确 + 回执与磁盘终态，真实换装复用既有 platform-updater.ts 及其现行测试；代价：换装脚本的平台回归依赖既有测试与人工真机验收。",
+  "旧 update:* IPC 通道立即退役不做——remote 态本机升级仍由 IPC 面承接（check/download 经 B1 委托 runtime、install 直达 main 执行器）；代价：WS 域与 IPC 双通道并存，通道分工语义靠 ipc-channels.ts 注释单源维护。",
+  "remote-link 代理层改动不做——proxy 纯透传天然送达 update 域帧（proxy-server.ts 已锁定佐证），remote 服务端升级零新增通道；代价：无。",
+  "npm 发布线与 CI 发布管线改动不做——本交付不触版本发布、tag 与 workflow 文件；代价：无。",
+  "升级包签名校验机制新增不做——沿用既有 sha256 校验（asset.digest 或 manifest 来源）；代价：维持现状校验强度，无新增。",
+  "移动端「和桌面端一样」的对齐边界 = 升级核心链（检查/下载/安装触发/进度/错误/断线恢复连接）——桌面壳专属周边（update:openManualDir 手动打开安装目录、备用下载页跳转、launch 结果查看等桌面文件系统能力）不迁移移动端，浏览器环境无对等 OS 能力；代价：移动端异常恢复依赖升级域内状态与重连，无手动目录打开入口。",
+  "升级历史多版本回滚 UI 不做——preloaded 保留最新 3 份现状不变，UI 只展示最新可升级版本；代价：回滚仍走既有 update:openManualDir 手动通道。",
 ];

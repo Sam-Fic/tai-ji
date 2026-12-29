@@ -50,7 +50,6 @@
     "packages/renderer/src/__tests__/wave3/happy-dom-09-launch-config-shell-wiring-settings-composables-browser.test.ts",
     "packages/renderer/src/__tests__/wave3/happy-dom-10-composables-panel-pure-bundle-usesidebar-bootstrap.test.ts",
     "packages/renderer/src/__tests__/wave3/happy-dom-12-detailpane-html-preview-usesidebar-deletefolder.test.ts",
-    "packages/renderer/src/__tests__/wave3/happy-dom-13-submit-firstmessage-createflow-useappupdate-manual-channel.test.ts",
     "packages/renderer/src/__tests__/wave3/happy-dom-14-collapsible-transition-useimageattachment.test.ts",
     "packages/renderer/src/__tests__/wave3/happy-dom-21-composer-landing-skill-reload-stream-view-items.test.ts",
     "packages/renderer/src/__tests__/wave3/happy-dom-23-session-status-icons-user-bubble-edit-composer.test.ts",
@@ -126,11 +125,6 @@
     "packages/renderer/src/__tests__/wave3/happy-dom-12-detailpane-html-preview-usesidebar-deletefolder.test.ts": [
       "sidebar",
       "panel"
-    ],
-    "packages/renderer/src/__tests__/wave3/happy-dom-13-submit-firstmessage-createflow-useappupdate-manual-channel.test.ts": [
-      "new-task",
-      "chat",
-      "host"
     ],
     "packages/renderer/src/__tests__/wave3/happy-dom-14-collapsible-transition-useimageattachment.test.ts": [
       "panel",

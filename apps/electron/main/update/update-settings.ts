@@ -15,10 +15,11 @@
  *
  * 依赖方向：update-settings → constants + @taiji/shared + node:fs/path
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import type { UpdateSettings, UpdateSourcePref } from '@taiji/shared'
 import { getUpdateSettingsFile } from './constants.js'
 import { atomicWriteJsonFile } from '../utils/atomic-write-json.js'
+import { probeRegularFile } from '../utils/read-regular-file.js'
 
 /**
  * updateSource 的合法值集合（多源 D3 三值枚举 SSOT）。
@@ -65,31 +66,37 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   updateSource: 'auto',
 }
 
-/**
- * 读取升级设置。
- *
- * 容错策略：文件不存在 / JSON 解析失败 / 字段缺失 → 返回默认值（不阻断升级流程）。
- * 逐字段校验类型，确保未知/损坏的字段不污染返回值。
- */
+export const CORRUPT_UPDATE_SETTINGS_FALLBACK: UpdateSettings = {
+  preDownload: false,
+  autoUpdate: false,
+  updateSource: 'auto',
+}
+
 export function getUpdateSettings(): UpdateSettings {
-  if (!existsSync(getUpdateSettingsFile())) {
+  const settingsFile = getUpdateSettingsFile()
+  const probe = probeRegularFile(settingsFile, 'update-settings')
+  if (probe === 'missing') {
     return { ...DEFAULT_UPDATE_SETTINGS }
+  }
+  if (probe !== 'regular') {
+    console.warn('[update-settings] not a regular file, using fail-closed defaults')
+    return { ...CORRUPT_UPDATE_SETTINGS_FALLBACK }
   }
 
   let raw: string
   try {
-    raw = readFileSync(getUpdateSettingsFile(), 'utf-8')
+    raw = readFileSync(settingsFile, 'utf-8')
   } catch (err) {
-    console.warn('[update-settings] read failed, using defaults:', err)
-    return { ...DEFAULT_UPDATE_SETTINGS }
+    console.warn('[update-settings] read failed, using fail-closed defaults:', err)
+    return { ...CORRUPT_UPDATE_SETTINGS_FALLBACK }
   }
 
   let data: unknown
   try {
     data = JSON.parse(raw)
   } catch (err) {
-    console.warn('[update-settings] parse failed, using defaults:', err)
-    return { ...DEFAULT_UPDATE_SETTINGS }
+    console.warn('[update-settings] parse failed, using fail-closed defaults:', err)
+    return { ...CORRUPT_UPDATE_SETTINGS_FALLBACK }
   }
 
   // 逐字段校验，缺失/类型错误的字段回退默认值

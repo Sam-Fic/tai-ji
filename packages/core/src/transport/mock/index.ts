@@ -102,6 +102,8 @@ import * as wsClient from '../ws-client'
 //    须逐方法比较 Parameters 元组全等（identity）。断言别名 export：未导出的 unused 类型
 //    别名会被 lint no-unused-vars 拦截（tsc 侧本包未开 noUnusedLocals，不设防）。
 // 已锚定：session/chat/config/model/plugin/composer/workspace/quota/project/preset/btw/usage（12 域）。
+// update 域同为已锚定（13 域）：锚定与断言随独立 mock 文件在 mock/update.ts（UpdateDomain +
+// AssertExact<DomainParamsExact<...>> 同款双防线），此处只做门面 re-export。
 // 未锚定（mock 保真度登记见 docs/TEST-STRATEGY.md §5）：settings（[C3] 字段读写已补齐为
 // 内存态 fixture 全域，但 onExtensions 转发沿用 extension 的宽类型偏差——锚定受其阻塞，
 // W08 收尾时一并锚定）/ extension（onExtensions 宽类型为登记过的有意偏差，W08 收尾）/
@@ -2992,3 +2994,6 @@ const subagentImpl = {
 // [G4] 参数全等断言：mock subagent 任一方法少参/多参/错型在此行编译失败
 export type SubagentDomainParamsExact = AssertExact<DomainParamsExact<SubagentDomain, typeof subagentImpl>>
 export const subagent: SubagentDomain = subagentImpl
+
+export { update, createMockUpdateDomain } from './update'
+export type { UpdateDomain, UpdateDomainParamsExact } from './update'

@@ -25,6 +25,7 @@ import archive from './zh-CN/archive'
 import piSetup from './zh-CN/piSetup'
 import dirBrowser from './zh-CN/dirBrowser'
 import remoteMode from './zh-CN/remoteMode'
+import updatePage from './zh-CN/updatePage'
 
 export default {
   common,
@@ -68,4 +69,5 @@ export default {
   piSetup,
   dirBrowser,
   remoteMode,
+  updatePage,
 }

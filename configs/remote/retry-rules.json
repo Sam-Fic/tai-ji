@@ -1,4 +1,49 @@
 {
   "version": 1,
-  "rules": []
+  "rules": [
+    {
+      "id": "generic-upstream-error",
+      "name": "上游网关 upstream_error（聚合渠道上游瞬时失败）",
+      "verdict": "retryable",
+      "match": [{ "kind": "pattern", "pattern": "upstream_error" }],
+      "class": "provider",
+      "waitHint": "上游网关瞬时失败，等待后自动重发可恢复"
+    },
+    {
+      "id": "mimo-token-plan-quota",
+      "name": "MiMo Token Plan 用量上限（2056）",
+      "verdict": "non_retryable",
+      "match": [{ "kind": "pattern", "pattern": "Token Plan 用量上限|购买积分补充用量" }],
+      "class": "provider",
+      "httpStatusClass": 429,
+      "waitHint": "配额耗尽，需升级套餐或购买积分，不自动重试"
+    },
+    {
+      "id": "opendesign-insufficient-balance",
+      "name": "OpenDesign 余额不足（insufficient_balance）",
+      "verdict": "non_retryable",
+      "match": [{ "kind": "jsonPath", "path": "code", "operator": "equals", "value": "insufficient_balance" }],
+      "class": "provider",
+      "httpStatusClass": 402,
+      "waitHint": "余额不足需充值，重试无效"
+    },
+    {
+      "id": "generic-aborted",
+      "name": "请求被显式中止（The operation was aborted）",
+      "verdict": "non_retryable",
+      "match": [{ "kind": "pattern", "pattern": "The operation was aborted\\." }],
+      "class": "user",
+      "kind": "cancelled",
+      "waitHint": "请求被显式中止，重试违背停止意图"
+    },
+    {
+      "id": "generic-5xx",
+      "name": "HTTP 5xx 服务端瞬态",
+      "verdict": "retryable",
+      "match": [{ "kind": "pattern", "pattern": "\\b(?:500|502|503|520|524|525)\\b" }],
+      "class": "provider",
+      "httpStatusClass": 500,
+      "waitHint": "服务端瞬态故障（含 Cloudflare 网关 520/524/525），等待后自动重发可恢复"
+    }
+  ]
 }
