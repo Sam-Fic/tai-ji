@@ -329,3 +329,42 @@ describe('基线数据与 payload guard', () => {
     expect(isRetryRulesExtConfig({ version: 1, customRules: [], effectiveRules: [{ nonsense: true }] })).toBe(false)
   })
 })
+
+describe('真实报错样本回归（session 采集，基线新增条目）', () => {
+  it('upstream_error → rewrite（generic-upstream-error，pi 原生词表不认的聚合渠道形态）', () => {
+    const message = '[code=upstream_error] Upstream model service failed to complete the request. Please retry later.'
+    expect(evaluateRetryRules(message, RETRY_RULES_BASELINE)).toEqual({ action: 'rewrite' })
+  })
+
+  it('MiMo Token Plan 用量上限 → 第一层排除截住（先于含裸 429 的 generic-429，修正误重试）', () => {
+    const message =
+      '429 {"type":"error","error":{"type":"rate_limit_error","message":"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)"},"request_id":"placeholder"}'
+    expect(evaluateRetryRules(message, RETRY_RULES_BASELINE)).toEqual({ action: 'keep', reason: 'non_retryable_hit' })
+  })
+
+  it('OpenDesign 余额不足 → 排除（jsonPath 顶层 code 通道，不依赖裸 402 码碰巧命中）', () => {
+    const message =
+      '402: {"code":"insufficient_balance","details":{"billingReason":"insufficient_balance","rechargeUrl":"https://open-design.ai/cloud/dashboard"}}'
+    expect(evaluateRetryRules(message, RETRY_RULES_BASELINE)).toEqual({ action: 'keep', reason: 'non_retryable_hit' })
+  })
+
+  it('显式中止 → 排除（generic-aborted，防自定义宽泛 retryable 击穿停止语义）', () => {
+    const message = 'The operation was aborted.'
+    expect(evaluateRetryRules(message, RETRY_RULES_BASELINE)).toEqual({ action: 'keep', reason: 'non_retryable_hit' })
+  })
+
+  it('Cloudflare 网关族 → rewrite（generic-5xx 扩码 520/524/525，session 高频形态）', () => {
+    const cloudflare524 =
+      '524 {"type":"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/","title":"Error 524: A timeout occurred","status":524}'
+    expect(evaluateRetryRules(cloudflare524, RETRY_RULES_BASELINE)).toEqual({ action: 'rewrite' })
+    const cloudflare520 = '520 {"title":"Error 520: Web server is returning an unknown error","status":520}'
+    expect(evaluateRetryRules(cloudflare520, RETRY_RULES_BASELINE)).toEqual({ action: 'rewrite' })
+  })
+
+  it('新排除规则不误伤：普通限流/网络形态不被新规则截住（仍走既有判定）', () => {
+    // zhipu 限流：mimo-token-plan-quota / opendesign 排除不命中，generic-429 正常放行 rewrite
+    expect(evaluateRetryRules('429: {"code":"1302","message":"您的账户已达到速率限制"}', RETRY_RULES_BASELINE)).toEqual({ action: 'rewrite' })
+    // ECONNRESET：无规则命中（原生词表兜底，规则层面 reason=no_rule_match 不改写）
+    expect(evaluateRetryRules('Connection error.: ECONNRESET: The socket connection was closed unexpectedly.', RETRY_RULES_BASELINE)).toEqual({ action: 'keep', reason: 'no_rule_match' })
+  })
+})
