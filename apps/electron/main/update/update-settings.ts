@@ -67,10 +67,8 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
 }
 
 /**
- * 损坏读的保守缺省（fail-closed）：autoUpdate 默认 true 是「无文件 = 无用户关闭意图」
- * 的开缺省；但文件在场而读不出（非法 JSON / 截断半写 / BOM / 非常规 inode）时，用户的
- * 关闭意图无法从损坏内容确认——按开处理会把用户显式写入的 autoUpdate:false 静默翻回开
- * （fail-open 违背关闭意图）。损坏态降级为关 + warn；用户下一次改设置即覆写修复。
+ * 损坏读的保守缺省（fail-closed）：文件在场而读不出时，用户写入的 autoUpdate:false
+ * 无法确认——按开处理会静默翻回用户的关闭意图（fail-open）；降级为关，改设置即覆写修复。
  */
 export const CORRUPT_UPDATE_SETTINGS_FALLBACK: UpdateSettings = {
   preDownload: false,

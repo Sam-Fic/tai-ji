@@ -138,9 +138,8 @@ export function decryptCredential(enc: string): string {
 }
 
 /**
- * 解码结果合理性检查：safeStorage 密文按明文 base64 解码几乎必然产生替换字符
- * （U+FFFD）或控制字符；合法凭证（user:pass）不会包含。区分「明文 base64 历史形态」
- * 与「本进程不可解的 safeStorage 密文」的唯一判据。
+ * safeStorage 密文按明文 base64 解码几乎必然产生替换字符/控制字符，合法凭证不会——
+ * 据此区分「明文 base64 历史形态」与「本进程不可解的 safeStorage 密文」。
  */
 function isPlausibleCredentialText(text: string): boolean {
   return !/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\uFFFD]/.test(text)

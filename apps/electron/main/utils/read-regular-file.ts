@@ -57,10 +57,8 @@ export function readRegularFileText(file: string, options: RegularReadOptions): 
 export type RegularFileProbe = 'missing' | 'regular' | 'unexpected'
 
 /**
- * open 前的常规文件形态探测（升级域磁盘 JSON 读入口共用）：missing = 路径不存在；
- * regular = 常规文件可走同步读；unexpected = FIFO / 设备 / 目录等非常规 inode（同步
- * readFileSync 会挂死事件循环，调用方必须走各自 fail-safe 分支）。形态异常经 stderr
- * 留痕（对齐 readRegularFileText 的固定前缀）。
+ * open 前的常规文件形态探测：unexpected = FIFO / 设备 / 目录等非常规 inode（同步
+ * readFileSync 会挂死事件循环），调用方必须走各自 fail-safe 分支。
  */
 export function probeRegularFile(file: string, label: string): RegularFileProbe {
   let stats: Stats

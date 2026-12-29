@@ -341,13 +341,13 @@ describe('update orchestrator silentDownload', () => {
   })
 
   it('并发双流后到者共享同一在途下载（不产生第二份下载）', async () => {
-    let releaseDownload: (() => void) | null = null
+    const releaseGate: { release: (() => void) | null } = { release: null }
     let downloadCount = 0
     const { orchestrator } = makeFixture({
       checker: makeChecker({ checkForLatestRelease: async () => makeRelease('9.9.9') }),
       downloadFile: (release) => new Promise<string>((resolve) => {
         downloadCount++
-        releaseDownload = () => resolve(`/tmp/fixture/${release.version}-asset.dmg`)
+        releaseGate.release = () => resolve(`/tmp/fixture/${release.version}-asset.dmg`)
       }),
     })
     const progress: number[] = []
@@ -355,7 +355,7 @@ describe('update orchestrator silentDownload', () => {
     const explicit = orchestrator.download({ version: '9.9.9' })
     await flushAsync()
     await flushAsync()
-    releaseDownload?.()
+    releaseGate.release?.()
     await Promise.all([silent, explicit])
     expect(downloadCount).toBe(1)
   })

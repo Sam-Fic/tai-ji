@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ServerMessage, UpdateStatusSnapshot } from '@taiji/shared'
 import { UpdateMessageHandler } from '../update-message-handler.js'
-import type { UpdateOrchestratorApi } from '../../services/update/orchestrator.js'
+import type { InstallSettlement, UpdateOrchestratorApi } from '../../services/update/orchestrator.js'
 
 const TEST_WS = {} as never
 
@@ -186,7 +186,7 @@ describe('UpdateMessageHandler 分发（统一升级域 l2 RPC 门面）', () =>
   it('update.install 收终 failure / disconnected：不广播 install 回执（error 帧走 update.error）', async () => {
     const snap = snapshotOf('downloaded')
     const { orchestrator } = makeEnv(snap, {
-      install: vi.fn(async () => ({ kind: 'receipt', outcome: 'failure', error: { message: 'swap failed' } })),
+      install: vi.fn(async (): Promise<InstallSettlement> => ({ kind: 'receipt', outcome: 'failure', error: { message: 'swap failed' } })),
     })
     const broadcasts: unknown[] = []
     const handler = new UpdateMessageHandler({ send: vi.fn(), sendError: vi.fn(), reply: vi.fn() } as never)
