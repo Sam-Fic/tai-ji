@@ -2272,3 +2272,94 @@ describe("MF-3 buildRunContext hostBridgeRequired 还原（wire → ctx 链防�
     expect(without.hostBridgeRequired).toBeUndefined();
   });
 });
+
+
+// ======== server bindHostBridge 接线面（file-gate 补测：foldBridgeFailure + per-run 绑定/解绑） ========
+describe("server bindHostBridge wiring", () => {
+  type WireFrame = { id?: number | string; method?: string; result?: unknown; error?: unknown };
+
+  function makeTraceSink() {
+    const frames: WireFrame[] = [];
+    return {
+      frames,
+      write: (frame: unknown): void => {
+        frames.push(frame as WireFrame);
+      },
+      async waitFor(pred: (f: WireFrame) => boolean, what: string, timeoutMs = 2_000): Promise<WireFrame> {
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const hit = frames.find(pred);
+          if (hit !== undefined) return hit;
+          if (Date.now() > deadline) {
+            throw new Error(`frame not observed within ${timeoutMs}ms: ${what}; frames=${JSON.stringify(frames)}`);
+          }
+          await new Promise((r) => setTimeout(r, 2));
+        }
+      },
+    };
+  }
+
+  /** 最小 fake 引擎：run 即返、绑定面记录（供 server 装配断言）。 */
+  function makeFakeEngine() {
+    const bound: Array<Record<string, unknown> | undefined> = [];
+    const fake = {
+      id: "pi",
+      capabilities: () => ({ maxTurns: false, conversation: "unsupported", setModel: "unsupported", steer: "unsupported" }),
+      bindAskUser: () => {},
+      bindHostBridge: (handler: Record<string, unknown> | undefined) => {
+        bound.push(handler);
+      },
+      run: async () => ({
+        handle: { data: { engineId: "pi", sessionRef: { subagentId: "s-1" } } },
+        outcome: { content: "done" },
+      }),
+    };
+    return { fake: fake as unknown as EnginePort & { bindHostBridge(h: unknown): void }, bound };
+  }
+
+  it("run 期间 openHostBridge 反向请求上抛（runId/subagentId 载荷）→ grant 应答原样透传", async () => {
+    const { fake, bound } = makeFakeEngine();
+    const sink = makeTraceSink();
+    const server = new EngineProtocolServer({ write: sink.write, engine: fake });
+    server.handleFrame({ id: 1, method: "initialize", params: { protocolVersion: ENGINE_PROTOCOL_VERSION, hostInfo: { name: "t" } } });
+    server.handleFrame({ id: 2, method: "run", params: { runId: "run-hb-1", task: { prompt: "hi" }, ctx: {} } });
+    await sink.waitFor((f) => f.id === 2 && f.result !== undefined, "run result");
+    // run 终态帧写点与 finally 解绑是相邻微任务——等一拍让解绑落位再断言绑定序列
+    await new Promise((r) => setTimeout(r, 10));
+    expect(bound).toHaveLength(2);
+    expect(bound[1]).toBeUndefined();
+    const handler = bound[0] as { openHostBridge: (p: unknown) => Promise<unknown> };
+    const grantPromise = handler.openHostBridge({ subagentId: "s-1", runId: "run-hb-1", childPid: 42 });
+    const req = await sink.waitFor((f) => f.method === "host/openHostBridge", "openHostBridge reverse request");
+    expect((req.params as { runId?: string }).runId).toBe("run-hb-1");
+    expect((req.params as { childPid?: number }).childPid).toBe(42);
+    server.handleFrame({ id: req.id, result: { address: "sock", runtimeEpoch: "e", processInstanceId: "p", ticket: "t", rootSessionId: "r", subagentId: "s-1", runId: "run-hb-1", depth: 2 } });
+    const grant = (await grantPromise) as Record<string, unknown>;
+    expect(grant.ticket).toBe("t");
+    expect(grant.depth).toBe(2);
+  });
+
+  it("宿主失败回显 {ok:false, reason} → foldBridgeFailure 折叠为 reject（bootstrap catch 结算失败面）", async () => {
+    const { fake, bound } = makeFakeEngine();
+    const sink = makeTraceSink();
+    const server = new EngineProtocolServer({ write: sink.write, engine: fake });
+    server.handleFrame({ id: 1, method: "initialize", params: { protocolVersion: ENGINE_PROTOCOL_VERSION, hostInfo: { name: "t" } } });
+    server.handleFrame({ id: 2, method: "run", params: { runId: "run-hb-2", task: { prompt: "hi" }, ctx: {} } });
+    await sink.waitFor((f) => f.id === 2 && f.result !== undefined, "run result");
+    const handler = bound[0] as { openHostBridge: (p: unknown) => Promise<unknown> };
+    const grantPromise = handler.openHostBridge({ subagentId: "s-1", runId: "run-hb-2" });
+    const req = await sink.waitFor((f) => f.method === "host/openHostBridge", "openHostBridge reverse request");
+    server.handleFrame({ id: req.id, result: { ok: false, reason: "bridge socket unavailable" } });
+    await expect(grantPromise).rejects.toThrow("bridge socket unavailable");
+  });
+
+  it("run 结束解绑：bindHostBridge(undefined) 收敛 per-run 绑定（防跨 run 串扰）", async () => {
+    const { fake, bound } = makeFakeEngine();
+    const sink = makeTraceSink();
+    const server = new EngineProtocolServer({ write: sink.write, engine: fake });
+    server.handleFrame({ id: 1, method: "initialize", params: { protocolVersion: ENGINE_PROTOCOL_VERSION, hostInfo: { name: "t" } } });
+    server.handleFrame({ id: 2, method: "run", params: { runId: "run-hb-3", task: { prompt: "hi" }, ctx: {} } });
+    await sink.waitFor((f) => f.id === 2 && f.result !== undefined, "run result");
+    expect(bound.at(-1)).toBeUndefined();
+  });
+});
