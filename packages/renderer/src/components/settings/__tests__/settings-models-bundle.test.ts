@@ -401,7 +401,7 @@ describe('脱敏（D4「明文不出 runtime」；回读载荷无 Key 本体字�
  * （即 JSON.stringify 形态）出现在对侧源码中——改任一侧文案而不同步另一侧即红。
  */
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../../../..')
-const LLM_TS_PATH = join(REPO_ROOT, 'extensions', 'universal', 'rename-session', 'src', 'llm.ts')
+const LLM_TS_PATH = join(REPO_ROOT, 'extensions', 'universal', 'session', 'src', 'rename', 'llm.ts')
 
 describe('rename 内置词表跨包镜像同值锁定（BUILTIN_PREVIEW ↔ llm.ts BUILTIN_TEMPLATES）', () => {
   const llmSource = readFileSync(LLM_TS_PATH, 'utf-8')
