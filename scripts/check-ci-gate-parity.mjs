@@ -16,7 +16,8 @@
  *   - kind=ci-only / infra 必须带非空 reason（CI-only 豁免不得静默）
  *
  * 本地执行面（SURFACE_FILES）：pre-commit 段模板 .githooks/install-hooks.sh、
- * pr-pre-merge.sh、quality-gates.mjs、test-suites.mjs（test-suite 快速守卫族清单）。
+ * pr-pre-merge.sh、quality-gates.mjs、test-suites.mjs（test-suite 快速守卫族清单）、
+ * ci-pre-gate.mjs（pre-ci：pr-lifecycle push 前全量重跑的本地确定性 pre-CI 门）。
  *
  * 用法：node scripts/check-ci-gate-parity.mjs
  *   （--ci / --registry 仅测试注入用；生产固定读仓库路径）
@@ -41,6 +42,7 @@ export const SURFACE_FILES = {
   premerge: "scripts/pr-pre-merge.sh",
   "quality-gates": "scripts/quality-gates.mjs",
   "test-suites": "scripts/test-suites.mjs",
+  "pre-ci": "scripts/ci-pre-gate.mjs",
 };
 
 const KINDS = new Set(["local", "ci-only", "infra", "aggregate"]);

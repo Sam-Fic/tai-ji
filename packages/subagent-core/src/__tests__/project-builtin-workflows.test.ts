@@ -117,6 +117,24 @@ describe("项目内置 workflow 产物", () => {
       expect(pi[name]).toBe(onDisk);
     }
   });
+
+  it("粗粒度 step 契约：pr-lifecycle 3 个、merge 6 个粗 step，且 STEP_IDS 与 beginStep/step 字面调用集合全等（pi 与 zcode 同源一致）", async () => {
+    const { pi, zcode } = await loadBuiltProducts();
+    const expected: Record<string, string[]> = {
+      "pr-lifecycle": ["prepare", "local-verify", "pr-submit"],
+      merge: ["init", "premerge", "merge-ci", "release", "gitcode-sync", "cleanup"],
+    };
+    for (const [name, want] of Object.entries(expected)) {
+      for (const src of [pi[name], zcode[name]]) {
+        const arrMatch = src.match(/const STEP_IDS = \[([^\]]*)\]/);
+        expect(arrMatch).not.toBeNull();
+        const fromIds = (arrMatch?.[1].match(/"([^"]+)"/g) ?? []).map((s) => s.replace(/"/g, ""));
+        const fromCalls = [...new Set([...src.matchAll(/(?:\bstep|\bbeginStep)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]))].sort();
+        expect(fromIds).toEqual(want);
+        expect(fromCalls).toEqual([...want].sort());
+      }
+    }
+  });
 });
 
 type TestEnvelope = { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } };

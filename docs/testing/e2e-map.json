@@ -7460,9 +7460,10 @@
     },
     {
       "id": "E2E-PIPE-36",
-      "summary": "CI 门禁覆盖对账检查器（D1，v0.13.8 发布线五堵点本地化批次）：check-ci-gate-parity 解析 ci.yml 全部带 run: 的步骤对照 ci-gate-parity.json 登记（local surfaces grep 锚点 / ci-only+理由 / infra / aggregate 四类），双向差集 + 锚点失配即红——防「CI 加门本地面不跟」面差复发；判定函数（ci.yml 行解析 / 差集 / 锚点 / 形态校验）单测锁",
+      "summary": "CI 门禁覆盖对账检查器（D1，v0.13.8 发布线五堵点本地化批次）+ 本地 pre-CI 确定性门（ci-pre-gate.mjs）：check-ci-gate-parity 解析 ci.yml 全部带 run: 的步骤对照 ci-gate-parity.json 登记（local surfaces grep 锚点，含 pre-ci 执行面锚点与 ci-pre-gate ciKey 对齐断言），双向差集 + 锚点失配即红——防「CI 加门本地面不跟」面差复发；判定函数与 ci-pre-gate 聚合执行逻辑单测锁",
       "scope": [
         "scripts/check-ci-gate-parity.mjs",
+        "scripts/ci-pre-gate.mjs",
         "scripts/ci-gate-parity.json",
         "scripts/__tests__/check-ci-gate-parity.test.mjs",
         "scripts/__tests__/validate-e2e-map.test.mjs"
@@ -7472,6 +7473,10 @@
         {
           "kind": "script",
           "ref": "scripts/check-ci-gate-parity.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/ci-pre-gate.mjs"
         },
         {
           "kind": "harness",

@@ -23,6 +23,7 @@
  * 实现恒取 main 分支最新版，不受 feature worktree 的分支新旧影响。
  */
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { run } from './lib/exec.mjs'
 import { RED, GREEN, YELLOW, BOLD, NC } from './lib/output.mjs'
 import { DEFAULT_REPO } from './lib/repo.mjs'
@@ -31,6 +32,7 @@ import { makeFetchRuns } from './lib/fetch-runs.mjs'
 import { findWorkspaceRoot, mainWorktreePath } from './lib/workspace.mjs'
 import { writeMergeState, readMergeState, isPipelineBusy, buildMergedPatch } from './lib/state.mjs'
 import { syncMain } from './lib/sync.mjs'
+import { makeCiRecovery, formatFailureReport } from './lib/ci-diagnose.mjs'
 
 const GH_REMOTE = 'github'
 
@@ -90,6 +92,12 @@ if (PR_STATE === 'MERGED') {
   // 内置的 Dependabot 过滤（机器人红不阻塞合并判定）
   const fetchRuns = makeFetchRuns({ REF: HEAD_SHA, BRANCH: HEAD_BRANCH, WORKFLOW: '', GH_REPO: DEFAULT_REPO })
 
+  const wsRootForLog = findWorkspaceRoot()
+  const ciRecovery = makeCiRecovery({
+    repo: DEFAULT_REPO,
+    logDir: wsRootForLog ? join(wsRootForLog, '.tmp', 'ci-failures') : '',
+    log: (m) => console.log(`  [CI自动恢复] ${m}`),
+  })
   const verdict = await waitForRuns({
     fetchRuns,
     // PR CI 最长 job 是 e2e-visual/e2e-behavior（timeout-minutes: 30），10min 默认
@@ -97,6 +105,8 @@ if (PR_STATE === 'MERGED') {
     // 人工介入语义，宁可宽
     deadlineMs: 1_800_000,
     log: (m) => console.log(`  ${m}`),
+    recoverFailed: ciRecovery.recoverFailed,
+    collectTimeoutDiagnosis: ciRecovery.collectTimeoutDiagnosis,
   })
 
   if (verdict.status === 'no-runs') {
@@ -109,15 +119,20 @@ if (PR_STATE === 'MERGED') {
   }
   if (verdict.status === 'fail') {
     fail('❌ PR CI 有失败项:')
-    for (const f of verdict.failing) {
-      console.log(`    ❌ ${f.name} (${f.conclusion})`)
-      if (f.databaseId != null) console.log(`       日志: gh run view ${f.databaseId} --repo ${DEFAULT_REPO} --log-failed`)
+    if (verdict.diagnosis) {
+      console.log(formatFailureReport(verdict.diagnosis))
+    } else {
+      for (const f of verdict.failing) {
+        console.log(`    ❌ ${f.name} (${f.conclusion})`)
+        if (f.databaseId != null) console.log(`       日志: gh run view ${f.databaseId} --repo ${DEFAULT_REPO} --log-failed`)
+      }
     }
     process.exit(1)
   }
   if (verdict.status === 'timeout') {
     fail('❌ PR CI 在 30 分钟内未完成（runs 仍未全部结束）')
     console.log(`  排查: gh run list --repo ${DEFAULT_REPO} --commit ${HEAD_SHA}`)
+    if (verdict.diagnosis) console.log(formatFailureReport(verdict.diagnosis))
     process.exit(1)
   }
   if (verdict.status === 'fetch-error') {
