@@ -22,9 +22,9 @@ import type { PlanDocMeta } from '../../core/types'
 
 /**
  * wire 视图值域 = 完整 8 值冻结词表（MF-1 修后口径）：本函数是 wire 层读侧，`revising`
- * / `dispatching` 原样透传（renderer 修订中 UI 语义 / 旧会话升级不丢状态）；8→5 领域收窄
- * 只发生在 pi-goal `applyPlanStateEntry` 的领域边界（wire→领域映射点仅在写侧域内，
- * 禁止在跨层共享 wire reader 内收窄）。
+ * / `dispatching` 原样透传（旧会话升级不丢状态；wire 读侧不收窄——8→5 领域收窄只在
+ * pi-goal `applyPlanStateEntry` 域边界，goal E3 恢复按 wire 原值分流）；wire→领域
+ * 映射点仅在写侧域内，禁止在跨层共享 wire reader 内收窄。
  */
 export type PlanLifecycleStateRead = PlanLifecycleState
 

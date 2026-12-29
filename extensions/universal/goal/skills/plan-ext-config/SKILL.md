@@ -92,7 +92,7 @@ headless（json/print 无 UI）默认 execute 不弹选择；交互框被解散�
 - **重提交总带「no documents changed」警告**：必须先 rewrite 文件 + `register-doc`（version+1）再 submit-review，警告按 docs 指纹逐次检测。
 - **plan-exec skill 没出现在执行选项里**：确认 frontmatter 有 `plan-exec: true`（严格布尔 true，字符串 "true" 不算）；确认 skill 过了 pi 的 description 必填门且未被 settings overrides（`-`/`!`）禁用；untrusted 项目不扫 `.pi/skills` 与祖先链两族。
 - **goal 跟踪未启动（no-steps / plan-unreadable 等）**：result 文本带逐原因恢复动作（如补 `## Implementation Steps` 节后重调 complete）；goal 扩展未装时属正常降级（直接执行）。
-- **调试**：`TAIJI_AGENT_DEBUG=1` 后看 `~/.pi/agent/logs/` 下 `[pi-plan]` 前缀日志。
+- **调试**：`TAIJI_AGENT_DEBUG=1` 后看 `~/.pi/agent/logs/` 下 `[goal/plan]` 前缀日志。
 
 ## 备注
 

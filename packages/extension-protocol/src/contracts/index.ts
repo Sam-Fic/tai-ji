@@ -35,7 +35,7 @@ import { ExtensionLogPiExecSkillsContract as Contract33 } from "./pi-exec-skills
 import { ExtensionLogPiHostContract as Contract35 } from "./pi-host__log"
 import { ExtensionLogPiPermissionAstContract as Contract36 } from "./pi-permission/ast__log"
 import { ExtensionLogPiPermissionContract as Contract37 } from "./pi-permission__log"
-import { ExtensionLogPiPlanContract as Contract38 } from "./pi-plan__log"
+import { ExtensionLogGoalPlanContract as Contract38 } from "./goal/plan__log"
 import { PiRespawnNoticeContract as Contract39 } from "./pi-respawn-notice"
 import { PiSchedulerDispatchedContract as Contract40 } from "./pi-scheduler__dispatched"
 import { ExtensionLogPiSystemPromptTraceContract as Contract42 } from "./pi-system-prompt-trace__log"
@@ -130,7 +130,7 @@ export const CONTRACTS = {
   'pi-host:log': { ...Contract35, id: 'pi-host:log' },
   'pi-permission/ast:log': { ...Contract36, id: 'pi-permission/ast:log' },
   'pi-permission:log': { ...Contract37, id: 'pi-permission:log' },
-  'pi-plan:log': { ...Contract38, id: 'pi-plan:log' },
+  'goal/plan:log': { ...Contract38, id: 'goal/plan:log' },
   'pi-respawn-notice': { ...Contract39, id: 'pi-respawn-notice' },
   'pi-scheduler:dispatched': { ...Contract40, id: 'pi-scheduler:dispatched' },
   'pi-system-prompt-trace:log': { ...Contract42, id: 'pi-system-prompt-trace:log' },

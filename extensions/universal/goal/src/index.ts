@@ -146,7 +146,9 @@ export default function goalExtension(
 	// ── No-ask 谓词 slot（E3 单点装配：闭包读 session 内存态）──
 
 	/**
-	 * 全部拦截点 / 提醒消费方经 extension-protocol isNoAskActive() 读本 slot。
+	 * 包外消费方经 extension-protocol isNoAskActive() 读本 slot；plan 子域同包
+	 * 直读闭包（planCtx.isNoAskActive），scheduler 仍走 slot。两通道同源
+	 * deriveNoAskEffective，值不分歧。
 	 * 闭包直读 session 内存态——goal 的任何状态转移（含 /no-ask on|off、resume、
 	 * 终态转换、entry 重建）即时反映，无需逐转移点同步；session.state 为 null 时
 	 * deriveNoAskEffective(undefined, undefined) = false（fail-open）。

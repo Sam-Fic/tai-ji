@@ -46,7 +46,7 @@ import {
 import { listTemplates } from "./templates.js";
 import { updatePlanWidget } from "./widget.js";
 
-const logger = getLogger("pi-plan");
+const logger = getLogger("goal/plan");
 
 // ── Action types ───────────────────────────────────────────────────
 

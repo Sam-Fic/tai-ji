@@ -7,7 +7,7 @@ import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const logger = getLogger("pi-plan");
+const logger = getLogger("goal/plan");
 
 export interface TemplateInfo {
   name: string;

@@ -20,7 +20,7 @@ import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 import type { GoalBridge } from "../bridge.js";
 
-const logger = getLogger("pi-plan");
+const logger = getLogger("goal/plan");
 
 /**
  * 降级态等待原因（D2 resumeHint，取代旧 reviewStateSource 语义）：'resubmit' =

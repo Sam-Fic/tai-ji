@@ -18,7 +18,7 @@ import { t } from "./i18n.js";
 import type { PlanState } from "./state.js";
 import { PLAN_CONTEXT_CUSTOM_TYPE } from "./state.js";
 
-const logger = getLogger("pi-plan");
+const logger = getLogger("goal/plan");
 
 /** Read plan file: ok=false 是显式信号（GoalBridgeOutcome 的 plan-unreadable 出口消费），消除哨兵字符串比较 */
 type PlanFileContent = { ok: true; content: string } | { ok: false };

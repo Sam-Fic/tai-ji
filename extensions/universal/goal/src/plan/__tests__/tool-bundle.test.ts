@@ -1081,7 +1081,7 @@ describe("三源合并发现器（D2/D4）", () => {
     // 目录位放普通文件：existsSync 恒真、readdirSync 恒炸（ENOTDIR）——确定性
     // 复现「存在性防御通过后枚举失败」，零 mock；命令层进入顺序 persist →
     // setActiveTools → buildPlanModePrompt，此处 throw 会留半进入态
-    const warnSpy = vi.spyOn(getLogger("pi-plan"), "warn");
+    const warnSpy = vi.spyOn(getLogger("goal/plan"), "warn");
     const builtinDir = mkTplTmpDir("plan-scan-ok-");
     writeTemplate(builtinDir, "fine.md");
     const fileAsDir = join(mkTplTmpDir("plan-scan-filedir-"), "file.md");
@@ -1098,7 +1098,7 @@ describe("空发现 warn（bundle 布局事故信号）", () => {
   afterEach(tplAfterEach);
 
   it("内置源扫描为空落 warn（即使外部源有模板遮蔽信号也照落），data 携带探测目录", () => {
-    const warnSpy = vi.spyOn(getLogger("pi-plan"), "warn");
+    const warnSpy = vi.spyOn(getLogger("goal/plan"), "warn");
     const emptyBuiltin = mkTplTmpDir("plan-warn-empty-");
     const userDir = mkTplTmpDir("plan-warn-user-");
     writeTemplate(userDir, "only-user.md");
@@ -1110,7 +1110,7 @@ describe("空发现 warn（bundle 布局事故信号）", () => {
   });
 
   it("内置源非空不 warn", () => {
-    const warnSpy = vi.spyOn(getLogger("pi-plan"), "warn");
+    const warnSpy = vi.spyOn(getLogger("goal/plan"), "warn");
     const builtinDir = mkTplTmpDir("plan-warn-ok-");
     writeTemplate(builtinDir, "fine.md");
 
