@@ -196,6 +196,7 @@ export const layers = [
         "spec.json",
         "scripts/compat/probe/compat-ingest-build-info.mjs",
         "scripts/compat/probe/compat-ingest-lazy.mjs",
+        "packages/dom-core/tsconfig.json",
       ],
       tests: ["apps/electron/main/test/update-b1-handlers.test.ts"],
       sourceRefs: ["intent-20"],
@@ -352,6 +353,7 @@ export const taskRoots = [ // oe-exempt:20261228:framework:tree-plant 规格导�
   "spec.json",
   "scripts/compat/probe/compat-ingest-build-info.mjs",
   "scripts/compat/probe/compat-ingest-lazy.mjs",
+  "packages/dom-core/tsconfig.json",
   "pnpm-lock.yaml",
 ];
 
