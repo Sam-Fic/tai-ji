@@ -4,7 +4,10 @@
 import { extensionApiMock, extensionApiModule, setupExtensionPageTest, teardownExtensionPage } from '../../../../__tests__/helpers/extension-page-harness'
 import ExtensionPage from '@/components/settings/extension/ExtensionPage.vue'
 import { createSettingsStore, getSettingsStore, provideSettingsStore } from '@taiji/core'
+import { extensionFeatureDeclarationsOf, extensionFeatureLabelKey } from '@taiji/shared'
 import type { ExtensionInfo } from '@taiji/shared'
+import enSettings from '@taiji/ui/locale/en-US/settings'
+import zhSettings from '@taiji/ui/locale/zh-CN/settings'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -42,6 +45,8 @@ function goalExt(): ExtensionInfo {
     features: [
       { id: 'plan', label: 'Plan mode', enabled: true },
       { id: 'todo', label: 'Todo list', enabled: false },
+      // locale 无键的声明：UI 应回落 manifest label 原文（回落语义锁定用）
+      { id: 'customFeature', label: 'Fallback Label', enabled: true },
     ],
   }
 }
@@ -104,11 +109,17 @@ describe('ExtensionPage 子开关行', () => {
     await mountPage()
     const goalRow = wrapper!.find(`[data-testid="extension-feature-${GOAL}-plan"]`)
     expect(goalRow.exists()).toBe(true)
-    expect(goalRow.text()).toContain('Plan mode')
+    expect(goalRow.text()).toContain('计划模式')
     expect(goalRow.find('[role="switch"]').exists()).toBe(true)
 
     const todoRow = wrapper!.find(`[data-testid="extension-feature-${GOAL}-todo"]`)
-    expect(todoRow.text()).toContain('Todo list')
+    expect(todoRow.text()).toContain('任务列表')
+
+    // locale 无键的声明回落 manifest label 原文
+    const fallbackRow = wrapper!.find(`[data-testid="extension-feature-${GOAL}-customFeature"]`)
+    expect(fallbackRow.exists()).toBe(true)
+    expect(fallbackRow.text()).toContain('Fallback Label')
+    expect(fallbackRow.find('[role="switch"]').attributes('aria-label')).toBe('Fallback Label')
 
     // 未声明 features 的包不渲染子开关块
     const canvasCard = wrapper!.findAll('[data-testid="extension-features"]')
@@ -129,8 +140,8 @@ describe('ExtensionPage 子开关行', () => {
         return label === '禁用扩展' || label === '启用扩展'
       })
     expect(mainSwitches.length).toBe(2)
-    // infra 子开关的 aria-label 是 feature label（可操作）
-    expect(traceRow.find('[role="switch"]').attributes('aria-label')).toBe('Trace')
+    // infra 子开关的 aria-label 是 locale 化的 feature 文案（可操作）
+    expect(traceRow.find('[role="switch"]').attributes('aria-label')).toBe('系统提示留痕')
   })
 
   it('切换子开关 → transport toggleExtensionFeature（乐观改 + reply 刷新）', async () => {
@@ -169,5 +180,53 @@ describe('ExtensionPage 子开关行', () => {
     // 乐观值已回滚（store 仍为 enabled=true）
     expect(getSettingsStore().extensions.value.find((e) => e.name === GOAL)?.features?.[0]?.enabled).toBe(true)
     expect(wrapper!.text()).toContain('boom')
+  })
+})
+
+// ── 子开关文案 locale 全量锁：声明（mandatory-extensions.json）与双侧 locale 键的对账 ──
+// 新包/新子开关声明进来时：计数断言先红（提醒补键），补键后逐键解析断言锁定 zh/en 均非空。
+describe('子开关文案 locale 全量锁', () => {
+  /** 声明了子开关的全部 builtin 包（与 shared extension-features.ts 头部清单同源） */
+  const DECLARED_PACKAGES = [
+    '@zhushanwen/pi-goal',
+    '@zhushanwen/pi-session',
+    '@zhushanwen/pi-permission',
+    '@zhushanwen/pi-host-bridge',
+    '@zhushanwen/pi-provider',
+    '@zhushanwen/pi-base-tools',
+  ] as const
+
+  function resolvePath(root: unknown, path: string): unknown {
+    let cur: unknown = root
+    for (const part of path.split('.')) {
+      if (cur == null || typeof cur !== 'object') return undefined
+      cur = (cur as Record<string, unknown>)[part]
+    }
+    return cur
+  }
+
+  it('6 个声明包的子开关声明总数为 15（新增声明须同步补双侧 locale 键）', () => {
+    const total = DECLARED_PACKAGES.reduce(
+      (n, pkg) => n + extensionFeatureDeclarationsOf(pkg).length,
+      0,
+    )
+    expect(total).toBe(15)
+  })
+
+  it('每条声明的 label 键在 zh-CN / en-US locale 树均能解析出非空字符串', () => {
+    for (const pkg of DECLARED_PACKAGES) {
+      for (const decl of extensionFeatureDeclarationsOf(pkg)) {
+        const key = extensionFeatureLabelKey(pkg, decl.id)
+        // settings locale 模块默认导出即 settings 命名空间内容，按真实 i18n 消息树包一层再解析完整键
+        for (const [localeName, tree] of [
+          ['zh-CN', { settings: zhSettings }],
+          ['en-US', { settings: enSettings }],
+        ] as const) {
+          const resolved = resolvePath(tree, key)
+          expect(resolved, `${localeName} 缺键: ${key}`).toBeTypeOf('string')
+          expect(String(resolved).length, `${localeName} 空串: ${key}`).toBeGreaterThan(0)
+        }
+      }
+    }
   })
 })

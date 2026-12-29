@@ -886,7 +886,7 @@ export default {
     installedTitle: '已安装',
     // ── v6 demo 回填：按 layer 分组（builtin 系统强制 / user 用户安装）──
     installedBuiltinTitle: '已安装扩展',
-    restartHint: '安装、卸载、启停改动需重开会话生效',
+    restartHint: '安装、卸载、启停或子开关改动需重开会话生效',
     scopeBuiltinPill: '系统强制',
     scopeUserPill: '用户安装',
     builtinAux: 'runtime 自动安装/升级 · 不可禁用/卸载',
@@ -912,6 +912,36 @@ export default {
     featureToggleFailed: '切换子功能失败: {msg}',
     autoUpgradeFailed: '设置自动升级失败: {msg}',
     cancelInstallTempHint: '（临时文件可能未清理）',
+    // 子开关文案（键由 extensionFeatureLabelKey 构造；UI te 不命中时回落 manifest label）
+    feature: {
+      goal: {
+        plan: '计划模式',
+        todo: '任务列表',
+        scheduler: '定时任务',
+      },
+      session: {
+        manage: '会话管理',
+        rename: '手动重命名',
+        autoTitle: '会话自动命名',
+      },
+      permission: {
+        askUser: '用户提问工具',
+      },
+      'host-bridge': {
+        trace: '系统提示留痕',
+        artifact: '产物工具',
+      },
+      provider: {
+        routes: '模型路由',
+        quotaWatch: '额度守望',
+        networkProxy: '网络代理',
+        retryRules: '重试规则',
+      },
+      'base-tools': {
+        bashEnhance: 'Bash 增强',
+        structuredOutputDaily: '结构化输出（日常）',
+      },
+    },
     // ── 插件贡献子页（M16，场景 E）──
     contributionsEntry: '插件贡献',
     contributionsTitle: '插件贡献',

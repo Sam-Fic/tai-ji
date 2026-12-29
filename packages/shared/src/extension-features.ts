@@ -41,6 +41,19 @@ export function formatExtensionFeatureKey(pkgName: string, featureId: string): s
 }
 
 /**
+ * 子开关 UI 文案的 locale 键单点构造：`settings.extension.feature.<pkg>.<featureId>`，
+ * 其中 <pkg> = 包名剥 scope（`@zhushanwen/`）与 `pi-` 前缀（如 @zhushanwen/pi-goal → goal，
+ * @zhushanwen/pi-host-bridge → host-bridge，连字符保留）。键形如 settings.extension.feature.goal.plan。
+ *
+ * 为什么放本文件：locale 键与子开关键同源派生自 (pkgName, featureId)，键形态的单一口径
+ * 必须与 formatExtensionFeatureKey 同地维护；UI 侧 te(key) 不命中时回落 manifest 的
+ * label 原文（label 字段保留，正是回落依赖），新增声明漏补 locale 键时显示英文而非空白。
+ */
+export function extensionFeatureLabelKey(pkgName: string, featureId: string): string {
+  return `settings.extension.feature.${pkgName.replace(/^@[^/]+\//, '').replace(/^pi-/, '')}.${featureId}`
+}
+
+/**
  * 解析扩展键（不猜：形态不合法一律 null）。
  * - `npm:<pkg>#<featureId>` → `{ source: 'npm', pkg, feature }`
  * - `npm:<pkg>` → `{ source: 'npm', pkg, feature: undefined }`

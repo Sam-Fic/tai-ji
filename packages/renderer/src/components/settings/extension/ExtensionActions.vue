@@ -51,12 +51,12 @@
         class="flex items-center gap-2"
         :data-testid="`extension-feature-${ext.name}-${f.id}`"
       >
-        <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ f.label }}</span>
+        <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ featureLabel(ext.name, f) }}</span>
         <Switch
           :model-value="f.enabled"
           class="shrink-0"
           :disabled="toggling.has(featureKey(ext.name, f.id))"
-          :aria-label="f.label"
+          :aria-label="featureLabel(ext.name, f)"
           @update:model-value="onToggleFeature(ext, f.id, $event)"
         />
       </div>
@@ -90,6 +90,8 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { getSettingsTransport } from '@taiji/core'
 import type { ExtensionItem } from '@taiji/core'
+import type { ExtensionFeatureInfo } from '@taiji/shared'
+import { extensionFeatureLabelKey } from '@taiji/shared'
 import { getSettingsStore } from '@taiji/core'
 import { useOptimisticExtensionFlagToggle } from './extension-flag-toggle'
 import { useToast } from '@/composables/useToast'
@@ -98,7 +100,13 @@ defineProps<{ ext: ExtensionItem }>()
 
 const settingsStore = getSettingsStore()
 const { info: toastInfo } = useToast()
-const { t } = useI18n()
+const { t, te } = useI18n()
+
+/** 子开关展示文案：locale 键命中用翻译值，缺键回落 manifest label 原文（键构造单源 = extensionFeatureLabelKey） */
+function featureLabel(pkg: string, f: ExtensionFeatureInfo): string {
+  const key = extensionFeatureLabelKey(pkg, f.id)
+  return te(key) ? t(key) : f.label
+}
 
 // 启用开关的乐观切换（toggling 防双击 / error 就近错误范围；编排与 ExtensionDetail 的
 // autoUpgrade 开关共用 extension-flag-toggle）
