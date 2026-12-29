@@ -55,7 +55,7 @@ describe('B1 message type literals', () => {
     expect(B1_UPDATE_PROGRESS_TYPE).toBe('b1.update.progress')
   })
 
-  it('消息类型总表恰为六值且互异', () => {
+  it('消息类型总表恰为七值且互异', () => {
     expect([...B1_UPDATE_MESSAGE_TYPES]).toEqual([
       'b1.update.check',
       'b1.update.download',
@@ -63,8 +63,9 @@ describe('B1 message type literals', () => {
       'b1.update.install.accepted',
       'b1.update.result',
       'b1.update.progress',
+      'b1.update.proxy',
     ])
-    expect(new Set(B1_UPDATE_MESSAGE_TYPES).size).toBe(6)
+    expect(new Set(B1_UPDATE_MESSAGE_TYPES).size).toBe(7)
   })
 })
 
