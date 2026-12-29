@@ -96,6 +96,7 @@ const mockMainWindow = {
 }
 
 import { registerUpdateHandlers } from '../gateway/update-handlers.js'
+import { PiPrefetchError } from '../update/pi-prefetch.js'
 import type { IReleaseChecker } from '../interfaces.js'
 
 /**
@@ -368,6 +369,22 @@ describe('T4 update-handlers: update:download / update:install / update:getPrelo
     await expect(handler({}, {})).rejects.toThrow(/spawn failed/)
     // install 失败 → 清 preloaded 标志
     expect(preloadedMocks.clearPreloadedUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  // ── update:install 失败分域排空（P7）───────────────────────
+  it('update:install：PiPrefetchError → 保留 preloaded（零下载恢复路径在位）', async () => {
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({ release: FIXTURE, filePath: '/tmp/pre.zip' })
+    register(
+      mockOrchestrator({
+        installUpdate: vi.fn(async () => {
+          throw new PiPrefetchError('9.9.9', 'pi download failed')
+        }),
+      }),
+    )
+
+    const handler = handlers.get('update:install')!
+    await expect(handler({}, {})).rejects.toMatchObject({ message: expect.stringContaining('pi download failed') })
+    expect(preloadedMocks.clearPreloadedUpdate).not.toHaveBeenCalled()
   })
 
   // ── update:install 推进度事件 ──────────────────────────────
