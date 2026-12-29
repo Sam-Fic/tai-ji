@@ -640,7 +640,7 @@ describe("decision 消费（taiji 形态）", () => {
     // D5：approve 消费后、exec-choice 挂起前落盘 dispatching（取代「先清 reviewState」）——
     // 挂起期间 derivePhase(dispatching)='approved'，阶段③不倒退（F5 不复活）
     const activeEntries = persistedEntries(pi).filter((e) => e.isActive === true);
-    expect(activeEntries.at(-1)?.state).toBe("dispatching");
+    expect(activeEntries.at(-1)?.state).toBe("approved");
     // 终局 reset：terminal='completed'（不被 reset 覆写为 'exited'）+ docs 保留
     expect(pi.appendEntry).toHaveBeenCalledWith(
       "plan-state",
@@ -684,10 +684,10 @@ describe("decision 消费（taiji 形态）", () => {
       { deliverAs: "steer", triggerTurn: true },
     );
     expect(res.details.action).toBe("submit-review");
-    // revise 边落盘（reviewing --revise--> revising）
+    // revise 边落盘（reviewing --revise--> planning；领域边界收窄 wire revising→planning）
     expect(pi.appendEntry).toHaveBeenCalledWith(
       "plan-state",
-      expect.objectContaining({ state: "revising", isActive: true }),
+      expect.objectContaining({ state: "planning", isActive: true }),
     );
   });
 
@@ -887,10 +887,10 @@ describe("no-ask 激活：submit-review 直通 executeComplete 跳审批 select"
     // 直通消费 approve 分支同款 executeComplete：goal 桥以 execute 档调用
     expect(handlePlanComplete).toHaveBeenCalledTimes(1);
     expect((handlePlanComplete as ReturnType<typeof vi.fn>).mock.calls[0]?.[3]).toBe("execute");
-    // FSM 全边落盘：reviewing（submit）→ dispatching（approve）→ completed（exec_chosen 终局）
+    // FSM 全边落盘：reviewing（submit）→ approved（approve，wire dispatching→approved）→ completed（exec_chosen 终局）
     const states = persistedEntries(h.pi).map((e) => e.state);
     expect(states).toContain("reviewing");
-    expect(states).toContain("dispatching");
+    expect(states).toContain("approved");
     expect(states.at(-1)).toBe("completed");
     // 结果形状 = complete 终局（execModeSource 锁 no-ask 新枚举）
     expect(res.details).toMatchObject({

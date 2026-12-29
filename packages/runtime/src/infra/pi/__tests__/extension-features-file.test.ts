@@ -141,12 +141,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`extension-features.json 读写 roun
     const written = JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8'))
     expect(written).toEqual({ '@zhushanwen/pi-goal': { plan: false, todo: false } })
 
-    // 真仓 M 现况（W3：pi-goal 已声明 plan/todo/scheduler）→ 快照含该包全部声明项
-    //（plan 经旧键别名归一关闭 / todo 关闭 / scheduler 默认开）
+    // 真仓现况断言收窄到 pi-goal 子对象（无 declarations 入参 = 读真仓扩展声明全集；
+    // 声明面随版本增长——pi-permission/pi-provider/pi-session 等先后入册，整表深比较
+    // 会把「新增声明」误判为回归。本用例意图 = pi-goal 三键语义：plan 经旧键别名归一
+    // 关闭 / todo 关闭 / scheduler 默认开）
     writeSpawnExtensionFeaturesFile({ dataDir, settingsDir })
-    expect(JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8'))).toEqual({
-      '@zhushanwen/pi-goal': { plan: false, todo: false, scheduler: true },
-    })
+    const realSnapshot = JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8')) as Record<string, unknown>
+    expect(realSnapshot['@zhushanwen/pi-goal']).toEqual({ plan: false, todo: false, scheduler: true })
   })
 
   it('spawn 顺序契约：rpc-client.start 写快照 → recordSpawnMarkers → spawn（源码顺序锁定）', () => {

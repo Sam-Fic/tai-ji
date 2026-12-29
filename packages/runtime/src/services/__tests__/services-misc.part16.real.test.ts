@@ -197,8 +197,8 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
 // 「pi 未安装」（part5/pi-rpc 同族修复）。快照文件语义有专属覆盖（extension-features-file.test.ts
 // 真实现 + tmp 注入），本文件只锁 --skill 出站参数契约——skillPathsFsState.active 置 no-op；其余模式保持真实现
 // （数据目录由 global-setup 落 tmp 白名单）。
-vi.mock('../../../infra/pi/extension-features-file.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../infra/pi/extension-features-file.js')>()
+vi.mock('../../infra/pi/extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../infra/pi/extension-features-file.js')>()
   return {
     ...actual,
     writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
