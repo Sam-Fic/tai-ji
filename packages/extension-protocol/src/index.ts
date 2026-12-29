@@ -138,6 +138,12 @@ export {
   PLAN_LIFECYCLE_STATES,
   derivePhase,
 } from './extensions/plan/state-machine'
+export {
+  CANVAS_REVIEWER_DISPATCH_SLOT_KEY,
+  setCanvasReviewerDispatcher,
+  readCanvasReviewerDispatcher,
+  clearCanvasReviewerDispatcher,
+} from './extensions/canvas/reviewer-dispatch-slot'
 export type { PlanReviewResponseEnvelope } from './extensions/plan/review-contract'
 export {
   PLAN_SELF_REVIEW_MAX_BYTES,

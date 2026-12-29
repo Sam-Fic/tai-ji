@@ -21,9 +21,9 @@
  *   映射 actor=review——工具面 review-append 写入路径的通道承载）。
  * - 无墙钟超时：executeAndAwait 不传超时（超时默认原则——任务级正常路径不设时限）。
  */
-import { getSubagentService } from "@zhushanwen/subagent-core";
 import {
   isCanvasReviewAppendParams,
+  readCanvasReviewerDispatcher,
   type CanvasState,
   type CanvasReviewAppendParams,
 } from "@zhushanwen/extension-protocol";
@@ -53,15 +53,12 @@ function isDispatchPort(v: unknown): v is ReviewerDispatchPort {
 }
 
 /**
- * 解析 reviewer 派发端口。经 subagent-core 官方访问器 getSubagentService() 读进程
- * 单例——service 槽值形状是 {current: SubagentService|null} 持有者（生产方
- * service-bootstrap.ts setSubagentService 只置 .current），直读槽值拿到的是持有者
- * 而非 service 本体（D3-A4 实证：旧实现直读 + 槽值形状守卫致 review_dispatch_
- * unavailable 断链，同会话 subagent_manage 经访问器正常）。session_start 前
- * （current=null）或扩展未加载 → 结构化错误。
+ * 解析 reviewer 派发端口（A4 收口后经协议槽读，不再 import subagent-core）：槽值由
+ * subagent-workflow 扩展装配 SubagentService 后注入（reviewer-dispatch-slot.ts，
+ * 值 = 端口本体）。槽缺位 / 形态漂移（executeAndAwait 非函数）→ 结构化错误。
  */
 export function resolveReviewerDispatcher(): ReviewerDispatchPort {
-  const service: unknown = getSubagentService();
+  const service: unknown = readCanvasReviewerDispatcher();
   if (!isDispatchPort(service)) {
     throw new Error(
       "review_dispatch_unavailable: 审查编排需要 subagent-workflow 扩展（reviewer 经其 SubagentService 派发），" +

@@ -20,6 +20,7 @@ import * as path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { setCanvasReviewerDispatcher } from "@zhushanwen/extension-protocol";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { oncePerProcess, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 // ═══ core 宿主端口消费（随迁块的依赖；production 默认实现住本文件） ═══
@@ -323,6 +324,9 @@ function createOrReuseServices(pi: ExtensionAPI, ctx: ExtensionContext): Service
   if (!existingService) {
     setModelConfigService(modelService);
     setSubagentService(service);
+    // canvas 审查编排的 reviewer 派发槽（A4：pi-canvas 不 import subagent-core，
+    // 端口由本域装配后注入；重复装配幂等覆盖）
+    setCanvasReviewerDispatcher(service);
   }
 
   // [subagent-message-steer] 启动重放：上次进程生命周期内受理未结清的 busy 消息承诺

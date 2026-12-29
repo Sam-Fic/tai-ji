@@ -397,6 +397,7 @@ export class CanvasService {
         converged: s.converged,
         openMustFix: (s.review?.entries ?? []).filter((e) => e.severity === 'must-fix' && !e.resolution).length,
         reviewStatus: s.review?.status ?? null,
+        openComments: s.comments.filter((c) => c.status === 'pending').length,
       })
     }
     return { canvases }

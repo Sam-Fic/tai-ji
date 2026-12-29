@@ -5,6 +5,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  clearCanvasReviewerDispatcher,
+  setCanvasReviewerDispatcher,
+} from "@zhushanwen/extension-protocol";
+import {
   canvasEditSummary,
   canvasEnterSummary,
   canvasExportSummary,
@@ -166,19 +170,15 @@ describe("execute 组装 details.summary（六工具全路径）", () => {
           }),
         )
         .mockResolvedValueOnce(JSON.stringify({ ok: true, eventId: "e7", evType: "ReviewEntryAppended", summary: "app" }));
-      const SLOT_KEY = Symbol.for("@zhushanwen/subagent-core.service");
-      // 槽值形状 = { current: service } 持有者（service-bootstrap getServiceSlot），
-      // getSubagentService() 解 .current——直接放 service 本体会取不到
-      (globalThis as Record<symbol, unknown>)[SLOT_KEY] = {
-        current: {
-          executeAndAwait: async () => ({
-            parsedOutput: {
-              entries: [{ id: "rv-1", dimension: "support", severity: "must-fix", targetId: "e1", note: "n" }],
-              summary: "总体判断",
-            },
-          }),
-        },
-      };
+      // A4 收口后：reviewer 派发槽由协议单点承载，槽值 = 端口本体（无 {current} 壳）
+      setCanvasReviewerDispatcher({
+        executeAndAwait: async () => ({
+          parsedOutput: {
+            entries: [{ id: "rv-1", dimension: "support", severity: "must-fix", targetId: "e1", note: "n" }],
+            summary: "总体判断",
+          },
+        }),
+      });
       try {
         const review = toolOf(harness, "canvas_review");
         const result = (await review.execute(
@@ -190,7 +190,7 @@ describe("execute 组装 details.summary（六工具全路径）", () => {
         )) as { details: { summary: string } };
         expect(result.details.summary).toBe("Review round 1 · +1 entries");
       } finally {
-        delete (globalThis as Record<symbol, unknown>)[SLOT_KEY];
+        clearCanvasReviewerDispatcher();
       }
     });
   });
