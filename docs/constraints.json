@@ -190,7 +190,7 @@
       "id": "C-pi-09",
       "summary": "系统提示词替换走 --system-prompt CLI（仅新会话），追加走 extension before_agent_start hook（每轮热生效）；禁 hook 内整段替换",
       "scope": [
-        "extensions/taiji/system-prompt/**",
+        "extensions/taiji/host-bridge/src/system-prompt/**",
         "packages/runtime/src/**"
       ],
       "authority": [
@@ -3777,9 +3777,9 @@
     },
     {
       "id": "C-data-30",
-      "summary": "消息身份 = runtime 生成单形态 messageId（裸 UUID，isMessageId 形态门禁）；user entry 文本尾 marker（shared message-identity 单源：markerLiteral / extractMessageId / stripMarkers，legacy u- 形态只读兼容）跨 pi 边界，会话文件谁都不剥；显示剥离（core apply-entry-convert）与 LLM context 过滤（host-internals marker-context-filter 窄镜像常量）统一消费单源；重载按 marker 提取（event-interpreter live key / entry-tree-builder extractMessageId），零全文比对零 custom entry 映射；全仓禁止手写标记正则（quota-watch / skill-notice-publisher 消费共享常量或窄镜像）",
+      "summary": "消息身份 = runtime 生成单形态 messageId（裸 UUID，isMessageId 形态门禁）；user entry 文本尾 marker（shared message-identity 单源：markerLiteral / extractMessageId / stripMarkers，legacy u- 形态只读兼容）跨 pi 边界，会话文件谁都不剥；显示剥离（core apply-entry-convert）与 LLM context 过滤（host-bridge internals marker-context-filter 窄镜像常量）统一消费单源；重载按 marker 提取（event-interpreter live key / entry-tree-builder extractMessageId），零全文比对零 custom entry 映射；全仓禁止手写标记正则（quota-watch / skill-notice-publisher 消费共享常量或窄镜像）",
       "scope": [
-        "extensions/taiji/host-internals/src/**",
+        "extensions/taiji/host-bridge/src/internals/**",
         "packages/runtime/src/services/session/tail-reader.ts",
         "packages/runtime/src/services/session/tail-reader-frame.ts",
         "packages/runtime/src/infra/pi/entry-tree-builder.ts",
