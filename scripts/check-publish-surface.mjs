@@ -609,9 +609,7 @@ function collectExportTargets(node, label, out) {
  * 静态前缀目录判定（目录须存在且含 ≥1 文件——Node exports 模式语义下目标整体
  * 是路径模式，无法枚举具体文件）。publishConfig 缺席 = 无替换发生，不参与检查。
  */
-function checkPublishConfigTargets(pkgDir, publishConfig) {
-  const problems = []
-  if (!publishConfig || typeof publishConfig !== 'object') return problems
+function collectPublishConfigTargets(publishConfig) {
   const targets = []
   for (const field of ['main', 'module', 'types', 'typings', 'browser']) {
     if (typeof publishConfig[field] === 'string') targets.push({ field, target: publishConfig[field] })
@@ -619,44 +617,54 @@ function checkPublishConfigTargets(pkgDir, publishConfig) {
   if (publishConfig.exports && typeof publishConfig.exports === 'object') {
     collectExportTargets(publishConfig.exports, 'exports', targets)
   }
-  for (const { field, target } of targets) {
-    if (target.includes('*')) {
-      const prefix = target.slice(0, target.indexOf('*'))
-      const slash = prefix.lastIndexOf('/')
-      const dir = join(pkgDir, slash === -1 ? '.' : prefix.slice(0, slash))
-      const ok = existsSync(dir) && statSync(dir).isDirectory() && listDirFiles(dir).length > 0
-      if (!ok) {
-        problems.push(
-          [
-            `publishConfig.${field} 通配目标 "${target}" 的静态前缀目录在磁盘上不存在或为空（发布即断链）`,
-            `  ——npm publish 不构建，盘上无该产物则 tarball 缺失该子入口`,
-            `  修复：核对包内构建配置与产物目录名后改指针，或先构建出该产物再跑本检查`,
-          ].join('\n'),
-        )
-      }
-      continue
-    }
-    const abs = join(pkgDir, target)
-    if (!existsSync(abs)) {
-      problems.push(
-        [
-          `publishConfig.${field} 指向 "${target}" 在磁盘上不存在（npm 发布即断链）`,
-          `  ——npm publish 不构建、照原样打包；指针缺失时消费方 import ERR_MODULE_NOT_FOUND`,
-          `  修复：把指针改成实际产物（对照包内构建配置的输出名，如 tsup format=esm 产出 .js + .d.ts）`,
-        ].join('\n'),
-      )
-      continue
-    }
-    const st = statSync(abs)
-    if (!st.isFile() || st.size === 0) {
-      problems.push(
-        [
-          `publishConfig.${field} 指向 "${target}" 不是非空文件（发布即断链）`,
-          `  ——npm publish 照原样打包，指针指向目录/空文件时消费方 import 必失败`,
-          `  修复：把指针改成实际产物文件（对照包内构建配置的输出名）`,
-        ].join('\n'),
-      )
-    }
+  return targets
+}
+
+/** 通配目标（含 `*`）的静态前缀目录判定：目录存在且含 ≥1 文件。 */
+function wildcardPrefixDirOk(pkgDir, target) {
+  const prefix = target.slice(0, target.indexOf('*'))
+  const slash = prefix.lastIndexOf('/')
+  const dir = join(pkgDir, slash === -1 ? '.' : prefix.slice(0, slash))
+  return existsSync(dir) && statSync(dir).isDirectory() && listDirFiles(dir).length > 0
+}
+
+function wildcardTargetProblem(pkgDir, field, target) {
+  if (wildcardPrefixDirOk(pkgDir, target)) return null
+  return [
+    `publishConfig.${field} 通配目标 "${target}" 的静态前缀目录在磁盘上不存在或为空（发布即断链）`,
+    `  ——npm publish 不构建，盘上无该产物则 tarball 缺失该子入口`,
+    `  修复：核对包内构建配置与产物目录名后改指针，或先构建出该产物再跑本检查`,
+  ].join('\n')
+}
+
+function fileTargetProblem(pkgDir, field, target) {
+  const abs = join(pkgDir, target)
+  if (!existsSync(abs)) {
+    return [
+      `publishConfig.${field} 指向 "${target}" 在磁盘上不存在（npm 发布即断链）`,
+      `  ——npm publish 不构建、照原样打包；指针缺失时消费方 import ERR_MODULE_NOT_FOUND`,
+      `  修复：把指针改成实际产物（对照包内构建配置的输出名，如 tsup format=esm 产出 .js + .d.ts）`,
+    ].join('\n')
+  }
+  const st = statSync(abs)
+  if (!st.isFile() || st.size === 0) {
+    return [
+      `publishConfig.${field} 指向 "${target}" 不是非空文件（发布即断链）`,
+      `  ——npm publish 照原样打包，指针指向目录/空文件时消费方 import 必失败`,
+      `  修复：把指针改成实际产物文件（对照包内构建配置的输出名）`,
+    ].join('\n')
+  }
+  return null
+}
+
+function checkPublishConfigTargets(pkgDir, publishConfig) {
+  const problems = []
+  if (!publishConfig || typeof publishConfig !== 'object') return problems
+  for (const { field, target } of collectPublishConfigTargets(publishConfig)) {
+    const problem = target.includes('*')
+      ? wildcardTargetProblem(pkgDir, field, target)
+      : fileTargetProblem(pkgDir, field, target)
+    if (problem !== null) problems.push(problem)
   }
   return problems
 }
