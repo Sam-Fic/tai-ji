@@ -165,7 +165,7 @@ describe('ProcessManager.callPiBridge', () => {
       message: 'frame sent then failed',
       method: 'm',
       requestId: 'r',
-      outcome: 'sent',
+      outcome: 'unknown',
     })
     setHostBridgeRuntime(makeRuntime({ callPiForSession: vi.fn(async () => { throw err }) }))
     await expect(pm.callPiBridge(SESSION, 'm')).rejects.toThrow('frame sent then failed')

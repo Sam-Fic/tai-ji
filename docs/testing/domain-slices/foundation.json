@@ -121,8 +121,6 @@
     "packages/extension-protocol/src/helpers.test.ts",
     "packages/extension-protocol/src/integration-fs-bundle.test.ts",
     "packages/extension-protocol/src/pending-entries.test.ts",
-    "packages/extension-protocol/src/__tests__/deferred-methods.test.ts",
-    "packages/extension-protocol/src/__tests__/extension-features.test.ts",
     "packages/extension-protocol/src/__tests__/pending-bash-projection.test.ts",
     "packages/extension-protocol/src/__tests__/session-path.test.ts",
     "packages/extension-protocol/src/system-notices/**",
