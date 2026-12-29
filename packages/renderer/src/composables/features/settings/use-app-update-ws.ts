@@ -1,3 +1,4 @@
+import { computed, type ComputedRef } from 'vue'
 import { getActivePinia } from 'pinia'
 import type {
   UpdateActionReceipt,
@@ -45,15 +46,26 @@ const REMOTE_ACTIVE_PHASES = [
   'reconnecting',
 ] as const
 
+export function isRemoteActivePhase(phase: string): boolean {
+  return (REMOTE_ACTIVE_PHASES as readonly string[]).includes(phase)
+}
+
 export function readRemoteRouteState(): UpdateRouteState {
   const pinia = getActivePinia()
   if (pinia === undefined) return { remoteActive: false, upstreamReady: true }
   const { status } = useRemoteLinkStore(pinia)
   const phase = status.phase
   return {
-    remoteActive: (REMOTE_ACTIVE_PHASES as readonly string[]).includes(phase),
+    remoteActive: isRemoteActivePhase(phase),
     upstreamReady: phase === 'connected',
   }
+}
+
+export function useRemoteActive(): ComputedRef<boolean> {
+  const pinia = getActivePinia()
+  if (pinia === undefined) return computed(() => readRemoteRouteState().remoteActive)
+  const store = useRemoteLinkStore(pinia)
+  return computed(() => isRemoteActivePhase(store.status.phase))
 }
 
 export function assertConnectedTargetReady(route: UpdateRouteSource): void {

@@ -121,6 +121,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
+import { compare } from 'compare-versions'
 import { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel } from '@taiji/shared'
 import type { LatestReleaseInfo } from '@taiji/shared'
 import { useI18n } from 'vue-i18n'
@@ -136,7 +137,7 @@ import {
 import { useAppUpdate } from '@/composables/features/settings/useAppUpdate'
 import { useUpdateInstallActions } from '@/composables/features/settings/useUpdateInstallActions'
 import { getCompatibleRestartCapability } from '@/lib/ipc'
-import { onUpdateProgress } from '@/api/domains/settings'
+import { getPreloaded, onUpdateProgress } from '@/api/domains/settings'
 
 const { t } = useI18n()
 const { checkClientForUpdate, performClientDownload, performClientInstall } = useAppUpdate()
@@ -162,6 +163,18 @@ onMounted(async () => {
   } catch {
     keepsPiAlive.value = false
   }
+  const preloaded = await getPreloaded().catch(() => null)
+  if (!preloaded || client.state !== 'idle') return
+  let isNewer = true
+  try {
+    isNewer = compare(__APP_VERSION__, preloaded.release.version, '<')
+  } catch {
+    isNewer = true
+  }
+  if (!isNewer) return
+  client.release = preloaded.release
+  client.version = preloaded.release.version
+  client.state = 'downloaded'
 })
 
 const decision = computed(() =>
@@ -230,8 +243,17 @@ let offProgress: (() => void) | null = null
 
 onMounted(() => {
   offProgress = onUpdateProgress((p) => {
-    if (client.state !== 'downloading' || p.stage !== 'downloading') return
-    client.percent = p.percent
+    if (p.stage === 'downloading') {
+      if (client.state !== 'idle' && client.state !== 'checking' && client.state !== 'downloading') return
+      if (client.state !== 'downloading') client.percent = 0
+      client.state = 'downloading'
+      client.percent = p.percent
+      return
+    }
+    if (client.state !== 'downloading') return
+    if (p.stage === 'replacing' || p.stage === 'restarting') {
+      client.state = 'installing'
+    }
   })
 })
 

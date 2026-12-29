@@ -70,10 +70,32 @@
             </SelectContent>
           </Select>
         </SettingRow>
-        <ClientUpdateRow />
-        <ServerVersionRow />
-        <!-- 检查更新状态机（UpdateCheckCard 内嵌为卡内区块） -->
-        <UpdateCheckCard />
+        <div
+          v-if="!remoteActive"
+          class="flex min-h-[44px] items-center gap-4 border-t border-hairline px-[6px] py-[10px]"
+        >
+          <span
+            class="inline-flex h-[18px] shrink-0 items-center rounded-full bg-accent-soft px-[7px] font-mono text-[length:var(--text-2xs)] font-semibold text-accent"
+            data-testid="current-version-pill"
+          >v{{ appVersion }}</span>
+          <span class="min-w-0 text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]">{{ t('settings.update.channelHint') }}</span>
+        </div>
+        <template v-else>
+          <div data-testid="update-server-section">
+            <div class="pt-[6px] text-[length:var(--text-xs)] font-medium text-neutral-mid">
+              {{ t('updatePage.serverSectionTitle') }}
+            </div>
+            <ServerVersionRow />
+            <UpdateCheckCard target="server" />
+          </div>
+          <div data-testid="update-client-section">
+            <div class="pt-[6px] text-[length:var(--text-xs)] font-medium text-neutral-mid">
+              {{ t('updatePage.clientSectionTitle') }}
+            </div>
+            <ClientUpdateRow />
+          </div>
+        </template>
+        <UpdateCheckCard v-if="!remoteActive" />
       </div>
     </GroupCard>
 
@@ -215,7 +237,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { GroupCard } from '@taiji/ui/features/settings'
 import { getProxyConfig, setProxyConfig, testProxy, getUpdateSettings, setUpdateSettings } from '@/api/domains/settings'
 import { createExplicitSave, createSettingFieldGroup } from '@/composables/features/settings/setting-field'
-import { useAppUpdate } from '@/composables/features/settings/useAppUpdate'
+import { useRemoteActive } from '@/composables/features/settings/use-app-update-ws'
 import { useToast } from '@/composables/useToast'
 import SettingRow from '../SettingRow.vue'
 import UpdateCheckCard from '../UpdateCheckCard.vue'
@@ -224,9 +246,9 @@ import ServerVersionRow from './ServerVersionRow.vue'
 
 const { t } = useI18n()
 const { error: toastError } = useToast()
-const { initAutoCheck } = useAppUpdate()
+const appVersion = __APP_VERSION__
 
-initAutoCheck()
+const remoteActive = useRemoteActive()
 
 // ── State ──
 

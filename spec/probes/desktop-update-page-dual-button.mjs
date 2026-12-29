@@ -49,14 +49,20 @@ const STUBS = {
       'export const checkForUpdate = async () => ({ info: null, rateLimited: false });' +
       'export const updateDownload = async () => ({ downloaded: true });' +
       'export const updateInstall = async () => ({ triggerRestart: true });' +
-      'export const getPreloaded = async () => null;' +
+      'export const getPreloaded = async () => globalThis.__probePreloaded ? globalThis.__probePreloaded() : null;' +
       'export const getPendingUpdate = async () => null;' +
       'export const getLaunchResult = async () => null;' +
       'export const onUpdateProgress = (cb) => { progressCbs.add(cb); return () => progressCbs.delete(cb) };' +
       'export const onUpdateError = () => () => {};' +
       'export const fireProgress = (p) => { for (const cb of progressCbs) cb(p) }',
   ),
-  '@/stores/remote-link': stubUrl('export const useRemoteLinkStore = () => ({ status: { phase: "idle" } })'),
+  '@/stores/remote-link': stubUrl('export const useRemoteLinkStore = () => ({ status: { phase: "idle" }, ensureSubscribed: () => {} })'),
+  '@/composables/features/settings/use-app-update-ws': stubUrl(
+    "import { computed } from 'vue';" +
+      'export const readRemoteRouteState = () => globalThis.__probeRouteState();' +
+      'export const useRemoteActive = () => computed(() => globalThis.__probeRouteState().remoteActive);' +
+      'export const createCoreApiWsChannel = () => undefined;',
+  ),
   '@/composables/features/settings/useAppUpdate': stubUrl(
     'export const useAppUpdate = () => { const c = globalThis.__probeUpdateController(); c.subscribeProgress?.(); return c };' +
       'export const createAppUpdateController = () => { throw new Error("probe stub: import the real module via its relative path") }',
@@ -217,7 +223,7 @@ function makeIpc() {
       return { triggerRestart: true }
     },
     async getPreloaded() {
-      return null
+      return globalThis.__probePreloaded ? globalThis.__probePreloaded() : null
     },
     async getPendingUpdate() {
       return null
@@ -287,6 +293,8 @@ function baseSnapshot(phase, extra) {
 }
 
 function makeHarness(routeState, snapshot) {
+  globalThis.__probeRouteState = () => ({ ...routeState })
+  globalThis.__probePreloaded = null
   const ipc = makeIpc()
   const ws = makeWs(snapshot)
   const route = () => ({ ...routeState })
@@ -319,43 +327,56 @@ async function mountPage() {
   const routeState = { remoteActive: false, upstreamReady: true }
   makeHarness(routeState, baseSnapshot('idle'))
   const w = await mountPage()
-  check('首屏双版本区：客户端 pill 展示本机版本', w.find('[data-testid="current-version-pill"]').text() === 'v0.0.0-test')
-  check('首屏双版本区：客户端标注（updatePage.clientLabel）', w.text().includes('updatePage.clientLabel'))
-  check('首屏双版本区：服务端 pill 展示 WS currentVersion', w.find('[data-testid="server-version-pill"]').text() === 'v2.3.4')
-  check('首屏双版本区：服务端标注（updatePage.serverLabel）', w.text().includes('updatePage.serverLabel'))
-  check('首屏：客户端检查按钮在场', w.find('[data-testid="client-update-check"]').exists())
-  check('首屏：服务端检查按钮（UpdateCheckCard）在场', w.find('[data-testid="settings-update-check"]').exists())
+  check('local 单入口：原版版本 pill 展示本机版本', w.find('[data-testid="current-version-pill"]').text() === 'v0.0.0-test')
+  check('local 单入口：不渲染客户端检查按钮', !w.find('[data-testid="client-update-check"]').exists())
+  check('local 单入口：不渲染服务端版本行', !w.find('[data-testid="server-version-pill"]').exists())
+  check('local 单入口：不渲染服务端区与客户端区容器', !w.find('[data-testid="update-server-section"]').exists() && !w.find('[data-testid="update-client-section"]').exists())
+  check('local 单入口：UpdateCheckCard 检查按钮在场且无服务端专属标识', w.find('[data-testid="settings-update-check"]').exists() && !w.find('[data-testid="server-update-label"]').exists())
   w.unmount()
 }
 
 {
-  const routeState = { remoteActive: false, upstreamReady: true }
+  const routeState = { remoteActive: true, upstreamReady: true }
   const { ipc, ws } = makeHarness(routeState, baseSnapshot('idle'))
   const w = await mountPage()
+  const serverSection = w.find('[data-testid="update-server-section"]')
+  const clientSection = w.find('[data-testid="update-client-section"]')
+  check('remote 双区：服务端区与客户端区均渲染', serverSection.exists() && clientSection.exists())
+  check('remote 双区：服务端区标题含服务端标识', serverSection.text().includes('updatePage.serverSectionTitle'))
+  check('remote 双区：客户端区标题为客户端（本机）', clientSection.text().includes('updatePage.clientSectionTitle'))
+  check('remote 双区：服务端 pill 展示 WS currentVersion', serverSection.find('[data-testid="server-version-pill"]').text() === 'v2.3.4')
+  check('remote 双区：客户端 pill 展示本机版本', clientSection.find('[data-testid="current-version-pill"]').text() === 'v0.0.0-test')
+  check('remote 双区：服务端按钮显式服务端标识', serverSection.find('[data-testid="server-update-label"]').text().includes('updatePage.serverLabel') && serverSection.find('[data-testid="settings-update-check"]').text().includes('updatePage.serverCheckLabel'))
+  check('remote 双区：客户端按钮在本机客户端区且客户端区无服务端按钮', clientSection.find('[data-testid="client-update-check"]').exists() && !clientSection.find('[data-testid="settings-update-check"]').exists() && !serverSection.find('[data-testid="client-update-check"]').exists())
+
+  await serverSection.find('[data-testid="settings-update-check"]').trigger('click')
+  await flushPromises()
+  check('remote 服务端按钮走 WS 域且不打本机 IPC 面', ws.calls.check === 1 && ipc.calls.checkForUpdate.length === 0)
+
   ipc.fns.checkForUpdate = async (opts) => { ipc.calls.checkForUpdate.push(opts ?? null); return { info: makeRelease('1.2.3'), rateLimited: false } }
-  await w.find('[data-testid="client-update-check"]').trigger('click')
+  await clientSection.find('[data-testid="client-update-check"]').trigger('click')
   await flushPromises()
   check('客户端检查走本机 IPC 面', ipc.calls.checkForUpdate.length === 1)
   checkEq('客户端检查 force 透传', JSON.stringify(ipc.calls.checkForUpdate[0]), '{"force":true}')
-  check('客户端检查不打 WS 域', ws.calls.check === 0)
-  check('客户端 available 渲染新版本号', w.find('[data-testid="client-update-version"]').text().includes('"version":"1.2.3"'))
-  await w.find('[data-testid="client-update-download"]').trigger('click')
+  check('客户端检查不打 WS 域', ws.calls.check === 1)
+  check('客户端 available 渲染新版本号', clientSection.find('[data-testid="client-update-version"]').text().includes('"version":"1.2.3"'))
+  await clientSection.find('[data-testid="client-update-download"]').trigger('click')
   await flushPromises()
   checkEq('客户端下载走本机 IPC 面（version 意图）', ipc.calls.updateDownload[0], '1.2.3')
   check('客户端下载不打 WS 域', ws.calls.download === 0)
-  check('客户端下载完成呈现安装入口', w.find('[data-testid="client-update-install"]').exists())
-  await w.find('[data-testid="client-update-install"]').trigger('click')
+  check('客户端下载完成呈现安装入口', clientSection.find('[data-testid="client-update-install"]').exists())
+  await clientSection.find('[data-testid="client-update-install"]').trigger('click')
   await flushPromises()
   await w.find('[data-testid="client-update-confirm-install"]').trigger('click')
   await flushPromises()
   check('客户端安装走本机 IPC 面', ipc.calls.updateInstall.length === 1)
   check('客户端安装不打 WS 域', ws.calls.install === 0)
-  check('客户端安装触发重启后呈现即将重启', w.find('[data-testid="client-update-restarting"]').exists())
+  check('客户端安装触发重启后呈现即将重启', clientSection.find('[data-testid="client-update-restarting"]').exists())
   w.unmount()
 }
 
 {
-  const routeState = { remoteActive: false, upstreamReady: true }
+  const routeState = { remoteActive: true, upstreamReady: true }
   const { ipc, ws, controller } = makeHarness(routeState, baseSnapshot('available', { latestRelease: makeRelease('0.9.0') }))
   const w = await mountPage()
   check('服务端 9 态接 WS 快照（available）', controller.state.state === 'available')
@@ -408,11 +429,20 @@ async function mountPage() {
   const routeState = { remoteActive: false, upstreamReady: true }
   makeHarness(routeState, baseSnapshot('downloading', { latestRelease: makeRelease('0.9.0'), progress: { percent: 42, bytes: 1024 } }))
   const first = await mountPage()
-  check('9 态适配：挂载即拉 status，downloading 进度渲染（42%）', first.text().includes('"percent":42'))
+  check('9 态适配：local 挂载即拉 status，downloading 进度渲染（42%）', first.text().includes('"percent":42'))
   first.unmount()
   const second = await mountPage()
-  check('页面重载：重新挂载后 downloading 进度仍可见（42%）', second.text().includes('"percent":42'))
+  check('页面重载：local 重新挂载后 downloading 进度仍可见（42%）', second.text().includes('"percent":42'))
   second.unmount()
+}
+
+{
+  const routeState = { remoteActive: true, upstreamReady: true }
+  makeHarness(routeState, baseSnapshot('idle'))
+  globalThis.__probePreloaded = () => ({ release: makeRelease('1.2.3'), filePath: '/tmp/pkg.zip' })
+  const w = await mountPage()
+  check('客户端恢复：挂载拉 getPreloaded 恢复已下载重启入口', w.find('[data-testid="client-update-install"]').exists())
+  w.unmount()
 }
 
 {
@@ -421,7 +451,8 @@ async function mountPage() {
   const zhKeys = Object.keys(zh).sort()
   const enKeys = Object.keys(en).sort()
   checkEq('i18n 双侧键集合一致', JSON.stringify(zhKeys), JSON.stringify(enKeys))
-  check('i18n 键齐备：clientLabel/serverLabel/serverVersionUnavailable', zhKeys.join(',') === 'clientLabel,serverLabel,serverVersionUnavailable')
+  check('i18n 键齐备：区标题与服务端按钮标识键齐备', zhKeys.join(',') === 'clientLabel,clientSectionTitle,serverCheckLabel,serverLabel,serverSectionTitle,serverVersionUnavailable')
+  check('i18n 服务端标识文案含服务端、客户端标题含客户端（本机）', zh.serverSectionTitle.includes('服务端') && zh.clientSectionTitle.includes('客户端（本机）') && zh.serverCheckLabel.includes('服务端'))
   check('i18n 双侧语义对应：键值非空', zhKeys.every((k) => String(zh[k]).length > 0 && String(en[k]).length > 0))
 }
 
