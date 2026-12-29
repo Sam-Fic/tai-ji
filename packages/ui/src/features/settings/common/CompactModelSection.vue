@@ -96,100 +96,107 @@
         <div
           v-for="c in visibleChips"
           :key="(c.readonly ? 'ro:' : 'ed:') + c.model.id"
-          class="flex min-w-0 flex-wrap items-center gap-1 rounded-md bg-surface-2 px-2 py-1 text-[length:var(--text-xs)]"
+          class="group flex min-w-0 flex-wrap items-center gap-1 rounded-md bg-surface-2 px-2 py-1 text-[length:var(--text-xs)]"
           :data-testid="c.readonly ? 'builtin-model-row' : 'compact-model-chip'"
           :data-model-id="c.model.id"
           :title="chipTitle(c.model)"
         >
-          <span class="min-w-0 flex-1 truncate font-medium text-neutral-fg">{{ c.model.id }}</span>
-EOF
-          <span
-            v-if="c.readonly && c.model.discoveredFromCatalog"
-            data-testid="model-badge-discovered"
-            class="shrink-0 text-[length:var(--text-3xs)] font-medium text-accent"
-            :title="t('settings.providerEdit.modelSourceDiscovered')"
-          >{{ t('settings.providerEdit.modelNewTag') }}</span>
-          <span
-            v-else-if="c.readonly && c.model.catalogFetched"
-            data-testid="model-badge-catalog-fetched"
-            class="shrink-0 text-[length:var(--text-3xs)] font-medium text-accent"
-            :title="t('settings.providerEdit.modelSourceDiscovered')"
-          >{{ t('settings.providerEdit.modelNewTag') }}</span>
-          <span
-            v-else-if="!c.readonly && badgeText"
-            data-testid="model-badge-custom"
-            class="shrink-0 text-[length:var(--text-3xs)] text-neutral-dim"
-          >{{ badgeText }}</span>
+          <!-- id span 最小宽度地板：chip 是窄网格列，可编辑行的徽章 + 图标钮会把 flex-1 span 压到单字符
+               （2026-01 EOF 事故：min-w-0 使 span 在换行判定中虚构宽度为 0，永不触发 flex-wrap 换行）；
+               地板让超宽时尾部图标钮换行、id 始终可读 -->
+          <span class="min-w-16 flex-1 truncate font-medium text-neutral-fg">{{ c.model.id }}</span>
+          <!-- 悬浮/键盘聚焦才展开的控制区：默认 max-w-0 让位给模型全名；用 overflow-hidden 而非 display:none
+               （按钮保持可聚焦，group-focus-within 键盘同样可达；overflow-hidden 同时把 flex item 的
+               min-width:auto 归零，max-w-0 才能真正压到 0 宽） -->
+          <div class="flex min-w-0 max-w-0 items-center gap-1 overflow-hidden group-focus-within:max-w-none group-hover:max-w-none">
+            <span
+              v-if="c.readonly && c.model.discoveredFromCatalog"
+              data-testid="model-badge-discovered"
+              class="shrink-0 text-[length:var(--text-3xs)] font-medium text-accent"
+              :title="t('settings.providerEdit.modelSourceDiscovered')"
+            >{{ t('settings.providerEdit.modelNewTag') }}</span>
+            <span
+              v-else-if="c.readonly && c.model.catalogFetched"
+              data-testid="model-badge-catalog-fetched"
+              class="shrink-0 text-[length:var(--text-3xs)] font-medium text-accent"
+              :title="t('settings.providerEdit.modelSourceDiscovered')"
+            >{{ t('settings.providerEdit.modelNewTag') }}</span>
+            <span
+              v-else-if="!c.readonly && badgeText"
+              data-testid="model-badge-custom"
+              class="shrink-0 text-[length:var(--text-3xs)] text-neutral-dim"
+            >{{ badgeText }}</span>
 
-          <Button
-            v-if="c.readonly && c.model.discoveredFromCatalog && canAddModels"
-            variant="ghost"
-            class="h-auto shrink-0 px-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
-            :title="t('settings.providerEdit.addDiscoveredHint')"
-            :aria-label="t('settings.providerEdit.addDiscoveredHint')"
-            data-testid="model-add-discovered-btn"
-            @click.stop="emit('add-discovered', c.model)"
-          >{{ t('settings.providerEdit.addDiscoveredBtn') }}</Button>
-
-          <Button
-            v-if="c.readonly && showBuiltinLock && !c.model.discoveredFromCatalog"
-            variant="ghost"
-            class="h-auto shrink-0 rounded-sm p-0.5 hover:bg-transparent [&_svg]:size-3"
-            :class="isReadonlyLocked(c.model) ? 'text-accent' : 'text-neutral-dim opacity-60 hover:opacity-100'"
-            data-testid="builtin-model-lock-toggle"
-            :aria-label="isReadonlyLocked(c.model) ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
-            :title="isReadonlyLocked(c.model) ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
-            @click.stop="toggleReadonlyLock(c.model)"
-          >
-            <Lock v-if="isReadonlyLocked(c.model)" />
-            <LockOpen v-else />
-          </Button>
-
-          <template v-if="!c.readonly">
             <Button
+              v-if="c.readonly && c.model.discoveredFromCatalog && canAddModels"
+              variant="ghost"
+              class="h-auto shrink-0 px-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
+              :title="t('settings.providerEdit.addDiscoveredHint')"
+              :aria-label="t('settings.providerEdit.addDiscoveredHint')"
+              data-testid="model-add-discovered-btn"
+              @click.stop="emit('add-discovered', c.model)"
+            >{{ t('settings.providerEdit.addDiscoveredBtn') }}</Button>
+
+            <Button
+              v-if="c.readonly && showBuiltinLock && !c.model.discoveredFromCatalog"
               variant="ghost"
               class="h-auto shrink-0 rounded-sm p-0.5 hover:bg-transparent [&_svg]:size-3"
-              :class="c.model.userLocked ? 'text-accent' : 'text-neutral-dim opacity-50 hover:opacity-100'"
-              data-testid="model-lock-toggle"
-              :aria-label="c.model.userLocked ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
-              :title="c.model.userLocked ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
-              @click.stop="deps.toggleLocked(c.model)"
+              :class="isReadonlyLocked(c.model) ? 'text-accent' : 'text-neutral-dim opacity-60 hover:opacity-100'"
+              data-testid="builtin-model-lock-toggle"
+              :aria-label="isReadonlyLocked(c.model) ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
+              :title="isReadonlyLocked(c.model) ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
+              @click.stop="toggleReadonlyLock(c.model)"
             >
-              <Lock v-if="c.model.userLocked" />
+              <Lock v-if="isReadonlyLocked(c.model)" />
               <LockOpen v-else />
             </Button>
-            <Button
-              variant="ghost"
-              class="size-5 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-transparent hover:text-accent [&_svg]:size-3"
-              :class="isParamsExpanded(c.model.id) ? 'text-accent' : ''"
-              :aria-label="t('settings.providerEdit.modelParamsEdit')"
-              :title="t('settings.providerEdit.modelParamsEdit')"
-              data-testid="model-params-toggle"
-              @click.stop="toggleParamsEditor(c.model.id)"
-            >
-              <Pencil />
-            </Button>
-            <Button
-              variant="ghost"
-              class="size-5 shrink-0 rounded-sm p-0 hover:bg-transparent [&_svg]:size-3"
-              :class="isCompatExpanded(c.model.id) ? 'text-accent' : 'text-neutral-dim hover:text-accent'"
-              :aria-label="t('settings.compat.title')"
-              :title="t('settings.compat.title')"
-              data-testid="model-compat-toggle"
-              @click.stop="deps.toggleCompatExpand(c.model.id)"
-            >
-              <Settings2 />
-            </Button>
-            <Button
-              variant="ghost"
-              class="size-5 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-transparent hover:text-danger [&_svg]:size-3"
-              :aria-label="t('settings.providerEdit.removeModel')"
-              :title="t('settings.providerEdit.removeModel')"
-              @click.stop="removeCompactModel(c.model.id)"
-            >
-              <X />
-            </Button>
-          </template>
+
+            <template v-if="!c.readonly">
+              <Button
+                variant="ghost"
+                class="h-auto shrink-0 rounded-sm p-0.5 hover:bg-transparent [&_svg]:size-3"
+                :class="c.model.userLocked ? 'text-accent' : 'text-neutral-dim opacity-50 hover:opacity-100'"
+                data-testid="model-lock-toggle"
+                :aria-label="c.model.userLocked ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
+                :title="c.model.userLocked ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
+                @click.stop="deps.toggleLocked(c.model)"
+              >
+                <Lock v-if="c.model.userLocked" />
+                <LockOpen v-else />
+              </Button>
+              <Button
+                variant="ghost"
+                class="size-5 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-transparent hover:text-accent [&_svg]:size-3"
+                :class="isParamsExpanded(c.model.id) ? 'text-accent' : ''"
+                :aria-label="t('settings.providerEdit.modelParamsEdit')"
+                :title="t('settings.providerEdit.modelParamsEdit')"
+                data-testid="model-params-toggle"
+                @click.stop="toggleParamsEditor(c.model.id)"
+              >
+                <Pencil />
+              </Button>
+              <Button
+                variant="ghost"
+                class="size-5 shrink-0 rounded-sm p-0 hover:bg-transparent [&_svg]:size-3"
+                :class="isCompatExpanded(c.model.id) ? 'text-accent' : 'text-neutral-dim hover:text-accent'"
+                :aria-label="t('settings.compat.title')"
+                :title="t('settings.compat.title')"
+                data-testid="model-compat-toggle"
+                @click.stop="deps.toggleCompatExpand(c.model.id)"
+              >
+                <Settings2 />
+              </Button>
+              <Button
+                variant="ghost"
+                class="size-5 shrink-0 rounded-sm p-0 text-neutral-dim hover:bg-transparent hover:text-danger [&_svg]:size-3"
+                :aria-label="t('settings.providerEdit.removeModel')"
+                :title="t('settings.providerEdit.removeModel')"
+                @click.stop="removeCompactModel(c.model.id)"
+              >
+                <X />
+              </Button>
+            </template>
+          </div>
           <ModelTestButton :model-id="c.model.id" />
         </div>
       </div>
