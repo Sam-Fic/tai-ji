@@ -112,28 +112,3 @@ export function transition(state: PlanStorageState, event: PlanEvent): PlanTrans
   return result.state === null ? { ok: false } : { ok: true, next: result.state }
 }
 
-/**
- * wire 值 → 领域存储值 codec（旧 entry 收窄映射单点；wire guard 不反向依赖
- * extension-protocol——本函数入参是字符串字面量，调用方传 readLifecycleState 产物）：
- * revising→planning、dispatching→approved、其余新值直读、词表外 → null（调用方按
- * isActive 推断或落缺省，与旧 coerce 缺失语义同向）。
- */
-export function planStatusFromWire(
-  wire: string,
-): PlanStorageState | null {
-  switch (wire) {
-    case 'idle':
-    case 'planning':
-    case 'reviewing':
-    case 'approved':
-    case 'completed':
-    case 'exited':
-      return wire
-    case 'revising':
-      return 'planning'
-    case 'dispatching':
-      return 'approved'
-    default:
-      return null
-  }
-}

@@ -9,6 +9,7 @@ import {
   PLAN_CONTEXT_CUSTOM_TYPE,
   PLAN_MODE_TOOLS,
   createPlanCtx,
+  lastRawPlanState,
   isTaijiGuiHost,
   persistPlanState,
   reconstructPlanState,
@@ -128,7 +129,7 @@ export default function planExtension(pi: ExtensionAPI, deps?: PlanExtensionDeps
         // 出口，D4）。宿主形态该 hint 即 degraded 分源文案的判定源（无 steer，按钮文案依赖它）。
         state.resumeHint = "resubmit";
         persistPlanState(pi, state);
-      } else if (state.legacyRawState === "revising") {
+      } else if (lastRawPlanState(ctx) === "revising") {
         pi.sendMessage(
           {
             customType: PLAN_CONTEXT_CUSTOM_TYPE,
@@ -138,12 +139,15 @@ export default function planExtension(pi: ExtensionAPI, deps?: PlanExtensionDeps
           },
           { deliverAs: "steer", triggerTurn: true },
         );
-        // 修订续接恢复不落盘（与旧 revising 分支同语义：steer triggerTurn 立即开轮接续）。
-        // 8→5 收窄后判定源 = legacyRawState 内存瞬态（旧 entry 磁盘值 revising 经 codec
-        // 已收窄 planning，state 字段不再承载旧值）。
-      } else if (state.legacyRawState === "dispatching") {
-        // 表单挂起恢复（旧 dispatching 分支）：codec 已把磁盘值收窄为 approved（批准事实
-        // 保留，无需再转移落盘），直接 steer 恢复执行方式选择。
+        // 修订续接恢复不落盘（与旧 revising 分支同语义：steer triggerTurn 立即开轮接续；
+        // agent 续写后 register-doc/submit-review 会落新 entry，恢复事实随之消散）。
+        // 判定源 = 最后一条 plan-state entry 的原始 wire 值（一次性现扫，不在 PlanState
+        // 上挂内存影子字段——领域收窄不外溢 wire 事实）。
+      } else if (lastRawPlanState(ctx) === "dispatching") {
+        // 表单挂起恢复（旧 dispatching 分支，MF-2 修后口径）：先把磁盘事实迁移到领域态
+        // approved（收窄落盘一次），再 steer 恢复执行方式选择——磁盘值从 dispatching 变
+        // approved 后，后续 session_start 不再命中本分支（恢复只消费一次，S16 无重复打扰）。
+        persistPlanState(pi, state);
         pi.sendMessage(
           {
             customType: PLAN_CONTEXT_CUSTOM_TYPE,

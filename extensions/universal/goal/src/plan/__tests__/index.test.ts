@@ -225,9 +225,9 @@ describe("session_start hook（E3：按 state 查表恢复）", () => {
     expect(pi.appendEntry).not.toHaveBeenCalled();
   });
 
-  it("dispatching + no live select → review_aborted 边落 approved + steer 重调 complete（D5 E3 新支）", async () => {
+  it("旧 dispatching E3 恢复：首次落 approved + steer 一次；二次 session_start 零 steer 零落盘（MF-2）", async () => {
     const { handlers, pi } = setup();
-    const ctx = makeCtx([
+    const entries = [
       planStateEntry({
         isActive: true,
         planFilePath: "/p/plan.md",
@@ -237,16 +237,19 @@ describe("session_start hook（E3：按 state 查表恢复）", () => {
         docs: [{ fileName: "design.md", absPath: "/p/design.md", sourceSkill: "", version: 1 }],
         state: "dispatching",
       }),
-    ]);
+    ];
+    const ctx = makeCtx(entries);
 
     await handlers.get("session_start")!({ type: "session_start" }, ctx);
 
-    // 崩溃消散的表单 = 无选择解散极端形态：codec 把磁盘值 dispatching 收窄 approved
-    //（批准事实保留），恢复只 steer 重调 complete、不再转移落盘（状态已是 approved）
-    expect(pi.appendEntry).not.toHaveBeenCalledWith(
+    // MF-2 修后口径：恢复先把磁盘事实迁移落盘一次（dispatching → approved，批准事实
+    // 保留），随后 steer 重调 complete——落盘后同 entry 重建不再命中旧值分支（恢复只
+    // 消费一次，S16 无重复打扰）。
+    expect(pi.appendEntry).toHaveBeenCalledWith(
       "plan-state",
-      expect.objectContaining({ isActive: true }),
+      expect.objectContaining({ state: "approved", isActive: true }),
     );
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
     expect(pi.sendMessage).toHaveBeenCalledWith(
       {
         customType: PLAN_CONTEXT_CUSTOM_TYPE,
@@ -254,6 +257,21 @@ describe("session_start hook（E3：按 state 查表恢复）", () => {
         display: false,
       },
       { deliverAs: "steer", triggerTurn: true },
+    );
+
+    // 落盘事实回流磁盘（fixture entries 数组即 sessionManager.getEntries 返回值），
+    // 二次 session_start 从 approved 尾 entry 重建：零 steer、零 plan-state 新落盘
+    const persisted = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0] === "plan-state",
+    );
+    entries.push(planStateEntry(persisted![1] as Record<string, unknown>));
+    pi.sendMessage.mockClear();
+    (pi.appendEntry as ReturnType<typeof vi.fn>).mockClear();
+    await handlers.get("session_start")!({ type: "session_start" }, ctx);
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.appendEntry).not.toHaveBeenCalledWith(
+      "plan-state",
+      expect.objectContaining({ isActive: true }),
     );
   });
 

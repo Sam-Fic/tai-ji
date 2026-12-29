@@ -4,7 +4,15 @@ import { dirname } from "node:path";
 import type {
   PlanDocMeta,
 } from "@zhushanwen/extension-protocol";
-import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readPlanDocMetas, readResumeHint, truncateSelfReview } from "@zhushanwen/extension-protocol";
+import {
+  PLAN_LIFECYCLE_STATES as PLAN_WIRE_STATES,
+  PLAN_STATE_CUSTOM_TYPE,
+  readLifecycleState,
+  readPlanDocMetas,
+  readResumeHint,
+  truncateSelfReview,
+  type PlanLifecycleState,
+} from "@zhushanwen/extension-protocol";
 import { transition, type PlanEvent, type PlanStorageState, type PlanTerminalState, type PlanTransitionResult } from "./machine.js";
 import type { CustomEntry, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
@@ -57,13 +65,6 @@ export interface PlanState {
    * revising/dispatching 在 readLifecycleState codec 单点收窄。
    */
   state: PlanStorageState;
-  /**
-   * 旧值瞬态标记（内存独占，persistPlanState 白名单不含——不落盘）：8→5 收窄后旧
-   * entry 的 revising / dispatching 在 readLifecycleState codec 收窄为 planning /
-   * approved，本字段保留原始旧值供 E3 会话重启恢复分支判定（修订续接 steer /
-   * 表单挂起恢复 steer）。新写入恒 undefined。
-   */
-  legacyRawState?: "revising" | "dispatching";
   /**
    * 上次 submit-review 的 selfReview（D9①④）：单字段双角色——E3 重挂回传源 + 防照抄
    * 比较基线（同值同写点无分歧路径）。写入点 = submit-review 转移落盘（写侧 4KB 截断）；
@@ -370,8 +371,6 @@ export function clearRoundFields(state: PlanState): void {
   // 指纹快照随轮次失效：新 plan 轮次从「无既往提交」重新计数，首次 submit-review
   // 不触发无变化警告（docs 虽保留供回看，但不作为检测基线）
   delete state.lastSubmitReviewDocsFingerprint;
-  // 旧值瞬态标记只服务当次 E3 恢复分支，跨轮残留会误触发旧值 steer（新写入恒无值）
-  delete state.legacyRawState;
 }
 
 /**
@@ -423,7 +422,6 @@ export function resetPlanState(
   // 终态参数（D3 连带段）：默认 'exited'，complete 终局传 'completed'——防 reset 覆写
   // completed（终态两值仅留诊断/审计区分，共享全部终态规则）
   state.state = terminal;
-  delete state.legacyRawState;
   // per-round 字段随退出失效（D4 单函数出口，字段语义见 clearRoundFields）
   clearRoundFields(state);
   persistPlanState(pi, state);
@@ -513,13 +511,11 @@ function applyPlanStateEntry(state: PlanState, data: LegacyPlanEntryData | undef
   state.templateProvided = readTemplateProvided(entryData);
   state.skills = readSkills(entryData);
   state.docs = readPlanDocMetas(entryData.docs);
-  // 生命周期状态：新字段直读 + 旧 reviewState 映射（isActive 兜底，D2 读方①）
-  state.state = readLifecycleState(entryData, state.isActive);
-  // 旧值瞬态标记（E3 恢复分支判定源；新写入经 persistPlanState 白名单天然不落）。
-  // 磁盘事实早于领域类型——收窄后旧值仍可能在旧 entry 上，显式按 string 读。
-  const rawWire = entryData.state as string | undefined;
-  state.legacyRawState =
-    rawWire === "revising" || rawWire === "dispatching" ? rawWire : undefined;
+  // 生命周期状态：wire 层原样读（8 值含旧值），领域边界单点收窄（MF-1 修后口径：
+  // 收窄禁在跨层共享 wire reader 内做）——revising→planning（修订归规划期）、
+  // dispatching→approved（批准事实保留，表单挂起期等同已批准未执行）。
+  const wireState = readLifecycleState(entryData, state.isActive);
+  state.state = wireState === "revising" ? "planning" : wireState === "dispatching" ? "approved" : wireState;
   state.selfReview = readSelfReview(entryData);
   state.resumeHint = readResumeHint(entryData);
   state.lastSubmitReviewDocsFingerprint = readDocsFingerprint(entryData);
@@ -529,6 +525,32 @@ function applyPlanStateEntry(state: PlanState, data: LegacyPlanEntryData | undef
 // 重建输入）收敛于 @zhushanwen/extension-protocol/session-path 单一实现（四包同构副本收编，防御
 // 语义与回退口径见该包 filterActivePath 注释；runtime 侧 plan-state 提取器保持
 // 独立——extension 不能 import runtime 包）。
+
+
+/**
+ * 最后一条 plan-state entry 的原始 wire 生命周期值（一次性现扫；E3 恢复分支判定源）。
+ *
+ * MF-1 修后口径：领域收窄只发生在 applyPlanStateEntry 的领域边界，wire 原值（含
+ * revising/dispatching 旧值）不进 PlanState——恢复分支需要旧值时用本函数按需现读，
+ * 不在内存态挂影子字段。活跃路径过滤与重建同源（被撤子树 entry 不参与）；无 entry /
+ * 值缺失返回 null。
+ */
+export function lastRawPlanState(ctx: ExtensionContext): PlanLifecycleState | null {
+  try {
+    const entries = filterActivePath(ctx.sessionManager) as ReadonlyArray<SessionEntry>;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (!isPlanStateEntry(entry)) continue;
+      const raw = (entry.data as { state?: unknown } | undefined)?.state;
+      return typeof raw === "string" && (PLAN_WIRE_STATES as readonly string[]).includes(raw)
+        ? (raw as PlanLifecycleState)
+        : null;
+    }
+  } catch (error) {
+    logger.warn("plan: raw lifecycle state scan skipped", { error: toErrorMessage(error) });
+  }
+  return null;
+}
 
 export function reconstructPlanState(ctx: ExtensionContext): PlanState {
   const state = { ...DEFAULT_PLAN_STATE };

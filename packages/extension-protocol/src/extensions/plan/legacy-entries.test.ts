@@ -6,12 +6,14 @@
  * 删除）的契约义务：读方①（扩展 reconstructPlanState）/ 读方②（runtime extractor）共用的
  * 映射规则在此逐分支锁定——
  * - 新字段直读（八值白名单穷举，合法值原样透传）；
- * - 旧字段映射（awaiting→reviewing / revising→planning / 无→planning|idle 按 isActive）；
- * - 收窄 codec（8→5）：state 值 revising→planning、dispatching→approved（读侧单点）；
+ * - 旧字段映射（awaiting→reviewing / revising→revising / 无→planning|idle 按 isActive）；
+ * - wire 层不收窄：8 值原样透传（8→5 领域收窄在 pi-goal applyPlanStateEntry 域边界）；
  * - 垃圾值防御（非法 state / 非法 reviewState / 非法 resumeHint 不进映射结果）；
  * - PLAN_STATE_CUSTOM_TYPE 字面量冻结锚（磁盘形态，改即历史会话失联）。
  */
 import { describe, it, expect } from 'vitest'
+
+import { PLAN_LIFECYCLE_STATES } from './state-machine'
 
 import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readResumeHint, readPlanDocMetas } from './legacy-entries'
 
@@ -22,8 +24,8 @@ describe('PLAN_STATE_CUSTOM_TYPE 字面量冻结锚', () => {
 })
 
 describe('readLifecycleState：新字段直读', () => {
-  it('读出域六值逐值透传（领域五值 + idle；revising/dispatching 走收窄映射，见下组）', () => {
-    for (const state of ['idle', 'planning', 'reviewing', 'approved', 'completed', 'exited'] as const) {
+  it('八值白名单逐值原样透传（wire 层不收窄：revising/dispatching 旧值原样返回，领域收窄在 pi-goal 域边界）', () => {
+    for (const state of PLAN_LIFECYCLE_STATES) {
       expect(readLifecycleState({ state }, true)).toBe(state)
       expect(readLifecycleState({ state }, false)).toBe(state)
     }
@@ -40,9 +42,9 @@ describe('readLifecycleState：旧 entry 映射（原 5 对等价契约的映射
     expect(readLifecycleState({ reviewState: 'awaiting' }, false)).toBe('reviewing')
   })
 
-  it("reviewState 'revising' → planning（等价对样本 ① 的映射路径；8→5 收窄后修订归规划期）", () => {
-    expect(readLifecycleState({ reviewState: 'revising' }, true)).toBe('planning')
-    expect(readLifecycleState({ reviewState: 'revising' }, false)).toBe('planning')
+  it("reviewState 'revising' → revising（等价对样本 ① 的映射路径；wire 层透传旧值）", () => {
+    expect(readLifecycleState({ reviewState: 'revising' }, true)).toBe('revising')
+    expect(readLifecycleState({ reviewState: 'revising' }, false)).toBe('revising')
   })
 
   it('无 state 无 reviewState：isActive 兜底 planning | idle（等价对样本 ③/④）', () => {
@@ -56,23 +58,9 @@ describe('readLifecycleState：旧 entry 映射（原 5 对等价契约的映射
   })
 })
 
-describe('readLifecycleState：收窄 codec（8→5，读侧单点）', () => {
-  it("state 'revising' → planning（修订归规划期）", () => {
-    expect(readLifecycleState({ state: 'revising' }, true)).toBe('planning')
-  })
-  it("state 'dispatching' → approved（批准事实保留）", () => {
-    expect(readLifecycleState({ state: 'dispatching' }, true)).toBe('approved')
-  })
-  it('领域五值 + idle 直读不经映射', () => {
-    for (const v of ['idle', 'planning', 'reviewing', 'approved', 'completed', 'exited'] as const) {
-      expect(readLifecycleState({ state: v }, true)).toBe(v)
-    }
-  })
-})
-
 describe('readLifecycleState：垃圾 state 防御（不信任外部写入）', () => {
   it('白名单外 state 值按缺失处理，走 reviewState 映射 / isActive 兜底', () => {
-    expect(readLifecycleState({ state: 'bogus', reviewState: 'revising' }, true)).toBe('planning')
+    expect(readLifecycleState({ state: 'bogus', reviewState: 'revising' }, true)).toBe('revising')
     expect(readLifecycleState({ state: 42 }, true)).toBe('planning')
     expect(readLifecycleState({ state: null }, false)).toBe('idle')
   })

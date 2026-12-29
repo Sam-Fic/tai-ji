@@ -22,10 +22,12 @@ import type { PlanDocMeta } from '../../core/types'
 
 /**
  * 收窄后的读出值域（8→5 领域收窄的 codec 出口）：`revising` → planning、`dispatching` →
- * approved 在本函数单点完成（MVP §6.2 Plan codec），消费方（扩展 state 重建 / runtime
- * extractor）不再见两旧值。
+ * wire 视图值域 = 完整 8 值冻结词表（MF-1 修后口径）：本函数是 wire 层读侧，`revising`
+ * / `dispatching` 原样透传（renderer 修订中 UI 语义 / 旧会话升级不丢状态）；8→5 领域收窄
+ * 只发生在 pi-goal `applyPlanStateEntry` 的领域边界（wire→领域映射点仅在写侧域内，
+ * 禁止在跨层共享 wire reader 内收窄）。
  */
-export type PlanLifecycleStateRead = Exclude<PlanLifecycleState, 'revising' | 'dispatching'>
+export type PlanLifecycleStateRead = PlanLifecycleState
 
 /**
  * plan-state entry 的 customType（pi appendEntry custom entry 判别键）。磁盘形态冻结：
@@ -49,15 +51,12 @@ export function readLifecycleState(
 ): PlanLifecycleStateRead {
   const raw = data.state
   if (typeof raw === 'string' && (PLAN_LIFECYCLE_STATES as readonly string[]).includes(raw)) {
-    // 收窄 codec 单点：revising→planning（修订归规划期）、dispatching→approved（批准事实
-    // 保留——表单挂起期等同已批准未执行）。其余值直读；includes 词表守卫是运行时白名单，
+    // wire 层原样透传（含 revising/dispatching 旧值）；includes 词表守卫是运行时白名单，
     // TS 不随 includes 收窄，此处 cast 安全（raw 已验为词表成员）。
-    if (raw === 'revising') return 'planning'
-    if (raw === 'dispatching') return 'approved'
     return raw as PlanLifecycleStateRead
   }
   if (data.reviewState === 'awaiting') return 'reviewing'
-  if (data.reviewState === 'revising') return 'planning'
+  if (data.reviewState === 'revising') return 'revising'
   return isActive ? 'planning' : 'idle'
 }
 

@@ -5,12 +5,10 @@
  * - generateTableTests 全组合穷举：6 状态（五领域值 + idle 哨兵）× 9 事件 = 54 格
  *   （合法 14 边 / 非法 40 格——errorPolicy:'result' 表外 {ok:false}；重开边一行两值展开 2）。
  * - MVP §3.3 迁移表逐边设计意图快照（与生成器的「实现 ≡ 声明」对账互补）。
- * - planStatusFromWire codec：旧值收窄映射 + 垃圾值 null。
  */
 import { describe, it, expect } from 'vitest'
 import { generateTableTests } from '@zhushanwen/state-machine/testing'
-import { PLAN_MACHINE, transition, planStatusFromWire } from '../machine'
-import type { PlanStatus } from '../machine'
+import { PLAN_MACHINE, transition } from '../machine'
 
 // 机器表级组合穷举（顶层调用注册 describe/it）
 const tableCases = generateTableTests(PLAN_MACHINE)
@@ -71,19 +69,25 @@ describe('MVP §3.3 迁移表逐边快照', () => {
   })
 })
 
-describe('planStatusFromWire codec（旧值收窄映射单点）', () => {
-  const five: PlanStatus[] = ['planning', 'reviewing', 'approved', 'completed', 'exited']
-  it('领域五值与 idle 直读', () => {
-    for (const v of [...five, 'idle'] as const) {
-      expect(planStatusFromWire(v)).toBe(v)
-    }
-  })
-  it('旧值收窄：revising→planning、dispatching→approved', () => {
-    expect(planStatusFromWire('revising')).toBe('planning')
-    expect(planStatusFromWire('dispatching')).toBe('approved')
-  })
-  it('词表外垃圾 → null', () => {
-    expect(planStatusFromWire('bogus')).toBeNull()
-    expect(planStatusFromWire('__proto__')).toBeNull()
+
+describe('领域边界收窄（applyPlanStateEntry / wire→领域映射单点）', () => {
+  it('wire 旧值经重建收窄：revising→planning、dispatching→approved（8→5 收窄只在 pi-goal 域内）', async () => {
+    const { reconstructPlanState } = await import('../state.js')
+    const entry = (data: Record<string, unknown>) =>
+      [{ type: 'custom', customType: 'plan-state', data }] as never
+    const makeCtx = (data: Record<string, unknown>) =>
+      ({ sessionManager: { getEntries: () => entry(data), getLeafId: () => null } }) as never
+
+    const revised = reconstructPlanState(makeCtx({
+      isActive: true, planFilePath: '/p/plan.md', requirement: 'r', templateName: '', skills: [],
+      state: 'revising',
+    }))
+    expect(revised.state).toBe('planning')
+
+    const dispatched = reconstructPlanState(makeCtx({
+      isActive: true, planFilePath: '/p/plan.md', requirement: 'r', templateName: '', skills: [],
+      state: 'dispatching',
+    }))
+    expect(dispatched.state).toBe('approved')
   })
 })
