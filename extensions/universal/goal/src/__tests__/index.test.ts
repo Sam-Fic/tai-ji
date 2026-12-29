@@ -82,19 +82,20 @@ describe("包内 goal 桥 createGoalBridge（原 goalInit slot 退役）", () =>
 		expect(Reflect.get(globalThis, Symbol.for("@zhushanwen/pi-goal.goalInit"))).toBeUndefined();
 		const goalInit = createGoalBridge(pi, session).initFromPlan;
 		expect(typeof goalInit).toBe("function");
-		const ok = goalInit("build feature X", undefined, ctx);
+		const ok = goalInit("build feature X", ctx);
 		expect(ok).toBe(true);
 		expect(states).toHaveLength(1); // appendState 调用
 		const persisted = states[0] as { objective?: string };
 		expect(persisted.objective).toBe("build feature X");
 	});
 
-	it("U22b: 5 参签名（slug + successCriteria string[]）→ true 且 state.successCriteria 深等于入参", () => {
+	it("U22b: 4 参签名（slug + successCriteria string[]）→ true 且 state.successCriteria 深等于入参", () => {
 		const { pi, ctx, states } = makeFactoryFixture();
 		const session = goalExtension(pi);
 		const goalInit: GoalInitFn = createGoalBridge(pi, session).initFromPlan;
-		// GoalInitFn 签名防漂移：successCriteria 为 string[]（数组入参，非旧 string）
-		const ok = goalInit("objective", undefined, ctx, "slug", ["cond A", "cond B"]);
+		// GoalInitFn 签名防漂移：successCriteria 为 string[]（数组入参，非旧 string）；
+		// 旧 5 参形态（plan 槽）已随桥签名收窄退役——plan 域直传 objective/ctx/slug/criteria
+		const ok = goalInit("objective", ctx, "slug", ["cond A", "cond B"]);
 		expect(ok).toBe(true);
 		// appendState 持久化的 state 深透传 successCriteria 数组
 		const persisted = states[0] as { slug?: string; successCriteria?: string[] };
