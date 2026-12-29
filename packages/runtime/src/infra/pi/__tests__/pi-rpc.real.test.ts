@@ -116,6 +116,20 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, homedir: () => (suiteMode.value === 'args' ? '/mock/home' : actual.homedir()) }
 })
 
+// W0 子开关派生快照（spawn 前 fail-visible 写 <dataDir>/extension-features.json）：args suite 的
+// 数据目录是 /mock/home 假路径（fs-guard 白名单外），真写会在 start() 内被 guard 拦截 → spawn
+// 拒绝（连带 holder 通道级联 uncaught，同 pi-rpc.part2 修复）。快照文件语义有专属覆盖
+// （extension-features-file.test.ts 真实现 + tmp 注入），本文件只锁 spawn env/装配面——args
+// 模式置 no-op；ephemeral 模式保持真实现（数据目录落真 tmp）。
+vi.mock('../extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      suiteMode.value === 'args' ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
+})
+
 vi.mock('../pi-paths.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../pi-paths.js')>()
   return {

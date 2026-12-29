@@ -811,6 +811,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const childEnv = buildChildEnv(
           {
             subagentId: 'sa-d7',
+            runId: 'run-d7',
             agent: 'explore',
             task: fullTask,
             model: undefined,

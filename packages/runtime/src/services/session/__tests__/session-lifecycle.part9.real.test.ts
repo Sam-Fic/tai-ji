@@ -710,7 +710,8 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
 
       // A'（2026-08-24）：前端派生预览名不持久化——pi 内存 sessionName 保持空，
       // pi-session 改名子扩展防覆盖检查照常通过（W1 曾持久化预览名致 auto-rename 全量失效）
-      expect(client.setSessionName).not.toHaveBeenCalled()
+      // mock.calls 空数组结构断言：连调用参数维度一并锁（零调用且无半写形态）
+      expect(client.setSessionName.mock.calls).toEqual([])
     })
 
     it('create(语义性 label + persistLabel=true) → client 就绪后调 setSessionName(label)', async () => {
@@ -786,7 +787,8 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
       expect(session?.cwd).toBe(tmpDir)
       expect(session?.label).toBe(basename(tmpDir))
       expect(session?.sessionFilePath).toBe(join(tmpDir, 'pi-3.jsonl'))
-      expect(client.setSessionName).not.toHaveBeenCalled()
+      // mock.calls 空数组结构断言（同上组 2 create 形态）
+      expect(client.setSessionName.mock.calls).toEqual([])
     })
 
     it('forkSession 不传 label → 同样不调 setSessionName', async () => {
@@ -808,7 +810,8 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
 
       await env.lifecycle.forkSession('src-2', 'e1', true)
 
-      expect(client.setSessionName).not.toHaveBeenCalled()
+      // mock.calls 空数组结构断言：fork 派生 label（同 create）不进持久化通道，连参数维度一并锁
+      expect(client.setSessionName.mock.calls).toEqual([])
     })
   })
 
