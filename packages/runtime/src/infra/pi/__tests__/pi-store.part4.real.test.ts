@@ -104,7 +104,22 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
     getDataDir: ((...args: Parameters<typeof actualGetDataDir>) => (__p4mode.value === 'a' ? '/mock/home/.taiji' : actualGetDataDir(...args))) as typeof actualGetDataDir,
     getSessionLogsDir: ((...args: Parameters<typeof actualGetSessionLogsDir>) => (__p4mode.value === 'a' ? mkdtempSync(join(tmpdir(), 'pm-mock-')) : actualGetSessionLogsDir(...args))) as typeof actualGetSessionLogsDir,
   }
+
 })
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// part4 'a' 模式 数据目录是 /mock/home 假路径，真写 mkdir 即 ENOENT，被 spawn 失败转译层误报成
+// 「pi 未安装」（part5/pi-rpc 同族修复）。快照文件语义有专属覆盖（extension-features-file.test.ts
+// 真实现 + tmp 注入），本文件只锁 ProcessManager 生命周期面——__p4mode.value === 'a' 置 no-op；其余模式保持真实现
+// （数据目录由 global-setup 落 tmp 白名单）。
+vi.mock('../extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      __p4mode.value === 'a' ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
+})
+
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()

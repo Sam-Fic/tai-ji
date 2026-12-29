@@ -184,6 +184,7 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
   return {
     ...actual,
     getDataDir: () => (skillPathsFsState.active ? '/mock/home/.taiji' : actual.getDataDir()),
+
     // holder tee 会话日志目录 = 真实可写 tmp（fail-visible 改造后 rpc-client 经此推导 tee 路径）
     getSessionLogsDir: (...a: Parameters<typeof actual.getSessionLogsDir>) =>
       skillPathsFsState.active
@@ -191,6 +192,20 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
         : actual.getSessionLogsDir(...a),
   }
 })
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// skillPaths active 模式 数据目录是 /mock/home 假路径，真写 mkdir 即 ENOENT，被 spawn 失败转译层误报成
+// 「pi 未安装」（part5/pi-rpc 同族修复）。快照文件语义有专属覆盖（extension-features-file.test.ts
+// 真实现 + tmp 注入），本文件只锁 --skill 出站参数契约——skillPathsFsState.active 置 no-op；其余模式保持真实现
+// （数据目录由 global-setup 落 tmp 白名单）。
+vi.mock('../../../infra/pi/extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/pi/extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      skillPathsFsState.active ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
+})
+
 
 // 本文件只测 direct spawn 形态的 --skill args 构造：宿主注入的 holder socket env 会把
 // spawn 引到 holder 形态（spawnViaHolder 不经 node:child_process mock 拦截面）——强制 direct。
