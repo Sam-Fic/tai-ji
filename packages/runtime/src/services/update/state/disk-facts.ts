@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { compare } from 'compare-versions'
 import type { LatestReleaseInfo } from '@taiji/shared'
 import { resolveUpdateDir } from '../download/update-paths.js'
+import { probeRegularFile } from '../pi/read-regular-file.js'
 import type { UpdateResultStatus } from '../download/types.js'
 
 const UPDATE_RESULT_FILE_NAME = 'update-result.json'
@@ -40,7 +41,9 @@ function describeError(err: unknown): string {
 }
 
 function readJsonFact(filePath: string): DiskFact<unknown> {
-  if (!existsSync(filePath)) return { kind: 'absent' }
+  const probe = probeRegularFile(filePath, 'update-disk-fact')
+  if (probe === 'missing') return { kind: 'absent' }
+  if (probe !== 'regular') return { kind: 'corrupt', reason: 'not a regular file' }
   let raw: string
   try {
     raw = readFileSync(filePath, 'utf-8')

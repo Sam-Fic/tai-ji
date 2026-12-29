@@ -11,10 +11,11 @@
  * 仿 proxy-config.ts 的 SSOT 模式：本模块只依赖 @taiji/shared + node:fs/node:path，
  * 不静态依赖 electron。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UpdateSettings, UpdateSourcePref } from '@taiji/shared'
 import { resolveUpdateDir } from '../download/update-paths.js'
+import { probeRegularFile } from '../pi/read-regular-file.js'
 import { atomicWriteJsonFile } from '../download/atomic-write-json.js'
 
 function getUpdateSettingsFile(updateDir?: string): string {
@@ -67,30 +68,51 @@ export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
 }
 
 /**
+ * 损坏读的保守缺省（fail-closed）：autoUpdate 默认 true 是「无文件 = 无用户关闭意图」
+ * 的开缺省；但文件在场而读不出（非法 JSON / 截断半写 / BOM / 非常规 inode）时，用户的
+ * 关闭意图无法从损坏内容确认——按开处理会把用户显式写入的 autoUpdate:false 静默翻回开
+ * （fail-open 违背关闭意图）。损坏态降级为关 + warn：宁可少一次自动检查，不复活用户
+ * 关掉的开关；用户下一次改设置即覆写修复。
+ */
+export const CORRUPT_UPDATE_SETTINGS_FALLBACK: UpdateSettings = {
+  preDownload: false,
+  autoUpdate: false,
+  updateSource: 'auto',
+}
+
+/**
  * 读取升级设置。
  *
- * 容错策略：文件不存在 / JSON 解析失败 / 字段缺失 → 返回默认值（不阻断升级流程）。
- * 逐字段校验类型，确保未知/损坏的字段不污染返回值。
+ * 容错策略：文件不存在 → 默认值（无用户意图在场）；文件在场但读不出（非常规 inode /
+ * 读取失败 / JSON 解析失败）→ 保守缺省（autoUpdate=false，fail-closed 不翻回用户关闭
+ * 的开关，见 CORRUPT_UPDATE_SETTINGS_FALLBACK）。逐字段校验类型，确保未知/损坏的字段
+ * 不污染返回值。
  */
 export function getUpdateSettings(updateDir?: string): UpdateSettings {
-  if (!existsSync(getUpdateSettingsFile(updateDir))) {
+  const settingsFile = getUpdateSettingsFile(updateDir)
+  const probe = probeRegularFile(settingsFile, 'update-settings')
+  if (probe === 'missing') {
     return { ...DEFAULT_UPDATE_SETTINGS }
+  }
+  if (probe !== 'regular') {
+    console.warn('[update-settings] not a regular file, using fail-closed defaults')
+    return { ...CORRUPT_UPDATE_SETTINGS_FALLBACK }
   }
 
   let raw: string
   try {
-    raw = readFileSync(getUpdateSettingsFile(updateDir), 'utf-8')
+    raw = readFileSync(settingsFile, 'utf-8')
   } catch (err) {
-    console.warn('[update-settings] read failed, using defaults:', err)
-    return { ...DEFAULT_UPDATE_SETTINGS }
+    console.warn('[update-settings] read failed, using fail-closed defaults:', err)
+    return { ...CORRUPT_UPDATE_SETTINGS_FALLBACK }
   }
 
   let data: unknown
   try {
     data = JSON.parse(raw)
   } catch (err) {
-    console.warn('[update-settings] parse failed, using defaults:', err)
-    return { ...DEFAULT_UPDATE_SETTINGS }
+    console.warn('[update-settings] parse failed, using fail-closed defaults:', err)
+    return { ...CORRUPT_UPDATE_SETTINGS_FALLBACK }
   }
 
   // 逐字段校验，缺失/类型错误的字段回退默认值

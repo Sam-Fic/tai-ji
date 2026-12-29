@@ -178,6 +178,44 @@ describe('update autocheck scheduler', () => {
     expect(downloadCount).toBe(0)
   })
 
+  it('autoUpdate 运行中关闭：已排程周期 tick 重读开关，不再产生检查（热生效）', async () => {
+    const timer = createManualTimer()
+    const state = spyState(fixtureState('unused-dir'))
+    let checkCount = 0
+    let autoUpdate = true
+    const scheduler = createUpdateAutoCheck({
+      state,
+      check: async () => {
+        checkCount++
+        return { latestRelease: null, rateLimited: false }
+      },
+      readSettings: () => ({ autoUpdate, preDownload: false, updateSource: 'auto' }),
+      timer,
+    })
+    scheduler.start()
+    timer.tick(AUTO_CHECK_FIRST_DELAY_MS)
+    await flushAsync()
+    await flushAsync()
+    expect(checkCount).toBe(1)
+
+    autoUpdate = false
+    timer.tick(AUTO_CHECK_INTERVAL_MS)
+    await flushAsync()
+    await flushAsync()
+    expect(checkCount).toBe(1)
+
+    timer.tick(AUTO_CHECK_INTERVAL_MS)
+    await flushAsync()
+    await flushAsync()
+    expect(checkCount).toBe(1)
+
+    autoUpdate = true
+    timer.tick(AUTO_CHECK_INTERVAL_MS)
+    await flushAsync()
+    await flushAsync()
+    expect(checkCount).toBe(2)
+  })
+
   it('autoUpdate 关 → start 只执行恢复链，零定时器零检查', async () => {
     const timer = createManualTimer()
     const state = spyState(fixtureState('unused-dir'))

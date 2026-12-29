@@ -26,6 +26,7 @@ import type { LatestReleaseInfo } from '@taiji/shared'
 import { resolveUpdateDir } from '../download/update-paths.js'
 import { pickPlatformAsset, pickPlatformAssetName } from '../download/pick-platform-asset.js'
 import { hashFileSha256 } from '../download/hash.js'
+import { probeRegularFile } from '../pi/read-regular-file.js'
 import { atomicWriteJsonFile } from '../download/atomic-write-json.js'
 
 function getPreloadedUpdateFile(updateDir?: string): string {
@@ -209,11 +210,12 @@ function sweepStaleInstallers(keepFilePath: string, updateDirParam?: string): vo
  * @returns 有效的产物文件路径；无效或不存在返回 null
  */
 export async function readPreloadedUpdate(release: LatestReleaseInfo, updateDir?: string): Promise<string | null> {
-  if (!existsSync(getPreloadedUpdateFile(updateDir))) return null
+  const preloadedFile = getPreloadedUpdateFile(updateDir)
+  if (probeRegularFile(preloadedFile, 'preloaded-update') !== 'regular') return null
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(getPreloadedUpdateFile(updateDir), 'utf-8')) as unknown
+    parsed = JSON.parse(readFileSync(preloadedFile, 'utf-8')) as unknown
   } catch (err) {
     console.warn('[preloaded-update] parse failed, clearing:', err)
     clearPreloadedUpdate(updateDir)
@@ -291,11 +293,12 @@ export async function readPreloadedUpdateRaw(
   currentVersion: string,
   updateDir?: string,
 ): Promise<{ release: LatestReleaseInfo; filePath: string } | null> {
-  if (!existsSync(getPreloadedUpdateFile(updateDir))) return null
+  const preloadedFile = getPreloadedUpdateFile(updateDir)
+  if (probeRegularFile(preloadedFile, 'preloaded-update') !== 'regular') return null
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(getPreloadedUpdateFile(updateDir), 'utf-8')) as unknown
+    parsed = JSON.parse(readFileSync(preloadedFile, 'utf-8')) as unknown
   } catch (err) {
     console.warn('[preloaded-update] parse failed, clearing:', err)
     clearPreloadedUpdate(updateDir)

@@ -335,7 +335,13 @@ async function installPiRuntime({ options, version, target, metadata, fetchImpl,
     renameSync(tarball, join(extracted, PACKAGE))
     chmodSync(binary, EXECUTABLE_MODE)
     if (existsSync(target)) rmSync(target, { recursive: true, force: true })
-    renameSync(extracted, target)
+    try {
+      renameSync(extracted, target)
+    } catch {
+      // 跨进程并发装同版本（WS 预取 ∥ main 安装面）落定窗口：对端已先落定同版本缓存且
+      // SRI 校验有效 → 本侧按幂等成功收终（产物等价），不把并发装报成失败
+      if (!isPiCacheValid(target, metadata.integrity)) throw new Error('pi-cache-install-race')
+    }
     prunePiRuntimeCache(options.dataDir)
     return { path: target, executable: join(target, executableName(options)), version, downloaded: true }
   } finally {

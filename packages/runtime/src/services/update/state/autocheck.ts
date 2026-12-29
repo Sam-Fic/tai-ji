@@ -59,7 +59,9 @@ export function createUpdateAutoCheck(deps: UpdateAutoCheckDeps): UpdateAutoChec
   }
 
   async function runOnce(opts?: { reschedule?: boolean }): Promise<void> {
-    if (state.canAutoCheck() && state.beginCheck()) {
+    // 每轮复查 autoUpdate 开关（与 preDownload 同款热生效形态）：运行中经
+    // update:setSettings 关闭后，已排程的周期检查不再产生可观察副作用
+    if (readSettings().autoUpdate !== false && state.canAutoCheck() && state.beginCheck()) {
       try {
         const outcome = await check()
         state.applyCheckOutcome(outcome)
