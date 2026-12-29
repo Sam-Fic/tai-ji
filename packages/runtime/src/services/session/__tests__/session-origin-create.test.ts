@@ -14,6 +14,7 @@ import {
 import {
   _resetSessionMetaCacheForTest,
   clearSessionOutcomeFields,
+  ensureSessionOrigin,
   persistCreatedOrigin,
   persistSessionEnd,
   scanPiSessions,
@@ -233,5 +234,51 @@ describe('case-r2-01: 创建期 origin 写侧 + 清终态保 origin（W6）', ()
     expect(liveMeta.origin).toEqual({ version: 1, origin: { kind: 'handoff', sourceSessionId: 's-live-src' } })
     expect(liveMeta.outcome).toBeUndefined()
     expect(sessionStore.extractSessionOutcome(livePath)).toBeNull()
+  })
+
+  it('⑨ 未知版本（v2）封套：写端点不抛、不覆写封套（restore/fork/新回合仍可用）；真损坏态报错携路径与恢复动作', () => {
+    const v2 = { version: 2, origin: { kind: 'direct' }, futureField: 'x' }
+    const filePath = makeSessionFile({ parentSession: 's-legacy' })
+    const metaPath = `${filePath}.meta.json`
+    const raw = JSON.stringify({ origin: v2, outcome: 'done', unknownKey: 'keep-me' })
+    writeFileSync(metaPath, raw)
+    const legacy: LegacyOriginFacts = { isSubagentSession: false, parentSession: 's-legacy' }
+
+    // 读侧：未知版本降级 legacy facts 且不回写
+    expect(
+      ensureSessionOrigin(filePath, legacy),
+    ).toEqual({ origin: { kind: 'fork', sourceSessionId: 's-legacy' }, source: 'fallback', backfill: null })
+    expect(readFileSync(metaPath, 'utf-8')).toBe(raw)
+
+    // 新回合/restore/fork 入口：创建期 origin 写点不覆写 opaque 封套、不抛
+    persistCreatedOrigin(filePath, { kind: 'agent' })
+    expect(readFileSync(metaPath, 'utf-8')).toBe(raw)
+
+    // 清终态：只删终态键，v2 封套与未知键原样保留，不抛
+    clearSessionOutcomeFields(filePath)
+    expect(readMeta(filePath)).toEqual({ origin: v2, unknownKey: 'keep-me' })
+
+    // 真损坏（corrupt）仍 fail-visible，且错误文案携 `.meta.json` 路径与恢复动作
+    const badPath = makeSessionFile()
+    const badMetaPath = `${badPath}.meta.json`
+    const badRaw = JSON.stringify({ origin: { version: 1, origin: { kind: 'bogus' } }, x: 1 })
+    writeFileSync(badMetaPath, badRaw)
+    for (const call of [
+      () => persistCreatedOrigin(badPath, { kind: 'direct' }),
+      () => clearSessionOutcomeFields(badPath),
+      () => ensureSessionOrigin(badPath, DIRECT),
+    ]) {
+      let caught: unknown
+      try {
+        call()
+      } catch (e) {
+        caught = e
+      }
+      expect(caught).toBeInstanceOf(InvalidSessionOriginMetaError)
+      expect((caught as InvalidSessionOriginMetaError).code).toBe('session_origin_meta_corrupt')
+      expect((caught as InvalidSessionOriginMetaError).message).toContain(`${badPath}.meta.json`)
+      expect((caught as InvalidSessionOriginMetaError).message).toContain('恢复动作')
+    }
+    expect(readFileSync(badMetaPath, 'utf-8')).toBe(badRaw)
   })
 })

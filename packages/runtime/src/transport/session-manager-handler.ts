@@ -74,7 +74,7 @@ import {
   rethrowSessionManagerActionError,
   sliceHistoryTailTurns,
   throwIfDeliveryPersistFailedEnvelope,
-  sendIdempotent,
+  sendIdempotent, evictSendIdempotencyEntries,
 } from './session-manager-query-helpers.js'
 
 // notify-once 桥接与 settle 读链助手已拆出至 './session-manager-notify-bridge.ts'；
@@ -785,7 +785,8 @@ export class SessionManagerHandler {
     }
     // DR-1：变更中登记在服务层门面（sessionService.delete 内 acquire/finally release）——
     // handler 不再自维护登记（GUI session.delete 同一窗口同一事实源），本处只保留存在性门。
-    await this.opts.sessionService.delete(sessionId)
+    // S-2-1：目标会话终结 → 按其 sessionId 整批淘汰幂等回放表条目（会话已删，旧键永不再命中）。
+    await this.opts.sessionService.delete(sessionId).then(() => evictSendIdempotencyEntries(this, sessionId))
     return { sessionId, deleted: true }
   }
 
@@ -816,7 +817,8 @@ export class SessionManagerHandler {
     }
     // DR-1：变更中登记在归档执行体（archiveService.archive 内 acquire/finally release）——
     // handler 不再自维护登记（GUI session.archive 同一窗口同一事实源）。
-    await archiveService.archive(sessionId)
+    // S-2-1：归档终结 → 按 sessionId 整批淘汰幂等回放表条目（与 handleDelete 同一边沿）。
+    await archiveService.archive(sessionId).then(() => evictSendIdempotencyEntries(this, sessionId))
     return { sessionId, archived: true }
   }
 

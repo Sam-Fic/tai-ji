@@ -4,6 +4,7 @@ import {
   applyOriginBackfill,
   buildManagedSessionFacet,
   buildSubagentSessionFacet,
+  classifySessionOriginEnvelope,
   deriveLegacyOrigin,
   encodeSessionOrigin,
   InvalidSessionOriginMetaError,
@@ -119,6 +120,21 @@ describe('case-a-origin-01: origin codec / fallback 优先级 / SessionFacet', (
     // 已有 origin 原样返回（不覆盖）
     const existing = { origin: encodeSessionOrigin({ kind: 'direct' }), keep: 1 }
     expect(applyOriginBackfill(existing, encodeSessionOrigin({ kind: 'btw' }))).toBe(existing)
+  })
+
+  it('封套分类器（读写两侧共用判据）：合法 v1 / 未知版本 opaque / 真损坏 corrupt', () => {
+    expect(classifySessionOriginEnvelope(encodeSessionOrigin({ kind: 'direct' }))).toBe('v1')
+    expect(classifySessionOriginEnvelope({ version: 2, origin: { kind: 'direct' } })).toBe('opaque')
+    expect(classifySessionOriginEnvelope({ version: 2 })).toBe('opaque')
+    // 真损坏：未携数字版本 / 版本 1 但内部非法 / 非对象
+    expect(classifySessionOriginEnvelope({ version: 1, origin: { kind: 'bogus' } })).toBe('corrupt')
+    expect(classifySessionOriginEnvelope({ origin: { kind: 'direct' } })).toBe('corrupt')
+    expect(classifySessionOriginEnvelope(null)).toBe('corrupt')
+    // 读侧与分类器同判：opaque → fallback，corrupt → 抛错
+    expect(readSessionOrigin({ origin: { version: 3 } }, EMPTY).source).toBe('fallback')
+    expect(() => readSessionOrigin({ origin: { version: 1, origin: { kind: 'bogus' } } }, EMPTY)).toThrow(
+      InvalidSessionOriginMetaError,
+    )
   })
 
   it('managed 与 subagent 产出同一 SessionFacet 形状；origin.subagent 无 subagentId；subagentRef 单向映射', () => {

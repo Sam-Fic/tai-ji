@@ -98,8 +98,20 @@ export function buildCrossSendDetails(
  * 启动对账）。键空间与消息身份分离：messageId 恒为 runtime 生成的裸 uuid（isMessageId
  * 契约），pi 侧幂等键不作条目 id / 交付 id（16-hex 内容派生键既不合形态，又会吞同参重发）。
  * 表挂 handler 实例（WeakMap 键 = 实例）：不随模块常驻，实例回收即清。
+ *
+ * 有界（S-2-1）：每 owner 表按插入序 FIFO 上限 SEND_IDEMPOTENCY_MAX_ENTRIES（**按计数
+ * 淘汰，不用时间窗**——ADR-0190 红线）；同键重入命中时刷新其插入位（最近用者留尾，
+ * 淘汰只赶最旧）。目标会话终结（delete / archive）另按 targetSid 整批淘汰
+ * （evictSendIdempotencyEntries）——session 已删的键永不再被重入命中。
  */
+const SEND_IDEMPOTENCY_MAX_ENTRIES = 256
+
 const sendIdempotencyTables = new WeakMap<object, Map<string, SessionManagerSendResult>>()
+
+/** 作用域键（三段 NUL 分隔）：第二段恒为 target sessionId（前缀淘汰据此切分）。 */
+function sendIdempotencyScope(parentSessionId: string, sessionId: string, key: string): string {
+  return `${parentSessionId}\u0000${sessionId}\u0000${key}`
+}
 
 /** 同键已受理 → 回放首受理结果；无注入键 / 首次受理 / 失败后重试 → undefined。 */
 export function sendIdempotent(
@@ -125,17 +137,50 @@ export function sendIdempotent(
 ): SessionManagerSendResult | undefined {
   const raw = (params as { __idempotencyKey?: unknown } | null | undefined)?.__idempotencyKey
   if (typeof raw !== 'string' || raw === '') return result
-  let table = sendIdempotencyTables.get(owner)
-  if (table === undefined) {
-    table = new Map()
-    sendIdempotencyTables.set(owner, table)
-  }
-  const scope = `${parentSessionId}\u0000${sessionId}\u0000${raw}`
+  const table = sendIdempotencyTables.get(owner)
+  const scope = sendIdempotencyScope(parentSessionId, sessionId, raw)
   if (result !== undefined) {
-    table.set(scope, result)
+    let target = table
+    if (target === undefined) {
+      target = new Map()
+      sendIdempotencyTables.set(owner, target)
+    }
+    // 同键重新落表先删再加：Map 插入序 = 最近写入落尾（FIFO 淘汰只淘汰最旧）
+    target.delete(scope)
+    target.set(scope, result)
+    while (target.size > SEND_IDEMPOTENCY_MAX_ENTRIES) {
+      const oldest = target.keys().next().value
+      if (oldest === undefined) break
+      target.delete(oldest)
+    }
     return result
   }
-  return table.get(scope)
+  if (table === undefined) return undefined
+  const hit = table.get(scope)
+  if (hit !== undefined) {
+    // 命中刷新插入序（值不变，仅保最近用者不被 FIFO 淘汰）
+    table.delete(scope)
+    table.set(scope, hit)
+  }
+  return hit
+}
+
+/**
+ * 按 target sessionId 前缀整批淘汰（delete / archive 终结边沿调用）：只删目标会话的键
+ * （不同 parent 侧同目标会话的键一并清理——会话已终结，任何重入都无处可投）。
+ * 返回删除条数（无该 owner 表即 0）。
+ */
+export function evictSendIdempotencyEntries(owner: object, sessionId: string): number {
+  const table = sendIdempotencyTables.get(owner)
+  if (table === undefined) return 0
+  let removed = 0
+  for (const key of [...table.keys()]) {
+    if (key.split('\u0000')[1] === sessionId) {
+      table.delete(key)
+      removed += 1
+    }
+  }
+  return removed
 }
 
 /** handle() catch 块错误折叠：ArchiveError 独占透传 code；create 携带 sessionId 走重试指引；内核 not-found 统一映射。 */

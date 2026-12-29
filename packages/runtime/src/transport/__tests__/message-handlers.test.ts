@@ -14,6 +14,7 @@ import { ProviderMessageHandler } from '../provider-message-handler.js'
 import { SessionManagerHandler } from '../session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../session-manager-handler.js'
 import { deliverRespondTargets, settleClaimsOnDeath } from '../session-manager-handler.js'
+import { evictSendIdempotencyEntries, sendIdempotent } from '../session-manager-query-helpers.js'
 import { createSessionDeliveryRegistry, type SessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
 import type { DeliveryHandleV2 } from '@zhushanwen/session-delivery'
 import { createClaimLedger, type ClaimLedger, type SettleOutcome } from '../../services/session/notify-claims.js'
@@ -1211,6 +1212,63 @@ describe('SessionManagerHandler', () => {
     expect(sendChecked).toHaveBeenCalledTimes(3)
     expect(fourth.messageId).not.toBe('key-123')
     expect(fourth.messageId).toMatch(/^[0-9a-f-]{36}$/)
+  })
+
+  it('S-2-1 回放表有界：每 owner 计数上限 256（FIFO 淘汰，无时间窗；命中刷新插入位）', () => {
+    const owner = {}
+    const params = (key: string) => ({ __idempotencyKey: key })
+    const result = (n: number) => ({ messageId: `m-${n}`, accepted: true as const, willNotify: false })
+    sendIdempotent(owner, 'p-1', 's1', params('k-0'), result(0))
+    for (let i = 1; i <= 255; i += 1) {
+      sendIdempotent(owner, 'p-1', 's1', params(`k-${i}`), result(i))
+    }
+    // 表已满（k-0..k-255，256 条）；命中 k-0 → 刷新插入位 → 队首换成 k-1
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-0'))).toEqual(result(0))
+    sendIdempotent(owner, 'p-1', 's1', params('k-256'), result(256))
+    // 最旧的 k-1 被淘汰（不再回放）；k-0（刷新过）与最新的 k-256 仍在
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-1'))).toBeUndefined()
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-0'))).toEqual(result(0))
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-256'))).toEqual(result(256))
+  })
+
+  it('S-2-1 无 __idempotencyKey 请求不入表；终结边沿按 targetSid 整批淘汰', () => {
+    const noKeyOwner = {}
+    const r = { messageId: 'm', accepted: true as const, willNotify: false }
+    expect(sendIdempotent(noKeyOwner, 'p-1', 's1', { sessionId: 's1' }, r)).toBe(r)
+    expect(evictSendIdempotencyEntries(noKeyOwner, 's1')).toBe(0)
+
+    const owner = {}
+    sendIdempotent(owner, 'p-1', 's1', { __idempotencyKey: 'k1' }, { messageId: 'm1', accepted: true as const, willNotify: false })
+    sendIdempotent(owner, 'p-1', 's2', { __idempotencyKey: 'k2' }, { messageId: 'm2', accepted: true as const, willNotify: false })
+    sendIdempotent(owner, 'p-2', 's1', { __idempotencyKey: 'k3' }, { messageId: 'm3', accepted: true as const, willNotify: false })
+    expect(evictSendIdempotencyEntries(owner, 's1')).toBe(2)
+    expect(sendIdempotent(owner, 'p-1', 's1', { __idempotencyKey: 'k1' })).toBeUndefined()
+    expect(sendIdempotent(owner, 'p-2', 's1', { __idempotencyKey: 'k3' })).toBeUndefined()
+    // 其他会话的条目不受影响
+    expect(sendIdempotent(owner, 'p-1', 's2', { __idempotencyKey: 'k2' })).toEqual({ messageId: 'm2', accepted: true as const, willNotify: false })
+  })
+
+  it('S-2-1 delete 终结边沿淘汰该会话回放条目：删后同键重发不再回放（新投）', async () => {
+    const delivery = makeMockDelivery()
+    const sendChecked = vi.fn(async () => undefined)
+    delivery.getOrCreateDelivery = vi.fn(() => ({
+      sendChecked,
+      send: vi.fn(),
+      flush: vi.fn(),
+      depth: vi.fn().mockReturnValue(0),
+      dispose: vi.fn(),
+    }) as unknown as DeliveryHandleV2)
+    const handler = new SessionManagerHandler(makeMockOptions({ delivery, sessionService: makeMockSessionService({ delete: vi.fn(async () => undefined) }) }))
+    const first = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-del' }, '') as { messageId: string }
+    // 终结前同键仍回放（行为不变）
+    const replay = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-del' }, '')
+    expect(replay).toEqual(first)
+    expect(sendChecked).toHaveBeenCalledTimes(1)
+
+    await handler.invokeAction('delete', 'sid-parent', { sessionId: 's1' }, '')
+    const after = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-del' }, '') as { messageId: string }
+    expect(after.messageId).not.toBe(first.messageId)
+    expect(sendChecked).toHaveBeenCalledTimes(2)
   })
 
   it('send → {messageId, accepted: true}（delivery.sendChecked 受理，busy 入队不拒绝）', async () => {

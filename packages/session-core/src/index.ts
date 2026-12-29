@@ -25,6 +25,7 @@ export { normalizeZcodeRowId, ZCODE_ROW_ID_WIDTH } from './zcode-id.js'
 export type {
   SessionOrigin,
   SessionOriginCodec,
+  SessionOriginEnvelopeKind,
   LegacyOriginFacts,
   SessionOriginReadResult,
   CreateOriginInput,
@@ -32,6 +33,7 @@ export type {
 export {
   InvalidSessionOriginMetaError,
   parseSessionOrigin,
+  classifySessionOriginEnvelope,
   encodeSessionOrigin,
   deriveLegacyOrigin,
   deriveCreateOrigin,

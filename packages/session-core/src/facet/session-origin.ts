@@ -38,11 +38,16 @@ export interface SessionOriginReadResult { // oe-exempt:20261227:framework:facet
   backfill: SessionOriginCodec | null
 }
 
-/** meta.json 的 origin 键在场但非法（fail-visible，不 fallback、不覆写）。 */
+/** meta.json 的 origin 键在场但非法（fail-visible，不 fallback、不覆写）。
+ * metaPath = `<sessionFile>.meta.json`（已知路径的写端点 / ensureSessionOrigin 传入，
+ * C-proc-21：错误文案携带路径与恢复动作）。 */
 export class InvalidSessionOriginMetaError extends Error {
   readonly code = 'session_origin_meta_corrupt' as const
-  constructor(message = 'session meta.json origin is invalid') {
-    super(message)
+  constructor(metaPath?: string) {
+    super(
+      `${metaPath ?? 'session meta.json'} origin is invalid` +
+        '（恢复动作：检查并备份该文件后修正 origin 封套（{version:1, origin}），或删除该文件让会话按 legacy 事实重新推导）',
+    )
     this.name = 'InvalidSessionOriginMetaError'
   }
 }
@@ -83,6 +88,19 @@ export function encodeSessionOrigin(origin: SessionOrigin): SessionOriginCodec {
   return { version: 1, origin }
 }
 
+/** origin 封套分类（读写两侧唯一判据，S-2-2）：
+ * - 'v1' = 合法 v1 封套（parseSessionOrigin 可解析）；
+ * - 'opaque' = 未知 schema 版本（version 为数字且非 1）——前向兼容事实，不是损坏：读侧降级
+ *   legacy facts（source='fallback'、backfill=null），写侧原样保留封套（不校验不覆写不抛）；
+ * - 'corrupt' = origin 键在场但非法（fail-visible，读写两侧同判抛错）。 */
+export type SessionOriginEnvelopeKind = 'v1' | 'opaque' | 'corrupt'
+
+export function classifySessionOriginEnvelope(value: unknown): SessionOriginEnvelopeKind {
+  if (parseSessionOrigin(value) !== null) return 'v1'
+  if (isObject(value) && typeof value.version === 'number' && value.version !== 1) return 'opaque'
+  return 'corrupt'
+}
+
 /**
  * 存量缺键 fallback（固定优先级，唯一序）：
  * isSubagentSession → handedOffFrom → parentSession → spawnSource==='agent' → surface==='btw' → direct。
@@ -101,7 +119,7 @@ export function readSessionOrigin(meta: unknown, legacy: LegacyOriginFacts): Ses
     const codec: unknown = meta.origin
     // 前向兼容：未知 schema 版本（非 1）是未来写方的事实，不是损坏——降级读 legacy
     // facts（source='fallback'）且不给回填计划（回填会覆写未知版本封套）。
-    if (isObject(codec) && typeof codec.version === 'number' && codec.version !== 1) {
+    if (classifySessionOriginEnvelope(codec) === 'opaque') {
       return { origin: deriveLegacyOrigin(legacy), source: 'fallback', backfill: null }
     }
     const origin = parseSessionOrigin(codec)

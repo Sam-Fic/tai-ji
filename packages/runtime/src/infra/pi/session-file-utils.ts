@@ -12,6 +12,7 @@ import {
   InvalidSessionOriginMetaError,
   applyOriginBackfill,
   buildManagedSessionFacet,
+  classifySessionOriginEnvelope,
   deriveLegacyOrigin,
   encodeSessionOrigin,
   parseSessionOrigin,
@@ -266,11 +267,17 @@ function readMetaSidecarObject(filePath: string): Record<string, unknown> {
   }
 }
 
+/** origin 键非法的统一构造（S-2-2，C-proc-21）：带 `<path>.meta.json` 与恢复动作。 */
+function invalidOriginMetaError(filePath: string): InvalidSessionOriginMetaError {
+  return new InvalidSessionOriginMetaError(`${filePath}.meta.json`)
+}
+
 /**
  * Slice A：meta.json additive origin 键惰性回填（唯一写点，用户裁决 PR-2「允许（仅此两处）」）。
  *
  * - meta 已有合法 origin → 不写，返回 source='meta'；
- * - meta.origin 非法 → 抛 InvalidSessionOriginMetaError（fail-visible，不覆写）；
+ * - meta.origin 未知版本（opaque 封套）→ 不写，返回 source='fallback'/backfill=null（与读侧同判）；
+ * - meta.origin 非法（corrupt）→ 抛 InvalidSessionOriginMetaError（fail-visible，不覆写）；
  * - 缺键 → 按 fallback 推导并只新增 `origin` 键写回（旧键全保留），写后缓存失效
  *   （与 persistSessionEnd 同一纪律），返回 source='meta'；
  * - JSONL 不存在 → 不创建 sidecar（规则 #6）；
@@ -278,8 +285,9 @@ function readMetaSidecarObject(filePath: string): Record<string, unknown> {
  */
 /**
  * origin 写盘唯一原语（PR-R2-1 扩权后仍是同一 additive `origin` 键 / 同一 codec）：
- * - meta 已有合法 origin → 不覆写（幂等，返回 false）；
- * - origin 键在场但非法 → 抛 InvalidSessionOriginMetaError（fail-visible，不覆写）；
+ * - meta 已有合法 v1 origin → 不覆写（幂等，返回 false）；
+ * - meta.origin 为未知版本 opaque 封套（前向兼容事实，与读侧同判）→ 原样保留不覆写（返回 false）；
+ * - origin 键在场但非法（corrupt）→ 抛 InvalidSessionOriginMetaError（fail-visible，不覆写）；
  * - 缺键 → 读-合-写只新增 `origin` 键（旧键逐字节保留）+ 缓存失效，返回 true。
  * 不检查 JSONL 存在性（创建期 origin 写点先于 pi 首次 flush，见 persistCreatedOrigin）。
  */
@@ -287,10 +295,10 @@ function writeOriginCodecIfAbsent(filePath: string, codec: SessionOriginCodec): 
   // 写前 codec 校验（S-3）：非法 codec（如 handoff 空 sourceSessionId）不得落盘——
   // 否则下次扫描 readSessionOrigin 抛 InvalidSessionOriginMetaError 被计 scanFail，
   // 会话从列表静默消失。
-  if (parseSessionOrigin(codec) === null) throw new InvalidSessionOriginMetaError()
+  if (parseSessionOrigin(codec) === null) throw invalidOriginMetaError(filePath)
   const meta = readMetaSidecarObject(filePath)
   if (Object.prototype.hasOwnProperty.call(meta, 'origin')) {
-    if (parseSessionOrigin(meta.origin) === null) throw new InvalidSessionOriginMetaError()
+    if (classifySessionOriginEnvelope(meta.origin) === 'corrupt') throw invalidOriginMetaError(filePath)
     return false
   }
   const merged = applyOriginBackfill(meta, codec)
@@ -306,7 +314,14 @@ function writeOriginCodecIfAbsent(filePath: string, codec: SessionOriginCodec): 
 export function ensureSessionOrigin(filePath: string, legacy: LegacyOriginFacts): SessionOriginReadResult {
   if (!filePath || !existsSync(filePath)) return readSessionOrigin({}, legacy)
   const meta = readMetaSidecarObject(filePath)
-  const result = readSessionOrigin(meta, legacy)
+  let result: SessionOriginReadResult
+  try {
+    result = readSessionOrigin(meta, legacy)
+  } catch (e) {
+    // 读侧抛错无路径知识（facet 只持 meta 对象）——写入口重抛带 `<path>.meta.json`（C-proc-21）。
+    if (e instanceof InvalidSessionOriginMetaError) throw invalidOriginMetaError(filePath)
+    throw e
+  }
   if (result.source === 'meta' || result.backfill === null) return result
   writeOriginCodecIfAbsent(filePath, result.backfill)
   return { origin: result.origin, source: 'meta', backfill: null }
@@ -314,8 +329,8 @@ export function ensureSessionOrigin(filePath: string, legacy: LegacyOriginFacts)
 
 /**
  * 创建期 origin 一次性写盘（W2）：JSONL 尚未落盘也写（与 `.preset/.project/.agent.json`
- * 同形态的 sidecar，不触碰 `.jsonl` 本体——不违反规则 #6）。已有合法 origin 不覆写；
- * 键非法 fail-visible；写盘失败上抛（PR-R2-2 硬失败，不静默、不补偿猜测）。
+ * 同形态的 sidecar，不触碰 `.jsonl` 本体——不违反规则 #6）。已有合法/未知版本（opaque）
+ * origin 不覆写；真损坏（corrupt）fail-visible；写盘失败上抛（PR-R2-2 硬失败，不静默、不补偿猜测）。
  */
 export function persistCreatedOrigin(filePath: string, origin: SessionOrigin): void {
   if (!filePath) throw new Error('persistCreatedOrigin: filePath is required')
@@ -327,8 +342,9 @@ const OUTCOME_META_KEYS = ['type', 'outcome', 'reason', 'timestamp'] as const
 /**
  * 清终态键保 origin（W6，PR-R2-5 (a)）：三处「清终态」写点（新回合受理 / restore / fork）
  * 共用的小原语。只删 `type/outcome/reason/timestamp`，`origin` 与未知键逐字节保留；
- * 删空（只剩终态键）则移除 sidecar（与原「无终态 sidecar」形态等价）。origin 键非法
- * 时 fail-visible（抛错，不静默丢弃）。sidecar 不存在 = no-op（进行中会话常态）。
+ * 删空（只剩终态键）则移除 sidecar（与原「无终态 sidecar」形态等价）。origin 键真损坏
+ * （corrupt）时 fail-visible（抛错，不静默丢弃）；未知版本（opaque）封套原样保留不抛。
+ * sidecar 不存在 = no-op（进行中会话常态）。
  */
 export function clearSessionOutcomeFields(filePath: string): void {
   if (!filePath) return
@@ -352,8 +368,10 @@ export function clearSessionOutcomeFields(filePath: string): void {
     return
   }
   const meta: Record<string, unknown> = { ...(parsed as Record<string, unknown>) }
-  if (Object.prototype.hasOwnProperty.call(meta, 'origin') && parseSessionOrigin(meta.origin) === null) {
-    throw new InvalidSessionOriginMetaError()
+  // S-2-2：未知版本 opaque 封套是前向兼容事实（与读侧 fallback 同判）——不校验不抛，
+  // 只删终态键，封套原样逐字节保留（origin 键不在 OUTCOME_META_KEYS 内）；仅真损坏态 fail-visible。
+  if (Object.prototype.hasOwnProperty.call(meta, 'origin') && classifySessionOriginEnvelope(meta.origin) === 'corrupt') {
+    throw invalidOriginMetaError(filePath)
   }
   for (const key of OUTCOME_META_KEYS) delete meta[key]
   if (Object.keys(meta).length === 0) {
