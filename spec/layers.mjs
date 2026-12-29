@@ -257,7 +257,7 @@ export const layers = [
         "packages/renderer/src/__tests__/components/**",
         "spec/probes/desktop-update-page-dual-button.mjs",
       ],
-      tests: ["packages/renderer/src/__tests__/components/settings-update-page.test.ts"],
+      tests: ["packages/renderer/src/__tests__/wave3/happy-dom-13-submit-firstmessage-createflow-useappupdate-manual-channel.test.ts"],
       sourceRefs: ["intent-20"],
     },
     {
