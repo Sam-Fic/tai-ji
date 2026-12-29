@@ -241,3 +241,19 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 4. **顺序契约**：`CommentService` per-session mutation 队列（Promise 链 + 同步占位）串行化 execute / onDeliveryReceipt / onTurnEnded；存储写同序。
 5. **孤儿是 UI 态不是线程态**：线程所属 ArtifactKey 不在清单 → 面板按差集派生 `orphan: true` 分组；provider 清单失败 → `orphan: 'unknown'`；不新增线程状态、不建持久实体。
 6. **anchoring 只读派生**：锚点 `match ∈ anchored/stale/lost` 由渲染器解析；`outdated = baseRevision !== currentRevision` 由宿主当场派生；四态呈现 = match × outdated 笛卡尔组合（只读计算，不是状态机）。
+
+## 产物发布域（artifact 基础层链，阶段 5 登记落盘 2026-12-29）
+
+**聚合根：ArtifactItem**，存储 = `<dataDir>/ext-sessions/<sessionId>/artifacts/`（manifest sidecar + artifact 文件）。**唯一发布写口 = runtime `ArtifactRepository.publishArtifact`**（`packages/runtime/src/services/artifact/artifact-repository.ts`）：canvas 与 plan 两条发布链共用，扩展侧无第二个写点（契约客户端 `callArtifactMarker` 经 ARTIFACT_MARKER select 通道往返）。门面工具 = `@zhushanwen/pi-host-bridge` artifact 子开关（deferred exposure：`artifact_register` / `artifact_present` / `artifact_comments_list` / `artifact_comment_respond`）。
+
+字段与不变量（全部可核对）：
+
+1. **`origin?` additive 来源标注**：`{kind:'manual'|'plan'|'canvas'|'import', refId?}`（`ArtifactManifest`/`ArtifactRef` 可选字段）——来源区分靠 origin，**`providerId` 词表三值但生产恒 `file`**（artifact-as-base 裁决：provider 词表不扩、来源不新建 provider）
+2. **确定性 entry 重发布等价**：`plan/<slugDir>/<fileName>` / `canvas/<canvasId>/<name>.md` 重发布时 `artifactId` 稳定、`revision` 随内容递增、评论线程保留（`baseRevision` 标旧版）——manifest sidecar 最后提交点是唯一权威
+3. **评论不改 revision**：CommentThread 与 ArtifactItem 两独立聚合、独立存储（见评审线程域）
+4. **非 GUI 宿主显式拒绝**：deferred 工具不经 select 不进 LLM 工具表（主拒绝面）；execute 门兜底抛 `[unsupported_capability]` 显式错误码（`isTaijiGuiHost` 不满足时，工具报错通道只有 message，code 以文案前缀承载，与 session-core 端口错误同构）
+5. **PlanDocMeta → ArtifactItem 关联**：经 `artifactId` 单向引用（项目草稿 → 发布快照 `artifacts/plan/<slugDir>/<fileName>`，PR-4）
+
+## session 读端口 harness 能力声明（W5，阶段 6 登记落盘 2026-12-29）
+
+跨 harness 活读端口契约 = `packages/session-core/src/port.ts`（`SessionPort` + `./port` export）。**harness 能力声明**（`SessionCapabilities.actions` + rename 支持）是会话侧维度：pi harness 全 action 支持，zcode harness 只读子集（find/workflow 显式 `unsupported_capability` 结构化拒绝，`unsupportedCapabilityError` 附 recover 指引）。**与宿主能力正交**：`isTaijiGuiHost`（宿主侧，是否 taiji GUI 可编排）≠ harness 能力（会话侧，读/改名）——session-manager 9 个宿主编排工具的门用前者，`session_read` 的 action 门用后者。`doctor` 属宿主层 action，不进 harness 能力面。zcode `SessionRef` 字段解析归属：`file` 装 sqlite 库路径、`anchor` 装 `sa-` 路由 id（与 `Session.transcript.engineSessionRef` 同名不同形，语义对齐）。
