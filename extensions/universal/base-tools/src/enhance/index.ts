@@ -57,33 +57,65 @@ import { registerUserBashInterceptor } from "./user-bash-interceptor.ts";
 const logger = getLogger("base-tool-enhance");
 
 /**
- * 「端口就绪前到达的 session_start」待办维护链（单槽，最近一次 session 为准）。
- * 背景：pi 按 `--extension` 顺序依次 await 各扩展的 session_start handler，本扩展目录名
- * 排在 `pi-notify`（投递端口装配归属，session_start 内 bindDeliveryPort）之前 → 本扩展
- * 的 session_start 先跑时端口尚未装配。此时不判异常、不跳过：登记待办，由
- * `onDeliveryPortReady` 边沿（notify 绑定成功即同步回调）触发同一条维护链——事件驱动，
- * 零轮询零定时，与扩展加载顺序无关。
+ * 进程级运行时槽（C-ext-06：Symbol.for + globalThis，防 jiti 多路径加载把状态分裂成多份）。
  */
-let pendingStartupReconcile: { pi: ExtensionAPI; ctx: ExtensionContext; reason: SessionStartEvent["reason"] } | null =
-	null;
-let portReadyUnsub: (() => void) | null = null;
+const RUNTIME_SLOT_KEY = "@zhushanwen/pi-base-tools.runtime";
+const RUNTIME_SLOT_VERSION = 1;
 
-/**
- * 最新 session 的 ctx（Host Bridge `background.reconcile` 延迟方法的 ctx 来源）：
- * 延迟 handler 无 ctx 入参，读最近一次 session_start 的 ctx（同 host-bridge currentSession
- * 范式——session 替换即覆盖，无 stale 累积）；首个 session_start 前为 null，handler 以
- * method_unavailable 明确失败（不静默吞）。
- */
-let latestResumeReconcileCtx: ExtensionContext | null = null;
+type PendingStartupReconcile = {
+	pi: ExtensionAPI;
+	ctx: ExtensionContext;
+	reason: SessionStartEvent["reason"];
+};
+
+type RuntimeSlot = {
+	version: number;
+	/**
+	 * 「端口就绪前到达的 session_start」待办维护链（单槽，最近一次 session 为准）。
+	 * 背景：pi 按 `--extension` 顺序依次 await 各扩展的 session_start handler，本扩展目录名
+	 * 排在 `pi-notify`（投递端口装配归属，session_start 内 bindDeliveryPort）之前 → 本扩展
+	 * 的 session_start 先跑时端口尚未装配。此时不判异常、不跳过：登记待办，由
+	 * `onDeliveryPortReady` 边沿（notify 绑定成功即同步回调）触发同一条维护链——事件驱动，
+	 * 零轮询零定时，与扩展加载顺序无关。
+	 */
+	pendingStartupReconcile: PendingStartupReconcile | null;
+	portReadyUnsub: (() => void) | null;
+	/**
+	 * 最新 session 的 ctx（Host Bridge `background.reconcile` 延迟方法的 ctx 来源）：
+	 * 延迟 handler 无 ctx 入参，读最近一次 session_start 的 ctx（同 host-bridge currentSession
+	 * 范式——session 替换即覆盖，无 stale 累积）；首个 session_start 前为 null，handler 以
+	 * method_unavailable 明确失败（不静默吞）。
+	 */
+	latestResumeReconcileCtx: ExtensionContext | null;
+};
+
+function runtimeSlot(): RuntimeSlot {
+	const key = Symbol.for(RUNTIME_SLOT_KEY);
+	const holder = globalThis as Record<string | symbol, unknown>;
+	const existing = holder[key];
+	if (typeof existing === "object" && existing !== null) {
+		const rec = existing as RuntimeSlot;
+		if (rec.version === RUNTIME_SLOT_VERSION) return rec;
+	}
+	const created: RuntimeSlot = {
+		version: RUNTIME_SLOT_VERSION,
+		pendingStartupReconcile: null,
+		portReadyUnsub: null,
+		latestResumeReconcileCtx: null,
+	};
+	holder[key] = created;
+	return created;
+}
 
 export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	// 端口就绪边沿订阅（factory 二调先退订旧订阅，防同进程重复 load 累积——同 notify
 	// 工厂入口 unsubscribers 处理口径）
-	portReadyUnsub?.();
-	portReadyUnsub = onDeliveryPortReady(() => {
-		if (pendingStartupReconcile === null) return;
-		const pending = pendingStartupReconcile;
-		pendingStartupReconcile = null;
+	const slot = runtimeSlot();
+	slot.portReadyUnsub?.();
+	slot.portReadyUnsub = onDeliveryPortReady(() => {
+		if (slot.pendingStartupReconcile === null) return;
+		const pending = slot.pendingStartupReconcile;
+		slot.pendingStartupReconcile = null;
 		void runReconcileMaintenance(pending.pi, pending.ctx, pending.reason);
 	});
 	// D17 pi 引用刷新：同进程 session 替换（/fork、选择器切换、RPC session.*）→ 新
@@ -131,8 +163,8 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	// handler 消费该 promise，runner.js:632），
 	// promise 由其消费不产生 unhandled rejection；错误在维护链内 async 捕获
 	pi.on("session_start", (event: SessionStartEvent, ctx: ExtensionContext) => {
-		// Host Bridge background.reconcile 延迟方法的 ctx 源（见 latestResumeReconcileCtx 注释）
-		latestResumeReconcileCtx = ctx;
+		// Host Bridge background.reconcile 延迟方法的 ctx 源（见 RuntimeSlot.latestResumeReconcileCtx）
+		slot.latestResumeReconcileCtx = ctx;
 		// G3-1 ②：会话启动清一次超龄残留 .log（前台截断保留日志无登记条目，唯一回收
 		// 边沿；ADR-0190 白名单 ③）。best-effort 不抛，不影响启动链
 		reapStaleTaskLogs(resolveTaijiDataDir(), ctx.sessionManager.getSessionId());
@@ -140,10 +172,10 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 			// 端口装配属 pi-notify 的 session_start；本扩展可能先于 notify 加载（加载顺序 =
 			// --extension argv 顺序，来自 resolver 目录扫描，不可假设）→ 登记待办，由
 			// onDeliveryPortReady 边沿触发同一条维护链（不误报异常、不跳过启动期 reap 补投）。
-			pendingStartupReconcile = { pi, ctx, reason: event.reason };
+			slot.pendingStartupReconcile = { pi, ctx, reason: event.reason };
 			return;
 		}
-		pendingStartupReconcile = null;
+		slot.pendingStartupReconcile = null;
 		return runReconcileMaintenance(pi, ctx, event.reason);
 	});
 	// agent_settled 回合收尾边沿对账（completion-signal-delivery D2/D7②）：进程存活
@@ -189,11 +221,11 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	// Host Bridge `background.reconcile` 方法提供者（延迟登记）：与上方内部命令同一编排
 	// （runResumeReconcile——三域切回对账链单一执行体，禁止第二套逻辑），host-bridge 扩展在
 	// 通道 READY 后经 installDeferredMethods 消费本登记（mount 早于 bootstrap 也不丢）。
-	// handler 无 ctx 入参，读最近一次 session_start 的 ctx（latestResumeReconcileCtx）；
+	// handler 无 ctx 入参，读最近一次 session_start 的 ctx（slot 的 latestResumeReconcileCtx）；
 	// 首个 session_start 前到达 = method_unavailable 明确失败（runtime 侧 warn 留痕，
 	// fire-and-forget 语义不炸调用方）。
 	registerDeferredMethod("base-tool-enhance", "background.reconcile", async () => {
-		const ctx = latestResumeReconcileCtx;
+		const ctx = runtimeSlot().latestResumeReconcileCtx;
 		if (ctx === null) {
 			throw Object.assign(
 				new Error("background.reconcile: no session context yet (session_start has not fired)"),
@@ -205,9 +237,9 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	});
 }
 
-/** 测试复位（mock-unit-bundle.test.ts 同目录用例；生产链路不消费）：清 module 级 ctx 槽。 */
+/** 测试复位（mock-unit-bundle.test.ts 同目录用例；生产链路不消费）：清进程级槽内 ctx。 */
 export function _resetResumeReconcileCtxForTest(): void {
-	latestResumeReconcileCtx = null;
+	runtimeSlot().latestResumeReconcileCtx = null;
 }
 
 /**

@@ -30,7 +30,7 @@
  *  - subagent-workflow 额外含 workflows/ + agents/
  *    （内置 workflow 脚本与内置 10 角色资产，u1-staged 起源在 packages/subagent-core/，
  *    见下方 WORKFLOW_DIR_PACKAGES / AGENTS_DIR_PACKAGES 常量注释）
- *  - plan 额外含 templates/（内置计划模板 .md，<available-plans> 清单注入与
+ *  - goal（W3 合并包，承载原 plan）额外含 templates/（内置计划模板 .md，<available-plans> 清单注入与
  *    select-template 数据源，登记与缺失后果见 scripts/lib/staged-asset-dirs.mjs
  *    登记表注释）
  *  - base-tools 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
@@ -281,7 +281,7 @@ async function copyTemplatesDir(srcDir, outDir, extraAssets) {
 	const src = join(srcDir, "templates");
 	if (!existsSync(src)) {
 		throw new Error(
-			`templates dir missing: ${src}（plan 包内置模板资产缺失 = 打包配置回归）`,
+			`templates dir missing: ${src}（goal 包内置模板资产缺失 = 打包配置回归）`,
 		);
 	}
 	await cp(src, join(outDir, "templates"), { recursive: true });

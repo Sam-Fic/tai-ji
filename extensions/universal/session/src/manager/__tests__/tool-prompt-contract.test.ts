@@ -14,7 +14,7 @@
  *    description 均含 "## Example"；copy 落地前整段 skip，落地后自动生效。
  *    内容：9 工具 description 含 Example 段、含 sessionId 参数的 6 工具其
  *    sessionId 字段说明含 list_sessions 来源句式、description 零 "times out"
- *    （P0 漂移词禁入）、环境行统一短语 "hangs forever" 在场。
+ *    （P0 漂移词禁入）、环境行统一短语 "requires the taiji GUI host" 在场。
  *
  * 框架：vitest（禁 node:test）。
  */
@@ -223,10 +223,10 @@ describe.skipIf(!COPY_READY)("文案断言段：9 工具文案契约（u-copy-re
 		}
 	});
 
-	it("环境行统一短语 hangs forever 在场（9 工具）", () => {
+	it("环境行统一短语 fails fast + requires the taiji GUI host 在场（9 工具）", () => {
 		for (const name of ALL_TOOL_NAMES) {
-			expect(description(name), `${name} description 缺 hangs forever 环境行`).toContain(
-				"hangs forever",
+			expect(description(name), `${name} description 缺宿主门环境行`).toContain(
+				"fails fast with an explicit host-gate error (requires the taiji GUI host)",
 			);
 		}
 	});

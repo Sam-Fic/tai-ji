@@ -62,7 +62,8 @@ function makeFakeClient(state = 'ready', processInstanceId = 'main-test'): FakeC
 
 type RegisteredMethod = { owner: string; method: string; handler: (params: unknown) => Promise<unknown> }
 
-function makeHarness(fakeClient: FakeClient, commandCtx: Record<string, unknown> = {}) {
+function makeHarness(fakeClient: FakeClient, initialCommandCtx: Record<string, unknown> = {}) {
+  let commandCtx = initialCommandCtx
   const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void> | void>()
   let bootstrapHandler: ((args: string, ctx: unknown) => Promise<unknown>) | undefined
   const sendMessage = vi.fn()
@@ -92,6 +93,9 @@ function makeHarness(fakeClient: FakeClient, commandCtx: Record<string, unknown>
     registered,
     offs,
     sendMessage,
+    setCommandCtx: (ctx: Record<string, unknown>) => {
+      commandCtx = ctx
+    },
     load: async () => {
       const mod = await import('../index.ts')
       mod.registerHostBridge(pi as never)
@@ -276,6 +280,42 @@ describe('bridge/index.ts 装配面', () => {
     expect(h.offs.every((off) => off.mock.calls.length === 1)).toBe(true)
   })
 
+  it('生产时序 sessionStart（channel 未就绪）→ bootstrap → sessionShutdown：注销三方法且不再用旧 ctx 注册', async () => {
+    const fakeClient = makeFakeClient('ready')
+    const h = makeHarness(fakeClient)
+    // channel 槽尚未装配（session_start 先于 bootstrap）：registerSessionMethods 返回 []
+    const api = await h.load()
+    await api.sessionStart({ sessionManager: { getSessionId: () => 's-1' }, getSystemPrompt: () => 'PROMPT' })
+    expect(h.registered).toHaveLength(0)
+
+    // bootstrap：channel 就绪后补注册 session 级方法并落库 unregister 句柄
+    setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel: fakeClient })
+    await api.bootstrap()
+    expect(h.registered).toHaveLength(3)
+    expect(h.offs).toHaveLength(3)
+    expect(fakeClient.emitEvent).toHaveBeenLastCalledWith('host.lifecycle', {
+      type: 'handlers_ready',
+      sessionId: 's-1',
+      generation: 1,
+      v: HOST_BRIDGE_PROTOCOL_VERSION,
+    })
+
+    await api.sessionShutdown()
+    expect(h.offs.every((off) => off.mock.calls.length === 1)).toBe(true)
+
+    // shutdown 后 currentSession 已清空：重新 bootstrap（新票据不同 pid）不复用旧 ctx 注册、
+    // 不以旧 sessionId 发 handlers_ready
+    fakeClient.emitEvent.mockClear()
+    await api.bootstrap(encodeBootstrapArg(bootstrapPayload('main-test-2')))
+    expect(h.registered).toHaveLength(3)
+    expect(h.offs).toHaveLength(3)
+    expect(
+      fakeClient.emitEvent.mock.calls.some(
+        (c) => (c as [string, { type?: string }])[1]?.type === 'handlers_ready',
+      ),
+    ).toBe(false)
+  })
+
   it('MF-1-11：pi reload（moduleCache:false 重求值）后 handlers_ready generation 继续递增（槽延续）', async () => {
     const fakeClient = makeFakeClient('ready')
     const h1 = makeHarness(fakeClient)
@@ -358,6 +398,55 @@ describe('bridge/index.ts 装配面', () => {
       const resultBogus = (await handler.handler({ entryId: 'e-3', label: 'bogus-label' })) as { cancelled: boolean }
       expect(resultBogus).toEqual({ cancelled: true })
       expect(nav).toHaveBeenLastCalledWith('e-3', { summarize: false, label: 'taiji:revoked' })
+    })
+
+    it('session_shutdown 后 command ctx 清空 → throw method_unavailable + stale 消息（runtime 据此回退 /__taiji_nav__ 命令链）', async () => {
+      const fakeClient = makeFakeClient('ready')
+      const h = makeHarness(fakeClient, { navigateTree: vi.fn(async () => ({ cancelled: false })) })
+      setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel: fakeClient })
+      const api = await h.load()
+      await api.bootstrap()
+      await api.sessionStart({ sessionManager: { getSessionId: () => 's-1' } })
+      const handler = h.registered.find((r) => r.method === 'session.navigate_tree')!
+      await api.sessionShutdown()
+      await expect(handler.handler({ entryId: 'e-1' })).rejects.toMatchObject({
+        code: 'method_unavailable',
+        message: expect.stringContaining('stale after session replacement'),
+      })
+    })
+
+    it('pi 失效 command ctx（stale after session replacement）→ 可识别 stale 错误；重新 bootstrap 取新 ctx 后导航成功', async () => {
+      const fakeClient = makeFakeClient('ready')
+      const nav = vi.fn(async () => ({ cancelled: false }))
+      const h = makeHarness(fakeClient, { navigateTree: nav })
+      setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel: fakeClient })
+      const api = await h.load()
+      await api.bootstrap()
+      await api.sessionStart({ sessionManager: { getSessionId: () => 's-1' } })
+      const handler = h.registered.find((r) => r.method === 'session.navigate_tree')!
+
+      nav.mockRejectedValueOnce(
+        new Error('This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx'),
+      )
+      await expect(handler.handler({ entryId: 'e-1' })).rejects.toMatchObject({
+        code: 'method_unavailable',
+        message: expect.stringContaining('stale after session replacement'),
+      })
+      // ctx 就地失效：同 handler 再调直接 stale 错误，不再打 pi
+      await expect(handler.handler({ entryId: 'e-1' })).rejects.toMatchObject({
+        code: 'method_unavailable',
+        message: expect.stringContaining('stale after session replacement'),
+      })
+      expect(nav).toHaveBeenCalledTimes(1)
+
+      // switch_session/reload 后重新 bootstrap（新命令 ctx）→ 导航恢复成功
+      const nav2 = vi.fn(async () => ({ cancelled: true }))
+      h.setCommandCtx({ navigateTree: nav2 })
+      await api.bootstrap(encodeBootstrapArg(bootstrapPayload('main-test-2')))
+      const refreshed = h.registered.filter((r) => r.method === 'session.navigate_tree').at(-1)!
+      const result = (await refreshed.handler({ entryId: 'e-2' })) as { cancelled: boolean }
+      expect(result).toEqual({ cancelled: true })
+      expect(nav2).toHaveBeenCalledWith('e-2', { summarize: false, label: 'taiji:revoked' })
     })
   })
 

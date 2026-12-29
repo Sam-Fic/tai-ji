@@ -444,10 +444,10 @@ export class PiBridgeClient implements HostBridgeChannel {
 }
 
 /**
- * 进程级单例装配：槽已有同版本实例且 READY → 复用（重复 bootstrap 幂等）；
- * 槽 version 不一致 → 显式抛错（跨版本槽污染，禁止静默共享）。
- * processInstanceId 相等性判定未做：重发 bootstrap 带新票据会被 READY 复用吞掉，
- * 登记为已知缺口（diff-review-p2-backlog #9）。
+ * 进程级单例装配：槽已有同版本、READY 且同一 processInstanceId 的实例 → 复用
+ * （重复 bootstrap 幂等）；槽 version 不一致 → 显式抛错（跨版本槽污染，禁止静默共享）；
+ * 非 READY 或 processInstanceId 不等（新 runtime 进程实例下发的新票据）→ 旧实例先 close
+ * 再重建（新票据不能被旧连接吞掉，否则 runtime 侧 bridgeReady 永挂）。
  */
 export function installPiBridgeClient(payload: BridgeBootstrapPayload): PiBridgeClient { // oe-exempt:20261228:wip:WP-B bootstrap command consumes this entry
   const slot = (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)]
@@ -459,10 +459,15 @@ export function installPiBridgeClient(payload: BridgeBootstrapPayload): PiBridge
           'a different pi-host-bridge build already claimed this process slot',
       )
     }
-    if (rec.channel instanceof PiBridgeClient && rec.channel.state === 'ready') {
+    if (
+      rec.channel instanceof PiBridgeClient &&
+      rec.channel.state === 'ready' &&
+      rec.channel.processInstanceId === payload.processInstanceId
+    ) {
       return rec.channel
     }
-    // 非 READY 旧实例（connecting 卡死 / degraded）替换前 close——不泄漏旧 socket 与 pending。
+    // 非 READY 旧实例（connecting 卡死 / degraded）或跨 processInstanceId 的旧实例
+    // 替换前 close——不泄漏旧 socket 与 pending。
     if (rec.channel instanceof PiBridgeClient) rec.channel.close()
   }
   const client = new PiBridgeClient({ payload })

@@ -172,7 +172,31 @@
         "status": "pending-calibration"
       },
       {
+        "key": "extensions/shared/ext-kit",
+        "metric": "cpu-seconds",
+        "tier": "coverage",
+        "maxWorkers": 3,
+        "machineClass": "Mac16,10",
+        "status": "pending-calibration"
+      },
+      {
         "key": "extensions/taiji/canvas",
+        "metric": "cpu-seconds",
+        "tier": "coverage",
+        "maxWorkers": 3,
+        "machineClass": "Mac16,10",
+        "status": "pending-calibration"
+      },
+      {
+        "key": "extensions/taiji/host-bridge",
+        "metric": "cpu-seconds",
+        "tier": "coverage",
+        "maxWorkers": 3,
+        "machineClass": "Mac16,10",
+        "status": "pending-calibration"
+      },
+      {
+        "key": "extensions/universal/base-tools",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,
@@ -188,7 +212,31 @@
         "status": "pending-calibration"
       },
       {
+        "key": "extensions/universal/notify",
+        "metric": "cpu-seconds",
+        "tier": "coverage",
+        "maxWorkers": 3,
+        "machineClass": "Mac16,10",
+        "status": "pending-calibration"
+      },
+      {
         "key": "extensions/universal/permission",
+        "metric": "cpu-seconds",
+        "tier": "coverage",
+        "maxWorkers": 3,
+        "machineClass": "Mac16,10",
+        "status": "pending-calibration"
+      },
+      {
+        "key": "extensions/universal/provider",
+        "metric": "cpu-seconds",
+        "tier": "coverage",
+        "maxWorkers": 3,
+        "machineClass": "Mac16,10",
+        "status": "pending-calibration"
+      },
+      {
+        "key": "extensions/universal/session",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,

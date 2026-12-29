@@ -4,6 +4,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CANVAS_MARKER, setCanvasReviewerDispatcher } from "@zhushanwen/extension-protocol";
+import {
+  ChannelRpcError,
+  HOST_BRIDGE_CLIENT_SLOT_KEY,
+  HOST_BRIDGE_CLIENT_SLOT_VERSION,
+  setHostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
 
 import {
   lastMarkerCall,
@@ -439,5 +445,74 @@ describe("错误闭环（禁止错误成功模式）", () => {
       const opts = harness.selectMock.mock.calls[0][2] as { timeout?: number } | undefined;
       expect(opts?.timeout).toBeUndefined();
     });
+  });
+});
+
+describe("Host Bridge 通道拒绝折叠（ChannelRpcError）", () => {
+  let harness: ToolHarness;
+  beforeEach(() => {
+    harness = mountCanvas();
+  });
+
+  function mountBridgeChannel(call: (method: string, params?: unknown) => Promise<unknown>): void {
+    setHostBridgeChannel({
+      version: HOST_BRIDGE_CLIENT_SLOT_VERSION,
+      channel: {
+        state: "ready",
+        features: () => ["canvas"],
+        call: (method: string, params?: unknown) => call(method, params),
+        on: () => () => {},
+        registerMethod: () => () => {},
+      },
+    });
+  }
+  function unmountBridgeChannel(): void {
+    delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)];
+  }
+
+  it("非 cancelled 拒绝：保留 [code] + message + 恢复动作（hint），不回落旧通道", async () => {
+    mountBridgeChannel(async () => {
+      throw new ChannelRpcError({
+        code: "not_authorized",
+        message: "caller lacks canvas permission",
+        hint: "grant canvas feature on the runtime side",
+        method: "canvas.call",
+        requestId: "r1",
+        outcome: "answered",
+      });
+    });
+    try {
+      await withExtLogEnv("1", async () => {
+        const list = toolOf(harness, "canvas_list");
+        await expect(list.execute("t1", {}, undefined, undefined, harness.ctx)).rejects.toThrow(
+          "canvas list 被拒绝 [not_authorized] caller lacks canvas permission 恢复动作：grant canvas feature on the runtime side",
+        );
+        expect(harness.selectMock).not.toHaveBeenCalled();
+      });
+    } finally {
+      unmountBridgeChannel();
+    }
+  });
+
+  it("cancelled 拒绝：保留原有可读文案", async () => {
+    mountBridgeChannel(async () => {
+      throw new ChannelRpcError({
+        code: "cancelled",
+        message: "aborted",
+        method: "canvas.call",
+        requestId: "r2",
+        outcome: "answered",
+      });
+    });
+    try {
+      await withExtLogEnv("1", async () => {
+        const list = toolOf(harness, "canvas_list");
+        await expect(list.execute("t1", {}, undefined, undefined, harness.ctx)).rejects.toThrow(
+          "canvas list: cancelled or channel error.",
+        );
+      });
+    } finally {
+      unmountBridgeChannel();
+    }
   });
 });

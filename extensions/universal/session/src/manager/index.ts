@@ -518,7 +518,7 @@ Different from send_to_session (delivers messages to an already-created session)
 ## Example
 {"cwd":"/absolute/path/to/project","label":"research","prompt":"Analyze the auth module"}
 
-The returned sessionId is the value all other session tools take — keep it; list_sessions recovers it later. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+The returned sessionId is the value all other session tools take — keep it; list_sessions recovers it later. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: CreateManagedSessionParams,
 		action: "create",
 		// 前置校验（不产生 runtime 往返）：model 须与可用目录全等——模糊/不存在/无凭据
@@ -591,7 +591,7 @@ Switching a session that is not currently running activates it first: the sessio
 {"model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}
 {"sessionId":"<id>","model":"anthropic/claude-sonnet-5","thinkingLevel":"max"}
 
-Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: SetSessionModelParams,
 		action: "setModel",
 		// 目录全等校验（与 create 同源）：不存在/大小写不符在通道往返前即拒绝。
@@ -633,7 +633,7 @@ Different from create_managed_session (creates a session, optionally with a firs
 ## Example
 {"sessionId":"<id from list_sessions>","prompt":"How did the analysis go?"}
 
-Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: SendToSessionParams,
 		action: "send",
 		toParams: (p) => ({ sessionId: p.sessionId, prompt: p.prompt, notifyId: newNotifyId() }),
@@ -668,7 +668,7 @@ Different from get_session_status (lightweight state and counters): this tool re
 ## Example
 {"sessionId":"<id from list_sessions>","tailTurns":20}
 
-Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: ReadSessionHistoryParams,
 		action: "history",
 		toParams: (p) => ({ sessionId: p.sessionId, tailTurns: p.tailTurns }),
@@ -697,7 +697,7 @@ Different from get_session_status (per-session detail): this tool lists sessions
 ## Example
 {"search":"auth","limit":20,"offset":0}
 
-Ids come from this listing — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Ids come from this listing — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: ListSessionsParams,
 		action: "list",
 		// 四个导航参数必须透传给 runtime（search/includeArchived/limit/offset）——
@@ -743,7 +743,7 @@ Different from read_session_history (conversation content): this tool is a light
 ## Example
 {"sessionId":"<id from list_sessions>"}
 
-Ids come from list_sessions — never guess; a 'not_found' status means the id is unknown, deleted, or archived — re-list, don't retry the same id. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Ids come from list_sessions — never guess; a 'not_found' status means the id is unknown, deleted, or archived — re-list, don't retry the same id. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: GetSessionStatusParams,
 		action: "status",
 		toParams: (p) => ({ sessionId: p.sessionId }),
@@ -769,7 +769,7 @@ Different from archive_session (tidies a finished session away, reversible by th
 ## Example
 {"sessionId":"<id from list_sessions>"}
 
-Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: AbortSessionParams,
 		action: "abort",
 		toParams: (p) => ({ sessionId: p.sessionId }),
@@ -797,7 +797,7 @@ Different from abort_session (stops the current run, session kept) and archive_s
 ## Example
 {"sessionId":"<id from list_sessions>"}
 
-Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Archived sessions are NOT deletable via this tool (the call errors) — they are managed by the user in the archive list. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Archived sessions are NOT deletable via this tool (the call errors) — they are managed by the user in the archive list. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: DeleteSessionParams,
 		action: "delete",
 		toParams: (p) => ({ sessionId: p.sessionId }),
@@ -827,7 +827,7 @@ On archive_io_error the archive state is unknown: the move may be partially done
 ## Example
 {"sessionId":"<id from list_sessions>"}
 
-Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+Ids come from list_sessions — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime — in standalone pi this tool fails fast with an explicit host-gate error (requires the taiji GUI host).`,
 		parameters: ArchiveSessionParams,
 		action: "archive",
 		toParams: (p) => ({ sessionId: p.sessionId }),

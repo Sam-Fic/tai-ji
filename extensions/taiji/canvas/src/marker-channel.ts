@@ -108,7 +108,15 @@ async function callCanvasOverTransport(
     );
   } catch (error) {
     if (error instanceof ChannelRpcError) {
-      throw new Error(`canvas ${action}: cancelled or channel error.`);
+      // cancelled 保留原有可读文案（用户取消 / 无应答的统一说法）；其余通道拒绝按
+      // 领域错误同形折叠（code + message + 恢复动作），与 artifact / session-manager 一致。
+      if (error.code === "cancelled") {
+        throw new Error(`canvas ${action}: cancelled or channel error.`);
+      }
+      throw new Error(
+        `canvas ${action} 被拒绝 [${error.code}] ${error.message}` +
+          (error.hint !== undefined && error.hint !== "" ? ` 恢复动作：${error.hint}` : ""),
+      );
     }
     throw error;
   }

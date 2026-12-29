@@ -18,7 +18,7 @@
 
 8. 【已修 766e740c8】zcode family 端口键与 SessionRef 契约矛盾：family 路由 fileName 已改为契约形态锚 dbPath（SessionRef.file zcode 语义），树构建 root sessionFile 改执行时现查（MF-1 行为保持）；`dispatchPortAction` 只调 `port.read` 不调 `resolve` 的「契约超前于实现」部分维持登记（resolve() 仍无生产消费方）。
 
-9. 【注释侧已修 0ad2fdaa7，行为缺口维持登记】Host Bridge 客户端复用判定：注释已改为现状语义（只判 version + READY，processInstanceId 相等性判定未做）；行为缺口本体（重发 bootstrap 带新票据被 READY 复用吞掉、runtime bridgeReady 永挂）仍登记，待设计后再补判定。优先级：低。
+9. 【已修】Host Bridge 客户端复用判定：`installPiBridgeClient` 复用 READY 实例前判 `processInstanceId` 相等（不等则 close 旧实例并重建，新票据不再被旧连接吞掉）；同 pid 的重复 bootstrap 幂等复用不变。
 
 10. 【已修 2d9c7a7d4 + 门控测试补齐 f870c512e】`runId: params.subagentId` 失真：EngineRunContext/SpawnRunParams 增 additive `runId` 字段（wire EngineRunParams.runId 由 server 帧入口注入），spawn-runner 7b bootstrap 改传真 runId，ctx.runId 缺失 fail-fast；grant runId 与锚解耦有测试锁定。教训：`pi-engine-bundle.test.ts` 在 fs 集成池（默认档不收集），首版漏补该文件两处局部 ctx 字面量的 runId 致门控档 2 红——fs 池文件必须门控档定点实跑验证，默认档绿不等于门控档绿。
 
@@ -26,7 +26,7 @@
 
 12. e2e-map `E2E-PIPE-42` scope 41 条仅 27 唯一：合包时旧 rule scope 并集未去重（provider ×4 / session ×3 / permission ×2 / base-tools ×2），功能等价但不整洁、掩盖旧 rule 并入痕迹。位置：`docs/testing/e2e-map.json`。建议：去重并在 note 登记并入来源。优先级：低。
 
-13. test-budgets 5 新包未登记键位：`scripts/test-budgets.json` 49→24 条，`host-bridge` / `notify` / `provider` / `session` / `base-tools` 无键位（pending-calibration 不判定）；与 `docs/design/high-time-consume-tasks-optimization-and-guardrails.md` P2-5「终态仅 5 键」口径不一。建议：跑一轮校准补登记，或 design 稿改口径。优先级：低。
+13. 【已修】test-budgets 合包键位补齐：`scripts/test-budgets.json` 补登记 `extensions/shared/ext-kit`、`extensions/taiji/host-bridge`、`extensions/universal/base-tools|notify|provider|session` 六条 `pending-calibration` 键位（现 11 个带测试脚本的扩展目录全覆盖，24→30 条）；`docs/design/high-time-consume-tasks-optimization-and-guardrails.md` P2-5 方案 B（终态仅 5 键）仍为待用户裁决的设计稿口径，裁决实施时随全表一并收口。优先级：低。
 
 14. 【plan 侧已修 5efa49dc5，其余维持】goal logger 名与 customType 前缀旧包名：plan 域 logger 已改 `goal/plan`（4 文件 + 测试 spy + SKILL.md + 日志契约登记表 pi-plan:log → goal/plan:log）；scheduler 的 `DISPATCH_CUSTOM_TYPE_PREFIX='pi-scheduler:'` 是磁盘契约冻结维持；scheduler/todo 现有裸名 logger（'scheduler'/'todo'）与 exec-skills（'pi-exec-skills'）未改，按包 grep 需求再议。
 

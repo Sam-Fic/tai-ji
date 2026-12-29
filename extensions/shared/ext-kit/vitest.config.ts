@@ -3,8 +3,8 @@ import { defaultExclude } from "vitest/config";
 import { guardProjectSetup, taijiTestConfig } from "../../../test-guard/factory.ts";
 
 /**
- * vitest 分池维护契约（两池：unit 默认组 / integration 串行尾组），范式同
- * extensions/shared/file-lock 原配置（三池契约的完整版见 packages/runtime/vitest.config.ts 文件头）。
+ * vitest 分池维护契约（两池：unit 默认组 / integration 串行尾组；三池契约的完整版见
+ * packages/runtime/vitest.config.ts 文件头）。
  *
  * 两池分工：
  * - **unit**：除登记文件外的全部测试，保持默认满并行。

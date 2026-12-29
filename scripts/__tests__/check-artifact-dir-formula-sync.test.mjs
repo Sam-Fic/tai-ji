@@ -695,11 +695,11 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
   })
 
   it('漂移红（第九组 extension startupConfig path 与运行时公式不一致）→ exit 1，报双侧值', () => {
-    const fx = makeMirror({ retryRulesPkg: { path: 'config/retry-rules.json' } })
+    const fx = makeMirror({ retryRulesPkg: { path: 'wrong/retry-rules-ext-config.json' } })
     try {
       const r = fx.run()
       expect(r.status).toBe(1)
-      expect(r.stderr).toContain(`retry-rules startupConfig path 漂移: package.json='config/retry-rules.json' vs 运行时公式='config/retry-rules-ext-config.json'`)
+      expect(r.stderr).toContain(`retry-rules startupConfig path 漂移: package.json='wrong/retry-rules-ext-config.json' vs 运行时公式='config/retry-rules-ext-config.json'`)
       expect(r.stderr).toContain('恢复动作')
     } finally {
       fx.cleanup()

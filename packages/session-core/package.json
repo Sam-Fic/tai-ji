@@ -17,17 +17,17 @@
     }
   },
   "publishConfig": {
-    "main": "dist/index.mjs",
-    "module": "dist/index.mjs",
-    "types": "dist/index.d.mts",
+    "main": "dist/index.js",
+    "module": "dist/index.js",
+    "types": "dist/index.d.ts",
     "exports": {
       ".": {
-        "types": "./dist/index.d.mts",
-        "import": "./dist/index.mjs"
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
       },
       "./port": {
-        "types": "./dist/port.d.mts",
-        "import": "./dist/port.mjs"
+        "types": "./dist/port.d.ts",
+        "import": "./dist/port.js"
       }
     }
   },

@@ -7,6 +7,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { EventEmitter } from 'node:events'
 import type { ChildProcess } from 'node:child_process'
 import {
+  HOST_BRIDGE_CLIENT_SLOT_KEY,
   HOST_BRIDGE_CLIENT_SLOT_VERSION,
   encodeBridgeFrame,
   setHostBridgeChannel,
@@ -190,5 +191,53 @@ describe('PiBridgeClient 状态机（MF-12 直接单测，fake socket）', () =>
     expect(second).not.toBe(first)
     expect(first.state).toBe('degraded')
     expect(second.state).not.toBe('ready')
+  })
+
+  it('installPiBridgeClient READY 且同 processInstanceId → 复用同一实例（bootstrap 幂等）', async () => {
+    vi.resetModules()
+    const harness = makeFakeSocket()
+    vi.doMock('node:net', () => ({ connect: () => harness.socket }))
+    const mod = await loadClient()
+    const first = new mod.PiBridgeClient({ payload: payload() })
+    const connectPending = first.connect()
+    harness.socket.emit('connect')
+    harness.dataFromServer(
+      encodeBridgeFrame({ v: 1, type: 'hello_ok', connectionId: (first as unknown as { connectionId: string }).connectionId, features: [] }),
+    )
+    await connectPending
+    setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel: first })
+    try {
+      const closeSpy = vi.spyOn(first, 'close')
+      const second = mod.installPiBridgeClient(payload())
+      expect(second).toBe(first)
+      expect(closeSpy).not.toHaveBeenCalled()
+    } finally {
+      delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)]
+    }
+  })
+
+  it('installPiBridgeClient READY 但 processInstanceId 不同 → close 旧实例并重建（新票据不复用旧连接）', async () => {
+    vi.resetModules()
+    const harness = makeFakeSocket()
+    vi.doMock('node:net', () => ({ connect: () => harness.socket }))
+    const mod = await loadClient()
+    const first = new mod.PiBridgeClient({ payload: payload() })
+    const connectPending = first.connect()
+    harness.socket.emit('connect')
+    harness.dataFromServer(
+      encodeBridgeFrame({ v: 1, type: 'hello_ok', connectionId: (first as unknown as { connectionId: string }).connectionId, features: [] }),
+    )
+    await connectPending
+    setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel: first })
+    try {
+      const closeSpy = vi.spyOn(first, 'close')
+      const second = mod.installPiBridgeClient({ ...payload(), processInstanceId: 'main-test-2' })
+      expect(closeSpy).toHaveBeenCalledTimes(1)
+      expect(second).not.toBe(first)
+      expect(second.processInstanceId).toBe('main-test-2')
+      expect(first.state).toBe('degraded')
+    } finally {
+      delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)]
+    }
   })
 })

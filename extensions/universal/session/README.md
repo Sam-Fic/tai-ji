@@ -178,7 +178,7 @@ agent-managed session pi extension：把 session 的创建/发送/读取/列表/
 
 ## 运行要求
 
-应答端（runtime handler）在 taiji 桌面应用内；独立 pi CLI 环境无 handler 应答，工具调用长挂（hangs forever——不传 timeout，ADR-0122）。通道取消/断开折叠为 isError 错误结果（文案开头 `cancelled or channel error — check the taiji runtime connection first…`，含重试安全性与 duplicate-notifyId 例外，全文见 `src/index.ts` 的 executeTool）。
+应答端（runtime handler）在 taiji 桌面应用内；独立 pi CLI 环境无应答方，全部工具在入口宿主门 fail-fast 报错（`<tool> requires the taiji GUI host (runtime marker channel unavailable; standalone pi has no marker responder)`，不发起通道调用、不挂起）。通道取消/断开折叠为 isError 错误结果（文案开头 `cancelled or channel error — check the taiji runtime connection first…`，含重试安全性与 duplicate-notifyId 例外，全文见 `src/index.ts` 的 executeTool）。
 
 ## 安装
 

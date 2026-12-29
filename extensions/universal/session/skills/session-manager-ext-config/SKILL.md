@@ -14,8 +14,8 @@ description: "使用或排查 @zhushanwen/pi-session-manager（agent-managed ses
 ## 重要前提
 
 - 工具应答端是 taiji runtime 的 SessionManagerHandler——**只在 taiji 桌面环境可用**；
-  独立 pi CLI 无 handler 应答，所有工具长挂（hangs forever，不传 timeout）；通道取消/断开
-  报 `cancelled or channel error`。工具失败时先确认运行环境，不要怀疑参数。
+  独立 pi CLI 无应答方，9 工具在入口宿主门 fail-fast 报错（`<tool> requires the taiji GUI host`，
+  不发起通道调用、不挂起）；通道取消/断开报 `cancelled or channel error`。工具失败时先确认运行环境，不要怀疑参数。
 - 本扩展不读磁盘配置文件，无 config JSON——通知状态全部存储在 pi session 文件内
   （见投递日志一节），没有「改配置文件」这条路径。
 
@@ -83,7 +83,7 @@ runtime 查得到时附 `Full transcript: <sessionFilePath>` 指针行。
 
 | 症状 | 排查路径 |
 |------|---------|
-| 未收到完成通知 | ① 确认 taiji 桌面环境（standalone pi CLI 无 handler，工具调用长挂）；② 查扩展日志 `<agentDir>/logs/session-manager-YYYY-MM-DD.log`（agentDir = pi `getAgentDir()`，默认 `~/.pi/agent`，taiji 隔离环境 `~/.taiji/agent`）搜 `[session-manager]`——`delivery port not bound`（base-tool-enhance session_start 未跑/装配失败，通知丢弃，下次 session_start 重试装配）、`delivery port rejected notification`（受理被拒：幂等键未登记，watch 重试合法）、`watch select rejected`（watch 通道被拒）、`watch respond unusable/malformed`（runtime 应答不可解析，协议漂移信号）；③ 日志干净则确认目标 session 是否真完成（get_session_status） |
+| 未收到完成通知 | ① 确认 taiji 桌面环境（standalone pi CLI 工具在入口宿主门 fail-fast 报错，不发起通道调用）；② 查扩展日志 `<agentDir>/logs/session-manager-YYYY-MM-DD.log`（agentDir = pi `getAgentDir()`，默认 `~/.pi/agent`，taiji 隔离环境 `~/.taiji/agent`）搜 `[session-manager]`——`delivery port not bound`（base-tool-enhance session_start 未跑/装配失败，通知丢弃，下次 session_start 重试装配）、`delivery port rejected notification`（受理被拒：幂等键未登记，watch 重试合法）、`watch select rejected`（watch 通道被拒）、`watch respond unusable/malformed`（runtime 应答不可解析，协议漂移信号）；③ 日志干净则确认目标 session 是否真完成（get_session_status） |
 | pending 列表残留 type 'session' 条目 | register 由 send/create 带 prompt 的 arm 写入，正常由 watch 应答逐条 unregister。残留 = watch 应答未达（pi 进程被杀 / runtime 重启 / 通道折叠 cancelled）；这些活跃 register 由下次 session_start 收尾路径逐条重开 watch（入参 = entry id 即 notifyId），应答到达即静默注销，无需手工处理 |
 | 同一完成重复通知 | 不应发生——投递日志按 notifyId 判重、死亡槽 (sessionId, deathSeq) 同键只发首条。若复现即协议漂移，查扩展日志 `delivery port rejected notification` / `notify delivery failed` 留痕归因 |
 

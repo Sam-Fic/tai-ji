@@ -6,15 +6,21 @@
  *   独立票据；handler 连接 socket 并 hello/hello_ok 握手（唯一 READY 事实）；
  * - 每次 session_start 完成 session 级方法注册后发 `handlers_ready` 事件（带
  *   generation）——runtime 空窗调用挂起 pending promise 等此事件结算（不超时、不判死）；
- * - session_shutdown 注销 session 级方法（handler 不捕获失效旧 ctx）；
+ * - session_shutdown 注销 session 级方法并清空会话期状态（handler 不捕获失效旧 ctx）；
  * - 重复 bootstrap 且当前 READY 幂等，不重建连接。
  *
  * 进程槽（MF-1-11）：全部模块状态存 globalThis[Symbol.for] 槽（与 PiBridgeClient /
  * deferred-methods 同范式）。pi reload（loader moduleCache:false 重求值）会重建模块级
  * let，模块级状态复位 → generation 回 1 被 runtime 代际水位拒收 → bridge 永久不可
  * READY（runtime→pi 控制调用无超时挂死）。槽延续使 generation 跳 reload 单调递增、
- * currentSession/client 跨 reload 可见（session_shutdown 先注销再清空 unregister，
+ * currentSession/client 跨 reload 可见（session_shutdown 先注销再清空会话期状态，
  * 重加载后不重复注销不漏注销）。
+ *
+ * command ctx 生命周期（MF-1-3）：bootstrap 命令 handler 的 ctx 只在当前 session 有效
+ * （pi 1.8 在 switch/new/fork/reload 后 invalidate，navigateTree 先 assertActive）；
+ * session_shutdown 清 latestCommandCtx，失效时 navigate_tree 抛 method_unavailable
+ * （消息含 stale after session replacement），runtime 侧以其 ok:false 回退
+ * `/__taiji_nav__` 命令链（每次现场生成 command ctx，天然不 stale）。
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import {
@@ -108,6 +114,14 @@ function readMember(target: unknown, key: string): unknown {
   return Reflect.get(target, key) as unknown
 }
 
+/** 会话替换/reload 后 command ctx 失效的可识别错误（runtime 以其 ok:false 回退命令链）。 */
+function staleCommandCtxError(): Error {
+  return Object.assign(
+    new Error('navigateTree unavailable: command ctx stale after session replacement or reload'),
+    { code: 'method_unavailable' },
+  )
+}
+
 function emitHandlersReady(): void {
   if (state.client === undefined || state.client.state !== 'ready') return
   state.generation += 1
@@ -144,13 +158,29 @@ function registerSessionMethods(ctx: ExtensionContext): Array<() => void> {
       const label = typeof p.label === 'string' && (NAV_LABELS as readonly string[]).includes(p.label)
         ? p.label
         : 'taiji:revoked'
-      const nav: unknown = readMember(state.latestCommandCtx, 'navigateTree')
+      const commandCtx = state.latestCommandCtx
+      if (commandCtx === undefined) throw staleCommandCtxError()
+      const nav: unknown = readMember(commandCtx, 'navigateTree')
       if (typeof nav !== 'function') {
         throw Object.assign(new Error('navigateTree unavailable in this context'), { code: 'method_unavailable' })
       }
-      const result: unknown = await (
-        nav as (id: string, opts?: { summarize?: boolean; label?: string }) => Promise<unknown>
-      ).call(state.latestCommandCtx, p.entryId, { summarize: false, label })
+      let result: unknown
+      try {
+        result = await (
+          nav as (id: string, opts?: { summarize?: boolean; label?: string }) => Promise<unknown>
+        ).call(commandCtx, p.entryId, { summarize: false, label })
+      } catch (error) {
+        // pi 1.8 command ctx assertActive：session 替换/reload 后抛"stale after session
+        // replacement"——归为 stale command ctx 错误并就地失效，runtime 回退命令链重建导航。
+        const message = error instanceof Error ? error.message : String(error)
+        if (message.includes('stale after session replacement')) {
+          state.latestCommandCtx = undefined
+          const stale = staleCommandCtxError()
+          stale.message = `${stale.message} (${message})`
+          throw stale
+        }
+        throw error
+      }
       const cancelled = isRecord(result) && result.cancelled === true
       return { cancelled }
     }),
@@ -200,8 +230,9 @@ export function registerHostBridge(pi: ExtensionAPI): void {
     handler: async (args: string, commandCtx: ExtensionCommandContext) => {
       // 命令上下文捕获（MF-2）：pi 1.8.0 的 navigateTree 只挂 createCommandContext()
       // （runner.js:760，session_start 事件上下文无此成员）——bootstrap 是本扩展唯一
-      // 命令入口，其 handler 第二参即 ExtensionCommandContext，长期可用（guarded lazy
-      // getters 读时求值）。navigate_tree bridge handler 由此取 navigate 能力。
+      // 命令入口，其 handler 第二参即 ExtensionCommandContext（guarded lazy getters
+      // 读时求值）。navigate_tree bridge handler 由此取 navigate 能力；ctx 只在本
+      // session 有效（session_shutdown 清空，失效归 method_unavailable + stale 消息）。
       state.latestCommandCtx = commandCtx
       const payload: BridgeBootstrapPayload = decodeBootstrapArg(args)
       const existing = state.client
@@ -214,8 +245,10 @@ export function registerHostBridge(pi: ExtensionAPI): void {
       // bridgeReady 调用到达不丢失（事件驱动结算，无轮询）。
       subscribeHostLifecycle(state.client)
       installDeferredMethods(state.client)
-      if (state.currentSession !== undefined) {
-        registerSessionMethods(state.currentSession.ctx)
+      const session = state.currentSession
+      if (session !== undefined) {
+        for (const off of session.unregister) off()
+        state.currentSession = { ...session, unregister: registerSessionMethods(session.ctx) }
         emitHandlersReady()
       }
     },
@@ -230,7 +263,10 @@ export function registerHostBridge(pi: ExtensionAPI): void {
 
   pi.on('session_shutdown', async () => {
     for (const off of state.currentSession?.unregister ?? []) off()
-    if (state.currentSession !== undefined) state.currentSession = { ...state.currentSession, unregister: [] }
+    // 会话期状态整体清空：不留 stale ctx / sessionId（重复 bootstrap 不复用旧 ctx）；
+    // command ctx 同属旧 session，同步失效（下一次 navigate_tree 报 stale 走命令链）。
+    state.currentSession = undefined
+    state.latestCommandCtx = undefined
     // MF-7：注销 session 级 handler 时同步失效 server 端代际（switch_session 空窗可见，
     // isMainReady 转 false；已挂起 waiter 保留等新代际，不失败）。
     state.client?.emitEvent('host.lifecycle', { type: 'handlers_unready' })

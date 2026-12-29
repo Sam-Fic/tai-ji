@@ -546,7 +546,7 @@ describe("verify-staged per-package asset dirs (MF-1-6)", () => {
  */
 describe("verify-staged C-ext-31 pi-env admission gate", () => {
 	/**
-	 * 组装 tmp mirror。marker = pi-ask-user 的 index.js 植入禁入标记；
+	 * 组装 tmp mirror。marker = pi-notify 的 index.js 植入禁入标记；
 	 * engines = 建 <root>/engines/zcode 引擎产物，enginesMarker = 其 index.js 植入标记。
 	 */
 	function makeGateMirror({ marker = false, engines = false, enginesMarker = false } = {}) {
@@ -557,7 +557,7 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 			join(root, "packages/shared/src/mandatory-extensions.json"),
 			JSON.stringify([
 				{ name: "@zhushanwen/pi-goal", description: "fixture", tier: "feature" },
-				{ name: "@zhushanwen/pi-ask-user", description: "fixture", tier: "feature" },
+				{ name: "@zhushanwen/pi-notify", description: "fixture", tier: "feature" },
 			]),
 			"utf8",
 		);
@@ -570,12 +570,12 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		const planted = (tag) =>
 			`export default {};\n${PI_ENV_ADMISSION_GUARD_MARKERS.map((m) => `throw new Error(${JSON.stringify(`${m}: ${tag}`)});`).join("\n")}\n`;
 		const scoped = join(root, "staged/@zhushanwen");
-		for (const pkgDirName of ["pi-goal", "pi-ask-user"]) {
+		for (const pkgDirName of ["pi-goal", "pi-notify"]) {
 			const pkgDir = join(scoped, pkgDirName);
 			mkdirSync(pkgDir, { recursive: true });
 			writeFileSync(
 				join(pkgDir, "index.js"),
-				marker && pkgDirName === "pi-ask-user" ? planted("planted") : "export default {};\n",
+				marker && pkgDirName === "pi-notify" ? planted("planted") : "export default {};\n",
 				"utf8",
 			);
 			writeFileSync(
@@ -621,7 +621,7 @@ describe("verify-staged C-ext-31 pi-env admission gate", () => {
 		try {
 			const r = fx.run();
 			expect(r.status, "C-ext-31 门禁必须 fail-fast（打包态 subagent 全灭事故形态）").toBe(1);
-			expect(r.stderr, "违规 bundle 定位到植入包").toContain("pi-ask-user");
+			expect(r.stderr, "违规 bundle 定位到植入包").toContain("pi-notify");
 			expect(r.stderr, "错误消息含约束编号 C-ext-31").toContain("C-ext-31");
 			expect(r.stderr, "错误消息含恢复动作锚点（resolveSessionStoreBase）").toContain(
 				"resolveSessionStoreBase",

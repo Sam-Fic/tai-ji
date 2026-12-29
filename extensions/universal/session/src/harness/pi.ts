@@ -50,11 +50,31 @@ export type PiHarnessHandle = {
   setSessionName(title: string): void;
 };
 
-let piHandle: PiHarnessHandle | undefined;
+/** 进程级绑定槽（C-ext-06：Symbol.for + globalThis，防 jiti 多路径加载把绑定分裂成多份）。 */
+const PI_HANDLE_SLOT_KEY = "@zhushanwen/pi-session.harness-pi-handle";
+const PI_HANDLE_SLOT_VERSION = 1;
+
+type PiHandleSlot = {
+  version: number;
+  current: PiHarnessHandle | undefined;
+};
+
+function slot(): PiHandleSlot {
+  const key = Symbol.for(PI_HANDLE_SLOT_KEY);
+  const holder = globalThis as Record<string | symbol, unknown>;
+  const existing = holder[key];
+  if (typeof existing === "object" && existing !== null) {
+    const rec = existing as PiHandleSlot;
+    if (rec.version === PI_HANDLE_SLOT_VERSION) return rec;
+  }
+  const created: PiHandleSlot = { version: PI_HANDLE_SLOT_VERSION, current: undefined };
+  holder[key] = created;
+  return created;
+}
 
 /** 绑定当前 pi 宿主句柄（reader 工厂 `setPiHandle` 同点调用；传 undefined 解绑）。 */
 export function bindPiHarnessHandle(handle: PiHarnessHandle | undefined): void {
-  piHandle = handle;
+  slot().current = handle;
 }
 
 export type PiHarnessDeps = {
@@ -81,7 +101,7 @@ function headerSessionIdOf(line: string | undefined): string | undefined {
 
 export function createPiHarnessPort(deps: PiHarnessDeps): SessionHarnessPort {
   const handleOf = (): PiHarnessHandle | undefined =>
-    deps.handle !== undefined ? deps.handle() : piHandle;
+    deps.handle !== undefined ? deps.handle() : slot().current;
 
   return {
     harness: PI_HARNESS,

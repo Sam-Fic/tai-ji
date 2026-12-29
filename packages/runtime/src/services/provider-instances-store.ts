@@ -38,7 +38,7 @@
  * schema 不符判据（读写两路共用一份）：条目非对象 / 缺 id 或 instanceOf / id 含控制字符
  * （身份键进日志、路径与 pattern，换行可伪造日志独立行）/ id 撞保留字 aggregation
  * （R2：聚合行的身份键不能被实例占用，否则目录同 id 撞名守卫会剔掉聚合行）/ 可选字段
- * 类型错 / 实例 id 重复。pi 侧实例桥（extensions/universal/provider-live-sync/src/
+ * 类型错 / 实例 id 重复。pi 侧实例桥（extensions/universal/provider/src/live-sync/
  * instances-bridge.ts）是本判据的字面量镜像——改这里必须同步改桥，两侧损坏判定分叉 =
  * runtime 判损坏隐藏而桥照常注册。
  *

@@ -81,7 +81,7 @@ describe("collectPiEnvAdmissionGuardViolations（staged 树扫描）", () => {
 	it("命中违规包并给出文件与标记；干净包不报", async () => {
 		const root = makeStagedRoot({
 			"pi-subagent-workflow": "function getDataDir(){assertNotLeakedProdDataDir(env)}",
-			"pi-ask-user": "export default function factory(){ return {}; }",
+			"pi-notify": "export default function factory(){ return {}; }",
 		});
 		try {
 			const violations = await collectPiEnvAdmissionGuardViolations([root]);

@@ -282,10 +282,13 @@ const WorkflowControlParams = Type.Object({
 /**
  * workflow_control 执行内核（工具面与 Host Bridge 方法共用，同一 WorkflowService）。
  * 返回结构化数据：list → {runs}；其余动作 → WorkflowRunView。失败 throw WorkflowOpError。
+ * onModelResolved：档位展开产出后即回调（内核成功/下游抛错两路都带得回 tierTrail，
+ * 供工具侧在下游失败时前置溯源行 C-P1）。
  */
 export async function runWorkflowControlAction(
 	deps: WorkflowNextDomainDeps,
 	params: { action: ControlAction; runId?: string; model?: string; thinkingLevel?: string },
+	onModelResolved?: (tierTrail: string | undefined) => void,
 ): Promise<unknown> {
 	const service = deps.getService();
 	const mainSessionId = deps.getMainSessionId();
@@ -315,6 +318,7 @@ export async function runWorkflowControlAction(
 		if (resolved.model === undefined) {
 			throw new WorkflowOpError("invalid_params", "model is required for setModel");
 		}
+		onModelResolved?.(resolved.tierTrail);
 		return service.setModel(mainSessionId, runId, resolved.model);
 	}
 	return action === "stop"
@@ -341,11 +345,13 @@ export function registerWorkflowControlTool(pi: ExtensionAPI, deps: WorkflowNext
 		renderResult: renderTextResult,
 		async execute(_toolCallId, params, signal, _onUpdate, _ctx: ExtensionToolContext) {
 			assertNotAborted(signal);
-			// 溯源行提升到 try 外（catch 消费；仅 setModel 分支解析产出非 none）。内核
-			// runWorkflowControlAction 内部解析档位产出 tierTrail；此处仅透传。
+			// 溯源行提升到 try 外（catch 消费；仅 setModel 分支解析产出非 undefined）。内核
+			// 解析档位后经 onModelResolved 回调把 tierTrail 交回，下游失败也能前置溯源行。
 			let tierTrail: string | undefined;
 			try {
-				const result = await runWorkflowControlAction(deps, params);
+				const result = await runWorkflowControlAction(deps, params, (trail) => {
+					tierTrail = trail;
+				});
 				if (params.action === "list") {
 					const views = (result as { runs: WorkflowRunView[] }).runs;
 					return textResult(JSON.stringify(result, null, VIEW_JSON_INDENT), {

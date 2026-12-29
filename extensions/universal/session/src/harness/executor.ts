@@ -11,15 +11,36 @@
  */
 import type { HarnessActionExecutor } from "./types.ts";
 
-let executor: HarnessActionExecutor | undefined;
+/** 进程级绑定槽（C-ext-06：Symbol.for + globalThis，防 jiti 多路径加载把绑定分裂成多份）。 */
+const EXECUTOR_SLOT_KEY = "@zhushanwen/pi-session.harness-executor";
+const EXECUTOR_SLOT_VERSION = 1;
+
+type ExecutorSlot = {
+  version: number;
+  current: HarnessActionExecutor | undefined;
+};
+
+function slot(): ExecutorSlot {
+  const key = Symbol.for(EXECUTOR_SLOT_KEY);
+  const holder = globalThis as Record<string | symbol, unknown>;
+  const existing = holder[key];
+  if (typeof existing === "object" && existing !== null) {
+    const rec = existing as ExecutorSlot;
+    if (rec.version === EXECUTOR_SLOT_VERSION) return rec;
+  }
+  const created: ExecutorSlot = { version: EXECUTOR_SLOT_VERSION, current: undefined };
+  holder[key] = created;
+  return created;
+}
 
 /** 绑定 reader 执行器（tool-handler 模块初始化调用；传 undefined 解绑，测试用）。 */
 export function bindHarnessExecutor(fn: HarnessActionExecutor | undefined): void {
-  executor = fn;
+  slot().current = fn;
 }
 
 /** 取已绑定执行器；未绑定即抛（装配缺陷显式暴露，不做静默降级）。 */
 export function boundHarnessExecutor(): HarnessActionExecutor {
+  const executor = slot().current;
   if (executor === undefined) {
     throw new Error(
       "harness executor not bound (reader tool-handler module must be loaded first)",

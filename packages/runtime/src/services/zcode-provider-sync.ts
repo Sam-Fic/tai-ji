@@ -425,7 +425,7 @@ export function mapPiProvidersToZcodeRules(input: ProviderMappingInput): Provide
 // 纳入实例（开放点 5 已裁决：包含）：实例不是 models.json 条目，映射输入取不到 cfg——本节把
 // 实例条目合成为一份 ProviderConfigView，喂给与 models.json 条目完全相同的判定链（D2 ①-⑥
 // 不新增分支）。合成语义取 api.md 存储 schema 的实例字段语义，字段判定与 pi 侧注册面
-// （extensions/universal/provider-live-sync instances-bridge 注册计划）同源（模型集的取数源
+// （extensions/universal/provider/src/live-sync/instances-bridge 注册计划）同源（模型集的取数源
 // 差异见下一条）：
 //   - 模型集经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定同一判定链）：
 //     缺省 = base（instanceOf）在镜像取数源里的模型集（pi 内置 = catalog 合并视图——zcode 是
