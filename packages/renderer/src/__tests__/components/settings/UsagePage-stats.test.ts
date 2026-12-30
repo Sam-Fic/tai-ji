@@ -582,3 +582,96 @@ describe('StatsCalendar 热力日历（组件级交互）', () => {
     expect(cell(wrapper, newToday).attributes('tabindex')).toBe('0')
   })
 })
+
+describe('模型使用特征卡（独立于概览与对比两卡）', () => {
+  const BEHAVIOR_ROWS = [
+    makeStatsRow({
+      date: daysAgo(0), provider: 'pa', model: 'm1', calls: 4, thinkingChars: 400, thinkingCount: 3,
+      thinkTurns: 2, thinkingCharsSq: 100_000, toolCallTurns: 3, toolCalls: 6, toolErrors: 1,
+      textCalls: 4, textChars: 400, textThinkChars: 400, textTokens: 200,
+      tools: [{ name: 'read', count: 4 }, { name: 'bash', count: 2 }],
+      input: 100, cacheRead: 300, output: 200,
+    }),
+    makeStatsRow({
+      date: daysAgo(0), provider: 'pb', model: 'm9', calls: 10, thinkingChars: 0, thinkingCount: 0,
+      thinkTurns: 0, thinkingCharsSq: 0, toolCallTurns: 1, toolCalls: 1,
+      textCalls: 10, textChars: 900, textThinkChars: 0, textTokens: 180,
+      tools: [{ name: 'bash', count: 1 }], output: 180,
+    }),
+  ]
+
+  beforeEach(() => {
+    mockedGetUsageAnalysis.mockResolvedValue(makeAnalysisResult(BEHAVIOR_ROWS))
+  })
+
+  it('独立卡片在场（概览卡与对比卡不变）且直接显示思考率、均长±标准差、工具率、Text 率、字符/Token 与工具偏好', async () => {
+    const wrapper = await mountPage()
+    const card = wrapper.find('[data-testid="stats-behavior-card"]')
+    expect(card.exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stats-overview-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stats-compare-card"]').exists()).toBe(true)
+    // 卡片位于对比卡之后
+    expect(wrapper.findAll('section.group-card, [data-testid="stats-behavior-card"]').length).toBeGreaterThanOrEqual(3)
+
+    expect(wrapper.find('[data-testid="stats-behavior-thinkrate-pa/m1"]').text()).toBe('50%')
+    expect(wrapper.find('[data-testid="stats-behavior-thinkrate-pb/m9"]').text()).toBe('0%')
+    expect(wrapper.findAll('[data-testid="stats-behavior-row"]')[0]!.attributes('data-profile-key')).toBe('pb/m9') // 默认 calls desc
+    const row1 = wrapper.find('[data-testid="stats-behavior-row"][data-profile-key="pa/m1"]')
+    expect(row1.text()).toContain('200 ±100') // 均长 200 ± 标准差 100
+    expect(row1.text()).toContain('75%') // 工具使用率 3/4
+    expect(row1.text()).toContain('25%') // Text 率 1/4
+    expect(row1.text()).toContain('4.00') // 字符/Token = 800/200
+    expect(row1.text()).toContain('读文件67%')
+    // 7 列完整：表头（对象 + 5 可排序 + 工具偏好）与每行 cell 均为 7；容器 min-w 收敛在设置页卡片宽度内（防 980px 裁掉第 7 列与展开区数值）
+    const headers = card.findAll('[role="columnheader"]')
+    expect(headers.length).toBe(7)
+    expect(headers[6]!.text()).toContain('工具偏好')
+    for (const row of card.findAll('[data-testid="stats-behavior-row"]')) {
+      expect(row.findAll('[role="cell"]').length).toBe(7)
+    }
+    expect(card.html()).not.toContain('min-w-[980px]')
+    expect(row1.findAll('[data-series-key]').length).toBe(0) // 不复用对比卡行键
+
+    // 图例与明细表色块使用分类色板 --chart-c*
+    const firstLegendStyle = wrapper.findAll('[data-testid^="stats-legend-model:"] span')[0]!
+    expect(firstLegendStyle.attributes('style')).toContain('var(--chart-c1)')
+  })
+
+  it('模型筛选独立、排序切换与点击行展开补充特征（错误率/缓存命中/思考正文比/工具集中度）', async () => {
+    const wrapper = await mountPage()
+    // 默认对比卡只选了 Top2 或 TopN，特征卡默认全选区间模型
+    expect(wrapper.findAll('[data-testid="stats-behavior-row"]').length).toBe(2)
+
+    // 取消选择 pb/m9：特征卡少一行，对比卡行数不变
+    const compareRowsBefore = wrapper.findAll('[data-testid="stats-row"]').length
+    await wrapper.find('[data-testid="stats-behavior-model-pb/m9"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="stats-behavior-row"]').length).toBe(1)
+    expect(wrapper.findAll('[data-testid="stats-row"]').length).toBe(compareRowsBefore)
+
+    // 恢复全选并排序思考率（首次点击降序 → pb/m9 0% 在后；再点升序 pb/m9 在前）
+    await wrapper.find('[data-testid="stats-behavior-select-all"]').trigger('click')
+    await wrapper.find('[data-testid="stats-behavior-sort-thinkRate"]').trigger('click')
+    await wrapper.find('[data-testid="stats-behavior-sort-thinkRate"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="stats-behavior-row"]')[0]!.attributes('data-profile-key')).toBe('pb/m9')
+
+    // 点击展开详情
+    const detailBefore = wrapper.find('[data-testid="stats-behavior-detail-pa/m1"]').exists()
+    expect(detailBefore).toBe(false)
+    await wrapper.findAll('[data-testid="stats-behavior-row"]')[1]!.trigger('click')
+    const detail = wrapper.find('[data-testid="stats-behavior-detail-pa/m1"]')
+    expect(detail.exists()).toBe(true)
+    expect(detail.text()).toContain('16.7%') // 工具错误率 1/6
+    expect(detail.text()).toContain('75%') // 缓存命中 300/(100+300)
+    expect(detail.text()).toContain('1.00') // 思考/正文 = 400/400
+  })
+
+  it('区间变化清空模型后显示特征卡空态与全选恢复', async () => {
+    const wrapper = await mountPage()
+    await wrapper.find('[data-testid="stats-behavior-model-pa/m1"]').trigger('click')
+    await wrapper.find('[data-testid="stats-behavior-model-pb/m9"]').trigger('click')
+    expect(wrapper.find('[data-testid="stats-behavior-empty"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="stats-behavior-row"]').length).toBe(0)
+    await wrapper.find('[data-testid="stats-behavior-select-all"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="stats-behavior-row"]').length).toBe(2)
+  })
+})

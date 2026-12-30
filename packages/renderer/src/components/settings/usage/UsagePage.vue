@@ -119,6 +119,8 @@
         @clear-dates="model.clearDates"
       />
 
+      <StatsBehaviorCard :rows="rows" :start="state.start" :end="state.end" />
+
       <StatsUtilityFooter v-if="data" :generated-at="data.generatedAt" :ingest="data.ingest" @cleared="model.load()" />
     </template>
   </div>
@@ -132,6 +134,7 @@ import { GroupCard } from '@taiji/ui/features/settings'
 import { statsCsvFilename } from '@taiji/core'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/composables/useToast'
+import StatsBehaviorCard from './StatsBehaviorCard.vue'
 import StatsCalendar from './StatsCalendar.vue'
 import StatsCompareCard from './StatsCompareCard.vue'
 import StatsOverview from './StatsOverview.vue'

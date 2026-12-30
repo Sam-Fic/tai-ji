@@ -294,9 +294,10 @@ export async function extractSessionFile(
   const scanAssistantContent = (
     content: unknown[],
     owner: string
-  ): { thinkChars: number; thinkCount: number; hasTools: boolean } => {
+  ): { thinkChars: number; thinkCount: number; textChars: number; hasTools: boolean } => {
     let thinkChars = 0
     let thinkCount = 0
+    let textChars = 0
     let hasTools = false
     for (const item of content) {
       if (item === null || typeof item !== 'object') continue
@@ -305,13 +306,16 @@ export async function extractSessionFile(
         thinkCount++
         const text = c.thinking
         if (typeof text === 'string') thinkChars += text.length
+      } else if (c.type === 'text') {
+        const text = c.text
+        if (typeof text === 'string') textChars += text.length
       } else if (c.type === 'toolCall') {
         hasTools = true
         const id = str(c.id)
         if (id) callOwner.set(id, owner)
       }
     }
-    return { thinkChars, thinkCount, hasTools }
+    return { thinkChars, thinkCount, textChars, hasTools }
   }
 
   // ① assistant 主桶 → m 型
@@ -322,7 +326,7 @@ export async function extractSessionFile(
     fallbackOwner = owner
     const usage = message.usage
     const content = Array.isArray(message.content) ? message.content : []
-    const { thinkChars, thinkCount, hasTools } = scanAssistantContent(content, owner)
+    const { thinkChars, thinkCount, textChars, hasTools } = scanAssistantContent(content, owner)
     const row: UsageLedgerMessageRow = {
       v: LEDGER_ROW_VERSION,
       k: key,
@@ -332,6 +336,7 @@ export async function extractSessionFile(
       o: owner,
       th: thinkChars,
       tc: thinkCount,
+      tx: textChars,
       u: extractTokens(typeof usage === 'object' && usage !== null ? (usage as Record<string, unknown>) : {}),
     }
     const dur = typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) ? message.durationMs : null

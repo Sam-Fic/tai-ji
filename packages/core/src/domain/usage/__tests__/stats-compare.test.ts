@@ -38,11 +38,14 @@ import {
   valueAt,
   weekdayShort,
   HEATMAP_DAYS,
+  STATS_SERIES_COLORS,
 } from '../stats-compare'
 
 const row = (over: Partial<UsageStatsRow> & Pick<UsageStatsRow, 'date' | 'provider' | 'model'>): UsageStatsRow => ({
   src: 'main', calls: 1, durationMs: 1000, thinkingChars: 10, thinkingCount: 1, toolCalls: 0, tools: [],
-  input: 100, output: 10, cacheRead: 50, cacheWrite: 5, costUSD: 0, ...over,
+  input: 100, output: 10, cacheRead: 50, cacheWrite: 5, costUSD: 0,
+  thinkTurns: 1, thinkingCharsSq: 100, toolCallTurns: 0, toolErrors: 0,
+  textCalls: 1, textChars: 20, textThinkChars: 10, textTokens: 10, ...over,
 })
 
 const ROWS: UsageStatsRow[] = [
@@ -121,8 +124,8 @@ describe('序列构造', () => {
     const c = buildComparison(ROWS, { ...base, hidden: new Set(['model:pa/m2']) }, 'calls')
     expect(c.series.map((s) => s.id)).toEqual(['pa/m1', 'pa/m2', 'pb/m1'])
     expect(c.xDates).toEqual(['2026-12-10', '2026-12-11', '2026-12-12'])
-    expect(c.series[0]!.color).toBe('var(--chart-p1)')
-    expect(c.series[1]!.color).toBe('var(--chart-p2)')
+    expect(c.series[0]!.color).toBe('var(--chart-c1)')
+    expect(c.series[1]!.color).toBe('var(--chart-c2)')
     expect(c.series.map((s) => s.hidden)).toEqual([false, true, false])
     expect(seriesKey(c.series[0]!)).toBe('model:pa/m1')
     expect(c.series[0]!.sub).toBe('pa')
@@ -153,11 +156,12 @@ describe('序列构造', () => {
   })
 
   it('颜色超过调色板长度时循环', () => {
-    const many = Array.from({ length: 12 }, (_, i) => row({ date: '2026-12-10', provider: 'p', model: `m${String(i).padStart(2, '0')}` }))
+    const many = Array.from({ length: 14 }, (_, i) => row({ date: '2026-12-10', provider: 'p', model: `m${String(i).padStart(2, '0')}` }))
     const c = buildComparison(many, { ...base, selectedModels: undefined }, 'calls')
-    expect(c.series).toHaveLength(12)
-    expect(c.series[10]!.color).toBe(c.series[0]!.color)
-    expect(c.series[11]!.color).toBe(c.series[1]!.color)
+    expect(c.series).toHaveLength(14)
+    expect(c.series[12]!.color).toBe(c.series[0]!.color)
+    expect(c.series[13]!.color).toBe(c.series[1]!.color)
+    expect(new Set(STATS_SERIES_COLORS).size).toBe(STATS_SERIES_COLORS.length)
   })
 })
 

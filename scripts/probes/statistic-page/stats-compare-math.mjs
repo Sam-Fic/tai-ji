@@ -38,6 +38,7 @@ const {
   fmtTokensCompact,
   listModelCatalog,
   metricValue,
+  modelColorMap,
   modelKeyOf,
   previousRange,
   providerSelectionState,
@@ -112,7 +113,13 @@ check('工具名 __proto__ 不污染原型', (() => {
 const base = { start: range.start, end: range.end, selectedModels: TOP2 }
 const cmpModel = buildComparison(ROWS, { ...base, dimension: 'model' }, 'duration')
 check('model 维度序列 = 选中模型按目录顺序', eq(cmpModel.series.map((s) => s.id), ['pa/m1', 'pb/m1']))
-check('序列配色按索引取 STATS_SERIES_COLORS', cmpModel.series[0].color === STATS_SERIES_COLORS[0] && cmpModel.series[1].color === STATS_SERIES_COLORS[1])
+const modelColors = modelColorMap(ROWS)
+// model 维度色绑定模型键（全量 rows 目录序，跨卡同色）：目录 = [pa/m1, pa/m2, pb/m1]，pa/m1 占 0 → c1，pb/m1 被 pa/m2 占去 1 → 落 2 → c3
+check('序列配色绑定模型键（modelColorMap 目录序，非序列索引）', cmpModel.series[0].color === modelColors.get('pa/m1') && cmpModel.series[0].color === STATS_SERIES_COLORS[0] && cmpModel.series[1].color === modelColors.get('pb/m1') && cmpModel.series[1].color === STATS_SERIES_COLORS[2])
+check('过滤后同一模型颜色不变（只留 pb/m1 仍是目录序色）', (() => {
+  const cmpOnlyPb = buildComparison(ROWS, { ...base, dimension: 'model', selectedModels: new Set(['pb/m1']) }, 'duration')
+  return cmpOnlyPb.series.length === 1 && cmpOnlyPb.series[0].color === modelColors.get('pb/m1')
+})())
 check('seriesKey = kind:id', seriesKey(cmpModel.series[0]) === 'model:pa/m1')
 check('xDates = 区间全部日期（14 天升序）', cmpModel.xDates.length === 14 && cmpModel.xDates[0] === D(13) && cmpModel.xDates[13] === TODAY)
 check('valueAt 按日期取值 / 无数据 0', valueAt(cmpModel.series[0], D(0), 'calls') === 5 && valueAt(cmpModel.series[0], D(5), 'calls') === 0)

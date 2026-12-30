@@ -232,6 +232,14 @@ export interface UsageLedgerMessageRow extends UsageLedgerRowBase { // oe-exempt
    * 该消息无工具调用（与 false 等价，不写省字节）。
    */
   tw?: true
+  /**
+   * 正文 text 块字符数合计（UTF-16 `.length` 口径，与 `th` 一致）。
+   *
+   * 新提取器**恒写**（含 0）；缺字段 = 该记录产生于记录本字段之前、尚未经源会话
+   * 回填（如源会话文件已删除）。聚合时仅凭 `tx !== undefined` 圈定观测子集做配对
+   * 比值（字符/Token、思考/正文比），禁止把未观测行当 0 混进分母。
+   */
+  tx?: number
 }
 
 /**
@@ -510,6 +518,31 @@ export interface UsageStatsRow { // oe-exempt:20261218:framework:账本契约类
   cacheRead: number
   cacheWrite: number
   costUSD: number
+  /**
+   * 思考特征组（全部由 m 行直接累加，口径 = `th > 0` 的非空思考回复）：
+   * `thinkTurns` = `th > 0` 的回复次数（注意与 `thinkingCount`（`tc > 0` 块存在数）区分——
+   * 部分端点会落空 `thinking: ''` 块，块存在不等于真思考了，故思考率分子用 `thinkTurns`；
+   * 分母在 stats-behavior 侧取非 zcode 回复数 `observedCalls`，纯 zcode 无样本时给 null）；
+   * `thinkingCharsSq` = m 行 `th` 的平方和（配合 `thinkingChars` 与 `thinkTurns` 可按桶
+   * 精确合并均值与总体标准差 `sqrt(E[x²]-E[x]²)`，无需把原始样本数组送出 runtime）。
+   */
+  thinkTurns: number
+  thinkingCharsSq: number
+  /** 含工具调用的回复次数（m 行 `tw === true`）→ 工具使用率 = toolCallTurns / calls。 */
+  toolCallTurns: number
+  /** t 行报错次数（`err === true`）→ 工具错误率 = toolErrors / toolCalls。 */
+  toolErrors: number
+  /**
+   * 输出字符/Token 观测子集四量（只统计 `tx !== undefined` 的 m 行，四者严格配对）：
+   * `textCalls` = 观测回复次数，`textChars` = 其正文字符和，`textThinkChars` = 其思考字符和，
+   * `textTokens` = 其 output token 和（pi 的 output 含 reasoning）。
+   * 由此得：输出字符/Token = (textChars + textThinkChars) / textTokens，思考/正文比 = textThinkChars / textChars。
+   * `textCalls === 0` 时消费方显示不可知（null/—），不得当 0 渲染。
+   */
+  textCalls: number
+  textChars: number
+  textThinkChars: number
+  textTokens: number
 }
 
 /**

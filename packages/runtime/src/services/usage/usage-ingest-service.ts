@@ -25,6 +25,7 @@ import {
 import { extractSessionFile, type ExtractContext, type ExtractResult } from './usage-session-extractor.js'
 import {
   appendRecords,
+  LEDGER_EXTRACTOR_VERSION,
   fkFromPath,
   maxGenerationByFk,
   readCursors,
@@ -300,7 +301,12 @@ async function resolveIngestPlan(
   let generation = cursor?.g ?? recordedMaxGen.get(fk) ?? 1
   let startOffset = 0
   let lineNoBase = 0
-  if (cursor) {
+  // 提取器版本落后：强制全文件重解且世代 +1（同世代重解会被聚合层首写保留去重丢掉新字段；
+  // 世代 +1 后旧世代自动退出统计，未在磁盘上的已删源文件不参与重解、旧记录保留）。
+  const extractorOutdated = cursor !== undefined && cursor.ev !== LEDGER_EXTRACTOR_VERSION
+  if (cursor && extractorOutdated) {
+    generation = Math.max(cursor.g, recordedMaxGen.get(fk) ?? 1) + 1
+  } else if (cursor) {
     const grew = fileSize > cursor.size
     const appendedCleanly = grew && (await readTailHash(path, cursor.offset)) === cursor.tailHash
     if (appendedCleanly) {
@@ -341,6 +347,7 @@ async function writeUnitCursor(
   const currentOwner = lastOwner ?? (carriedOwner && carriedOwner.ok ? carriedOwner : undefined)
   env.cursors[fk] = {
     g: plan.generation,
+    ev: LEDGER_EXTRACTOR_VERSION,
     offset: fileStat.size,
     tailHash: newTail,
     size: fileStat.size,
@@ -372,10 +379,11 @@ async function processIngestUnit(unit: { path: string; kind: 'jsonl' }, env: Uni
   rememberOwner(fk, env.source.source)
   const cursor = env.cursors[fk]
 
-  if (cursor && cursor.mtimeMs === fileStat.mtimeMs && cursor.size === fileStat.size) return
+  if (cursor && cursor.ev === LEDGER_EXTRACTOR_VERSION && cursor.mtimeMs === fileStat.mtimeMs && cursor.size === fileStat.size) return
 
   const run = env.source.runOf ? await env.source.runOf(unit.path) : null
   const plan = await resolveIngestPlan(unit.path, cursor, fileStat.size, env.recordedMaxGen, fk)
+  const isFullRescan = plan.startOffset === 0
 
   const extract = await extractSessionFile(unit.path, {
     fk,
@@ -384,9 +392,9 @@ async function processIngestUnit(unit: { path: string; kind: 'jsonl' }, env: Uni
     engine: 'pi',
     run,
     startOffset: plan.startOffset,
-    ownerSeqBase: cursor?.ownerSeq ?? 0,
+    ownerSeqBase: isFullRescan ? 0 : (cursor?.ownerSeq ?? 0),
     linesAlreadyProcessed: plan.lineNoBase,
-    carryOwner: carriedOwnerFrom(cursor),
+    carryOwner: isFullRescan ? undefined : carriedOwnerFrom(cursor),
   })
   env.counters.skippedLines += extract.skippedLines
   // 读取中途失败：计数可见但不推进游标（未解析段下次重解；部分事件已入 pending，

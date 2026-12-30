@@ -95,21 +95,24 @@ export const DEFAULT_SELECTED_DATES = 3
 export const DEFAULT_TOP_MODELS = 2
 
 /**
- * 系列配色：按序列索引循环取。值 = 主题 token，不硬编码 hex——暗色/亮色/预设主题
- * 由 token 自适应。p1–p5 对应 `--chart-p1..5`；p6 起用 accent 与 neutral 中间调补足
- * 10 色，超过 10 条序列回到 p1。
+ * 系列配色：按序列索引循环取 `--chart-c1..c12` 分类色板（12 个独立色相，明暗主题两套值）。
+ *
+ * 不复用旧的 5 档灰阶墨色系：相邻模型全是深浅灰，且旧表在索引 6–9 重复引用灰阶，
+ * 前几条模型颜色几乎无法区分。
  */
 export const STATS_SERIES_COLORS: readonly string[] = [
-  'var(--chart-p1)',
-  'var(--chart-p2)',
-  'var(--chart-p3)',
-  'var(--chart-p4)',
-  'var(--chart-p5)',
-  'var(--accent)',
-  'var(--chart-p3)',
-  'var(--chart-p1)',
-  'var(--chart-p4)',
-  'var(--chart-p2)',
+  'var(--chart-c1)',
+  'var(--chart-c2)',
+  'var(--chart-c3)',
+  'var(--chart-c4)',
+  'var(--chart-c5)',
+  'var(--chart-c6)',
+  'var(--chart-c7)',
+  'var(--chart-c8)',
+  'var(--chart-c9)',
+  'var(--chart-c10)',
+  'var(--chart-c11)',
+  'var(--chart-c12)',
 ]
 
 const MS_PER_SECOND = 1000
@@ -430,13 +433,23 @@ export function buildComparison(rows: readonly UsageStatsRow[], state: StatsComp
       break
     }
   }
-  // 颜色按序列索引统一分配（稳定：同一顺序同一色）
-  series.forEach((s, i) => { s.color = seriesColor(i) })
+  // model 维度颜色绑定模型键（全量 rows 目录序，跨卡同色、过滤/重排不变色）；其他维度按序列索引分配
+  const modelColors = modelColorMap(rows)
+  series.forEach((s, i) => { s.color = s.kind === 'model' ? (modelColors.get(s.id) ?? seriesColor(i)) : seriesColor(i) })
   return { series, xDates, metric }
 }
 
-/** 系列配色：按序列索引循环取（kind/id 参数已退役——色只随索引，稳定：同一顺序同一色）。 */
-function seriesColor(index: number): string {
+/**
+ * 模型颜色唯一单源：按 `listModelCatalog`（provider asc / model asc 层级序）为每个模型键
+ * 固定分配一个分类色。对比图、图例、明细表与模型使用特征卡共用此映射，保证同一模型
+ * 在任何卡片、任何筛选与排序下颜色一致。
+ */
+export function modelColorMap(rows: readonly UsageStatsRow[]): Map<string, string> {
+  return new Map(listModelCatalog(rows).keys.map((k, i) => [k, seriesColor(i)]))
+}
+
+/** 系列配色：按序列索引循环取（色随序列索引，同一目录顺序下同一模型跨卡同色）。 */
+export function seriesColor(index: number): string {
   return STATS_SERIES_COLORS[index % STATS_SERIES_COLORS.length] ?? STATS_SERIES_COLORS[0]!
 }
 
