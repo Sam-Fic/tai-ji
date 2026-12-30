@@ -70,7 +70,8 @@ const TODAY = '2026-12-18'
 const D = (n) => addDaysISO(TODAY, -n)
 const row = (o) => ({
   src: 'main', calls: 0, durationMs: 0, thinkingChars: 0, thinkingCount: 0, toolCalls: 0, tools: [],
-  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUSD: 0, ...o,
+  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUSD: 0,
+  replyTextOnly: 0, replyThinkOnly: 0, replyToolOnly: 0, replyThinkTool: 0, ...o,
 })
 const ROWS = [
   row({ date: D(0), provider: 'pa', model: 'm1', calls: 5, durationMs: 5000, thinkingChars: 300, thinkingCount: 2, toolCalls: 3, tools: [{ name: 'bash', count: 2 }, { name: 'read', count: 1 }], input: 1000, output: 100, cacheRead: 500, cacheWrite: 50 }),

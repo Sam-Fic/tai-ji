@@ -1,7 +1,8 @@
 <!--
   StatsBehaviorCard · 模型使用特征卡（独立于概览/对比两卡，不改动它们的指标）。
-  展示与用量规模无关的模型行为画像：思考率、思考均长/波动（±标准差）、工具使用率、Text 率、
-  字符/Token 比、工具偏好（Top3 + Top1 集中度）、思考/正文比、单次并行工具数、工具错误率、缓存命中率。
+  展示与用量规模无关的模型行为画像：思考率、思考均长/波动（±标准差/CV）、工具使用率、Text 率、
+  字符/Token 比、工具偏好（Top3 + Top1 集中度）、思考/正文比、单次并行工具数、工具错误率、缓存命中率；
+  展开区另附回复形态四象限构成与工具功能族画像（非 zcode 回复口径）。
   区间跟随顶部大盘区间，模型跟随「特征模型」胶囊选择（与对比卡选择相互独立、不互相干扰）。
 -->
 <template>
@@ -120,9 +121,53 @@
             <div
               v-if="expanded.has(p.key)"
               role="row"
-              class="border-b border-hairline bg-bg-input px-[12px] py-[8px]"
+              class="flex flex-col gap-[10px] border-b border-hairline bg-bg-input px-[12px] py-[8px]"
               :data-testid="`stats-behavior-detail-${p.key}`"
             >
+              <div :data-testid="`stats-behavior-quadrants-${p.key}`" class="flex flex-col gap-[4px]">
+                <div class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('settings.usage.behaviorReplyMix') }}</div>
+                <span v-if="p.replyQuadrants === null" class="text-[length:var(--text-xs)] text-neutral-dim">—</span>
+                <template v-else>
+                  <div class="flex h-[8px] w-full overflow-hidden rounded-[var(--radius-sm)]">
+                    <span
+                      v-for="seg in quadrantSegments(p.replyQuadrants)"
+                      :key="seg.key"
+                      :data-quadrant="seg.key"
+                      :style="{ width: seg.width, background: seg.background }"
+                    />
+                  </div>
+                  <div class="flex flex-wrap gap-x-[12px] gap-y-[2px] text-[length:var(--text-2xs)]">
+                    <span v-for="item in quadrantLegend(p.replyQuadrants)" :key="item.key" class="flex items-center gap-[4px]">
+                      <span class="size-[8px] shrink-0 rounded-[2px]" :style="{ background: item.color }" aria-hidden="true" />
+                      <span class="text-neutral-mid">{{ item.label }}</span>
+                      <span class="font-mono tabular-nums text-neutral-fg-2">{{ item.pct }}</span>
+                    </span>
+                  </div>
+                </template>
+              </div>
+
+              <div :data-testid="`stats-behavior-toolfamilies-${p.key}`" class="flex flex-col gap-[4px]">
+                <div class="text-[length:var(--text-2xs)] text-neutral-mid">{{ t('settings.usage.behaviorToolFamilies') }}</div>
+                <span v-if="p.toolFamilies.length === 0" class="text-[length:var(--text-xs)] text-neutral-dim">—</span>
+                <template v-else>
+                  <div class="flex h-[8px] w-full overflow-hidden rounded-[var(--radius-sm)]">
+                    <span
+                      v-for="seg in familySegments(p.toolFamilies)"
+                      :key="seg.key"
+                      :data-tool-family="seg.key"
+                      :style="{ width: seg.width, background: seg.background }"
+                    />
+                  </div>
+                  <div class="flex flex-wrap gap-x-[12px] gap-y-[2px] text-[length:var(--text-2xs)]">
+                    <span v-for="item in familyLegend(p.toolFamilies)" :key="item.key" class="flex items-center gap-[4px]">
+                      <span class="size-[8px] shrink-0 rounded-[2px]" :style="{ background: item.color }" aria-hidden="true" />
+                      <span class="text-neutral-mid">{{ item.label }}</span>
+                      <span class="font-mono tabular-nums text-neutral-fg-2">{{ item.pct }}</span>
+                    </span>
+                  </div>
+                </template>
+              </div>
+
               <dl class="grid grid-cols-1 gap-x-[24px] gap-y-[4px] text-[length:var(--text-xs)] sm:grid-cols-2 lg:grid-cols-3">
                 <div v-for="item in detailItems(p)" :key="item.label" class="flex min-w-0 items-center justify-between gap-[8px] border-b border-hairline py-[3px]">
                   <dt class="min-w-0 truncate text-neutral-mid">{{ item.label }}</dt>
@@ -154,8 +199,11 @@ import {
   modelColorMap,
   toolDisplayName,
   type BehaviorProfile,
+  type BehaviorQuadrants,
   type BehaviorSortDir,
   type BehaviorSortKey,
+  type BehaviorToolFamilyItem,
+  type ToolFamily,
 } from '@taiji/core'
 import type { UsageStatsRow } from '@taiji/shared'
 
@@ -261,6 +309,63 @@ function toggleExpand(key: string): void {
   expanded.value = next
 }
 
+/** 占比（0..1）→ 堆叠横条宽度字符串（小数位足够平滑，四段合计不因舍入产生可见缝隙）。 */
+const PCT_WIDTH_SCALE = 100
+const PCT_WIDTH_DECIMALS = 4
+function pctWidth(share: number): string {
+  return `${(share * PCT_WIDTH_SCALE).toFixed(PCT_WIDTH_DECIMALS)}%`
+}
+
+/** 堆叠横条段（width 已含 % 单位）。 */
+interface StackSegment {
+  key: string
+  width: string
+  background: string
+}
+
+/** 图例项（色点 + 中文名 + 百分比）。 */
+interface StackLegendItem {
+  key: string
+  label: string
+  color: string
+  pct: string
+}
+
+/** 四象限展示序与分类色板固定映射（textOnly→c3 / thinkOnly→c4 / toolOnly→c2 / thinkTool→c1）。 */
+const QUADRANT_META: readonly { key: keyof BehaviorQuadrants; labelKey: string; color: string }[] = [
+  { key: 'textOnly', labelKey: 'settings.usage.behaviorReplyTextOnly', color: 'var(--chart-c3)' },
+  { key: 'thinkOnly', labelKey: 'settings.usage.behaviorReplyThinkOnly', color: 'var(--chart-c4)' },
+  { key: 'toolOnly', labelKey: 'settings.usage.behaviorReplyToolOnly', color: 'var(--chart-c2)' },
+  { key: 'thinkTool', labelKey: 'settings.usage.behaviorReplyThinkTool', color: 'var(--chart-c1)' },
+]
+
+/** 功能族 → 分类色板固定映射（与四象限共用色板，同段不撞色）。 */
+const FAMILY_META: Record<ToolFamily, { labelKey: string; color: string }> = {
+  explore: { labelKey: 'settings.usage.behaviorFamilyExplore', color: 'var(--chart-c1)' },
+  edit: { labelKey: 'settings.usage.behaviorFamilyEdit', color: 'var(--chart-c2)' },
+  exec: { labelKey: 'settings.usage.behaviorFamilyExec', color: 'var(--chart-c3)' },
+  web: { labelKey: 'settings.usage.behaviorFamilyWeb', color: 'var(--chart-c7)' },
+  delegate: { labelKey: 'settings.usage.behaviorFamilyDelegate', color: 'var(--chart-c4)' },
+  plan: { labelKey: 'settings.usage.behaviorFamilyPlan', color: 'var(--chart-c6)' },
+  other: { labelKey: 'settings.usage.behaviorFamilyOther', color: 'var(--chart-c12)' },
+}
+
+function quadrantSegments(q: BehaviorQuadrants): StackSegment[] {
+  return QUADRANT_META.map((m) => ({ key: m.key, width: pctWidth(q[m.key]), background: m.color }))
+}
+
+function quadrantLegend(q: BehaviorQuadrants): StackLegendItem[] {
+  return QUADRANT_META.map((m) => ({ key: m.key, label: t(m.labelKey), color: m.color, pct: fmtBehaviorPct(q[m.key]) }))
+}
+
+function familySegments(items: readonly BehaviorToolFamilyItem[]): StackSegment[] {
+  return items.map((f) => ({ key: f.family, width: pctWidth(f.share), background: FAMILY_META[f.family].color }))
+}
+
+function familyLegend(items: readonly BehaviorToolFamilyItem[]): StackLegendItem[] {
+  return items.map((f) => ({ key: f.family, label: t(FAMILY_META[f.family].labelKey), color: FAMILY_META[f.family].color, pct: fmtBehaviorPct(f.share) }))
+}
+
 function detailItems(p: BehaviorProfile): { label: string; value: string }[] {
   return [
     { label: t('settings.usage.behaviorBlockThinkRate'), value: fmtBehaviorPct(p.blockThinkRate) },
@@ -269,6 +374,9 @@ function detailItems(p: BehaviorProfile): { label: string; value: string }[] {
     { label: t('settings.usage.behaviorToolErrorRate'), value: fmtBehaviorPct(p.toolErrorRate, 1) },
     { label: t('settings.usage.behaviorCacheHitRate'), value: fmtBehaviorPct(p.cacheHitRate) },
     { label: t('settings.usage.behaviorTopToolShare'), value: fmtBehaviorPct(p.topToolShare) },
+    { label: t('settings.usage.behaviorThinkCv'), value: fmtBehaviorRatio(p.thinkCv) },
+    { label: t('settings.usage.behaviorReadWriteRatio'), value: fmtBehaviorRatio(p.readWriteRatio) },
+    { label: t('settings.usage.behaviorDelegateRate'), value: fmtBehaviorPct(p.delegateRate) },
   ]
 }
 </script>

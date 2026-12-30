@@ -96,12 +96,26 @@ try {
       d10.thinkTurns === 1 && d10.thinkingCharsSq === 144 && d10.toolCallTurns === 2
       && d10.textCalls === 2 && d10.textChars === 4 && d10.textThinkChars === 12 && d10.textTokens === 150,
       JSON.stringify(d10))
+    // 回复形态四象限（互斥 Σ=calls）：第一条 m 行思考+read → thinkTool；第二条无思考带 custom_tool → toolOnly
+    check('四象限：thinkTool=1 / toolOnly=1（互斥，其余 0）',
+      d10.replyThinkTool === 1 && d10.replyToolOnly === 1 && d10.replyThinkOnly === 0 && d10.replyTextOnly === 0,
+      JSON.stringify([d10.replyTextOnly, d10.replyThinkOnly, d10.replyToolOnly, d10.replyThinkTool]))
   }
 
   const d11 = rows.find((r) => r.date === '2026-12-11' && r.provider === 'pa')
   check('pa/m1@12-11 思考 3 字 + grep×1', !!d11 && d11.thinkingChars === 3 && d11.toolCalls === 1 && d11.tools[0]?.name === 'grep')
+  check('pa/m1@12-11 四象限：thinkTool=1（thinking 与 grep 同一条回复）',
+    !!d11 && d11.replyThinkTool === 1 && d11.replyTextOnly + d11.replyThinkOnly + d11.replyToolOnly === 0,
+    JSON.stringify(d11))
+  const m2 = rows.find((r) => r.model === 'm2')
+  check('pb/m2 四象限：textOnly=1（无思考无工具）',
+    !!m2 && m2.replyTextOnly === 1 && m2.replyThinkOnly + m2.replyToolOnly + m2.replyThinkTool === 0,
+    JSON.stringify(m2))
   const m3 = rows.find((r) => r.model === 'm3')
   check('pb/m3 无工具无思考（tools=[]、thinkingCount=0）', !!m3 && m3.tools.length === 0 && m3.thinkingCount === 0 && m3.thinkingChars === 0)
+  check('pb/m3 四象限：textOnly=1',
+    !!m3 && m3.replyTextOnly === 1 && m3.replyThinkOnly + m3.replyToolOnly + m3.replyThinkTool === 0,
+    JSON.stringify(m3))
 
   // provider / model 动态（不硬编码）
   const catalog = listModelCatalog(rows)

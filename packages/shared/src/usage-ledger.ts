@@ -543,6 +543,19 @@ export interface UsageStatsRow { // oe-exempt:20261218:framework:账本契约类
   textChars: number
   textThinkChars: number
   textTokens: number
+  /**
+   * 回复形态四象限计数（互斥且穷尽，Σ = `calls`）：每条 m 行按「是否有非空思考文本
+   * （`th > 0`）」×「是否带工具调用（`tw === true`）」落入且仅落入一类——
+   * `replyTextOnly` = `th <= 0` 且无工具、`replyThinkOnly` = `th > 0` 且无工具、
+   * `replyToolOnly` = `th <= 0` 且带工具、`replyThinkTool` = `th > 0` 且带工具。
+   * zcode 行 `th` 硬编码 0 且历史行无 `tw`，计数照常累加，但消费方（stats-behavior
+   * 画像）只取非 zcode 行计数（与思考/工具比率的 `observedCalls` 分母一致），
+   * 纯 zcode 模型的四象限占比为 null——历史数据不可靠就不展示，不产假构成。
+   */
+  replyTextOnly: number
+  replyThinkOnly: number
+  replyToolOnly: number
+  replyThinkTool: number
 }
 
 /**

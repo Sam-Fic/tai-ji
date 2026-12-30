@@ -153,6 +153,10 @@ interface StatsBucket {
   textChars: number
   textThinkChars: number
   textTokens: number
+  replyTextOnly: number
+  replyThinkOnly: number
+  replyToolOnly: number
+  replyThinkTool: number
 }
 
 /** 对比统计行投影：桶 → 契约行（date/provider/model/src 升序；工具计数 count desc/name asc）。 */
@@ -191,6 +195,10 @@ function projectStatsRows(buckets: Map<string, StatsBucket>): UsageStatsRow[] {
       textChars: bucket.textChars,
       textThinkChars: bucket.textThinkChars,
       textTokens: bucket.textTokens,
+      replyTextOnly: bucket.replyTextOnly,
+      replyThinkOnly: bucket.replyThinkOnly,
+      replyToolOnly: bucket.replyToolOnly,
+      replyThinkTool: bucket.replyThinkTool,
     }))
 }
 
@@ -226,6 +234,22 @@ function toSourceTotals(metrics: MetricsLike): UsageAnalysisSourceTotals {
  * @param filter 筛选条件
  * @param now 参照「今天」（注入便于测试）
  */
+/**
+ * 回复形态四象限计数（互斥且穷尽：`th > 0` × `tw === true`，Σ = 该桶 `calls`）。
+ * 抽成独立纯函数（无闭包引用）：四分支是完整判定树，内联进累加链会把聚合器主函数的
+ * 行数与圈复杂度都顶过限。
+ */
+function accumulateReplyQuadrant(bucket: StatsBucket, event: UsageLedgerMessageRow): void {
+  if (event.th > 0) {
+    if (event.tw === true) bucket.replyThinkTool += 1
+    else bucket.replyThinkOnly += 1
+  } else if (event.tw === true) {
+    bucket.replyToolOnly += 1
+  } else {
+    bucket.replyTextOnly += 1
+  }
+}
+
 /**
  * 聚合器（增量喂数形态）：runtime 侧经 streamLedger 两遍逐行喂数，事件记录**零驻留**
  * （100× 规模 ≈ 537 万条，全量数组堆峰值超预算一个数量级——合入点审查 AB2）。
@@ -423,6 +447,7 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
       bucket.thinkingCharsSq = saturatingAdd(bucket.thinkingCharsSq, event.th * event.th)
     }
     if (event.tw === true) bucket.toolCallTurns += 1
+    accumulateReplyQuadrant(bucket, event)
     if (event.tx !== undefined) {
       bucket.textCalls += 1
       bucket.textChars = saturatingAdd(bucket.textChars, event.tx)
@@ -466,6 +491,10 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
         textChars: 0,
         textThinkChars: 0,
         textTokens: 0,
+        replyTextOnly: 0,
+        replyThinkOnly: 0,
+        replyToolOnly: 0,
+        replyThinkTool: 0,
       }
       statsBuckets.set(key, bucket)
     }

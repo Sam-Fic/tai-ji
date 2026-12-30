@@ -587,9 +587,10 @@ describe('模型使用特征卡（独立于概览与对比两卡）', () => {
   const BEHAVIOR_ROWS = [
     makeStatsRow({
       date: daysAgo(0), provider: 'pa', model: 'm1', calls: 4, thinkingChars: 400, thinkingCount: 3,
-      thinkTurns: 2, thinkingCharsSq: 100_000, toolCallTurns: 3, toolCalls: 6, toolErrors: 1,
+      thinkTurns: 2, thinkingCharsSq: 100_000, toolCallTurns: 3, toolCalls: 9, toolErrors: 1,
       textCalls: 4, textChars: 400, textThinkChars: 400, textTokens: 200,
-      tools: [{ name: 'read', count: 4 }, { name: 'bash', count: 2 }],
+      replyTextOnly: 1, replyThinkOnly: 1, replyToolOnly: 0, replyThinkTool: 2,
+      tools: [{ name: 'read', count: 4 }, { name: 'bash', count: 2 }, { name: 'edit', count: 2 }, { name: 'subagent_start', count: 1 }],
       input: 100, cacheRead: 300, output: 200,
     }),
     makeStatsRow({
@@ -621,7 +622,7 @@ describe('模型使用特征卡（独立于概览与对比两卡）', () => {
     expect(row1.text()).toContain('75%') // 工具使用率 3/4
     expect(row1.text()).toContain('25%') // Text 率 1/4
     expect(row1.text()).toContain('4.00') // 字符/Token = 800/200
-    expect(row1.text()).toContain('读文件67%')
+    expect(row1.text()).toContain('读文件44%') // 工具偏好 Top1 = read 4/9
     // 7 列完整：表头（对象 + 5 可排序 + 工具偏好）与每行 cell 均为 7；容器 min-w 收敛在设置页卡片宽度内（防 980px 裁掉第 7 列与展开区数值）
     const headers = card.findAll('[role="columnheader"]')
     expect(headers.length).toBe(7)
@@ -637,7 +638,7 @@ describe('模型使用特征卡（独立于概览与对比两卡）', () => {
     expect(firstLegendStyle.attributes('style')).toContain('var(--chart-c1)')
   })
 
-  it('模型筛选独立、排序切换与点击行展开补充特征（错误率/缓存命中/思考正文比/工具集中度）', async () => {
+  it('模型筛选独立、排序切换与点击行展开补充特征（错误率/缓存命中/思考正文比/工具集中度/回复形态/工具功能族/思考CV）', async () => {
     const wrapper = await mountPage()
     // 默认对比卡只选了 Top2 或 TopN，特征卡默认全选区间模型
     expect(wrapper.findAll('[data-testid="stats-behavior-row"]').length).toBe(2)
@@ -660,9 +661,35 @@ describe('模型使用特征卡（独立于概览与对比两卡）', () => {
     await wrapper.findAll('[data-testid="stats-behavior-row"]')[1]!.trigger('click')
     const detail = wrapper.find('[data-testid="stats-behavior-detail-pa/m1"]')
     expect(detail.exists()).toBe(true)
-    expect(detail.text()).toContain('16.7%') // 工具错误率 1/6
+    expect(detail.text()).toContain('11.1%') // 工具错误率 1/9
     expect(detail.text()).toContain('75%') // 缓存命中 300/(100+300)
     expect(detail.text()).toContain('1.00') // 思考/正文 = 400/400
+
+    // 回复形态四象限：4 段在场，图例百分比对应用造数据（1/1/0/2 → 25%/25%/0%/50%）
+    const quadrants = wrapper.find('[data-testid="stats-behavior-quadrants-pa/m1"]')
+    expect(quadrants.exists()).toBe(true)
+    expect(quadrants.findAll('[data-quadrant]').length).toBe(4)
+    expect(quadrants.text()).toContain('纯文本')
+    expect(quadrants.text()).toContain('25%')
+    expect(quadrants.text()).toContain('仅工具')
+    expect(quadrants.text()).toContain('0%')
+    expect(quadrants.text()).toContain('50%')
+
+    // 工具功能族：4 个非零族（探查/改码/执行/委派，总 9 次）
+    const families = wrapper.find('[data-testid="stats-behavior-toolfamilies-pa/m1"]')
+    expect(families.exists()).toBe(true)
+    expect(families.findAll('[data-tool-family]').length).toBe(4)
+    expect(families.text()).toContain('探查')
+    expect(families.text()).toContain('44%')
+
+    // 展开详情新增三项指纹（CV 100/200 = 0.50；读:写 = 4/2 = 2.00；委派率 1/9 = 11%）
+    const fingerprint = wrapper.find('[data-testid="stats-behavior-detail-pa/m1"] dl')
+    expect(fingerprint.text()).toContain('思考变异系数 CV')
+    expect(fingerprint.text()).toContain('0.50')
+    expect(fingerprint.text()).toContain('读:写工具比')
+    expect(fingerprint.text()).toContain('2.00')
+    expect(fingerprint.text()).toContain('委派率')
+    expect(fingerprint.text()).toContain('11%')
   })
 
   it('区间变化清空模型后显示特征卡空态与全选恢复', async () => {

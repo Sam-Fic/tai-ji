@@ -45,7 +45,8 @@ const row = (over: Partial<UsageStatsRow> & Pick<UsageStatsRow, 'date' | 'provid
   src: 'main', calls: 1, durationMs: 1000, thinkingChars: 10, thinkingCount: 1, toolCalls: 0, tools: [],
   input: 100, output: 10, cacheRead: 50, cacheWrite: 5, costUSD: 0,
   thinkTurns: 1, thinkingCharsSq: 100, toolCallTurns: 0, toolErrors: 0,
-  textCalls: 1, textChars: 20, textThinkChars: 10, textTokens: 10, ...over,
+  textCalls: 1, textChars: 20, textThinkChars: 10, textTokens: 10,
+  replyTextOnly: 0, replyThinkOnly: 0, replyToolOnly: 0, replyThinkTool: 0, ...over,
 })
 
 const ROWS: UsageStatsRow[] = [

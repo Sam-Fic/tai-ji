@@ -43,6 +43,10 @@ export interface StatsRowInput {
   textChars?: number
   textThinkChars?: number
   textTokens?: number
+  replyTextOnly?: number
+  replyThinkOnly?: number
+  replyToolOnly?: number
+  replyThinkTool?: number
 }
 
 /** 单行 statsRows（未给的字段取 0）。 */
@@ -61,6 +65,10 @@ export function makeStatsRow(input: StatsRowInput): UsageStatsRow {
     textChars: 0,
     textThinkChars: 0,
     textTokens: 0,
+    replyTextOnly: 0,
+    replyThinkOnly: 0,
+    replyToolOnly: 0,
+    replyThinkTool: 0,
     toolCalls: 0,
     tools: [],
     input: 0,

@@ -7,18 +7,21 @@ import { describe, expect, it } from 'vitest'
 import type { UsageStatsRow } from '@taiji/shared'
 import { STATS_SERIES_COLORS } from '../stats-compare'
 import {
+  TOOL_FAMILY_ORDER,
   buildBehaviorProfiles,
   fmtBehaviorPct,
   fmtBehaviorRatio,
   sortBehaviorProfiles,
   stdFromMoments,
+  toolFamilyOf,
 } from '../stats-behavior'
 
 const row = (over: Partial<UsageStatsRow> & Pick<UsageStatsRow, 'provider' | 'model'>): UsageStatsRow => ({
   date: '2026-12-20', src: 'main', calls: 0, durationMs: 0, thinkingChars: 0, thinkingCount: 0, toolCalls: 0,
   tools: [], input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUSD: 0,
   thinkTurns: 0, thinkingCharsSq: 0, toolCallTurns: 0, toolErrors: 0,
-  textCalls: 0, textChars: 0, textThinkChars: 0, textTokens: 0, ...over,
+  textCalls: 0, textChars: 0, textThinkChars: 0, textTokens: 0,
+  replyTextOnly: 0, replyThinkOnly: 0, replyToolOnly: 0, replyThinkTool: 0, ...over,
 })
 
 const RANGE = { start: '2026-12-01', end: '2026-12-31' }
@@ -143,8 +146,109 @@ describe('模型特征画像口径', () => {
     expect(zOnly.toolsPerToolTurn).toBeNull()
     expect(zOnly.toolErrorRate).toBeCloseTo(0.2)
     expect(zOnly.topTools[0]!.name).toBe('read')
+    // 四象限与功能族同口径：zcode 行不计入（纯 zcode 模型给 null / 空数组）
+    expect(zOnly.replyQuadrants).toBeNull()
+    expect(zOnly.toolFamilies).toEqual([])
+    expect(zOnly.delegateRate).toBeNull()
 
     const mixed = profiles.find((p) => p.key === 'z/pi-m')!
     expect(mixed.thinkRate).toBeCloseTo(3 / 4) // 分母只含非 zcode 的 4 次回复，不是 10 次
+  })
+})
+
+describe('回复形态四象限 / 工具功能族 / 思考 CV 指纹', () => {
+  it('toolFamilyOf 按优先级裁决（委派>联网>规划>执行>改码>探查），词表外归 other', () => {
+    expect(toolFamilyOf('bash')).toBe('exec')
+    expect(toolFamilyOf('read')).toBe('explore')
+    expect(toolFamilyOf('grep')).toBe('explore')
+    expect(toolFamilyOf('edit')).toBe('edit')
+    expect(toolFamilyOf('write')).toBe('edit')
+    expect(toolFamilyOf('apply_patch')).toBe('edit')
+    expect(toolFamilyOf('web_search')).toBe('web') // 联网在探查前（search 也是探查词）
+    expect(toolFamilyOf('web_fetch')).toBe('web')
+    expect(toolFamilyOf('subagent_start')).toBe('delegate')
+    expect(toolFamilyOf('workflow_run')).toBe('delegate') // workflow 优先于 run(exec)
+    expect(toolFamilyOf('todo')).toBe('plan')
+    expect(toolFamilyOf('todo_write')).toBe('plan') // 规划在改码前（write 也是改码词）
+    expect(toolFamilyOf('codemode')).toBe('other')
+    expect(toolFamilyOf('ask_user')).toBe('other')
+    expect(toolFamilyOf('totally_unknown')).toBe('other')
+    expect(toolFamilyOf('Web_Search')).toBe('web') // 大小写不敏感
+    expect(TOOL_FAMILY_ORDER).toEqual(['explore', 'edit', 'exec', 'web', 'delegate', 'plan', 'other'])
+  })
+
+  it('四象限：互斥四类占比和为 1；zcode 行不进分母；纯 zcode 为 null', () => {
+    const p = buildBehaviorProfiles([
+      row({
+        provider: 'pa', model: 'm1', calls: 10, thinkTurns: 6, toolCallTurns: 6,
+        replyTextOnly: 2, replyThinkOnly: 2, replyToolOnly: 2, replyThinkTool: 4,
+      }),
+    ], RANGE)[0]!
+    expect(p.replyQuadrants).toEqual({ textOnly: 0.2, thinkOnly: 0.2, toolOnly: 0.2, thinkTool: 0.4 })
+    const q = p.replyQuadrants!
+    expect(q.textOnly + q.thinkOnly + q.toolOnly + q.thinkTool).toBeCloseTo(1)
+
+    // 混入 zcode 行：其四象限计数不进占比（分母只含非 zcode 的 4 次回复）
+    const mixed = buildBehaviorProfiles([
+      row({ provider: 'z', model: 'm', src: 'zcode', calls: 10, replyTextOnly: 10 }),
+      row({ provider: 'z', model: 'm', calls: 4, thinkTurns: 2, toolCallTurns: 2, replyTextOnly: 1, replyThinkOnly: 1, replyToolOnly: 1, replyThinkTool: 1 }),
+    ], RANGE).find((x) => x.key === 'z/m')!
+    expect(mixed.replyQuadrants).toEqual({ textOnly: 0.25, thinkOnly: 0.25, toolOnly: 0.25, thinkTool: 0.25 })
+
+    const zOnly = buildBehaviorProfiles([
+      row({ provider: 'z', model: 'solo', src: 'zcode', calls: 8, replyTextOnly: 8 }),
+    ], RANGE)[0]!
+    expect(zOnly.replyQuadrants).toBeNull()
+  })
+
+  it('工具族：按 TOOL_FAMILY_ORDER 过滤零并 share 正确，读:写比 / 委派率派生；无工具为 []/null', () => {
+    const p = buildBehaviorProfiles([
+      row({
+        provider: 'pa', model: 'm1', calls: 6,
+        tools: [
+          { name: 'read', count: 4 }, { name: 'bash', count: 2 }, { name: 'edit', count: 2 },
+          { name: 'web_search', count: 1 }, { name: 'subagent_start', count: 1 },
+          { name: 'todo_write', count: 1 }, { name: 'codemode', count: 1 },
+        ],
+      }),
+    ], RANGE)[0]!
+    // 探查 4 / 改码 2 / 执行 2 / 联网 1 / 委派 1 / 规划 1 / 其他 1，共 12 次工具调用
+    expect(p.toolFamilies.map((f) => f.family)).toEqual(['explore', 'edit', 'exec', 'web', 'delegate', 'plan', 'other'])
+    expect(p.toolFamilies.map((f) => f.count)).toEqual([4, 2, 2, 1, 1, 1, 1])
+    expect(p.toolFamilies.every((f) => Math.abs(f.share - f.count / 12) < 1e-12)).toBe(true)
+    expect(p.readWriteRatio).toBeCloseTo(2)
+    expect(p.delegateRate).toBeCloseTo(1 / 12)
+
+    const noTools = buildBehaviorProfiles([row({ provider: 'pa', model: 'm2', calls: 3 })], RANGE)[0]!
+    expect(noTools.toolFamilies).toEqual([])
+    expect(noTools.readWriteRatio).toBeNull()
+    expect(noTools.delegateRate).toBeNull()
+
+    // 只有探查族（无改码调用）→ 读:写比不可知为 null；委派 0 是真 0 不是 null
+    const exploreOnly = buildBehaviorProfiles([row({ provider: 'pa', model: 'm3', calls: 2, tools: [{ name: 'grep', count: 3 }] })], RANGE)[0]!
+    expect(exploreOnly.toolFamilies.map((f) => f.family)).toEqual(['explore'])
+    expect(exploreOnly.readWriteRatio).toBeNull()
+    expect(exploreOnly.delegateRate).toBeCloseTo(0)
+  })
+
+  it('思考 CV = 标准差 ÷ 均长；单样本不可知为 null；等值样本为 0', () => {
+    const p = buildBehaviorProfiles([
+      row({ provider: 'pa', model: 'm1', calls: 2, thinkTurns: 2, thinkingChars: 400, thinkingCharsSq: 100_000 }),
+    ], RANGE)[0]!
+    expect(p.thinkAvgChars).toBe(200)
+    expect(p.thinkStdChars).toBe(100)
+    expect(p.thinkCv).toBeCloseTo(0.5)
+
+    const single = buildBehaviorProfiles([
+      row({ provider: 'pa', model: 'm2', calls: 1, thinkTurns: 1, thinkingChars: 50, thinkingCharsSq: 2_500 }),
+    ], RANGE)[0]!
+    expect(single.thinkStdChars).toBeNull()
+    expect(single.thinkCv).toBeNull()
+
+    const flat = buildBehaviorProfiles([
+      row({ provider: 'pa', model: 'm3', calls: 2, thinkTurns: 2, thinkingChars: 200, thinkingCharsSq: 20_000 }),
+    ], RANGE)[0]!
+    expect(flat.thinkStdChars).toBe(0)
+    expect(flat.thinkCv).toBe(0)
   })
 })

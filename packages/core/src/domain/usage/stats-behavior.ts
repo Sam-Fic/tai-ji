@@ -12,6 +12,12 @@
  *   （无工具调用回复占比 = `1 - 工具使用率`），两者互补相加为 100%；
  * - 思考/工具/Text 三个比率的分母 `observedCalls` 排除 zcode 行（zcode 不记思考文本且历史行缺 `tw`，
  *   混入会产假 0 或虚高 Text 率）；纯 zcode 模型分母为 0 时给 null 显示 `—`；
+ * - 回复形态四象限（replyQuadrants）：每条非 zcode 回复按「`th > 0` × `tw === true`」落入
+ *   纯文本/仅思考/仅工具/思考+工具 四类之一，占比分母与 `observedCalls` 一致，四者和为 1；
+ * - 工具功能族（toolFamilies）：非 zcode 行的工具调用按名（小写切 token）归入
+ *   探查/改码/执行/联网/委派/规划/其他 七族（`toolFamilyOf` 优先级裁决），
+ *   share 分母 = 非 zcode 工具调用总数；读:写比与委派率同源派生；
+ * - 思考变异系数 CV = `thinkStdChars / thinkAvgChars`（纯派生，无新累加量）；
  * - 输出字符/Token 比 = `(textChars + textThinkChars) / textTokens`（正文+思考字符 ÷ 输出 token，
  *   仅统计记录了 `tx` 的观测子集，反映 tokenizer 与输出语言/代码构成的综合压缩率）；
  * - 不可知一律给 `null`（无样本 / 无观测子集 / 分母为 0），不产假 0。
@@ -23,6 +29,60 @@ export interface BehaviorToolItem { // oe-exempt:20261230:framework:特征画像
   name: string
   count: number
   share: number
+}
+
+/**
+ * 回复形态四象限占比（0..1，四者和为 1；分母 = 非 zcode 回复数，纯 zcode / 无样本为 null
+ * 见 {@link BehaviorProfile.replyQuadrants}）。
+ */
+export interface BehaviorQuadrants { // oe-exempt:20261230:framework:回复四象限契约（唯一声明处，跨 core/renderer 消费）
+  /** 纯文本回复占比（`th <= 0` 且无工具调用） */
+  textOnly: number
+  /** 仅思考回复占比（`th > 0` 且无工具调用） */
+  thinkOnly: number
+  /** 仅工具回复占比（`th <= 0` 且带工具调用） */
+  toolOnly: number
+  /** 思考+工具回复占比（`th > 0` 且带工具调用） */
+  thinkTool: number
+}
+
+/** 工具功能族词表（七族互斥穷尽，`toolFamilyOf` 裁决）。 */
+export type ToolFamily = 'explore' | 'edit' | 'exec' | 'web' | 'delegate' | 'plan' | 'other'
+
+/** 功能族输出顺序（`toolFamilies` 数组按此序，count>0 才输出）。 */
+export const TOOL_FAMILY_ORDER: readonly ToolFamily[] = ['explore', 'edit', 'exec', 'web', 'delegate', 'plan', 'other']
+
+/** 单功能族画像项（share 分母 = 非 zcode 工具调用总数）。 */
+export interface BehaviorToolFamilyItem { // oe-exempt:20261230:framework:工具功能族项契约（唯一声明处，跨 core/renderer 消费）
+  family: ToolFamily
+  count: number
+  share: number
+}
+
+/**
+ * 工具名 → 功能族（优先级裁决：委派 > 联网 > 规划 > 执行 > 改码 > 探查 > 其他）。
+ * 小写后按分隔符切 token，与词表**精确命中**（token 已是词，不再子串匹配——
+ * 子串会误伤，如 'tools' 含 'ls' 会被误判成探查族）。优先级保证复合名落对族：
+ * `todo_write` → plan（规划在改码前）、`web_search` → web（联网在探查前）、
+ * `subagent_start` → delegate。
+ */
+const TOOL_FAMILY_TOKENS: readonly { family: ToolFamily; words: ReadonlySet<string> }[] = [
+  { family: 'delegate', words: new Set(['subagent', 'workflow', 'task', 'delegate', 'dispatch']) },
+  { family: 'web', words: new Set(['web', 'fetch', 'http', 'browser', 'browse', 'url']) },
+  { family: 'plan', words: new Set(['todo', 'plan']) },
+  { family: 'exec', words: new Set(['bash', 'shell', 'exec', 'command', 'run', 'terminal']) },
+  { family: 'edit', words: new Set(['edit', 'write', 'patch', 'replace', 'create', 'delete', 'remove', 'apply']) },
+  { family: 'explore', words: new Set(['read', 'grep', 'find', 'glob', 'ls', 'list', 'search', 'cat', 'view', 'inspect']) },
+]
+
+const TOOL_NAME_TOKEN_SPLIT = /[_\-./\s]+/
+
+export function toolFamilyOf(name: string): ToolFamily {
+  const tokens = name.toLowerCase().split(TOOL_NAME_TOKEN_SPLIT).filter((t) => t.length > 0)
+  for (const { family, words } of TOOL_FAMILY_TOKENS) {
+    if (tokens.some((t) => words.has(t))) return family
+  }
+  return 'other'
 }
 
 export interface BehaviorProfile { // oe-exempt:20261230:framework:特征画像行契约（唯一声明处，跨 core/renderer 消费）
@@ -57,6 +117,16 @@ export interface BehaviorProfile { // oe-exempt:20261230:framework:特征画像�
   topToolShare: number | null
   /** Top 工具列表（最多 TOP_TOOLS_SHOWN 个，count 降序、名称升序） */
   topTools: BehaviorToolItem[]
+  /** 回复形态四象限占比（非 zcode 回复，和为 1；纯 zcode / 无样本为 null） */
+  replyQuadrants: BehaviorQuadrants | null
+  /** 工具功能族画像（按 {@link TOOL_FAMILY_ORDER} 序，count>0 才输出；非 zcode 工具调用口径） */
+  toolFamilies: BehaviorToolFamilyItem[]
+  /** 读:写工具比（explore ÷ edit；无改码族或无工具为 null） */
+  readWriteRatio: number | null
+  /** 委派率（delegate 族 ÷ 非 zcode 工具调用总数；无工具为 null） */
+  delegateRate: number | null
+  /** 思考长度变异系数（thinkStdChars / thinkAvgChars，越大波动越大；不可知或均长为 0 为 null） */
+  thinkCv: number | null
 }
 
 export type BehaviorSortKey =
@@ -104,6 +174,13 @@ interface BehaviorAcc { // oe-exempt:20261230:framework:特征画像聚合累加
   cacheRead: number
   cacheWrite: number
   tools: Map<string, number>
+  /** 回复形态四象限原始计数（仅非 zcode 行，与 `observedCalls` 同分母；Σ = observedCalls） */
+  replyTextOnly: number
+  replyThinkOnly: number
+  replyToolOnly: number
+  replyThinkTool: number
+  /** 功能族计数（仅非 zcode 行工具调用，与四象限/比率口径一致；zcode 工具名虽可靠，但族占比的语义分母是「非 zcode 回复的工具调用」） */
+  familyCounts: Map<ToolFamily, number>
 }
 
 function createAcc(provider: string, model: string): BehaviorAcc {
@@ -127,6 +204,11 @@ function createAcc(provider: string, model: string): BehaviorAcc {
     cacheRead: 0,
     cacheWrite: 0,
     tools: new Map(),
+    replyTextOnly: 0,
+    replyThinkOnly: 0,
+    replyToolOnly: 0,
+    replyThinkTool: 0,
+    familyCounts: new Map(),
   }
 }
 
@@ -139,6 +221,10 @@ function accumulate(acc: BehaviorAcc, r: UsageStatsRow): void {
     acc.thinkingChars += r.thinkingChars
     acc.thinkingCharsSq += r.thinkingCharsSq
     acc.toolCallTurns += r.toolCallTurns
+    acc.replyTextOnly += r.replyTextOnly
+    acc.replyThinkOnly += r.replyThinkOnly
+    acc.replyToolOnly += r.replyToolOnly
+    acc.replyThinkTool += r.replyThinkTool
   }
   acc.toolCalls += r.toolCalls
   acc.toolErrors += r.toolErrors
@@ -149,7 +235,12 @@ function accumulate(acc: BehaviorAcc, r: UsageStatsRow): void {
   acc.input += r.input
   acc.cacheRead += r.cacheRead
   acc.cacheWrite += r.cacheWrite
-  for (const t of r.tools) acc.tools.set(t.name, (acc.tools.get(t.name) ?? 0) + t.count)
+  for (const t of r.tools) {
+    acc.tools.set(t.name, (acc.tools.get(t.name) ?? 0) + t.count)
+    if (r.src === 'zcode') continue
+    const family = toolFamilyOf(t.name)
+    acc.familyCounts.set(family, (acc.familyCounts.get(family) ?? 0) + t.count)
+  }
 }
 
 function ratioOrNull(num: number, den: number): number | null {
@@ -172,6 +263,10 @@ function projectProfile(key: string, acc: BehaviorAcc, color: string): BehaviorP
     .map(([name, count]) => ({ name, count, share: totalTools > 0 ? count / totalTools : 0 }))
   const thinkRate = ratioOrNull(acc.thinkTurns, acc.observedCalls)
   const toolTurnRate = ratioOrNull(acc.toolCallTurns, acc.observedCalls)
+  const quadrantTotal = acc.replyTextOnly + acc.replyThinkOnly + acc.replyToolOnly + acc.replyThinkTool
+  const familyTotal = [...acc.familyCounts.values()].reduce((s, c) => s + c, 0)
+  const familyCount = (family: ToolFamily): number => acc.familyCounts.get(family) ?? 0
+  const thinkStd = thinkAvg !== null ? stdFromMoments(acc.thinkingCharsSq, thinkAvg, acc.thinkTurns) : null
   return {
     key,
     provider: acc.provider,
@@ -181,7 +276,7 @@ function projectProfile(key: string, acc: BehaviorAcc, color: string): BehaviorP
     thinkRate,
     blockThinkRate: ratioOrNull(acc.thinkingCount, acc.observedCalls),
     thinkAvgChars: thinkAvg,
-    thinkStdChars: thinkAvg !== null ? stdFromMoments(acc.thinkingCharsSq, thinkAvg, acc.thinkTurns) : null,
+    thinkStdChars: thinkStd,
     toolTurnRate,
     textTurnRate: toolTurnRate !== null ? Math.max(0, 1 - toolTurnRate) : null,
     charsPerToken: acc.textCalls > 0 ? ratioOrNull(acc.textChars + acc.textThinkChars, acc.textTokens) : null,
@@ -191,6 +286,19 @@ function projectProfile(key: string, acc: BehaviorAcc, color: string): BehaviorP
     cacheHitRate: ratioOrNull(acc.cacheRead, acc.input + acc.cacheRead + acc.cacheWrite),
     topToolShare: sortedTools.length > 0 ? (sortedTools[0]?.share ?? 0) : null,
     topTools: sortedTools,
+    replyQuadrants:
+      acc.observedCalls === 0 || quadrantTotal === 0
+        ? null
+        : {
+          textOnly: acc.replyTextOnly / quadrantTotal,
+          thinkOnly: acc.replyThinkOnly / quadrantTotal,
+          toolOnly: acc.replyToolOnly / quadrantTotal,
+          thinkTool: acc.replyThinkTool / quadrantTotal,
+        },
+    toolFamilies: TOOL_FAMILY_ORDER.map((family) => ({ family, count: familyCount(family), share: familyCount(family) / familyTotal })).filter((f) => f.count > 0),
+    readWriteRatio: familyTotal > 0 ? ratioOrNull(familyCount('explore'), familyCount('edit')) : null,
+    delegateRate: ratioOrNull(familyCount('delegate'), familyTotal),
+    thinkCv: thinkStd !== null && thinkAvg !== null && thinkAvg > 0 ? thinkStd / thinkAvg : null,
   }
 }
 
