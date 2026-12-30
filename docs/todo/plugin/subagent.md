@@ -368,7 +368,6 @@ subagent 是第 4 个；`drawerTab` 来源 `:386 useDrawerControl().activeTab`�
 | 二级 tab 条 | `:30-53` | 恒渲染（单 tab / 空都不隐藏，`:24-29` 注释裁决）；`ItabStrip`（`data-vid` + 关闭叉 + `role=tablist`） |
 | 空态 | `:56-73` | `Bot` 图标 + `noSubagent` + `subagentHint` + 最近关闭恢复（F19，`:67-71`） |
 | coarse 提示 | `:78-85` | 非 pi 引擎 running（`coarseHintVisible` `:250-254`） |
-| 流降级提示 | `:90-98` | `chatStore.isSubagentStreamDegraded`（`streamDegraded` `:258-263`） |
 | 错误态 | `:101-118` | `loadError` + outcome 摘要兜底（`:275-280`）+ retry（`:114-116`，`reload` `:328-331`） |
 | **对话流** | `:125-129` | `<MessageStream :session-id="activeTab" :main-session-id="panelStore.focusedSessionId ?? undefined" />` |
 | 已停诊断行 | `:132-141` | 已停 chatCapable 实例（`composerVisible && channelStopped`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮回执失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
