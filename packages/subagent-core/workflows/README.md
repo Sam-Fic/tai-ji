@@ -64,7 +64,7 @@
 - `workflow_run` **后台运行**，立即返回 run view JSON（含 `runId`、`status`、`steps`、`ops` 等）；终态完成通知（`wf-done`，collect id = `runId`）经 `collect_results` 送达。**不要轮询完成状态**。
 - 前置拒绝（脚本缺失 / meta 非法 / `args` 不合 schema / 初始模型不可用 / 静态检查命中）→ 工具 throw（`isError`，文本为 `{code,message,detail?}` JSON），不创建 run。
 - 运行控制用 `workflow_control` 工具：`action` 取 `status` / `list` / `stop` / `discard` / `resume` / `setModel`；除 `list` 外 `runId` 必填；`setModel` 另需传 `model`（目标模型 `provider/modelId` 或档位 id）。
-- `review-fix-loop` 批次细节：`batch1..batchN` 串行推进（表达前置依赖，如静态分析批次先行）；批内 `skipCleanAgents`（默认 `true`）跳过已无 must-fix 的 agent，`recheckAfterFix`（默认 `false`）控制 fix 后是否重派 clean agent；`fallowScan: true`（仅 `targetType=git-diff`）前置插入静态分析批次（不占 `batchN`）；`fixAgent` 指定 fix 执行者 agent `.md` 绝对路径；`autoCommit` 默认 `false`。
+- `review-fix-loop` 批次细节：`batch1..batchN` 串行推进（表达前置依赖，如静态分析批次先行）；批内 `skipCleanAgents`（默认 `true`）跳过已无 must-fix 的 agent，`recheckAfterFix`（默认 `false`）控制 fix 后是否重派 clean agent；`zeroSuggestions` 默认 `false`（must-fix 清零即停止 reviewer 循环，残余 suggestion 转 deferred 并随 `result.residualSuggestions` 返回；传 `true` 恢复 suggestion 也清零才终止，`maxRounds` 硬上限不受其影响）；`fallowScan: true`（仅 `targetType=git-diff`）前置插入静态分析批次（不占 `batchN`）；`fixAgent` 指定 fix 执行者 agent `.md` 绝对路径；`autoCommit` 默认 `false`。
 
 ## 并行派发（不经 workflow 脚本）
 

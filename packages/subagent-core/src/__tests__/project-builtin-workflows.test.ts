@@ -43,26 +43,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function loadBuiltProducts(): Promise<BuiltProducts> {
-  const mod: unknown = await import(pathToFileURL(BUILDER_PATH).href);
-  if (!isRecord(mod) || typeof mod.buildProjectWorkflows !== "function") {
-    throw new Error("build-project-workflows.mjs 未导出 buildProjectWorkflows");
+// 构建产物 memo（run 内复用）：buildProjectWorkflows 是确定性纯函数，同 run 内两个用例
+//（重生成比对 / step 契约）断言同一构建的不同侧面——第二次全量重构建是纯浪费（共享池
+// 并发下重复构建会推高同包其余用例的 wall）。跨 run 无缓存：每次 vitest run 首次调用仍
+// 全量重构建，字节比对防线不弱化。
+let builtProductsCache: Promise<BuiltProducts> | null = null;
+
+function loadBuiltProducts(): Promise<BuiltProducts> {
+  if (builtProductsCache === null) {
+    builtProductsCache = (async (): Promise<BuiltProducts> => {
+      const mod: unknown = await import(pathToFileURL(BUILDER_PATH).href);
+      if (!isRecord(mod) || typeof mod.buildProjectWorkflows !== "function") {
+        throw new Error("build-project-workflows.mjs 未导出 buildProjectWorkflows");
+      }
+      const build = mod.buildProjectWorkflows as () => unknown;
+      const products: unknown = build();
+      if (!isRecord(products) || !isRecord(products.pi) || !isRecord(products.zcode)) {
+        throw new Error("buildProjectWorkflows 返回值形状非法");
+      }
+      const pi: Record<string, string> = {};
+      const zcode: Record<string, string> = {};
+      for (const name of NAMES) {
+        if (typeof products.pi[name] !== "string" || typeof products.zcode[name] !== "string") {
+          throw new Error(`buildProjectWorkflows 缺 ${name} 产物字符串`);
+        }
+        pi[name] = products.pi[name] as string;
+        zcode[name] = products.zcode[name] as string;
+      }
+      return { pi, zcode };
+    })();
   }
-  const build = mod.buildProjectWorkflows as () => unknown;
-  const products: unknown = build();
-  if (!isRecord(products) || !isRecord(products.pi) || !isRecord(products.zcode)) {
-    throw new Error("buildProjectWorkflows 返回值形状非法");
-  }
-  const pi: Record<string, string> = {};
-  const zcode: Record<string, string> = {};
-  for (const name of NAMES) {
-    if (typeof products.pi[name] !== "string" || typeof products.zcode[name] !== "string") {
-      throw new Error(`buildProjectWorkflows 缺 ${name} 产物字符串`);
-    }
-    pi[name] = products.pi[name] as string;
-    zcode[name] = products.zcode[name] as string;
-  }
-  return { pi, zcode };
+  return builtProductsCache;
 }
 
 describe("项目内置 workflow 产物", () => {

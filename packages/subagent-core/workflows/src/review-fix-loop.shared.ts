@@ -195,6 +195,70 @@ export function refreshTrackedFields(
   }
 }
 
+/** 终态残留判定/收集的清单条目最小形状：pi 侧字典值经 Object.entries 映射补 id，
+ *  zcode 侧 IssueRecord 数组元素直接兼容——两侧谓词经此单源，防「同一不变量两侧各自
+ *  表达」漂移（check-rfl-parity 登记的差异只接受宿主形态差异，不接受语义分叉）。 */
+export interface LedgerEntryLike { // oe-exempt:20261023:framework:双平台单源契约——两侧清单条目异构（pi 字典值 / zcode 数组元素），经此最小形状注入统一谓词
+  id?: unknown;
+  severity?: unknown;
+  status?: unknown;
+  title?: unknown;
+  files?: unknown;
+}
+
+/** 条目关闭态：fixed/deferred/disputed——与既有 hasOpenResidue / buildRemaining /
+ *  buildRoundReconciliation 的非关闭词表同源（deferred 是有意退出修复队列的未修复条目，
+ *  disputed 是待人工裁决的申述，均不算 must-fix 残留）。 */
+function isClosedStatus(status: unknown): boolean {
+  return status === "fixed" || status === "deferred" || status === "disputed";
+}
+
+/** 是否存在未关闭（非 fixed/deferred/disputed）的非 minor 条目（must-fix 残留谓词）：
+ *  pi 侧传 Object.values(state.issues || {})，zcode 侧传 issues 数组。默认终止判据
+ *  （zeroSuggestions=false，must-fix 清零即停）用它做清单级兜底——本轮聚合活跃视图
+ *  为 0 不蕴涵清单已清（fix-attempted 等 pi 中间态仍在场时不得按 must-fix 清零收工）。 */
+export function hasUnclosedMustFix(entries: Array<LedgerEntryLike | null | undefined>): boolean {
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" && !isClosedStatus(e.status)) return true;
+  }
+  return false;
+}
+
+/** 剩余未关闭非 minor 条目数（LoopResult.mustFixRemaining 口径）：must-fix 清零退出
+ *  与 clean 退出时为 0；max-rounds 且 must-fix>0 时 >0。与 hasUnclosedMustFix 同谓词。 */
+export function countUnclosedMustFix(entries: Array<LedgerEntryLike | null | undefined>): number {
+  let n = 0;
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" && !isClosedStatus(e.status)) n++;
+  }
+  return n;
+}
+
+/** 残余 suggestion 结构化收集（LoopResult.residualSuggestions 口径）：minor 且未
+ *  fixed/disputed 的条目（含 open/regressed/fix-attempted/deferred——已移交 deferred
+ *  的残余 suggestion 也随它带出，不静默吞掉）；id = 清单键（pi 侧字典键 / zcode 侧条目
+ *  id），title/files 缺失时兜底空串/空数组。 */
+export function collectResidualSuggestions(entries: Array<LedgerEntryLike | null | undefined>): Array<{ id: string; severity: string; files: string[]; title: string }> {
+  const out: Array<{ id: string; severity: string; files: string[]; title: string }> = [];
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" || e.status === "fixed" || e.status === "disputed") continue;
+    out.push({
+      id: typeof e.id === "string" ? e.id : "",
+      severity: "minor",
+      // files 归一与族内 normalizeEntryFiles 同口径（trim + 剔空白项）；pi 条目不落 files
+      //（buildIssueEntry 无该键）→ 兜底空数组，zcode 侧 IssueRecord.files 有真实值
+      files: Array.isArray(e.files)
+        ? e.files.filter((f): f is string => typeof f === "string" && f.trim() !== "").map((f) => f.trim())
+        : [],
+      title: typeof e.title === "string" ? e.title : "",
+    });
+  }
+  return out;
+}
+
 /**
  * content 补修子循环（设计 commit-content-self-heal 路线 B；ctx 注入平台差异）。
  *
