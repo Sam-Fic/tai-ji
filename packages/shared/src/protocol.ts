@@ -4365,8 +4365,12 @@ export interface ServerMessageMapBase {
   // 无此字段——翻译层产物不入 PiMessageEntry（保持其 pi SessionEntry 结构镜像定位），
   // 锚点挂在帧顶层。
   'message.message_end': { sessionId: string; entry?: PiMessageEntry; messageId?: string; key?: string; piEntryId?: string; ordinal?: number; entryId?: string }
-  /** 文件行确认；对话事实不占总线 seq、不进 ring。 */
-  'message.entry_appended': { sessionId: string; ordinal: number; entryId: string; key?: string; entry?: PiEntry; type?: string }
+  /** 文件行确认；对话事实不占总线 seq、不进 ring。
+   *  ordinal 可选（auto-retry-aggregate）：filelog 尾读确认帧恒带（文件行序号，core 确认路径
+   *  身份键）；legacy 非 filelog 模式 event-adapter 对 pi entry_appended 的 entry 直通转发
+   *  （pi 1.8.0 auto-retry 链路对 context_edit entry 发射事件）无文件序号概念——无 ordinal
+   *  即「非确认帧」，core 按 legacy effects 分流，不切 filelog 模式。 */
+  'message.entry_appended': { sessionId: string; ordinal?: number; entryId: string; key?: string; entry?: PiEntry; type?: string }
   // message.block_end：块闭合全量体（pi text_end / thinking_end 时点）；消费方置
   // textFinalized=true（展示派生）。timestamp = 出站盖章（见 message_start 处约定），
   // 是 filelog 路径思考块 endTime 的来源（interpreter 合成帧，thinking_end 帧 core 丢弃）。

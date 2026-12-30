@@ -288,6 +288,22 @@ export function mapSessionEntries(entries: PiSessionEntry[], leafId?: string): M
       case 'custom_message':
         pushCustomMessageEntry(messages, entryIds, entry, entryTs)
         break
+      case 'context_edit': {
+        // pi 1.0.0 上下文编辑（pi 1.8.0 auto-retry 链路对失败 attempt 的省略记录）。
+        // [auto-retry-aggregate 方案 A] 不再丢弃：映射为 wire 伪角色 contextEdit，
+        // liftHistoryToEntries 还原成专用 entry 喂 reducer（与 modelChange 同模式）——
+        // 重放链据此把被省略的 error message 标记 retryOmitted（live ≡ reload 规则 9：
+        // live 侧尾读确认帧直通同一 reducer 分支）。replacement 原样透传（reducer 只
+        // 消费 null 省略形态）。目标 entry（被省略的 error message）与 context_edit 在
+        // pi 落盘序中恒相邻（同 turn 内），窗口分页按 turn 边界切不会分离两者。
+        pushMapped(messages, entryIds, entry.id, {
+          role: 'contextEdit',
+          targetId: entry.targetId,
+          replacement: entry.replacement,
+          ...tsField(entryTs(entry.timestamp)),
+        })
+        break
+      }
       case 'branch_summary': {
         pushMapped(messages, entryIds, entry.id, {
           role: 'branchSummary',

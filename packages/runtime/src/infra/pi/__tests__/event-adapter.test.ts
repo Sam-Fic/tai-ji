@@ -828,6 +828,31 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
     ])
   })
 
+    // [auto-retry-aggregate 方案 A] pi 1.8.0 auto-retry 对 context_edit entry 发射
+    // entry_appended：产出无 ordinal 的 entry 直通转发帧（legacy 非 filelog 投影分区消费；
+    // filelog 模式该 entry 已由尾读确认帧承载），trace-trigger 照常追加
+    const ceAppended = translate(
+      {
+        type: 'entry_appended',
+        entry: { type: 'context_edit', id: 'ce-1', parentId: null, targetId: 'E1', replacement: null },
+      } as unknown as PiEntryAppendedEvent,
+      SID_TRACE,
+    )
+    expect(ceAppended).toEqual([
+      {
+        kind: 'message',
+        message: {
+          type: 'message.entry_appended',
+          payload: {
+            sessionId: SID_TRACE,
+            entryId: 'ce-1',
+            entry: { type: 'context_edit', id: 'ce-1', parentId: null, targetId: 'E1', replacement: null },
+          },
+        },
+      },
+      { kind: 'trace-trigger', trigger: 'entry_appended' },
+    ])
+
   it('trace 路径独立于 main 路径：entry_appended 非子代理 customType 时 main 产出失效事件，trace-trigger 仍追加在后', () => {
     // 放宽（D5「失效转发的三段链路」①）：任何 custom entry 均产出失效信号，
     // 「避免无关 entry 触发拉取」由派发层订阅者存在性守住（原三字面量过滤删除）。

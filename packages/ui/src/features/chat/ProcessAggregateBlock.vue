@@ -15,19 +15,22 @@
   零解析，AX7）。Turn 编排已接线（Turn.vue trace 区单元挂载，传 turn-streaming）。
   单步详情通道：悬停浮层在本组件族内；单步行点击的 open-detail 事件在 AggregateExpandedBody
   本地终结消费（U4 接线：本地 ref 开合态挂抽屉），本组件与 Turn 层均无接线点。
+  [auto-retry-aggregate] 重试中信号：deps.isRetrying(sessionId)（optional，缺席 = false）
+  透传卡头作 warn 胶囊数据源（与底部 RetryIndicator 同一 retryStates 事实源）。
 -->
 <template>
   <div :class="['agg-block', entranceClass]" data-testid="process-aggregate">
     <!-- 一张卡 = 卡头 + 12 行窗口（chat-flow-v2 二轮终态）；展开态与滚动运行时在容器内 -->
-    <AggregateTape :segment="segment" :live="isLive" :open="expanded" :session-id="sessionId" @toggle="toggleExpanded" />
+    <AggregateTape :segment="segment" :live="isLive" :open="expanded" :session-id="sessionId" :retrying="retrying" @toggle="toggleExpanded" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import type { ProcessSegment } from '@taiji/core/domain/chat'
 import AggregateTape from './process-aggregate/AggregateTape.vue'
 import { useProcessAggregateState } from './composables/useProcessAggregate'
+import { ChatViewDepsKey } from './chat-view-deps'
 
 const props = defineProps<{
   /** 段数据（core 切段纯函数输出；fixture 驱动期由测试/调用方构造） */
@@ -38,9 +41,15 @@ const props = defineProps<{
    *  即不出入场动画，宁缺勿重放。仅挂载期消费，不入 v-memo deps。判定依据见
    *  useProcessAggregateState.entranceClass 注释） */
   turnStreaming?: boolean
-  /** 所属 session（透传思考行 MarkdownRenderer） */
+  /** 所属 session（透传思考行 MarkdownRenderer 与重试中胶囊数据源） */
   sessionId?: string | null
 }>()
+
+// session 重试中信号：容容错 inject（同 useChatDensity 形态——token 缺失（测试宿主 / 脱离
+// ChatView 树）回退 false，不出重试中胶囊；字段本体 optional，未 provide 同样 false。
+// 必须在 setup 期一次取 deps，inject 禁在 computed 内调用（Turn.vue 同款约束）。
+const chatDeps = inject(ChatViewDepsKey)
+const retrying = computed(() => (props.sessionId ? (chatDeps?.isRetrying?.(props.sessionId) ?? false) : false))
 
 /* 三态判定与展开态（useProcessAggregateState）：进行中 ⇔ turnWorking ∧ !followedByText；
    进行中默认展开窗口；用户手动点过卡头后不随落成自动收起（自动收起只对未操作过的卡生效）。

@@ -226,6 +226,15 @@ export default {
     aggProcessLabelMobile: '本轮过程',
     aggGroupRunning: '进行中',
     aggRowFailed: '失败',
+    // [auto-retry-aggregate 方案 A] 自动重试行族：卡头中性徽标（含 N 次重试）/ live 重试中
+    // warn 胶囊（色系同 panel.retryIndicator.retrying，分组不同故另立键）/ 展开区 retry 行的
+    // 短语与状态字 / 悬停浮层标题。retryOmitted 的中间失败不再作红字正文块，完整 error 原文
+    // 由 retry 行悬停浮层承载。
+    aggRetryBadge: '含 {count} 次重试',
+    aggRetryOngoing: '重试中',
+    aggRetryRowLabel: '自动重试',
+    aggRetryRowRecovered: '已恢复',
+    aggRetryDetailTitle: '重试尝试失败详情',
     // [chat-log perf-batch P4] 思考块流式期进度 chip 的字符数后缀（正文按需拉取，未点开时
     // 它是思考块唯一的可见反馈）
     thinkingProgressChars: '字',

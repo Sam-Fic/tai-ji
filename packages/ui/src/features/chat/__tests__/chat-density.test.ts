@@ -241,7 +241,7 @@ function makeSegment(over: Partial<ProcessSegment> = {}): ProcessSegment {
     members: [],
     groups: [],
     units: [],
-    counts: { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 0, totalDurationMs: 0, failedCount: 0 },
+    counts: { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 0, totalDurationMs: 0, failedCount: 0, retryCount: 0 },
     followedByText: true,
     ...over,
   }
@@ -380,7 +380,7 @@ describe('Wave-D ChangeSetCard mobile 形态（比例条 / pill 中性字 / chev
 describe('Wave-D 过程卡 mobile 密度（卡面方向反转 / 44px 卡头 / 聚合头文案 + 时长 / 46px 成员行 + 结果摘要）', () => {
   const twoStepsOneThinking = makeSegment({
     members: [flatMember('tool', 0), flatMember('thinking', 1), flatMember('tool', 2)],
-    counts: { categoryCounts: { explore: 2, edit: 0, exec: 0 }, thinkingCount: 1, totalDurationMs: 1200, failedCount: 0 },
+    counts: { categoryCounts: { explore: 2, edit: 0, exec: 0 }, thinkingCount: 1, totalDurationMs: 1200, failedCount: 0, retryCount: 0 },
   })
 
   it('卡面方向反转（§13.4 卡片必须比页底亮）：mobile = --bg-card 亮底 + 1px --border + radius 12；desktop 维持 --bg-input 凹陷档', () => {

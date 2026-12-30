@@ -218,6 +218,7 @@ function nbCounts(): ProcessSegmentCounts {
     thinkingCount: 0,
     totalDurationMs: 4000,
     failedCount: 0,
+    retryCount: 0,
   }
 }
 

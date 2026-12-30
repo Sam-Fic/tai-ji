@@ -378,6 +378,11 @@ export function useTapeActivity(params: {
     const members = params.segment.value.members
     const last = members[members.length - 1]
     if (!last) return null
+    if (last.block.kind === 'retry') {
+      // [auto-retry-aggregate] retry 行（已省略的恢复尝试）不作「当前活动」——重试进行中的
+      // 活动信号由卡头 warn 胶囊（AggregateSummaryRow retrying prop）承担，chip 保持 null。
+      return null
+    }
     if (last.block.kind === 'thinking') {
       const thinking = last.block.ref as ThinkingBlock
       if (isThinkingStreaming(thinking)) {

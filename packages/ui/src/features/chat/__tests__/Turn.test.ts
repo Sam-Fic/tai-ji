@@ -1061,6 +1061,57 @@ describe('正文颜色逐消息派生（chat-flow-text-color D1）', () => {
   })
 })
 
+describe('retryOmitted 正文去红（auto-retry-aggregate 方案 A：textUnitProps 抑制 error 行）', () => {
+  /**
+   * 带 partial 正文的 retryOmitted error assistant turn：contentBlocks [text] 走
+   * expandFromContentBlocks 主路径产 text 块；折叠态（默认 isExpanded=false）唯一单元
+   * 即该末位正文 → textUnitProps 补丁分支被真实命中。
+   */
+  function makeRetryOmittedTurn(retryOmitted: boolean): MessageTurn {
+    const assistant: Message = {
+      id: 'a1',
+      role: 'assistant',
+      content: 'partial 分析正文',
+      status: 'error',
+      error: 'ECONNRESET write EPIPE',
+      ...(retryOmitted ? { retryOmitted: true } : {}),
+      contentBlocks: [{ type: 'text', refId: 'text-0' }],
+      timestamp: NOW,
+    }
+    return {
+      index: 1,
+      user: { id: 'u1', role: 'user', content: 'hi', status: 'complete', timestamp: NOW },
+      assistants: [assistant],
+      isStreaming: false,
+      hasFoldable: true,
+    }
+  }
+  const mountAndProbe = (turn: MessageTurn) =>
+    mount(Turn, {
+      props: { turn, sessionId: SID, isLastTurn: true },
+      global: {
+        provide: mockChatProvide({}),
+        stubs: { UserBubble: true, TurnMeta: true, TurnSummary: true, ChangeSetCard: true, MarkdownRenderer: MdInlineStub },
+      },
+    })
+
+  it('retryOmitted 消息留有 partial 正文：正文可见且无红字 error 行（TextRow 漏红防护）', () => {
+    const wrapper = mountAndProbe(makeRetryOmittedTurn(true))
+    // 用户可见 DOM 断言 1：partial 正文仍在（不被吞）
+    expect(wrapper.find('[data-testid="block-text"]').exists()).toBe(true)
+    expect(wrapper.find('.md-stub').text()).toBe('partial 分析正文')
+    // 用户可见 DOM 断言 2：error 追加行不在场——中间失败的红字由过程卡 retry 行承载
+    expect(wrapper.find('[data-testid="block-text-error"]').exists()).toBe(false)
+  })
+
+  it('回归锚：同形态消息无 retryOmitted 标记 → 红字 error 行照常在场', () => {
+    const wrapper = mountAndProbe(makeRetryOmittedTurn(false))
+    const errRow = wrapper.find('[data-testid="block-text-error"]')
+    expect(errRow.exists()).toBe(true)
+    expect(errRow.text()).toContain('ECONNRESET write EPIPE')
+  })
+})
+
 // ═══ 模型切换行 trace 按序锚插入（chat-flow-v2 G9）══════════════════════════════
 
 /**

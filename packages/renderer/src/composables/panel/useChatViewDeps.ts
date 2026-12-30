@@ -256,6 +256,9 @@ export function useChatViewDeps(
     // [D3] pendingSend 派生视图桥接：UserBubble submitEdit 双发锁（「正在提交」最贴近的既有信号
     // ——send/editAndResend 提交前置位、message_start 清；语义窄于 isActive）
     isPendingSend: (sid: string): boolean => chat.isPendingSend(sid),
+    // [auto-retry-aggregate 方案 A] 自动重试中桥接：过程卡卡头 warn「重试中」胶囊数据源，
+    // 与底部 RetryIndicator 同一 retryStates 事实源（chat store getRetryState 单键读口）。
+    isRetrying: (sid: string): boolean => sid !== '' && chat.getRetryState(sid) !== undefined,
     // D4 双通道：ui MarkdownRenderer ④路相对链接点击的 props 缺省 fallback（与上方
     // resourceBaseDir env 装配共用 sessionCwdOf 单一实现；override 存在时 env 与 deps
     // 字段取值不同是有意的——override 只覆盖 env 通道，deps 恒按 id 查 session cwd）

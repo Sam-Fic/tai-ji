@@ -80,6 +80,23 @@ export function liftHistoryToEntries(raw: unknown[], entryIds?: string[]): PiEnt
       })
       continue
     }
+    // wire 伪角色 contextEdit（mapSessionEntries 对 pi context_edit entry 的映射形态，
+    // auto-retry-aggregate 方案 A）：还原成专用 entry，与尾读确认路径携带的 context_edit
+    // entry 走 reducer 同一分支（replacement:null 省略形态回填 error message 的 retryOmitted）。
+    // targetId 缺失（畸形伪消息）→ 丢弃该条（无目标可回填，reducer no-op 等价）。
+    if (rec.role === 'contextEdit') {
+      const targetId = typeof rec.targetId === 'string' ? rec.targetId : undefined
+      if (targetId === undefined) continue
+      entries.push({
+        type: 'context_edit',
+        ...(entryId !== undefined && { id: entryId }),
+        parentId: null,
+        timestamp: new Date(tsMs).toISOString(),
+        targetId,
+        replacement: rec.replacement ?? null,
+      })
+      continue
+    }
     const entry: PiMessageEntry = {
       type: 'message',
       ...(entryId !== undefined && { id: entryId }),
