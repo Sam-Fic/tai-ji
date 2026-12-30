@@ -676,12 +676,12 @@ export const RETRY_RULES_BASELINE: readonly RetryableErrorRule[] = [
     id: 'generic-5xx',
     name: 'HTTP 5xx 服务端瞬态',
     verdict: 'retryable',
-    // 520/524/525 为 Cloudflare 网关族（未知错误 / 源站超时 / TLS 握手失败），同为瞬态可重试；
-    // pi 原生词表码表含同六值（session 采集 520/524 各 10+ 次），登记保证分类数据链不依赖原生。
-    match: [{ kind: 'pattern', pattern: '\\b(?:500|502|503|520|524|525)\\b' }],
+    // 520/523/524/525 为 Cloudflare 网关族（未知错误 / 源站不可达 / 源站超时 / TLS 握手失败），同为瞬态可重试；
+    // pi 原生词表码表含 500/502/503/520/524/525（不含 523，origin_unreachable 由本规则改写触发重试），登记保证分类数据链不依赖原生。
+    match: [{ kind: 'pattern', pattern: '\\b(?:500|502|503|520|523|524|525)\\b' }],
     class: 'provider',
     httpStatusClass: 500,
-    waitHint: '服务端瞬态故障（含 Cloudflare 网关 520/524/525），等待后自动重发可恢复',
+    waitHint: '服务端瞬态故障（含 Cloudflare 网关 520/523/524/525），等待后自动重发可恢复',
     source: 'builtin',
   },
   {
