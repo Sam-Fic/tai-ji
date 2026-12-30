@@ -111,10 +111,10 @@
     <!-- 正文：点开才渲染（chat-log perf-batch P4：点开时 body.subscribe 拉全文并持续增长）；
          进行中为纯文本（流式期间不走 markdown 渲染；末尾光标已移除，流式可见反馈 = 正文本身在长）。
          左缘与头行「思考」文字对齐：头行 -mx-2 + px-2 + 图标 14 + gap 8 = 22px（对齐常量，非间距魔数）；
-         入场动画类 .agg-think-tx 在 aggregate-motion.css（keyframes 不进 scoped；.app-hidden 暂停豁免登记于 style.css） -->
+         入场动画类 .agg-think-tx 在 aggregate-motion.css（keyframes 不进 scoped；.app-hidden 暂停豁免经 chat-enter 标记，登记点 renderer style.css） -->
     <div
       v-if="expanded"
-      class="agg-think-tx mt-1 mx-2 mb-2 ml-[22px] text-[length:var(--text-sm)] leading-[1.7] text-neutral-mid [overflow-wrap:anywhere]"
+      class="agg-think-tx chat-enter mt-1 mx-2 mb-2 ml-[22px] text-[length:var(--text-sm)] leading-[1.7] text-neutral-mid [overflow-wrap:anywhere]"
       data-testid="agg-thinking-text"
     >
       <MarkdownRenderer

@@ -100,7 +100,7 @@ const isAppendError = computed(() => props.status === 'error' && !!props.error)
 
 /** 正文入场动画类（D10 一次性）：setup 期按挂载时刻判据捕获，此后恒定——类恒挂不构成
  *  重放（animation 单次播放后停在元素常态帧），v-memo 失效重渲染亦不重启。 */
-const entranceClass = props.entrance ? 'agg-text-enter' : ''
+const entranceClass = props.entrance ? 'agg-text-enter chat-enter' : ''
 
 /** 密度档（§6.2）：setup 期一次 inject；mobile = 16px/1.62 手机阅读档 */
 const density = useChatDensity()

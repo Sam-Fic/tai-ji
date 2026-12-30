@@ -31,13 +31,24 @@
 }
 
 /* 屏外回合由 IntersectionObserver 标记：跳过子树渲染并暂停后代动画。
-   auto 保留浏览器实测尺寸，320px 仅作首次屏外占位，避免零高度误判交叉；回到视口类移除即恢复。 */
+   auto 保留浏览器实测尺寸，320px 仅作首次屏外占位，避免零高度误判交叉；回到视口类移除即恢复。
+
+   [chat-enter 2026-12-30] 一次性入场动画（chat-enter 标记类，登记点 renderer style.css）
+   屏外采 animation:none（跳终态）而非继承 paused：屏外新挂载的入场块若被按在 from 帧
+   opacity:0，回屏后依赖「暂停动画恢复启播」——Chromium 在 virtua contain wrapper 重排
+   压力下会跳过动画启动且不可恢复（d0a54b997 实证，agg-row-in backwards fill 同族）。
+   animation:none 让「动画丢失」降级为无动效（自然态 opacity:1 常态帧，可见），结构上
+   不再依赖动画播完；回屏后类摘除动画重新应用，重播形态与原 paused→恢复一致。
+   持续动画（agg-cursor-blink / rbi-* 等）仍由下方通配 paused 压住。 */
 .turn-offscreen {
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
 }
 .turn-offscreen * {
   animation-play-state: paused !important;
+}
+.turn-offscreen .chat-enter {
+  animation: none !important;
 }
 
 /*
@@ -79,7 +90,7 @@
 /*
  * 过程卡思考正文入场（SegmentThinkingRow 点开全文）：只动 opacity（位移会临时改变窗口内容
  * 高度，见 AggregateExpandedBody 同款注记）。布局属性在组件 Tailwind 类上，本类只承载动画；
- * .app-hidden 暂停豁免登记于 renderer style.css（一次性入场动画失焦时须播完）。
+ * .app-hidden 暂停豁免登记于 renderer style.css（chat-enter 标记；一次性入场动画失焦时须播完）。
  */
 .agg-think-tx {
   animation: agg-think-in var(--duration) var(--ease-out-soft);

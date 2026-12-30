@@ -163,6 +163,7 @@ const EXEMPT = {
   'scripts/__tests__/check-test-extremes.test.mjs': '本检查器黑盒自测（spawn 检查器本体，单处 <300ms）',
   'scripts/__tests__/check-test-blind-wait.test.mjs': '盲等检查器黑盒自测（每处 spawn <300ms，裁决保留）',
   'scripts/__tests__/check-mock-cycle.test.mjs': 'mock 求值环检查器黑盒自测（spawn 检查器本体，亚秒级）',
+  'scripts/__tests__/check-chat-entrance-registry.test.mjs': 'chat-enter 登记门禁黑盒自测（spawn 检查器本体 + --root fixture，单处 <300ms）',
   // mock 求值环检查器本体（helper 名含 mock 词被 helper 语境命中）：execFileSync 仅 git 只读调用
   // （ls-files/grep 取扫描范围），确定性无进程等待窗口（static-scan-base 同款豁免取向）
   'scripts/check-mock-cycle.mjs': 'X1 豁免：检查器本体的 git 只读调用（ls-files/grep 反查），确定性无等待窗口',

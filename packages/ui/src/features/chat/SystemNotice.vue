@@ -41,6 +41,9 @@
        现状 py-1.5（临时形态按「现状外部形态出现」，settle 即摘除；liveOnly 健康警告已随
        [chat-flow-consistency C6] 独立成 static 项，走静态外部行距，不再 inline 消费）。
        三段 flex 居中结构 / content-col 宽度 / animate-notice-in 动效三项不动。
+       [chat-enter] 入场动画暂停安全登记：与 animate-notice-in 同串挂 chat-enter 标记
+       （登记点 renderer style.css，机器检查 .githooks/check_chat_entrance_registry.mjs；
+       标记零视觉语义，动效本身不动）。
        方案 A 增补（主体有界 + 悬停详情）：主体只承载有界短语——无界载荷（background-bash
        命令原文 / 超 40 字符的兜底 system 原文）移入 HoverCard 悬停详情（只读 + 复制），
        行内不再渲染命令/长文原文。根治长载荷把 flex-1 横线挤成几像素残端或零宽的形态塌缩
@@ -48,7 +51,7 @@
        收窄为「无点击交互入口」——悬停只读详情为唯一例外。 -->
   <div
     v-else
-    class="system-notice content-col flex min-w-0 animate-notice-in items-center gap-2"
+    class="system-notice content-col flex min-w-0 animate-notice-in chat-enter items-center gap-2"
     :class="inline ? 'py-1.5' : 'pt-[13px] pb-[19px]'"
   >
     <!-- 两端渐隐横线：Tailwind 任意值声明 background-image（h-px 高度由 class 承担） -->
