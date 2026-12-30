@@ -208,6 +208,13 @@ export interface ChatStoreOptions {
    * 缺省 = chunk 失步拉取 no-op（缓冲保留，见 streaming-state-machine.ts 契约注释）。
    */
   subagentStreamPull?: (virtualId: string, subagentId: string) => Promise<SubagentStreamStateSnapshot>
+  /**
+   * [subagent-live-stream-resync] subagent 历史重拉执行器（core 不直接发 RPC，renderer 层
+   * 注入）。session.subagentStreamResync 帧到达时经此拉全量子代理历史（fetchAndInject →
+   * seedSubagentHistory，按 message id 去重合并）。缺省 = resync 只清 chunk 中间态不重拉
+   * （见 streaming-state-machine.ts resyncSubagentStream 契约注释）。
+   */
+  subagentHistoryResync?: (virtualId: string, subagentId: string) => Promise<unknown>
 }
 
 /** [H1 批内单次 join] 批内 delta 累积态（applyDeltaBatchToInflight 族私有累加器）。 */
@@ -397,6 +404,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     pendingSend,
     clearOccupancy,
     subagentStreamPull: options.subagentStreamPull,
+    subagentHistoryResync: options.subagentHistoryResync,
   })
 
   // ── 派生态 ──
@@ -3363,6 +3371,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
     },
     markSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.markSubagentStreamDegraded(virtualId, subagentId),
+    resyncSubagentStream: (virtualId: string, subagentId: string) => streamingStateMachine.resyncSubagentStream(virtualId, subagentId),
     isSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.isSubagentStreamDegraded(virtualId, subagentId),
     clearSubagentChunkState: (virtualId: string, subagentId?: string) => streamingStateMachine.clearSubagentChunkState(virtualId, subagentId),
     clearSubagentChunkStateForSession: (sessionId: string) => streamingStateMachine.clearSubagentChunkStateForSession(sessionId),
@@ -3502,7 +3511,7 @@ export type ChatStoreOps = Pick<
   | 'applyBodySnapshot'
   | 'prependHistory' | 'applySubagentStreamDelta' | 'finalizeSubagentStream'
   | 'applySubagentStreamChunk' | 'applySubagentStreamState' | 'requestSubagentStreamState'
-  | 'sealSubagentStream' | 'markSubagentStreamDegraded' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'
+  | 'sealSubagentStream' | 'markSubagentStreamDegraded' | 'resyncSubagentStream' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'
   | 'applySubagentEntries' | 'appendUser'
   | 'applyMessageEvent' | 'finalizeSession'
   | 'sealStreamingAssistants'

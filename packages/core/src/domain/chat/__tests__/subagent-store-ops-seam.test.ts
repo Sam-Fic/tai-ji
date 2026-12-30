@@ -9,8 +9,8 @@
  *   不记（live toolResult 可回填）、modelSwitch 记 lastModel 基线
  * - store 级 stream ops 接缝（装配面逐条触达）：applySubagentStreamState /
  *   requestSubagentStreamState（在途去重 + 失败保持失步态）/ sealSubagentStream /
- *   markSubagentStreamDegraded / isSubagentStreamDegraded / clearSubagentChunkState
- *   （全会清 + 定向清 + 缺席 id 早退）
+ *   markSubagentStreamDegraded / resyncSubagentStream（空洞收敛：清中间态 + 历史重拉）/ isSubagentStreamDegraded /
+ *   clearSubagentChunkState（全会清 + 定向清 + 缺席 id 早退）
  *
  * 运行：cd packages/core && npx vitest run src/domain/chat/__tests__/subagent-store-ops-seam.test.ts
  */
@@ -235,5 +235,46 @@ describe('store 级 stream ops 接缝（装配面触达）', () => {
     store.markSubagentStreamDegraded(VID, 'bg-2')
     store.clearSubagentChunkState(VID)
     expect(store.testInternals._chunkPartitionsForTest.get(VID)).toBeUndefined()
+  })
+
+  it('[subagent-live-stream-resync] resyncSubagentStream：清 chunk 中间态（打字机残留移除）+ 历史重拉 thunk 恰一次；degraded 位不动', async () => {
+    let resyncCalls: Array<{ virtualId: string; subagentId: string }> = []
+    const resyncSut = makeStore({
+      subagentHistoryResync: (virtualId: string, subagentId: string) => {
+        resyncCalls.push({ virtualId, subagentId })
+        return Promise.resolve([])
+      },
+    })
+    try {
+      const { store } = resyncSut
+      // 预置空洞前中间态：chunk 建打字机实体 + 失步缓冲 + 降级位
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 0, 'a')
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 2, 'x') // 失步入 buffer
+      store.markSubagentStreamDegraded(VID, 'bg-1')
+      expect(store.getMessages(VID)).toHaveLength(1)
+      expect(store.testInternals._chunkPartitionsForTest.get(VID)!.get('bg-1')!.buffer).toHaveLength(1)
+
+      store.resyncSubagentStream(VID, 'bg-1')
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.getMessages(VID)).toHaveLength(0) // 打字机残留移除（权威内容归重拉）
+      expect(store.testInternals._chunkPartitionsForTest.get(VID)!.get('bg-1')!.buffer).toHaveLength(0)
+      expect(store.isSubagentStreamDegraded(VID, 'bg-1')).toBe(true) // degraded 位不动
+      expect(resyncCalls).toEqual([{ virtualId: VID, subagentId: 'bg-1' }])
+    } finally {
+      resyncSut.dispose()
+    }
+  })
+
+  it('[subagent-live-stream-resync] resyncSubagentStream：未注入 thunk 只清态不重拉（缺省装配安全）', () => {
+    const plain = makeStore()
+    try {
+      plain.store.applySubagentStreamChunk(VID, 'bg-1', 1, 0, 'a')
+      expect(() => plain.store.resyncSubagentStream(VID, 'bg-1')).not.toThrow()
+      expect(plain.store.getMessages(VID)).toHaveLength(0)
+    } finally {
+      plain.dispose()
+    }
   })
 })

@@ -13,7 +13,7 @@
  *    registerSessionEviction —— triggerSessionEvictions(mainSid) 清除归属该主会话的
  *    全部 subagent chunk 分区（幂等，其他会话分区不受影响）。
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { shallowRef, type ShallowRef } from 'vue'
 import { subagentVirtualId, type Message } from '@taiji/shared'
 import { createStreamingStateMachine, type SubagentStreamStateSnapshot } from '../streaming-state-machine'
@@ -43,6 +43,121 @@ function makeCountingPartitionRef(initial: Message[]): { ref: ShallowRef<Message
 function streamingAssistant(id: string, content: string): Message {
   return { id, role: 'assistant', content, status: 'streaming', timestamp: 1 }
 }
+
+describe('H7 — [subagent-live-stream-resync] resyncSubagentStream（seq 空洞收敛）', () => {
+  it('复用 found:false 原语清态：打字机残留移除 + expectedDeltaSeq/buffer 归零；thunk 恰一次；degraded 位不动', async () => {
+    const VID = subagentVirtualId('s1', 'r1')
+    const partition = makeCountingPartitionRef([])
+    const messages = shallowRef<Map<string, ShallowRef<Message[]>>>(new Map([[VID, partition.ref]]))
+    const historyResync = vi.fn<(virtualId: string, subagentId: string) => Promise<unknown>>(() => Promise.resolve([]))
+    const sm = createStreamingStateMachine({
+      messages,
+      occupancies: { value: new Map() },
+      retryStates: { value: new Map() },
+      pendingSend: { value: new Set() },
+      clearOccupancy: () => {},
+      subagentStreamPull: () => new Promise<SubagentStreamStateSnapshot>(() => {}), // 永不归：失步缓冲保留
+      subagentHistoryResync: historyResync,
+    })
+
+    // 预置空洞前中间态：打字机实体（chunk 管线开新消息）+ 失步缓冲 + 降级位
+    sm.applySubagentStreamChunk(VID, 'r1', 1, 0, 'a')
+    sm.applySubagentStreamChunk(VID, 'r1', 1, 2, 'x') // 失步入 buffer + 触发流状态拉取
+    expect(partition.current()[0]?.content).toBe('a')
+    expect(partition.current()[0]?.status).toBe('streaming')
+    expect(sm._chunkPartitionsForTest.get(VID)?.get('r1')?.buffer).toHaveLength(1)
+    sm.markSubagentStreamDegraded(VID, 'r1')
+    expect(sm.isSubagentStreamDegraded(VID, 'r1')).toBe(true)
+
+    sm.resyncSubagentStream(VID, 'r1')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 中间态全清：expectedDeltaSeq 归零、buffer 清空、打字机残留（sa-* streaming 实体）移除；
+    // degraded 位不动（resync 是可恢复收敛，非真失败）。
+    const state = sm._chunkPartitionsForTest.get(VID)?.get('r1')
+    expect(state?.expectedDeltaSeq).toBe(0)
+    expect(state?.buffer).toHaveLength(0)
+    expect(partition.current()).toHaveLength(0) // streaming 实体已移除（权威内容归重拉）
+    expect(sm.isSubagentStreamDegraded(VID, 'r1')).toBe(true)
+    expect(historyResync).toHaveBeenCalledTimes(1)
+    expect(historyResync).toHaveBeenCalledWith(VID, 'r1')
+  })
+
+  it('在途合并：在途期间两次 resync → 完成后补跑一次（共两轮 thunk，零定时器）', async () => {
+    const VID = subagentVirtualId('s1', 'r1')
+    const partition = makeCountingPartitionRef([])
+    const messages = shallowRef<Map<string, ShallowRef<Message[]>>>(new Map([[VID, partition.ref]]))
+    const resolvers: Array<(value: unknown) => void> = []
+    const historyResync = vi.fn<(virtualId: string, subagentId: string) => Promise<unknown>>(
+      () => new Promise((resolve) => resolvers.push(resolve)),
+    )
+    const sm = createStreamingStateMachine({
+      messages,
+      occupancies: { value: new Map() },
+      retryStates: { value: new Map() },
+      pendingSend: { value: new Set() },
+      clearOccupancy: () => {},
+      subagentHistoryResync: historyResync,
+    })
+
+    sm.resyncSubagentStream(VID, 'r1') // 第 1 次：发起重拉（在途）
+    sm.resyncSubagentStream(VID, 'r1') // 在途：trailing 登记，不发起新拉
+    sm.resyncSubagentStream(VID, 'r1') // 在途：合并（多次触发只补跑一次）
+    expect(historyResync).toHaveBeenCalledTimes(1)
+
+    resolvers[0]?.([]) // 第 1 轮完成 → 事件驱动补跑一次
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(historyResync).toHaveBeenCalledTimes(2)
+
+    resolvers[1]?.([]) // 补拉轮完成 → 无进一步触发（trailing 标记已清）
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(historyResync).toHaveBeenCalledTimes(2)
+  })
+
+  it('thunk 失败不重试不抛出（首败即停，下一次 resync 帧事件驱动重触发）；未注入 thunk 只清态', async () => {
+    const VID = subagentVirtualId('s1', 'r1')
+    const VID2 = subagentVirtualId('s1', 'r2')
+    const partition = makeCountingPartitionRef([])
+    const messages = shallowRef<Map<string, ShallowRef<Message[]>>>(new Map([
+      [VID, partition.ref],
+      [VID2, partition.ref],
+    ]))
+    let calls = 0
+    const sm = createStreamingStateMachine({
+      messages,
+      occupancies: { value: new Map() },
+      retryStates: { value: new Map() },
+      pendingSend: { value: new Set() },
+      clearOccupancy: () => {},
+      subagentHistoryResync: () => {
+        calls += 1
+        return Promise.reject(new Error('pull failed'))
+      },
+    })
+    sm.applySubagentStreamChunk(VID, 'r1', 1, 0, 'a')
+    expect(() => sm.resyncSubagentStream(VID, 'r1')).not.toThrow()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(calls).toBe(1) // 失败不自动重试
+    expect(partition.current()).toHaveLength(0) // 清态照常发生
+
+    // 未注入 thunk：只清中间态，不重拉
+    const smNoThunk = createStreamingStateMachine({
+      messages,
+      occupancies: { value: new Map() },
+      retryStates: { value: new Map() },
+      pendingSend: { value: new Set() },
+      clearOccupancy: () => {},
+    })
+    smNoThunk.applySubagentStreamChunk(VID2, 'r2', 1, 0, 'b')
+    expect(() => smNoThunk.resyncSubagentStream(VID2, 'r2')).not.toThrow()
+    expect(partition.current()).toHaveLength(0)
+  })
+})
 
 afterEach(() => {
   // 工厂创建点注册的驱逐回调随用例隔离（registry 为模块级 Set，foundation 测试逃生舱）

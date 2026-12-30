@@ -257,8 +257,9 @@ const coarseHintVisible = computed<boolean>(() => {
   return subagentStore.isStreamingSubagent(extractMainSessionId(activeTab.value ?? ''), record.subagentId)
 })
 
-/** live 流降级可见性（M3 D6）：core 流状态机透传 degraded=true（镜像 seq 空洞 → runtime
- * 停止发布）。恢复 = 刷新/重开拉全量历史（内容以落盘为准）。 */
+/** live 流真失败可见性（M3 D6 → subagent-live-stream-resync 修订）：core 流状态机透传
+ * degraded=true（仅 tee 放弃态：连续翻译失败；seq 空洞已改 resync 客户端补读收敛）。
+ * 恢复 = 刷新/重开拉全量历史（内容以落盘为准）。 */
 const streamDegraded = computed<boolean>(() => {
   const vid = activeTab.value
   const record = currentRecord.value

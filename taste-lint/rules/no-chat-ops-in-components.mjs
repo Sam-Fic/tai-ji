@@ -47,7 +47,7 @@ const OPS_FIELDS = new Set([
   'applyBodySnapshot',
   'prependHistory', 'applySubagentStreamDelta', 'finalizeSubagentStream',
   'applySubagentStreamChunk', 'applySubagentStreamState', 'requestSubagentStreamState',
-  'sealSubagentStream', 'markSubagentStreamDegraded', 'clearSubagentChunkState', 'clearSubagentChunkStateForSession',
+  'sealSubagentStream', 'markSubagentStreamDegraded', 'resyncSubagentStream', 'clearSubagentChunkState', 'clearSubagentChunkStateForSession',
   'applySubagentEntries', 'appendUser', 'bumpSubmitSeq',
   'applyMessageEvent', 'finalizeSession',
   'sealStreamingAssistants',

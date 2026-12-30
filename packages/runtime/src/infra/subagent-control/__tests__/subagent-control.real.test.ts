@@ -764,7 +764,7 @@ describe('control server × fd3 raw mirror（进程内桩）', () => {
     agent.destroy()
   })
 
-  it('seq 空洞（写侧丢弃）→ degraded:true 且无 live chunk 发布；不中断该连接其它通道', async () => {
+  it('seq 空洞（写侧丢弃）→ resync 帧发布且不降级；不中断该连接其它通道', async () => {
     const published: Array<{ sid: string; msg: ServerMessage }> = []
     const server = await setupServer_mirror({ publish: (sid: string, msg: ServerMessage) => published.push({ sid, msg }) })
 
@@ -772,14 +772,15 @@ describe('control server × fd3 raw mirror（进程内桩）', () => {
     await agent.opened
     agent.hello()
 
-    // 通道 A：gap 剧本（seq 0/2）→ degraded
+    // 通道 A：gap 剧本（seq 0/2）→ resync 帧（空洞经客户端补读收敛，不再降级）
     const a = await openMirrorChannel(agent, fixtureFrames(RECORD_ID, true), 'gap-open')
     await waitFor(
-      () => server.getStreamStateByRecord(ROOT_SID, RECORD_ID)?.degraded === true,
-      'gap record degraded',
+      () => published.some((p) => p.msg.type === 'session.subagentStreamResync' && p.sid === ROOT_SID),
+      'gap record resync frame',
     )
-    expect(server.getStreamStateByRecord(ROOT_SID, RECORD_ID)).toMatchObject({ degraded: true })
-    // 空洞帧未进 live 发布面（写侧丢弃的子代理无完整 live 流）
+    expect(server.getStreamStateByRecord(ROOT_SID, RECORD_ID)).toMatchObject({ found: false })
+    expect(published.some((p) => p.msg.type === 'session.subagentStreamDegraded')).toBe(false)
+    // 空洞帧未进 live 发布面（resyncing 态跳过 delta；唯一新增帧 = resync）
     expect(published.some((p) => p.msg.type === 'subagent.stream_chunk')).toBe(false)
 
     // 通道 B：正常剧本（同连接，另一子代理）不受通道 A 降级影响
@@ -1564,8 +1565,8 @@ describe('SubagentMirrorHub：连续帧 → tee 发布 + 状态查询', () => {
   })
 })
 
-describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默）', () => {
-  it('空洞帧不发布 live、置 degraded:true、磁盘镜像仍写；其它 channel/子代理不受影响', () => {
+describe('SubagentMirrorHub：seq 空洞 → resync 收敛（不降级，subagent-live-stream-resync）', () => {
+  it('空洞 → tee.resync + resync 帧（payload 区间正确）+ 磁盘镜像仍写 + 当前帧仍 feed（resyncing 跳过）；下一 assistant message_start 恢复 live 且 msgSeq 接续', () => {
     const { hub, published, warnings, logs } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.openChannel('ch-2', 'sess-mirror-other')
@@ -1576,19 +1577,33 @@ describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默
     const beforeGap = published.length
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '洞后' } })), 'utf8'))
 
-    // 停止发布 live 帧：空洞帧与之后帧都不产 entry/chunk（DC-8 降级广播是唯一新增帧）
-    expect(published.filter((p) => p.msg.type !== 'session.subagentStreamDegraded')).toHaveLength(beforeGap)
-    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(1)
-    const state = hub.getStreamStateByRecord(MAIN_SID, REC)
-    expect(state).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['前'], degraded: true })
-    expect(warnings.some((w) => w.includes('[subagent-mirror] degraded') && w.includes(REC))).toBe(true)
+    // 空洞帧触发 resync：恰一条 resync 帧（gap 2..2），无 degraded（不 return，当前帧照常 feed）
+    const resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
+    expect(resyncFrames).toHaveLength(1)
+    expect(resyncFrames[0].sid).toBe(MAIN_SID)
+    expect(resyncFrames[0].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 2, gapToSeq: 2 })
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(0)
+    // 当前帧仍被 feed：resyncing 态跳过非边界行 → 洞后 delta 不产 live 帧（resync 帧是唯一新增）
+    expect(published.slice(beforeGap)).toHaveLength(1)
+    expect(warnings.some((w) => w.includes('[subagent-mirror] seq gap') && w.includes('resyncing'))).toBe(true)
     // 磁盘镜像是证据面：空洞帧照写（逐帧字节不丢）
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toHaveLength(3)
+
+    // live 恢复边界：resyncing 期 message_end/user/toolResult 全跳过，下一个 assistant
+    // message_start 退出 resyncing，后续 delta 照常产 chunk（msgSeq 保留接续 = 2）
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 4, piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '前' }] } })), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')).toHaveLength(0)
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 6, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '恢复' } })), 'utf8'))
+    const chunks = published.filter((p) => p.msg.type === 'subagent.stream_chunk')
+    expect(chunks).toHaveLength(2)
+    expect((chunks[1].msg.payload as { msgSeq: number; delta: string })).toMatchObject({ msgSeq: 2, delta: '恢复' })
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: true, msgSeq: 2, lastDeltaSeq: 0, lines: ['恢复'] })
 
     // 另一 channel/子代理的连续帧不受影响（隔离边界；其 live chunk 照发）
     hub.ingestBytes('ch-2', Buffer.from(encodeFrame('rec-other', 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
     hub.ingestBytes('ch-2', Buffer.from(encodeFrame('rec-other', 1, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '正常' } })), 'utf8'))
-    expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(beforeGap + 1)
+    expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(3)
     expect(hub.getStreamStateByRecord('sess-mirror-other', 'rec-other')).toEqual({
       found: true,
       msgSeq: 1,
@@ -1597,45 +1612,41 @@ describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默
     })
   })
 
-  it('首帧 seq>0（写侧首帧被丢弃）→ 立即 degraded，live 不发布但磁盘镜像照写', () => {
+  it('首帧 seq>0（写侧首帧被丢弃）→ resync（gapFromSeq = 0），live 不发布但磁盘镜像照写', () => {
     const { hub, published, warnings, logs } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     const line = piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, line), 'utf8'))
 
-    // live 帧不发布（start 本身不产帧）；唯一发布 = DC-8 降级广播
-    expect(published.filter((p) => p.msg.type !== 'session.subagentStreamDegraded')).toHaveLength(0)
-    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(1)
-    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({
-      found: false,
-      msgSeq: 0,
-      lastDeltaSeq: 0,
-      lines: [],
-      degraded: true,
-    })
+    // 首帧空洞：resync 帧 gap 0..0（previous 缺省 → gapFromSeq = 0）；无降级
+    const resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
+    expect(resyncFrames).toHaveLength(1)
+    expect(resyncFrames[0].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 0, gapToSeq: 0 })
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(0)
+    // 当前帧（assistant message_start）即是复位边界：resync 后照常 feed → 退出 resyncing 消费本行
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: -1, lines: [''] })
     expect(warnings.some((w) => w.includes('first frame seq mismatch') && w.includes(REC))).toBe(true)
-    // 证据面不受降级影响：首达帧仍落盘
+    // 证据面不受影响：首达帧仍落盘
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toEqual([`${line}\n`])
   })
 
-  it('DC-8：markDegraded 发布 session.subagentStreamDegraded 广播（payload = 主 sid + subagentId）恰一次（幂等）', () => {
+  it('连续多次空洞：每次 resync + 一帧（区间随 previous 推进），degraded 帧恒零', () => {
     const { hub, published } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
 
-    // 空洞帧（跳过 seq 1）触发 markDegraded → 广播恰一条（sid = bus 路由键 = 主 sid）
+    // 第一次空洞（跳过 seq 1）→ gap 1..1；第二次空洞（跳过 seq 3/4）→ gap 3..4
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 2, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'x' } })), 'utf8'))
-    const degradedFrames = published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')
-    expect(degradedFrames).toHaveLength(1)
-    expect(degradedFrames[0].sid).toBe(MAIN_SID)
-    expect(degradedFrames[0].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC })
-
-    // 幂等：降级后到达的后续帧不重发（markDegraded 早退，rec.degraded 已置）
-    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'y' } })), 'utf8'))
-    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(1)
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'y' } })), 'utf8'))
+    const resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
+    expect(resyncFrames.map((p) => p.msg.payload)).toEqual([
+      { sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 1, gapToSeq: 1 },
+      { sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 3, gapToSeq: 4 },
+    ])
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(0)
   })
 
-  it('畸形帧丢弃 + 计数告警（不抛出、不升连）；其后的 seq 断档按自然归因触发 degraded', () => {
+  it('畸形帧丢弃 + 计数告警（不抛出、不升连）；其后的 seq 断档按自然归因触发 resync', () => {
     const { hub, published, warnings } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
@@ -1643,18 +1654,45 @@ describe('SubagentMirrorHub：seq 空洞 → degraded（显式标注，不静默
     expect(warnings.some((w) => w.includes('malformed mirror frame dropped'))).toBe(true)
     // 畸形帧在写侧同样消耗 seq（写侧丢弃也递增）→ 下一完整帧 seq 应为 2，对比 lastSeq 0 判空洞
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 2, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'x' } })), 'utf8'))
-    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toMatchObject({ degraded: true })
+    const resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
+    expect(resyncFrames).toHaveLength(1)
+    expect(resyncFrames[0].msg.payload).toMatchObject({ gapFromSeq: 1, gapToSeq: 1 })
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(0)
     // 空洞帧不发布：仅 message_start 无 live 帧（start 本身不产帧），chunk 帧数 0
     expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(0)
   })
 
-  it('degraded 后 satisfy：后续帧不再重建子代理 tee 输出（state 保持降级标注）', () => {
-    const { hub } = makeHub()
+  it('resyncing 期状态查询 found:false（inFlight=false 既有语义）；恢复后 found:true 且放弃态恒不出现', () => {
+    const { hub, published } = makeHub()
     hub.openChannel('ch-1', MAIN_SID)
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toMatchObject({ found: true, msgSeq: 1 })
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 2, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'x' } })), 'utf8'))
-    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'y' } })), 'utf8'))
-    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toMatchObject({ degraded: true, lines: [''] })
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: true, msgSeq: 2, lastDeltaSeq: -1, lines: [''] })
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(0)
+  })
+
+  it('tee 放弃（连续翻译失败）→ degraded 帧恰一次 + mirror 补充 warn；后续帧不重发（幂等）', () => {
+    const { hub, published, warnings } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+    // 50 个 seq 连续的坏载荷帧（tee handleLine JSON.parse 失败 → 连败计满放弃）
+    for (let seq = 0; seq < 50; seq += 1) {
+      hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, seq, '{broken json'), 'utf8'))
+    }
+    // 放弃态：状态查询带 degraded:true（帧形状不变），degraded 帧恰一条（sid = bus 路由键 = 主 sid）
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true })
+    const degradedFrames = published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')
+    expect(degradedFrames).toHaveLength(1)
+    expect(degradedFrames[0].sid).toBe(MAIN_SID)
+    expect(degradedFrames[0].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC })
+    expect(warnings.some((w) => w.includes('[subagent-mirror] degraded') && w.includes('tee abandoned'))).toBe(true)
+
+    // 幂等：放弃后到达的连续帧不重发（rec.degraded 早退；abandoned 后 feed 为 no-op）
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 50, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(1)
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(0)
   })
 })
 
@@ -1701,19 +1739,86 @@ describe('SubagentMirrorHub：通道生命周期', () => {
   })
 })
 
-describe('SubagentTee degraded（直构）', () => {
-  it('markDegraded → 停止发布 + 状态带 degraded:true；dispose 后标注保留；幂等', () => {
+describe('SubagentTee resync / abandoned（直构）', () => {
+  const startLine = (): string => piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })
+  const deltaLine = (delta: string): string =>
+    piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } })
+
+  function makeTee() {
     const published: Published[] = []
     const tee = new SubagentTee({ mainSessionId: MAIN_SID, subagentId: REC, publish: (sid, msg) => published.push({ sid, msg }) })
-    tee.feed(Buffer.from(`${piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })}\n${piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'a' } })}\n`, 'utf8'))
+    return { tee, published }
+  }
+
+  it('resync 后：user/toolResult message_start 不退出 resyncing（翻译层 noop），assistant message_start 退出并恢复 live', () => {
+    const { tee, published } = makeTee()
+    tee.feed(Buffer.from(`${startLine()}\n${deltaLine('前')}\n`, 'utf8'))
+    expect(published).toHaveLength(1) // 空洞前 delta chunk
+
+    tee.resync()
+    // user / toolResult 的 message_start（翻译层产 noop）不退出 resyncing：后续 delta 仍被跳过
+    tee.feed(
+      Buffer.from(
+        `${piLine({ type: 'message_start', message: { role: 'user', content: [] } })}\n`
+          + `${piLine({ type: 'message_start', message: { role: 'toolResult', content: [] } })}\n`
+          + `${deltaLine('不应上屏')}\n`,
+        'utf8',
+      ),
+    )
     expect(published).toHaveLength(1)
 
-    tee.markDegraded()
+    // assistant message_start 退出 resyncing：后续 delta 恢复发布（空洞后的唯一无猜测复位边界）
+    tee.feed(Buffer.from(`${startLine()}\n${deltaLine('恢复')}\n`, 'utf8'))
+    const chunks = published.filter((p) => p.msg.type === 'subagent.stream_chunk')
+    expect(chunks).toHaveLength(2)
+    expect((chunks[1].msg.payload as { delta: string }).delta).toBe('恢复')
+  })
+
+  it('resync 保留 msgSeq（前端面向序号接续，不与定稿水位碰撞）；帧状态复位 found:false', () => {
+    const { tee } = makeTee()
+    tee.feed(Buffer.from(`${startLine()}\n${deltaLine('a')}\n`, 'utf8'))
+    expect(tee.getStreamState()).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['a'] })
+
+    tee.resync()
+    // resyncing 期：inFlight=false → found:false 快照（msgSeq 面不可见）
+    expect(tee.getStreamState()).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
+
+    // 恢复：msgSeq 从保留值接续（第二消息 = 2，不回落 1）
+    tee.feed(Buffer.from(`${startLine()}\n${deltaLine('b')}\n`, 'utf8'))
+    expect(tee.getStreamState()).toEqual({ found: true, msgSeq: 2, lastDeltaSeq: 0, lines: ['b'] })
+  })
+
+  it('resync() 幂等：重复调用状态稳定；恢复后可再次 resync（二次空洞）；dispose 后 no-op', () => {
+    const { tee } = makeTee()
+    tee.feed(Buffer.from(`${startLine()}\n${deltaLine('a')}\n`, 'utf8'))
+    tee.resync()
+    tee.resync() // 幂等：不抛错、状态不变
+    expect(tee.getStreamState()).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
+
+    // 恢复后再次 resync（连续空洞形态）
+    tee.feed(Buffer.from(`${startLine()}\n`, 'utf8'))
+    expect(tee.getStreamState()).toMatchObject({ found: true, msgSeq: 2 })
+    tee.resync()
+    expect(tee.getStreamState()).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
+
+    // dispose 后 resync no-op（不复活）
+    tee.dispose()
+    tee.resync()
+    expect(tee.getStreamState()).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
+  })
+
+  it('abandoned → degraded:true（读口名不变，getStreamState().degraded 只在放弃时出现）；feed no-op；dispose 后标注保留', () => {
+    const { tee, published } = makeTee()
+    tee.feed(Buffer.from(`${startLine()}\n${deltaLine('a')}\n`, 'utf8'))
+    expect(tee.degraded).toBe(false)
+
+    for (let i = 0; i < 50; i += 1) tee.feed(Buffer.from('{broken json\n', 'utf8'))
+    expect(tee.abandoned).toBe(true)
     expect(tee.degraded).toBe(true)
-    const afterDegrade = published.length
-    tee.feed(Buffer.from(`${piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'b' } })}\n`, 'utf8'))
-    expect(published.length).toBe(afterDegrade)
-    expect(tee.getStreamState()).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['a'], degraded: true })
+    const afterAbandon = published.length
+    tee.feed(Buffer.from(`${startLine()}\n${deltaLine('b')}\n`, 'utf8'))
+    expect(published.length).toBe(afterAbandon) // feed no-op
+    expect(tee.getStreamState()).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true })
 
     tee.dispose()
     expect(tee.getStreamState()).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true })

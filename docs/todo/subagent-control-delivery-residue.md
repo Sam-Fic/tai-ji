@@ -8,6 +8,7 @@
 - **后果**：drawer 已打开、之后无 chunk 时，用户看到 live 流停止但无提示条，直到重开/刷新。
 - **候选修法**：runtime 在 markDegraded 时发布 `session.subagentStreamDegraded {sessionId, subagentId}`，renderer 经 event-bus 应用到同一 per-(virtualId,subagentId) 位（单一事实源不变）。
 - **权威登记**：relay-spawn-transport impl-plan §5 DC-8（工作流过程产物，已随 .tmp 清理，git 外；登记内容以本文件与 ADR 登记为准）。
+- **语义修订（2026-12-30，subagent-live-stream-resync）**：seq 空洞不再进入 degraded——runtime 检测空洞后 tee 复位并发 `session.subagentStreamResync` 帧，前端重拉历史补齐空洞（ADR-0122 ③ 落地）；`degraded` 收窄为 tee 放弃态（连续翻译失败），仅该态显示提示条（文案改真失败语义）。
 
 ## 2 非缺省引擎首轮 probe→run 双 spawn（DC-12）
 

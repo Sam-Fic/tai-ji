@@ -41,7 +41,7 @@ import {
   type NodeState,
 } from '@/stores/fileTree'
 import { nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
-import { applyChunkFrame, applyDegradedFrame, applyDeltaFrame } from '@/stores/subagent'
+import { applyChunkFrame, applyDegradedFrame, applyDeltaFrame, applyResyncFrame } from '@/stores/subagent'
 import type {
   FileNode,
   GitFileStatus,
@@ -1342,6 +1342,7 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
       seal: vi.fn(),
       requestState: vi.fn(),
       markDegraded: vi.fn(),
+      resync: vi.fn(),
     }
     const ctx = {
       subagentId: 'sa-1',
@@ -1378,6 +1379,20 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
     const { ctx, chunkOps } = makeCtx()
     applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'sa-1' } }, ctx as Ctx)
     expect(chunkOps.markDegraded).toHaveBeenCalledWith('v-1', 'sa-1')
+  })
+
+  it('resync 帧旧键 subagentId → resync（空洞收敛：清中间态 + 历史重拉，subagent-live-stream-resync）', () => {
+    const { ctx, chunkOps } = makeCtx()
+    applyResyncFrame({ type: 'session.subagentStreamResync', payload: { sessionId: 'main', subagentId: 'sa-1', gapFromSeq: 2, gapToSeq: 2 } }, ctx as Ctx)
+    expect(chunkOps.resync).toHaveBeenCalledWith('v-1', 'sa-1')
+  })
+
+  it('resync 帧归属过滤：非本子代理不分派；chunkOps 缺省时忽略', () => {
+    const { ctx, chunkOps } = makeCtx()
+    applyResyncFrame({ type: 'session.subagentStreamResync', payload: { sessionId: 'main', subagentId: 'sa-other', gapFromSeq: 0, gapToSeq: 0 } }, ctx as Ctx)
+    expect(chunkOps.resync).not.toHaveBeenCalled()
+    applyResyncFrame({ type: 'session.subagentStreamResync', payload: { sessionId: 'main', subagentId: 'sa-1', gapFromSeq: 0, gapToSeq: 0 } }, { ...ctx, chunkOps: undefined } as unknown as Ctx)
+    expect(chunkOps.resync).not.toHaveBeenCalled()
   })
 
   it('两键均不匹配 → 忽略（归属过滤不变）', () => {

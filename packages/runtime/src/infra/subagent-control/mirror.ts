@@ -7,17 +7,20 @@
  * engine_closed / control close → dispose 该通道全部子代理），并同步落盘磁盘镜像
  * `pi-subagent-<date>-<subagentId>.jsonl`。
  *
- * seq 连续性检查（D6）：写侧 seq **per subagentId** 单调递增（引擎进程级计数器，跨 run
- * 接续、丢弃也递增），读取侧子代理生命周期 = 通道（= 引擎进程），两侧口径一致——
- * workflow 成员复用使同 subagentId 第二轮 run 继续沿用同一 RecordMirror。因此首帧
+ * seq 连续性检查（D6；subagent-live-stream-resync 修订）：写侧 seq **per subagentId** 单调递增
+ *（引擎进程级计数器，跨 run 接续、丢弃也递增），读取侧子代理生命周期 = 通道（= 引擎进程），
+ * 两侧口径一致——workflow 成员复用使同 subagentId 第二轮 run 继续沿用同一 RecordMirror。因此首帧
  * `seq === 0`（该子代理在本引擎进程的首次镜像）、其后严格 `last+1`；任一不满足即判定
- * 该子代理的 live 派生视图出现空洞，`markDegraded()` 停止发布 live entries/chunks 并让
- * 状态查询带 `degraded: true`（显式标注，不静默）。磁盘镜像与 reload 腿不受影响：tee
- * 只是可由权威数据（pi session 文件 + 运行日志）重建的派生视图。
+ * 该子代理的 live 派生视图出现空洞：磁盘镜像照落、tee 复位（resync）并跳到下一个
+ * assistant message_start 继续 live，发一次 `session.subagentStreamResync` 帧——前端重拉
+ * 历史补齐空洞（ADR-0122 ③：空洞经客户端补读收敛）。`degraded` 收窄为「tee 放弃」
+ * （连续翻译失败）真失败态：放弃后停发 live 并发一次 `session.subagentStreamDegraded`。
+ * 磁盘镜像与 reload 腿不受影响：tee 只是可由权威数据（pi session 文件 + 运行日志）重建
+ * 的派生视图。
  *
  * 帧解析容错：畸形行（非 JSON/字段缺失）丢弃 + 计数，不抛出不升连——单个坏帧不影响
  * 其他子代理/channel；attributable 的空洞语义仍由 seq 检查承担（坏帧同样消耗写侧 seq，
- * 其后的首个完整帧自然触发 degraded）。
+ * 其后的首个完整帧自然触发 resync 收敛）。
  *
  * 隔离边界：本模块不做 WS 帧内容翻译（SubagentTee 负责）；control server 只在
  * attachChildWiring 接线字节流、finalizeClosed 调 disposeChannel。
@@ -79,6 +82,10 @@ type RecordMirror = {
    * 保持 last-known（不因缺字段回退）。
    */
   lastModel: string | undefined
+  /**
+   * [subagent-live-stream-resync 修订] 「已通知放弃」标注：tee 放弃（连续翻译失败）后置位
+   * + 发一次 `session.subagentStreamDegraded`。seq 空洞不再置位（resync 收敛）。幂等门。
+   */
   degraded: boolean
 }
 
@@ -276,7 +283,7 @@ export class SubagentMirrorHub {
     if (count === 1) {
       this.warn(
         `[subagent-mirror] malformed mirror frame dropped channelId=${channelId}; ` +
-          `seq continuity check will mark the affected record degraded on the next complete frame`,
+          `seq continuity check will trigger a resync for the affected record on the next complete frame`,
       )
     }
   }
@@ -326,24 +333,39 @@ export class SubagentMirrorHub {
       )
     }
     if (!continuous) {
-      this.markDegraded(
-        rec,
-        previous === undefined
-          ? `first frame seq mismatch (got ${frame.seq}, writer starts at 0)`
-          : `seq discontinuity (got ${frame.seq} after ${previous})`,
-        frame.seq,
+      // [subagent-live-stream-resync] 空洞 → resync 收敛（不降级、不 return）：磁盘镜像已照落，
+      // tee 复位后当前帧照常 feed（resyncing 态自行跳过非边界事件），live 在下一个
+      // assistant message_start 恢复；前端收 resync 帧后重拉历史补齐空洞（ADR-0122 ③）。
+      const gapFromSeq = previous === undefined ? 0 : previous + 1
+      const gapToSeq = frame.seq - 1
+      rec.tee.resync()
+      this.publish(rec.mainSessionId, {
+        type: 'session.subagentStreamResync',
+        payload: { sessionId: rec.mainSessionId, subagentId: rec.subagentId, gapFromSeq, gapToSeq },
+      })
+      this.warn(
+        `[subagent-mirror] seq gap mainSessionId=${rec.mainSessionId} subagentId=${rec.subagentId} `
+          + `channelId=${rec.channelId} gap=${gapFromSeq}..${gapToSeq}: `
+          + `${previous === undefined ? `first frame seq mismatch (got ${frame.seq}, writer starts at 0)` : `seq discontinuity (got ${frame.seq} after ${previous})`}; `
+          + `resyncing: live resumes at next assistant message_start, gap filled by client re-pull`,
       )
-      return
     }
-    if (rec.degraded) return // 停止发布 live entries/chunks（degraded 后 feed 为 no-op）
     rec.tee.feed(Buffer.concat([bytes, Buffer.from(NEWLINE, 'utf8')]))
+    // [subagent-live-stream-resync] 放弃态收窄为真失败：feed 内部（含当前帧）可能触发 abandon，
+    // feed 后复查——首次为真 → rec.degraded 置位 + 发一次 degraded 帧 + mirror 侧补一条 warn
+    //（tee 侧已有 abandoned warn，此处是「live 流已停、重拉见全史」的 mirror 归属信号）。
+    this.notifyTeeAbandoned(rec)
   }
 
-  private markDegraded(rec: RecordMirror, reason: string, seq: number): void {
-    if (rec.degraded) return
+  /**
+   * tee 放弃态的通知出口（幂等由 rec.degraded 承担）：abandoned 首次为真时发一次
+   * `session.subagentStreamDegraded`（帧形状不变，消费端写与拉取响应同一位）+ 补一条
+   * mirror 侧 warn。放弃态 tee.feed 为 no-op，后续帧不重发（rec.degraded 早退）。
+   */
+  private notifyTeeAbandoned(rec: RecordMirror): void {
+    if (!rec.tee.abandoned || rec.degraded) return
     rec.degraded = true
-    rec.tee.markDegraded()
-    // DC-8：降级即时广播——降级后 tee feed 变 no-op、不再有 chunk，drawer 已打开且无
+    // DC-8：放弃即时广播——放弃后 tee feed 变 no-op、不再有 chunk，drawer 已打开且无
     // 失步拉取时用户得不到任何信号。payload 与 session.subagentEntriesAppended 同约定
     //（sessionId = 主 session id，subagentId 即 subagent 实例键）；消费端写到与拉取响应
     // degraded 字段同一位（拉取快照仍是权威来源）。
@@ -353,7 +375,8 @@ export class SubagentMirrorHub {
     })
     this.warn(
       `[subagent-mirror] degraded mainSessionId=${rec.mainSessionId} subagentId=${rec.subagentId} `
-        + `channelId=${rec.channelId} seq=${seq}: ${reason}; live stream stopped, reload shows full history`,
+        + `channelId=${rec.channelId}: tee abandoned (consecutive translation failures); `
+        + `live stream stopped, reload shows full history`,
     )
   }
 
