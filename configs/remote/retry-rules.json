@@ -40,10 +40,10 @@
       "id": "generic-5xx",
       "name": "HTTP 5xx 服务端瞬态",
       "verdict": "retryable",
-      "match": [{ "kind": "pattern", "pattern": "\\b(?:500|502|503|520|524|525)\\b" }],
+      "match": [{ "kind": "pattern", "pattern": "\\b(?:500|502|503|520|523|524|525)\\b" }],
       "class": "provider",
       "httpStatusClass": 500,
-      "waitHint": "服务端瞬态故障（含 Cloudflare 网关 520/524/525），等待后自动重发可恢复"
+      "waitHint": "服务端瞬态故障（含 Cloudflare 网关 520/523/524/525），等待后自动重发可恢复"
     }
   ]
 }
