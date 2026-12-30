@@ -10,13 +10,14 @@
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 import { effectScope, nextTick, toRaw } from 'vue'
-import { textToSegments, type Segment, type ServerMessage, type Message, segmentsToText, subagentVirtualId, VidRpcRejectedError } from '@taiji/shared'
+import { appendMessageMarker, textToSegments, type Segment, type ServerMessage, type Message, segmentsToText, subagentVirtualId, VidRpcRejectedError } from '@taiji/shared'
 import { createChatStore } from '../store'
 import { createUseChat, resetChatModuleStateForTest, type UseChatDeps, EXTENSION_COMMAND_ERROR_RATE_LIMIT_MS } from '../useChat'
 import { type SessionLiveStateLike, type SessionStoreLike, type UseChatDeps as UseChatDepsTypes } from '../use-chat-types'
 import { type SessionLiveState, createSessionLiveState } from '@taiji/core/domain/session'
 import { createTruncatedWindowController, historyWindowFromReply } from '../truncated-window'
 import { replaceDeliveryProjection, resetDeliveryProjectionForTest, getDeliveryProjectionRef } from '../effects/user-delivery'
+import { deliveryQueueEntries, excludeDeliveryQueueMessages } from '../queue-projection'
 import { getExecutingBash as getExecutingBashForTest } from '../bash-effects'
 import { provideDevMode, __resetDevModeForTesting } from '../../../platform/dev-mode'
 import { type DeliveryFrameEntry } from '../api-port'
@@ -1448,6 +1449,130 @@ describe("useChat", () => {
           .join('')
       expect(textOf(users[0]!)).toBe('第一条')
       expect(textOf(users[1]!)).toBe('第二条')
+      f.dispose()
+    })
+
+    it('队列区 / 对话流互斥（steer / queued）：提交后不预建气泡不挂 pendingSend，送达 message_end 正式入流', async () => {
+      const f = makeFixture()
+      const steerId = runtimeMessageId()
+      f.chatApi.submitDelivery.mockResolvedValueOnce({ messageId: steerId, state: 'delivering', lane: 'steer' })
+      await f.useChat.send('q1', textToSegments('插队补充'))
+      f.emit('q1', deliveryFrame('q1', [{ clientUuid: steerId, state: 'delivering', lane: 'steer' }]))
+
+      // 队列区有、对话流无
+      expect(f.chatStore.getMessages('q1').filter((m) => m.role === 'user')).toHaveLength(0)
+      expect(f.chatStore.isPendingSend('q1')).toBe(false)
+      expect(deliveryQueueEntries(getDeliveryProjection('q1')).map((e) => e.messageId)).toEqual([steerId])
+
+      // 模拟 pi 消费后回执（文本尾带真实投递标记）
+      const endFrame = userEndFrame('q1', '插队补充') as ServerMessage & { payload: { entry: { message: { content: Array<{ text: string }> } } } }
+      endFrame.payload.entry.message.content[0]!.text = appendMessageMarker('插队补充', steerId)
+      f.emit('q1', endFrame)
+
+      const usersAfter = f.chatStore.getMessages('q1').filter((m) => m.role === 'user')
+      expect(usersAfter).toHaveLength(1)
+      expect(usersAfter[0]!.id).toBe(steerId)
+      expect(usersAfter[0]!.status).toBe('complete')
+      expect(segmentsToText(usersAfter[0]!.content as Segment[])).toBe('插队补充')
+      expect(deliveryQueueEntries(getDeliveryProjection('q1'))).toHaveLength(0)
+
+      // 同 id 重复回执幂等（不双插）
+      f.emit('q1', endFrame)
+      expect(f.chatStore.getMessages('q1').filter((m) => m.role === 'user')).toHaveLength(1)
+      f.dispose()
+    })
+
+    it('队列区 / 对话流互斥（followUp / queued lane）：多条排队各自独立确认入流', async () => {
+      const f = makeFixture()
+      const id1 = runtimeMessageId()
+      const id2 = runtimeMessageId()
+      f.chatApi.submitDelivery
+        .mockResolvedValueOnce({ messageId: id1, state: 'queued', lane: 'queued' })
+        .mockResolvedValueOnce({ messageId: id2, state: 'queued', lane: 'queued' })
+      await f.useChat.followUp('q2', textToSegments('下一轮一'))
+      await f.useChat.followUp('q2', textToSegments('下一轮二'))
+      f.emit('q2', deliveryFrame('q2', [
+        { clientUuid: id1, state: 'queued', lane: 'queued' },
+        { clientUuid: id2, state: 'queued', lane: 'queued' },
+      ]))
+
+      expect(f.chatStore.getMessages('q2').filter((m) => m.role === 'user')).toHaveLength(0)
+      expect(deliveryQueueEntries(getDeliveryProjection('q2')).map((e) => e.messageId)).toEqual([id1, id2])
+
+      const frameFor = (text: string, id: string) => {
+        const fr = userEndFrame('q2', text) as ServerMessage & { payload: { entry: { message: { content: Array<{ text: string }> } } } }
+        fr.payload.entry.message.content[0]!.text = appendMessageMarker(text, id)
+        return fr
+      }
+      f.emit('q2', frameFor('下一轮一', id1))
+      expect(f.chatStore.getMessages('q2').filter((m) => m.role === 'user').map((m) => m.id)).toEqual([id1])
+      expect(deliveryQueueEntries(getDeliveryProjection('q2')).map((e) => e.messageId)).toEqual([id2])
+
+      f.emit('q2', frameFor('下一轮二', id2))
+      expect(f.chatStore.getMessages('q2').filter((m) => m.role === 'user').map((m) => m.id)).toEqual([id1, id2])
+      expect(deliveryQueueEntries(getDeliveryProjection('q2'))).toHaveLength(0)
+      f.dispose()
+    })
+
+    it('filelog 生产链路：非 direct 提交不预建乐观气泡，message_end + 文件行确认后入持久层且不双显', async () => {
+      const f = makeFixture()
+      f.chatStore.applySnapshot('q-file', {
+        messages: [],
+        watermark: 100,
+        pathVersion: { instance: 'cov', n: 1 },
+        windowStartOrdinal: 0,
+        inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+        pending: [],
+        notices: [],
+        fileChanges: [],
+      })
+      const id = runtimeMessageId()
+      f.chatApi.submitDelivery.mockResolvedValueOnce({ messageId: id, state: 'delivering', lane: 'steer' })
+      await f.useChat.send('q-file', textToSegments('生产中插入'))
+      f.emit('q-file', deliveryFrame('q-file', [{ clientUuid: id, state: 'delivering', lane: 'steer' }]))
+      expect(f.chatStore.getMessages('q-file').filter((m) => m.role === 'user')).toHaveLength(0)
+
+      const endFrame = userEndFrame('q-file', '生产中插入') as ServerMessage & { payload: { entry: { message: { content: Array<{ text: string }> } } } }
+      endFrame.payload.entry.message.content[0]!.text = appendMessageMarker('生产中插入', id)
+      f.emit('q-file', { ...endFrame, payload: { ...endFrame.payload, key: id } } as ServerMessage)
+
+      expect(f.chatStore.getMessages('q-file').filter((m) => m.role === 'user')).toHaveLength(1)
+      // filelog 模式下队列状态由 runtime 内核 confirmDelivered 后的 session.delivery 帧推进
+      f.emit('q-file', deliveryFrame('q-file', [{ clientUuid: id, state: 'delivered', lane: 'steer' }]))
+      expect(deliveryQueueEntries(getDeliveryProjection('q-file'))).toHaveLength(0)
+
+      f.emit('q-file', {
+        type: 'message.entry_appended',
+        payload: {
+          sessionId: 'q-file',
+          ordinal: 101,
+          entryId: 'pi-e-101',
+          key: id,
+          type: 'message',
+          entry: endFrame.payload.entry,
+        },
+      } as unknown as ServerMessage)
+      const finalUsers = f.chatStore.getMessages('q-file').filter((m) => m.role === 'user')
+      expect(finalUsers).toHaveLength(1)
+      expect(finalUsers[0]!.id).toBe(id)
+      f.dispose()
+    })
+
+    it('渲染层双保险（excludeDeliveryQueueMessages）：store 已有气泡但 delivery 帧判入队列时对话流不重复显示', async () => {
+      const f = makeFixture()
+      // 回执为 direct（气泡已乐观入流），但随后内核帧把同 id 更新为 steer 在途
+      await f.useChat.send('q3', textToSegments('直连后转在途'))
+      const bubbleId = f.chatStore.getMessages('q3').find((m) => m.role === 'user')!.id
+      const visibleIds = () =>
+        excludeDeliveryQueueMessages(f.chatStore.getMessages('q3'), getDeliveryProjection('q3')).map((m) => m.id)
+
+      expect(visibleIds()).toContain(bubbleId)
+      f.emit('q3', deliveryFrame('q3', [{ clientUuid: bubbleId, state: 'delivering', lane: 'steer' }]))
+      expect(visibleIds()).not.toContain(bubbleId)
+      expect(deliveryQueueEntries(getDeliveryProjection('q3')).map((e) => e.messageId)).toContain(bubbleId)
+
+      f.emit('q3', deliveryFrame('q3', [{ clientUuid: bubbleId, state: 'delivered', lane: 'steer' }]))
+      expect(visibleIds()).toContain(bubbleId)
       f.dispose()
     })
 

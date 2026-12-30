@@ -9,9 +9,9 @@
  *
  * [u3b/D1 收敛] steer 路由与 defer 入队两分支已退役：lane 判定（direct/steer/queued）移交
  * runtime 投递所有权内核，renderer 只提交不判定——终端分支统一为 deps.send（useChat.send：
- * 乐观气泡 + delivery.submit）。占用期（settling/compacting/bash/turn 活跃）发送不再是特殊
- * 路径：普通文本照常提交，内核排队/入槽，气泡经 session.delivery 帧 morph 为队列条目
- * （D7）。据此：
+ * delivery.submit）。占用期（settling/compacting/bash/turn 活跃）发送不再是特殊
+ * 路径：普通文本照常提交，内核排队/入槽；非 direct lane 条目在队列区展示至 delivered 再
+ * 正式入对话流（队列区 / 对话流互斥）。据此：
  * - canSend 检查语义收窄为「可提交」（hasInput ∧ ¬isSending 双发锁——**占用不再拦截**，
  *   壳层 composer-shell 的 canSend 派生随之调整，归 u3c）；路由判定（getSendRoute）与
  *   steer/enqueueCompact deps 摘除。
