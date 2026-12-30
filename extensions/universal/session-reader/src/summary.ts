@@ -79,6 +79,12 @@ function summarizeDetail(params: SessionReadParams, details: Record<string, unkn
   return `Read turns ${label} · ${countOf(details, 'entries')} entries`
 }
 
+function summarizeRead(_params: SessionReadParams, details: Record<string, unknown>): string {
+  const count = numOf(details.matchedCount) ?? 0
+  if (strOf(details.outputFile) !== undefined) return `Read ${count} items · output to file`
+  return `Read ${count} items`
+}
+
 function summarizeSearch(params: SessionReadParams, details: Record<string, unknown>): string {
   const pattern = params.pattern ?? ''
   const hits = countOf(details, 'hits')
@@ -144,6 +150,7 @@ const ACTION_SUMMARIZERS: Partial<Record<SessionReadAction, (params: SessionRead
   outline: summarizeOutline,
   expand: summarizeExpand,
   detail: summarizeDetail,
+  read: summarizeRead,
   search: summarizeSearch,
   export: summarizeExport,
   extract: summarizeExtract,

@@ -80,10 +80,9 @@ import {
 } from './core/execution-tree.js'
 // 同轮拆分的域模块（依赖方向：本模块 → 域模块 → handler-utils，无循环；
 // 域模块对本模块仅 type import——编译期擦除，同 result-action.ts 先例）。
-// stripHash/requireStr/SESSION_ID_PREFIX_LEN 经 handler-utils 供本模块与 result-action
+// stripHash/requireStr 经 handler-utils 供本模块与 result-action
 // 直接消费（ext-simplify-04 E5：同包 helper 获取范式单一化）。
 import {
-  SESSION_ID_PREFIX_LEN,
   err,
   pad,
   parseTurnIndex,
@@ -133,6 +132,8 @@ import {
   zcodeReadErrorMessage,
 } from './tool-format.js'
 import { doDoctor, type SessionReadSignals } from './doctor.js'
+import { doRead } from './read-action.js'
+import type { ReadKind } from './entry-filter.js'
 // entry 兜底归因的 entry 级判定（同目录域模块，零 I/O 纯函数，复杂度偿还提取）。
 import { firstIncompleteAnchorReason } from './zcode-anchor-classify.js'
 
@@ -155,6 +156,7 @@ export type SessionReadAction =
   | 'outline'
   | 'expand'
   | 'detail'
+  | 'read'
   | 'search'
   | 'export'
   | 'extract'
@@ -176,6 +178,14 @@ export interface SessionReadParams {
   allBranches?: boolean
   granularity?: 'turn' | 'entry'
   cwd?: string
+  /** read action: 圈选种类（缺省/空 = 默认纯对话：user text + assistant text）。 */
+  types?: ReadKind[]
+  /** read action: 起始 entry id（完整 id 或唯一前缀，闭区间含本条；缺省 = 序列头）。 */
+  fromId?: string
+  /** read action: 结束 entry id（闭区间含本条；缺省 = 序列尾）。 */
+  toId?: string
+  /** read action: 在筛选结果正文上的大小写不敏感子串二次过滤。 */
+  keyword?: string
   /** find/resolveSessionId: 按来源过滤。"main" = sessions/、"subagent" = subagents/。默认两者合并。 */
   source?: 'main' | 'subagent'
   /** workflow action: 可选，聚焦单个 runId（多 run 消歧）。不传 → 全部 run 概览。 */
@@ -981,9 +991,9 @@ async function doExport(
     text = det
       .map((e) => {
         if (isToolResultSummary(e)) {
-          return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\ntoolResultSummary (${e.id.slice(0, SESSION_ID_PREFIX_LEN)})\n${entryReadableText(e)}`
+          return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\ntoolResultSummary (${e.id})\n${entryReadableText(e)}`
         }
-        return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\n${e.type}${e.message ? '/' + e.message.role : ''} (${e.id.slice(0, SESSION_ID_PREFIX_LEN)})\n${entryReadableText(e)}`
+        return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\n${e.type}${e.message ? '/' + e.message.role : ''} (${e.id})\n${entryReadableText(e)}`
       })
       .join('\n')
     label = 'full'
@@ -1386,6 +1396,9 @@ export async function handleSessionRead(
       return doExpand(params, agentDir, signals.liveSessionDir)
     case 'detail':
       return doDetail(params, agentDir, signals.liveSessionDir)
+    case 'read':
+      // 编排在 read-action.ts（max-lines 拆分）；resolveSessionId/loadParsed 注入（同 result-action deps 形态）
+      return doRead(params, agentDir, { resolveSessionId, loadParsed }, signals.liveSessionDir)
     case 'search':
       return doSearch(params, signals, signal, cachedProvider)
     case 'export':
@@ -1436,7 +1449,7 @@ export async function handleSessionRead(
       // 仅防御运行时非法 action（schema 正常校验下不可达）
       const exhaustive: never = params.action
       throw err(
-        `未知 action "${JSON.stringify(exhaustive)}"。👉 合法 action: find/family/outline/expand/detail/search/export/extract/workflow/result/doctor。`,
+        `未知 action "${JSON.stringify(exhaustive)}"。👉 合法 action: find/family/outline/expand/detail/read/search/export/extract/workflow/result/doctor。`,
       )
     }
   }

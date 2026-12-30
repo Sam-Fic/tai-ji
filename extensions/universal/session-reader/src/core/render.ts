@@ -565,6 +565,8 @@ function renderEntryGranularity(
 
 export interface EntryBrief {
   index: number
+  /** 完整 entry id（read 的 fromId/toId 可直接回传本值；expand/detail 双通道统一带全 id） */
+  id: string
   type: string
   role?: string
   brief: string
@@ -615,6 +617,7 @@ export function renderExpand(turn: Turn): {
 
   const entries: EntryBrief[] = turn.entries.map((e, i) => ({
     index: i,
+    id: e.id,
     type: e.type,
     role: e.message?.role,
     brief: entryBrief(e, tcMap),
