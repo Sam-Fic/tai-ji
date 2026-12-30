@@ -170,23 +170,23 @@ function parseTailwindAnimationMap(root, relPath) {
   return map
 }
 
-// ── 主流程 ──────────────────────────────────────────────────────────────────
+// ── 主流程 ─────────────────────────────────────────────────────
 
-function run(root) {
-  const problems = []
-  const notes = []
+function readRepoText(root, rel) {
+  try {
+    return readFileSync(join(root, rel), 'utf8')
+  } catch {
+    return null
+  }
+}
 
-  // 1. 收集 keyframes 候选（from/0% 帧 opacity:0）
-  const auditFiles = collectFiles(root, AUDIT_ROOTS, SCAN_EXTS)
+// 1. 收集 keyframes 候选（from/0% 帧 opacity:0） → name → 定义位置（首个）
+function collectOpacityCandidates(root, auditFiles) {
   const keyframeSources = [...auditFiles, ...GLOBAL_KEYFRAMES_FILES]
-  const candidates = new Map() // name → 定义位置（首个）
+  const candidates = new Map()
   for (const rel of keyframeSources) {
-    let text
-    try {
-      text = readFileSync(join(root, rel), 'utf8')
-    } catch {
-      continue
-    }
+    const text = readRepoText(root, rel)
+    if (text === null) continue
     for (const kf of parseKeyframes(text)) {
       const first = firstFrameBody(kf.body)
       if (first && hasZeroOpacity(first) && !candidates.has(kf.name)) {
@@ -194,31 +194,32 @@ function run(root) {
       }
     }
   }
+  return candidates
+}
 
-  // 2. tailwind 动画映射（keyframes 名 → animate-* 工具类）
-  const twMap = parseTailwindAnimationMap(root, TAILWIND_CONFIG)
-
-  // 3. 候选 → 消费类（区分一次性 vs 循环）
-  const entrance = [] // { name, defFile, classes: [{ cls, continuous }] }
-  for (const [name, defFile] of candidates) {
-    const consumers = []
-    for (const rel of auditFiles) {
-      let text
-      try {
-        text = readFileSync(join(root, rel), 'utf8')
-      } catch {
-        continue
-      }
-      for (const block of parseCssBlocks(text)) {
-        if (!new RegExp(`animation(?:-name)?\\s*:[^;]*\\b${name}\\b`).test(block.body)) continue
-        const cls = rightmostClass(block.selector)
-        if (!cls || cls === MARKER || block.selector.includes('@keyframes')) continue
-        consumers.push({ cls, continuous: /infinite/.test(block.body) })
-      }
+function findAnimationConsumers(root, auditFiles, name) {
+  const consumers = []
+  const animRe = new RegExp(`animation(?:-name)?\\s*:[^;]*\\b${name}\\b`)
+  for (const rel of auditFiles) {
+    const text = readRepoText(root, rel)
+    if (text === null) continue
+    for (const block of parseCssBlocks(text)) {
+      if (!animRe.test(block.body)) continue
+      const cls = rightmostClass(block.selector)
+      if (!cls || cls === MARKER || block.selector.includes('@keyframes')) continue
+      consumers.push({ cls, continuous: /infinite/.test(block.body) })
     }
+  }
+  return consumers
+}
+
+// 3. 候选 → 消费类（区分一次性 vs 循环）
+function buildEntranceClasses(root, auditFiles, candidates, twMap, problems, notes) {
+  const entrance = []
+  for (const [name, defFile] of candidates) {
+    const consumers = findAnimationConsumers(root, auditFiles, name)
     const twCls = twMap[name]
     if (twCls) consumers.push({ cls: twCls, continuous: false })
-    const oneShot = consumers.some((c) => !c.continuous)
     if (consumers.length === 0) {
       problems.push(
         `[候选 ${name}]（定义于 ${defFile}）from 帧 opacity:0，但找不到消费类。\n` +
@@ -226,6 +227,7 @@ function run(root) {
       )
       continue
     }
+    const oneShot = consumers.some((c) => !c.continuous)
     if (!oneShot) {
       notes.push(`[跳过] ${name}：全部消费均为 infinite 循环动画，不产生透明帧滞留。`)
       continue
@@ -239,124 +241,155 @@ function run(root) {
     }
     entrance.push({ name, defFile, classes })
   }
+  return entrance
+}
 
-  // 4. 消费类 → 使用点必须与 MARKER 同引号字符串
+/** 单文件扫描：返回 { hits: [{line, text}], markerOk: 同串含标记的命中数 } */
+function scanUsage(root, rel, cls) {
+  let text = readRepoText(root, rel)
+  if (text === null) return { hits: [], markerOk: 0 }
+  if (rel.endsWith('.vue')) {
+    text = text.replace(/<style[^>]*>[\s\S]*?<\/style>/g, (m) => m.replace(/[^\n]/g, ' '))
+  }
+  const token = classTokenRegex(cls)
+  const markerRe = classTokenRegex(MARKER)
+  const lines = text.split('\n')
+  let inHtmlComment = false
+  const hits = []
+  let markerOk = 0
+  lines.forEach((rawLine, idx) => {
+    const line = stripBlockComments(rawLine)
+    const t = line.trim()
+    if (inHtmlComment) {
+      if (t.includes('-->')) inHtmlComment = false
+      return
+    }
+    if (t.startsWith('<!--') && !t.includes('-->')) {
+      inHtmlComment = true
+      return
+    }
+    if (t.startsWith('//') || t.startsWith('*')) return
+    const quoted = [...line.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2])
+    for (const q of quoted) {
+      if (!token.test(q)) continue
+      if (markerRe.test(q)) markerOk++
+      else hits.push({ line: idx + 1, text: t })
+    }
+  })
+  return { hits, markerOk }
+}
+
+function countWideHits(root, wideFiles, inRangeSet, cls) {
+  let hits = 0
+  for (const rel of wideFiles) {
+    if (inRangeSet.has(rel)) continue
+    const { hits: h, markerOk } = scanUsage(root, rel, cls)
+    hits += h.length + markerOk
+  }
+  return hits
+}
+
+// 4. 消费类 → 使用点必须与 MARKER 同引号字符串
+function auditOneUsageClass(root, ctx, name, defFile, cls) {
+  const { usageFiles, wideFiles, inRangeSet, problems, notes } = ctx
+  let inRangeHits = 0
+  const inRangeMissing = []
+  for (const rel of usageFiles) {
+    const { hits, markerOk } = scanUsage(root, rel, cls)
+    inRangeHits += hits.length + markerOk
+    if (hits.length > 0) inRangeMissing.push(...hits.map((h) => ({ rel, ...h })))
+  }
+  if (inRangeHits === 0) {
+    // 范围内无使用点：查宽网——范围外在用则跳过（提示），全无则消费解析失败
+    if (countWideHits(root, wideFiles, inRangeSet, cls) > 0) {
+      notes.push(`[跳过] ${cls}（动画 ${name}）：使用点均在扫描范围外（${AUDIT_ROOTS.join(' / ')} 之外），不在本门禁拦截面。`)
+    } else {
+      problems.push(
+        `[消费类 ${cls}]（动画 ${name}，定义于 ${defFile}）全仓找不到使用点。\n` +
+          `  修法：确认类名是否被改名；改名后同步更新本检查的候选解析（CSS 选择器 / tailwind animation 映射）。`
+      )
+    }
+    return
+  }
+  for (const miss of inRangeMissing) {
+    problems.push(
+      `[${miss.rel}:${miss.line}] 入场动画类 ${cls}（${name}）的使用串未挂 ${MARKER} 标记。\n` +
+        `  修法：把 ${MARKER} 加进同一个引号字符串（如 '${cls} ${MARKER}'）。登记点 = packages/renderer/src/style.css（.app-hidden ${MARKER}），\n` +
+        `  回合级对侧规则 = packages/ui/src/features/chat/process-aggregate/aggregate-motion.css（.turn-offscreen ${MARKER}）。`
+    )
+  }
+}
+
+function auditEntranceUsage(root, entrance) {
+  const problems = []
+  const notes = []
   const usageFiles = collectFiles(root, AUDIT_ROOTS, USAGE_EXTS)
   const wideFiles = collectFiles(root, WIDE_NET_ROOTS, USAGE_EXTS)
-  const inRangeSet = new Set(usageFiles)
-
-  /** 单文件扫描：返回 { hits: [{line, text}], markerOk: 同串含标记的命中数 } */
-  function scanUsage(rel, cls) {
-    let text
-    try {
-      text = readFileSync(join(root, rel), 'utf8')
-    } catch {
-      return { hits: [], markerOk: 0 }
-    }
-    if (rel.endsWith('.vue')) {
-      text = text.replace(/<style[^>]*>[\s\S]*?<\/style>/g, (m) => m.replace(/[^\n]/g, ' '))
-    }
-    const token = classTokenRegex(cls)
-    const markerRe = classTokenRegex(MARKER)
-    const lines = text.split('\n')
-    let inHtmlComment = false
-    const hits = []
-    let markerOk = 0
-    lines.forEach((rawLine, idx) => {
-      const line = stripBlockComments(rawLine)
-      const t = line.trim()
-      if (inHtmlComment) {
-        if (t.includes('-->')) inHtmlComment = false
-        return
-      }
-      if (t.startsWith('<!--') && !t.includes('-->')) {
-        inHtmlComment = true
-        return
-      }
-      if (t.startsWith('//') || t.startsWith('*')) return
-      const quoted = [...line.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2])
-      for (const q of quoted) {
-        if (!token.test(q)) continue
-        if (markerRe.test(q)) markerOk++
-        else hits.push({ line: idx + 1, text: t })
-      }
-    })
-    return { hits, markerOk }
-  }
-
+  const ctx = { usageFiles, wideFiles, inRangeSet: new Set(usageFiles), problems, notes }
   for (const { name, defFile, classes } of entrance) {
-    for (const cls of classes) {
-      let inRangeHits = 0
-      let inRangeMissing = []
-      for (const rel of usageFiles) {
-        const { hits, markerOk } = scanUsage(rel, cls)
-        inRangeHits += hits.length + markerOk
-        if (hits.length > 0) inRangeMissing.push(...hits.map((h) => ({ rel, ...h })))
-      }
-      if (inRangeHits === 0) {
-        // 范围内无使用点：查宽网——范围外在用则跳过（提示），全无则消费解析失败
-        let outRangeHits = 0
-        for (const rel of wideFiles) {
-          if (inRangeSet.has(rel)) continue
-          const { hits, markerOk } = scanUsage(rel, cls)
-          outRangeHits += hits.length + markerOk
-        }
-        if (outRangeHits > 0) {
-          notes.push(`[跳过] ${cls}（动画 ${name}）：使用点均在扫描范围外（${AUDIT_ROOTS.join(' / ')} 之外），不在本门禁拦截面。`)
-        } else {
-          problems.push(
-            `[消费类 ${cls}]（动画 ${name}，定义于 ${defFile}）全仓找不到使用点。\n` +
-              `  修法：确认类名是否被改名；改名后同步更新本检查的候选解析（CSS 选择器 / tailwind animation 映射）。`
-          )
-        }
-        continue
-      }
-      for (const miss of inRangeMissing) {
-        problems.push(
-          `[${miss.rel}:${miss.line}] 入场动画类 ${cls}（${name}）的使用串未挂 ${MARKER} 标记。\n` +
-            `  修法：把 ${MARKER} 加进同一个引号字符串（如 '${cls} ${MARKER}'）。登记点 = packages/renderer/src/style.css（.app-hidden ${MARKER}），\n` +
-            `  回合级对侧规则 = packages/ui/src/features/chat/process-aggregate/aggregate-motion.css（.turn-offscreen ${MARKER}）。`
-        )
-      }
-    }
+    for (const cls of classes) auditOneUsageClass(root, ctx, name, defFile, cls)
   }
+  return { problems, notes }
+}
 
-  // 5. 登记规则在位校验
-  function findRule(rel, selector) {
-    let text
-    try {
-      text = stripBlockComments(readFileSync(join(root, rel), 'utf8'))
-    } catch {
-      return null
-    }
-    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const m = text.match(new RegExp(`${esc}\\s*\\{([^}]*)\\}`))
-    return m ? m[1] : null
+// 5. 登记规则在位校验
+function findRule(root, rel, selector) {
+  let text
+  try {
+    text = stripBlockComments(readFileSync(join(root, rel), 'utf8'))
+  } catch {
+    return null
   }
+  const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = text.match(new RegExp(`${esc}\\s*\\{([^}]*)\\}`))
+  return m ? m[1] : null
+}
 
-  const ruleA = findRule(RULE_A.file, RULE_A.selector)
+function checkRegistryRules(root) {
+  const problems = []
+  const ruleA = findRule(root, RULE_A.file, RULE_A.selector)
   if (!ruleA || !/animation-play-state\s*:\s*running/.test(ruleA)) {
     problems.push(
       `[登记点缺失] ${RULE_A.file} 缺少 \`${RULE_A.selector} { animation-play-state: running !important }\`。\n` +
         `  修法：恢复登记点规则（A 源 = 全局失焦暂停 .app-hidden *，入场动画须播完）；标记类零视觉语义，不要给它加样式属性。`
     )
   }
-  const ruleB = findRule(RULE_B.file, RULE_B.selector)
+  const ruleB = findRule(root, RULE_B.file, RULE_B.selector)
   if (!ruleB || !/animation\s*:\s*none\s*!important/.test(ruleB)) {
     problems.push(
       `[登记点缺失] ${RULE_B.file} 缺少 \`${RULE_B.selector} { animation: none !important }\`。\n` +
         `  修法：恢复屏外跳终态规则（B 源 = .turn-offscreen *，屏外入场块必须停在可见的自然态而非 from 帧透明态）。`
     )
   }
-  const ruleBPause = findRule(RULE_B_PAUSE.file, RULE_B_PAUSE.selector)
+  const ruleBPause = findRule(root, RULE_B_PAUSE.file, RULE_B_PAUSE.selector)
   if (!ruleBPause || !/animation-play-state\s*:\s*paused/.test(ruleBPause)) {
     problems.push(
       `[登记点缺失] ${RULE_B_PAUSE.file} 缺少 \`${RULE_B_PAUSE.selector} { animation-play-state: paused !important }\`。\n` +
         `  修法：恢复屏外持续动画通配暂停（chat-enter 只豁免一次性入场动画，循环动画仍须压住）。`
     )
   }
+  return problems
+}
 
-  return { problems, notes, candidateCount: candidates.size, entranceCount: entrance.length, classCount: entrance.reduce((n, e) => n + e.classes.length, 0) }
+function run(root) {
+  const problems = []
+  const notes = []
+  const auditFiles = collectFiles(root, AUDIT_ROOTS, SCAN_EXTS)
+  const candidates = collectOpacityCandidates(root, auditFiles)
+  // 2. tailwind 动画映射（keyframes 名 → animate-* 工具类）
+  const twMap = parseTailwindAnimationMap(root, TAILWIND_CONFIG)
+  const entrance = buildEntranceClasses(root, auditFiles, candidates, twMap, problems, notes)
+  const usage = auditEntranceUsage(root, entrance)
+  problems.push(...usage.problems)
+  notes.push(...usage.notes)
+  problems.push(...checkRegistryRules(root))
+  return {
+    problems,
+    notes,
+    candidateCount: candidates.size,
+    entranceCount: entrance.length,
+    classCount: entrance.reduce((n, e) => n + e.classes.length, 0),
+  }
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────

@@ -1383,9 +1383,9 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
   it('resync 帧归属过滤：非本子代理不分派；chunkOps 缺省时忽略', () => {
     const { ctx, chunkOps } = makeCtx()
     applyResyncFrame({ type: 'session.subagentStreamResync', payload: { sessionId: 'main', subagentId: 'sa-other', gapFromSeq: 0, gapToSeq: 0 } }, ctx as Ctx)
-    expect(chunkOps.resync).not.toHaveBeenCalled()
+    expect(chunkOps.resync).toHaveBeenCalledTimes(0)
     applyResyncFrame({ type: 'session.subagentStreamResync', payload: { sessionId: 'main', subagentId: 'sa-1', gapFromSeq: 0, gapToSeq: 0 } }, { ...ctx, chunkOps: undefined } as unknown as Ctx)
-    expect(chunkOps.resync).not.toHaveBeenCalled()
+    expect(chunkOps.resync).toHaveBeenCalledTimes(0)
   })
 
   it('两键均不匹配 → 忽略（归属过滤不变）', () => {
