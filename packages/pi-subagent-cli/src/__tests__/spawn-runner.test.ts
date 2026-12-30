@@ -24,10 +24,10 @@ import { tmpdir } from 'node:os'
 import * as os from 'node:os'
 import { dirname, join } from 'node:path'
 import * as path from 'node:path'
-import { PassThrough, Writable } from 'node:stream'
+import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createFd3RawMirrorWriter, createRawMirrorModelRegistry, createRawMirrorSeqRegistry, createRawMirrorWriter, createSharedFd3Sink, getRecordModel, isRawMirrorActive, setRecordModel, RAW_MIRROR_ENV_VAR, RAW_MIRROR_MAX_QUEUE_BYTES, type RawMirrorFrame, type RawMirrorSink, type RawMirrorWriter } from '../raw-mirror.ts'
+import { createFd3RawMirrorWriter, createRawMirrorModelRegistry, createRawMirrorSeqRegistry, createRawMirrorWriter, createSharedFd3Sink, getRecordModel, isRawMirrorActive, setRecordModel, RAW_MIRROR_ENV_VAR, type RawMirrorFrame, type RawMirrorSink, type RawMirrorWriter } from '../raw-mirror.ts'
 import { createSessionIdentityTracker, wireChildStdoutPump, type RunEndState, type StdoutPumpDeps, createPromptRunCounters, type PromptRunCounters, type SessionIdentityTracker } from '../spawn-run-pump.ts'
 import { type SpawnRunCallbacks, killAllActiveChildren, getActiveChild, runSpawnOnce, type SpawnRunParams, type SpawnRunResult } from '../spawn-runner.ts'
 import { createPromptAckTracker, type PromptAckResult } from '../prompt-ack.ts'
@@ -241,35 +241,34 @@ describe("raw-mirror", () => {
   });
 
   describe("raw mirror 丢弃面（best-effort：不阻塞 stdout、不影响 run）", () => {
-    it("队列超限 → 丢弃计数 + warn 一次，seq 仍递增（丢弃也递增）", () => {
-      const warnings: string[] = [];
+    it("[F1 去队列上限] 单帧 > 1 MiB、队列空 → 必达 sink 且 stats.dropped === 0（帧大小不参与丢弃判据）", () => {
+      const { sink, frames } = collectingSink();
+      // 单行 ~800KB → b64 后 wire 帧 ~1.07MB，超过旧 1 MiB 队列上限：旧判据在空队列也丢，
+      // 新写策略只看通道死两态（disposed/failed）——大帧必达。
+      const bigLine = "x".repeat(800_000);
+      const writer = createRawMirrorWriter({ subagentId: "rec-big-frame", sink });
+      writer.tap(Buffer.from(`${bigLine}\n`, "utf8"));
+      writer.dispose();
+
+      expect(writer.stats).toEqual({ written: 1, dropped: 0 });
+      expect(frames).toHaveLength(1);
+      expect(Buffer.from(frames[0]!.b64, "base64").toString("utf8")).toBe(bigLine);
+    });
+
+    it("[F1 去队列上限] 背压（write 恒 false）不再丢弃：帧全部计入写缓冲，seq 连续", () => {
       const writtenLines: string[] = [];
-      // 永不 drain 的背压 sink：write 恒返回 false。
+      // 永不 drain 的背压 sink：write 恒返回 false（帧已进写缓冲，由流自身排空）。
       const sink: RawMirrorSink = {
         write: (frame) => {
           writtenLines.push(frame);
           return false;
         },
       };
-      const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, subagentId: "rec-overflow", seq: 0, b64: Buffer.from("1111111111").toString("base64") })}\n`,
-        "utf8",
-      );
-      const writer = createRawMirrorWriter({
-        subagentId: "rec-overflow",
-        sink,
-        // 小窗注入：前两帧入队（2×frame），第三帧超上限丢弃。
-        maxQueueBytes: oneFrameBytes * 2 + 1,
-        warn: (m) => warnings.push(m),
-      });
+      const writer = createRawMirrorWriter({ subagentId: "rec-backpressure", sink, warn: () => {} });
       writer.tap(Buffer.from(["1111111111", "2222222222", "3333333333"].join("\n") + "\n", "utf8"));
 
-      expect(writer.stats.written).toBe(2);
-      expect(writer.stats.dropped).toBe(1);
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain("[raw-mirror] write queue exceeded");
-      // 已产出的帧保持 seq 单调（0/1）；丢帧不落 sink。
-      expect(writtenLines.map((l) => (JSON.parse(l) as RawMirrorFrame).seq)).toEqual([0, 1]);
+      expect(writer.stats).toEqual({ written: 3, dropped: 0 });
+      expect(writtenLines.map((l) => (JSON.parse(l) as RawMirrorFrame).seq)).toEqual([0, 1, 2]);
     });
 
     it("sink.write 抛错 → 丢弃计数 + 单次 warn，tap 不抛出（后续帧继续走丢弃）", () => {
@@ -309,29 +308,25 @@ describe("raw-mirror", () => {
     it("丢弃后 dispose → 一条有界 warn（subagentId/written/dropped/lastSeq），幂等不重复", () => {
       const warnings: string[] = [];
       const subagentId = "rec-dispose-drop";
-      const sink: RawMirrorSink = { write: () => false }; // 永不 drain：第三帧被队列上限丢弃
-      const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, subagentId, seq: 0, b64: Buffer.from("1111111111").toString("base64") })}\n`,
-        "utf8",
-      );
-      const writer = createRawMirrorWriter({
-        subagentId,
-        sink,
-        maxQueueBytes: oneFrameBytes * 2 + 1,
-        warn: (m) => warnings.push(m),
-      });
+      // 通道真死形态：首帧写即抛错（fail 置位），后续帧走丢弃计数——丢弃只剩 disposed/failed 两态（F1）。
+      const sink: RawMirrorSink = {
+        write: () => {
+          throw new Error("EPIPE");
+        },
+      };
+      const writer = createRawMirrorWriter({ subagentId, sink, warn: (m) => warnings.push(m) });
       writer.tap(Buffer.from("1111111111\n2222222222\n3333333333\n", "utf8"));
-      expect(writer.stats).toEqual({ written: 2, dropped: 1 });
-      expect(warnings).toHaveLength(1); // 队列超限 warn（既有）
+      expect(writer.stats).toEqual({ written: 0, dropped: 3 });
+      expect(warnings).toHaveLength(1); // fail() 一次性 warn（既有）
 
       writer.dispose();
       expect(warnings).toHaveLength(2); // [m-pi-3] dispose 丢弃摘要（stats 唯一生产观测面）
       const summary = warnings[1]!;
       expect(summary).toContain("subagentId=rec-dispose-drop");
-      expect(summary).toContain("written=2");
-      expect(summary).toContain("dropped=1");
-      expect(summary).toContain("lastSeq=2"); // 丢弃帧也消耗 seq（0/1 写成功，2 被丢）
-      expect(summary).toContain("only marks degraded when a later frame"); // 尾丢盲区的条件式措辞
+      expect(summary).toContain("written=0");
+      expect(summary).toContain("dropped=3");
+      expect(summary).toContain("lastSeq=2"); // 丢弃帧也消耗 seq（0/1/2 全丢）
+      expect(summary).toContain("the reader resyncs"); // 空洞由 resync 收敛（客户端重拉补齐）的条件式措辞
 
       writer.dispose(); // 幂等：不重复告警
       expect(warnings).toHaveLength(2);
@@ -344,28 +339,6 @@ describe("raw-mirror", () => {
       writer.tap(Buffer.from("ok\n", "utf8"));
       writer.dispose();
       expect(warnings).toEqual([]);
-    });
-
-    it("drain 恢复：背压后队列可复用（maxQueueBytes 内不被误弃）", () => {
-      let drain: (() => void) | undefined;
-      const sink: RawMirrorSink = {
-        write: () => false,
-        onDrain: (handler) => {
-          drain = handler;
-        },
-      };
-      const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, subagentId: "rec-drain", seq: 0, b64: Buffer.from("aaaaaaaa").toString("base64") })}\n`,
-        "utf8",
-      );
-      const writer = createRawMirrorWriter({ subagentId: "rec-drain", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
-      writer.tap(Buffer.from(["aaaaaaaa", "bbbbbbbb"].join("\n") + "\n", "utf8"));
-      const first = writer.stats.written;
-      expect(first).toBe(2);
-      drain?.(); // 排空后队列归零
-      writer.tap(Buffer.from("cccccccc\n", "utf8"));
-      expect(writer.stats.dropped).toBe(0);
-      expect(writer.stats.written).toBe(first + 1);
     });
   });
 
@@ -380,44 +353,41 @@ describe("raw-mirror", () => {
     it("env 未宣告 → 工厂返回 undefined（不创建任何写入器）", () => {
       expect(createFd3RawMirrorWriter({ subagentId: "rec-off", env: {} })).toBeUndefined();
     });
-
-    it("缺省队列上限为设计值 1MB（常量守卫）", () => {
-      expect(RAW_MIRROR_MAX_QUEUE_BYTES).toBe(1024 * 1024);
-    });
   });
 
   // ── 进程级共享 sink：per-run 回调不跨 run 滞留（C-U4） ──────────────────────
 
   describe("进程级共享 sink（C-U4：长驻引擎不累积监听器）", () => {
-    it("连续 15 个 run（create → dispose 循环）：listenerCount 恒为 1/1，注册表每回合归零", () => {
+    it("连续 15 个 run（create → dispose 循环）：listenerCount 恒为 1/1，error 注册表每回合归零", () => {
       const stream = new PassThrough();
       const sink = createSharedFd3Sink(stream);
       for (let i = 0; i < 15; i += 1) {
         const writer = createRawMirrorWriter({ subagentId: `rec-seq-${i}`, sink });
-        expect(sink.handlerCounts).toEqual({ drain: 1, error: 1 });
+        // [F1] writer 不再消费 drain（无队列记账），drain 注册表恒空；error 每 run 一条。
+        expect(sink.handlerCounts).toEqual({ drain: 0, error: 1 });
         expect(stream.listenerCount("drain")).toBe(1);
         expect(stream.listenerCount("error")).toBe(1);
         writer.dispose();
         expect(sink.handlerCounts).toEqual({ drain: 0, error: 0 });
       }
-      // 修复前每 run 直接 stream.on('drain'/'error') 且不反注册 → 第 11 个 run 触发
+      // 修复前每 run 直接 stream.on('error') 且不反注册 → 第 11 个 run 触发
       // MaxListenersExceededWarning；现在进程级监听器恒为 1（不随 run 数增长）。
       expect(stream.listenerCount("drain")).toBe(1);
       expect(stream.listenerCount("error")).toBe(1);
     });
 
-    it("15 个 run 同时在册：流级 drain/error 监听器仍为 1/1，回调注册表 = 活跃 run 数", () => {
+    it("15 个 run 同时在册：流级 drain/error 监听器仍为 1/1，error 回调注册表 = 活跃 run 数", () => {
       const stream = new PassThrough();
       const sink = createSharedFd3Sink(stream);
       const writers: RawMirrorWriter[] = [];
       for (let i = 0; i < 15; i += 1) {
         writers.push(createRawMirrorWriter({ subagentId: `rec-shared-${i}`, sink }));
       }
-      // 15 个活跃 run 只挂 2 个流监听器（修复前每 run 一个 drain 监听器 → 第 11 个触发
-      // MaxListenersExceededWarning）；per-run 回调收进注册表。
+      // 15 个活跃 run 只挂 2 个流监听器（修复前每 run 一个 error 监听器 → 第 11 个触发
+      // MaxListenersExceededWarning）；per-run 回调收进注册表。[F1] drain 无 writer 消费方，恒 0。
       expect(stream.listenerCount("drain")).toBe(1);
       expect(stream.listenerCount("error")).toBe(1);
-      expect(sink.handlerCounts).toEqual({ drain: 15, error: 15 });
+      expect(sink.handlerCounts).toEqual({ drain: 0, error: 15 });
 
       for (const writer of writers) writer.dispose();
       expect(sink.handlerCounts).toEqual({ drain: 0, error: 0 });
@@ -430,41 +400,10 @@ describe("raw-mirror", () => {
       const stream = new PassThrough();
       const sink = createSharedFd3Sink(stream);
       const writer = createRawMirrorWriter({ subagentId: "rec-idem", sink });
-      expect(sink.handlerCounts).toEqual({ drain: 1, error: 1 });
+      expect(sink.handlerCounts).toEqual({ drain: 0, error: 1 });
       writer.dispose();
       writer.dispose();
       expect(sink.handlerCounts).toEqual({ drain: 0, error: 0 });
-    });
-
-    it("共享 drain 事件仍逐 run 排空写队列（单监听器分发给注册表）", () => {
-      // 背压桩：highWaterMark=1 使每次 write 返回 false（帧计入队列），drain 由测试手动触发。
-      const stream = new Writable({
-        highWaterMark: 1,
-        write(_chunk, _encoding, callback) {
-          callback();
-        },
-      });
-      const sink = createSharedFd3Sink(stream);
-      const oneFrameBytes = Buffer.byteLength(
-        `${JSON.stringify({ v: 1, subagentId: "rec-shared-drain", seq: 0, b64: Buffer.from("aaaaaaaa").toString("base64") })}\n`,
-        "utf8",
-      );
-      const a = createRawMirrorWriter({ subagentId: "rec-a", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
-      const b = createRawMirrorWriter({ subagentId: "rec-b", sink, maxQueueBytes: oneFrameBytes * 2 + 10 });
-      // 两 run 各写两帧 → 队列各占满（第三帧将被丢）
-      a.tap(Buffer.from("aaaaaaaa\nbbbbbbbb\n", "utf8"));
-      b.tap(Buffer.from("cccccccc\ndddddddd\n", "utf8"));
-      expect(a.stats.written).toBe(2);
-      expect(b.stats.written).toBe(2);
-      expect(sink.handlerCounts).toEqual({ drain: 2, error: 2 });
-      // 单次 drain 事件触发注册表全部 handler → 两 run 队列同时归零
-      stream.emit("drain");
-      a.tap(Buffer.from("eeeeeeee\n", "utf8"));
-      b.tap(Buffer.from("ffffffff\n", "utf8"));
-      expect(a.stats.dropped).toBe(0);
-      expect(b.stats.dropped).toBe(0);
-      a.dispose();
-      b.dispose();
     });
   });
 

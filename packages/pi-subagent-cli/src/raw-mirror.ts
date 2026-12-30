@@ -16,13 +16,20 @@
 //   - 行切分在字节层完成（跨 chunk 的 UTF-8 多字节字符留在缓冲里等到完整行再
 //     b64——`chunk.toString('utf8')` 逐 chunk 解码会把多字节字符劈坏）；
 //   - `seq` **per subagentId** 单调递增（跨 run 不重置），**丢弃也递增**（丢弃由 runtime
-//     侧 seq 空洞检测 + degraded 显式标注）。引擎进程可服务多个 run；workflow 成员复用
+//     侧 seq 空洞检测 + resync 显式收敛：runtime 复位 tee 并发 resync 帧，前端重拉历史
+//     补齐空洞；tee 放弃（连续翻译失败）才降级）。引擎进程可服务多个 run；workflow 成员复用
 //     会让同一 subagentId 在后续 run 再次派发——计数归进程级每子代理注册表持有，
 //     writer（per run）只取初始值并递增，因此「同一子代理的 seq 只增不回落」在跨 run
 //     面同样成立（读取侧 RecordMirror 生命周期 = 通道/引擎进程，两侧口径一致）；
-//   - 写策略 = 非阻塞 best-effort：fd3 不存在/写失败/队列 >1MB → 丢弃并计数，warn
-//     一次；不阻塞 pi stdout 消费、不影响 run（live 流是派生视图，权威数据仍是 pi
-//     session 文件 + 运行日志）。
+//   - 写策略 = 非阻塞 best-effort：只有 `disposed`（run 已结束）与 `failed`（fd3 写错误
+//     / sink.write 抛错 = 通道真死）两态丢弃；**不设队列字节上限**（subagent-live-stream-resync
+//     设计 §2.1：①它防的「runtime 活着但永不读 fd3」不是真实运行态——读端关闭走 EPIPE
+//     → `fail()` 分支已丢弃，事件循环短暂阻塞 → 瞬态缓冲按 pi stdout 突发量自行排空；
+//     ②字节判据把「单帧大小」与「队列积压」揉成一个条件，合法大帧空队列也丢、写完大帧
+//     后续小帧连丢——区分「持续背压」与「刚写了个大帧」只能靠时间窗，撞 ADR-0190；
+//     ③代价不对称：丢一帧 = 用户可见降级 + 同子代理后续 run 无 live，多缓冲 = 瞬态内存，
+//     同场景 control socket 帧同样在排队，不是新增风险面）；不阻塞 pi stdout 消费、
+//     不影响 run（live 流是派生视图，权威数据仍是 pi session 文件 + 运行日志）。
 
 import * as fs from "node:fs";
 import type { Writable } from "node:stream";
@@ -41,14 +48,8 @@ export const RAW_MIRROR_ENV_VAR = "TAIJI_ENGINE_RAW_MIRROR";
 /** fd3 镜像通道的文件描述符号（stdio[3]，设计 D6）。 */
 export const RAW_MIRROR_FD = 3;
 
-/** 字节/KiB 换算常量（no-magic-numbers 口径：单字面量 const 声明不入表达式）。 */
-const BYTES_PER_KIB = 1024;
-
 /** 换行字节（行切分判据）。 */
 const NEWLINE_BYTE = 0x0a;
-
-/** 写队列上限（设计 §3.4.4：队列 >1MB 丢弃并计数）。 */
-export const RAW_MIRROR_MAX_QUEUE_BYTES = BYTES_PER_KIB * BYTES_PER_KIB;
 
 /** 单帧 wire 形状（设计 §3.4.4；与 runtime 侧 RawMirrorWireFrame 对偶）。 */
 export type RawMirrorFrame = {
@@ -151,19 +152,19 @@ export function getRecordModel(subagentId: string): string | undefined {
 export type RawMirrorStats = {
   /** 已写入 sink 的帧数（seq 不在此计数——丢弃帧不落 sink 但同样消耗 seq）。 */
   written: number;
-  /** 丢弃帧数（fd 不可用/写失败/队列超限）。 */
+  /** 丢弃帧数（run 已结束 / fd3 通道真死两态；无队列上限丢弃）。 */
   dropped: number;
 };
 
 /**
  * 写入通道端口（生产 = fd3 WriteStream；测试注入可控背压/失败桩）。
- * `write` 返回 false = 背压（帧已进写缓冲，计入队列直到 drain）。
+ * `write` 返回 false = 背压（帧已进写缓冲，由流自身排空；无队列上限，见文件头写策略段）。
  */
 export type RawMirrorSink = {
   write(frame: string): boolean;
-  /** 背压排空回调注册（缺省不注册 = 队列只增不减，达上限即丢弃）。 */
+  /** 背压排空回调注册（writer 不再消费 drain——机制保留供 sink 扩展方；缺省不注册）。 */
   onDrain?: (handler: () => void) => void;
-  /** onDrain 反注册（writer.dispose 必达——共享 sink 的 per-run 回调不得跨 run 滞留）。 */
+  /** onDrain 反注册。 */
   offDrain?: (handler: () => void) => void;
   /** 写错误回调注册（一次性；失败后全部帧走丢弃计数）。 */
   onError?: (handler: (err: unknown) => void) => void;
@@ -199,8 +200,6 @@ function describeError(err: unknown): string {
 export type RawMirrorWriterOptions = {
   subagentId: string;
   sink: RawMirrorSink;
-  /** 队列字节上限（测试注入小值；缺省 {@link RAW_MIRROR_MAX_QUEUE_BYTES}）。 */
-  maxQueueBytes?: number;
   /** 告警出口（缺省 SDK logger.warn；测试注入捕获）。 */
   warn?: (message: string) => void;
   /**
@@ -222,16 +221,13 @@ export type RawMirrorWriterOptions = {
  * 残留尾部随 run 结束丢弃（NDJSON 语义，与 pumpNdjsonLines 一致）。
  */
 export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWriter {
-  const maxQueueBytes = opts.maxQueueBytes ?? RAW_MIRROR_MAX_QUEUE_BYTES;
   const warn = opts.warn ?? defaultWarn;
   const pending: Buffer[] = [];
   // seq 归属 subagentId 而非 run：共享计数器跨 run 接续（见 {@link RawMirrorSeqCounter}）。
   const seqCounter = opts.seqCounter ?? { value: 0 };
-  let queuedBytes = 0;
   let failed = false;
   let disposed = false;
   let warnedFailure = false;
-  let warnedQueue = false;
   /** 最后一个被 emit 的帧 seq（含丢弃帧）——dispose 丢弃摘要的可观测字段。 */
   let lastSeq: number | undefined;
   const stats: RawMirrorStats = { written: 0, dropped: 0 };
@@ -242,22 +238,19 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
     warnedFailure = true;
     warn(
       `[raw-mirror] mirror disabled (${reason}) subagentId=${opts.subagentId}; ` +
-        `frames from this point are dropped (if a later frame arrives, the live subagent stream ` +
-        `will be marked degraded there; a tail drop is silent), reload is unaffected` +
+        `frames from this point are dropped (channel dead); if a later frame still reaches the reader, ` +
+        `the seq gap is converged by a resync there (client re-pulls history), reload is unaffected` +
         (detail !== undefined ? `: ${describeError(detail)}` : ""),
     );
   };
 
   // [C-U4] 回调句柄持名，dispose 时按名反注册：共享 sink 是进程级单例，per-run 回调
-  // 若只注册不注销，长驻引擎的 drain 监听器与 errorHandlers 会随 run 数无界增长
-  // （第 11 个 run 起触发 Node MaxListenersExceededWarning）。
-  const onDrain = (): void => {
-    queuedBytes = 0;
-  };
+  // 若只注册不注销，长驻引擎的 errorHandlers 会随 run 数无界增长（第 11 个 run 起触发
+  // Node MaxListenersExceededWarning）。drain 注册已随队列上限退役（无队列记账即无排空
+  // 回调需求；共享 sink 的 drain 注册表机制保留——C-U4 监听器不随 run 增长的设计不变）。
   const onError = (err: unknown): void => {
     fail("fd3 write error", err);
   };
-  opts.sink.onDrain?.(onDrain);
   opts.sink.onError?.(onError);
 
   // 待拼缓冲中找到第一个 \n 的绝对偏移（-1 = 尚无完整行）。
@@ -313,23 +306,11 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
       stats.dropped += 1;
       return;
     }
-    const frameBytes = Buffer.byteLength(wire, "utf8");
-    if (queuedBytes + frameBytes > maxQueueBytes) {
-      stats.dropped += 1;
-      if (!warnedQueue) {
-        warnedQueue = true;
-        warn(
-          `[raw-mirror] write queue exceeded ${maxQueueBytes} bytes, dropping frames subagentId=${opts.subagentId}; ` +
-            `if a later frame arrives, the runtime will mark this record's live stream degraded ` +
-            `(a tail drop with no later frame stays silent until dispose)`,
-        );
-      }
-      return;
-    }
     try {
-      const ok = opts.sink.write(wire);
+      // 背压（write 返回 false）= 帧已进写缓冲，由流自身排空；无队列上限
+      //（文件头「写策略」段：字节判据撞 ADR-0190，不设）。
+      opts.sink.write(wire);
       stats.written += 1;
-      if (!ok) queuedBytes += frameBytes;
     } catch (err) {
       stats.dropped += 1;
       fail("fd3 write threw", err);
@@ -352,19 +333,18 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
       if (disposed) return;
       disposed = true;
       pending.length = 0;
-      // 本 run 的计数归零 + 从共享 sink 摘除回调（幂等；fd3 属引擎进程不 close）。
-      queuedBytes = 0;
-      opts.sink.offDrain?.(onDrain);
+      // 本 run 的回调从共享 sink 摘除（幂等；fd3 属引擎进程不 close）。
       opts.sink.offError?.(onError);
       // [m-pi-3] 丢弃计数此前只活在 writer.stats（finally 直接 dispose 即丢），
-      // 生产路径零观测面：§3.7 的「丢弃率 > 1%」重审触发无从判读，且尾丢（丢弃后
-      // 再无完整帧）不会让 reader 看到 seq 空洞 → live 流静默停止。dispose 时记一条
+      // 生产路径零观测面：丢弃率重审触发无从判读，且尾丢（丢弃后
+      // 再无完整帧）不会让 reader 看到 seq 空洞 → 前端无从重拉。dispose 时记一条
       // 有界 warn（每 run 至多一条，幂等门已在上方）：subagentId/written/dropped/lastSeq。
       if (stats.dropped > 0) {
         warn(
           `[raw-mirror] run ended with dropped frames subagentId=${opts.subagentId} ` +
             `written=${stats.written} dropped=${stats.dropped} lastSeq=${lastSeq ?? "-"}; ` +
-            `live stream is incomplete (reader only marks degraded when a later frame exposes the seq gap)`,
+            `live stream is incomplete (a later frame exposes the seq gap and the reader resyncs — ` +
+            `client re-pull fills the gap; a tail drop stays silent)`,
         );
       }
     },
@@ -395,7 +375,8 @@ export type SharedFd3Sink = RawMirrorSink & {
  *
  * [C-U4] per-run 回调收进注册表，流上只挂**一个** drain 与一个 error 监听器：
  * 长驻引擎服务任意数量 run（含并发）都不会触发 MaxListeners 警告；writer.dispose
- * 经 offDrain/offError 摘除自身条目，注册表大小 = 活跃 run 数。
+ * 经 offError 摘除自身 error 条目（drain 已无 writer 消费方，注册表恒空、机制保留），
+ * 注册表大小 = 活跃 run 数（drain 恒 0）。
  */
 export function createSharedFd3Sink(
   stream: Writable,
