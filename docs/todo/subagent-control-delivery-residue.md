@@ -2,16 +2,12 @@
 
 状态：已交付（4 项残留/承接窗口登记，2026-10-18 收尾；逐项待排期）
 
-## 1 degraded 提示仅拉取可见（DC-8）
+## 1 degraded 快照可见性（DC-8）
 
-状态：已退役（2026-12-30，前端横幅与降级位删除——`session.subagentStreamDegraded` 帧与
-`getStreamState().degraded` 快照字段保留为 observability，不再有前端消费）
+状态：已退役（2026-12-30，前端横幅与降级位删除）
 
-- **现状**：runtime `markDegraded()` 只改 tee/查询态，不发布推送帧；`degraded` 只在 `session.getSubagentStreamState` 拉取响应中返回。`useSubagentTabData` 仅在订阅建立与 chunk 失步时拉取。
-- **后果**：drawer 已打开、之后无 chunk 时，用户看到 live 流停止但无提示条，直到重开/刷新。
-- **候选修法**：runtime 在 markDegraded 时发布 `session.subagentStreamDegraded {sessionId, subagentId}`，renderer 经 event-bus 应用到同一 per-(virtualId,subagentId) 位（单一事实源不变）。
-- **权威登记**：relay-spawn-transport impl-plan §5 DC-8（工作流过程产物，已随 .tmp 清理，git 外；登记内容以本文件与 ADR 登记为准）。
-- **语义修订（2026-12-30，subagent-live-stream-resync）**：seq 空洞不再进入 degraded——runtime 检测空洞后 tee 复位并发 `session.subagentStreamResync` 帧，前端重拉历史补齐空洞（ADR-0122 ③ 落地）；`degraded` 收窄为 tee 放弃态（连续翻译失败），仅该态显示提示条（文案改真失败语义）。
+- **现行语义**：seq 空洞不再进入 degraded——runtime 检测空洞后 tee 复位并发 `session.subagentStreamResync` 帧，前端重拉历史补齐空洞（ADR-0122 ③ 落地；tee 退出 resync 的 `message_start` 边界再发一条同区间帧，补齐首次重拉后才落盘的 entry）。`degraded` 收窄为 tee 放弃态（连续翻译失败）真失败态：放弃态仅 runtime warn + 状态快照 degraded 字段，无 UI 呈现（`session.subagentStreamDegraded` 帧保留为 observability，无前端消费）。
+- **权威登记**：ADR-0224（subagent-live-stream-resync）；原 DC-8 登记 relay-spawn-transport impl-plan §5（工作流过程产物，已随 .tmp 清理，git 外）。
 
 ## 2 非缺省引擎首轮 probe→run 双 spawn（DC-12）
 

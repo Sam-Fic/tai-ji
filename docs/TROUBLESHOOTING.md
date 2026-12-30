@@ -226,7 +226,7 @@ printenv | grep TAIJI_SUBAGENT_CONTROL
 grep "transport selected" ~/.taiji/agent/logs/subagents-*.log
 ```
 
-托管态 transport 失败是显式错误（不静默回落 local）：`engine_transport_unavailable`（connect/hello 失败——runtime 未运行或正在重启）、`engine_transport_lost`（连接中途丢失——runtime 崩溃/重启）、`engine_open_timeout`（runtime 侧 engine_open/spawn 停滞）、`engine_frame_too_large` / `engine_backpressure_overflow`（事件上限/背压溢出）——恢复 = 重启 taiji 后重跑（连接不原地重试）。引擎执行器解析失败呈现 `engine_not_found`（`resolveEngineNodeLaunch` 路径不可解析或执行器探针失败，恢复指引随错误文案）；executor 探针结果按进程缓存，失败后需重启相关进程才会重探。raw mirror 丢弃/seq 空洞 → `degraded:true`：live 视图停止更新但不影响 run，reload 查看历史即可。机制细节见 `infra/subagent-control/` 源码注释与 [architecture/subagent-engine-protocolization.md](architecture/subagent-engine-protocolization.md)。
+托管态 transport 失败是显式错误（不静默回落 local）：`engine_transport_unavailable`（connect/hello 失败——runtime 未运行或正在重启）、`engine_transport_lost`（连接中途丢失——runtime 崩溃/重启）、`engine_open_timeout`（runtime 侧 engine_open/spawn 停滞）、`engine_frame_too_large` / `engine_backpressure_overflow`（事件上限/背压溢出）——恢复 = 重启 taiji 后重跑（连接不原地重试）。引擎执行器解析失败呈现 `engine_not_found`（`resolveEngineNodeLaunch` 路径不可解析或执行器探针失败，恢复指引随错误文案）；executor 探针结果按进程缓存，失败后需重启相关进程才会重探。raw mirror seq 空洞 → resync 收敛（tee 复位并发 resync 帧，前端重拉历史补齐）；tee 连续翻译失败放弃 → `degraded:true`（仅 runtime warn + 快照字段，无 UI）：live 视图停止更新但不影响 run，reload 查看历史即可。机制细节见 `infra/subagent-control/` 源码注释与 [architecture/subagent-engine-protocolization.md](architecture/subagent-engine-protocolization.md)。
 
 ### 7. bash 工具里启动 Electron 二进制被静默降级纯 node 模式（ELECTRON_RUN_AS_NODE=1）
 

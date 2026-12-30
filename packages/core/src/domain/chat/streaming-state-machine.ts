@@ -32,6 +32,7 @@ import type { SessionOccupancyState } from './store'
 import { createInflightDedup } from '../../foundation/create-inflight-dedup'
 import { registerSessionEviction } from '../../foundation/use-session-scoped-state'
 import { randomUuid } from '../../utils/random-uuid'
+import { toErrorMessage } from '../../utils/error-message'
 
 /**
  * finalizeMessages 的 per-message 终态映射助手（模块作用域纯函数，不依赖工厂闭包；
@@ -156,6 +157,12 @@ interface SubagentChunkPartitionState {
    * 落在入 batch 时已确定的目标消息上（回放内边界推进前先 flush），语义与逐条等价。
    */
   pendingTextChunks: string[] | undefined
+  /**
+   * [subagent-live-stream-resync] resync 代次（初始 0，每次 resync 递进）：在途流状态拉取发起
+   * 时记下当次代次，响应到达时代次不等 = 空洞前旧代次的迟到响应，丢弃不应用（否则同一
+   * msgSeq 的旧 lines 会把 resync 刚清掉的打字机实体复活）。
+   */
+  resyncEpoch: number
 }
 
 /** 工厂依赖注入接口：全部 refs + setter + helpers 由 store 装配，本模块不直连外部状态。
@@ -300,7 +307,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   const historyResyncDedup = createInflightDedup<unknown>({ trailing: true })
 
   function createChunkPartition(): SubagentChunkPartitionState {
-    return { msgSeq: 0, expectedDeltaSeq: 0, buffer: [], sealedMsgSeq: 0, pendingTextChunks: undefined }
+    return { msgSeq: 0, expectedDeltaSeq: 0, buffer: [], sealedMsgSeq: 0, pendingTextChunks: undefined, resyncEpoch: 0 }
   }
 
   function getOrCreateChunkPartition(virtualId: string, subagentId: string): SubagentChunkPartitionState {
@@ -433,15 +440,24 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     // 而本处消费（applySubagentStreamState）非幂等读，同响应双应用会把回放推进过的
     // expected 重置回响应水位（状态回退）。
     if (pullDedup.has(key)) return
+    const epoch = getOrCreateChunkPartition(virtualId, subagentId).resyncEpoch
     const { promise } = pullDedup.run(key, () => subagentStreamPull(virtualId, subagentId))
     void promise
       .then((response) => {
+        // resync 代次比对：resync 期间分区被推进 resyncEpoch（并删了在途槽），本响应属于
+        // 旧代次（msgSeq 与保留的 state.msgSeq 相同、lines 是空洞前文本，应用会把已清掉
+        // 的打字机实体重新写回）。分区已删/重建同样丢弃，不重建幽灵分区。
+        const current = chunkPartitions.get(virtualId)?.get(subagentId)
+        if (current === undefined || current.resyncEpoch !== epoch) return
         applySubagentStreamState(virtualId, subagentId, response)
       })
-      .catch(() => {
-        // 失败保持失步态（设计 §4.3「拉取失败与无应答」），定稿不受影响（entry 权威兜底）。
-        // 静默收窄：失败信号由失步态本身承载，下一条 chunk 重触发。在途槽已由 factory
-        // settle 即清（清理回调注册先于本 catch），无需手动清位。
+      .catch((err: unknown) => {
+        // 失败保持失步态（设计 §4.3「拉取失败与无应答」），定稿不受影响（entry 权威兜底），
+        // 下一条 chunk 重触发；在途槽已由 factory settle 即清（清理回调注册先于本 catch），
+        // 无需手动清位。失败显式出声（ADR-0122 ⑧），不泄漏响应内容。
+        console.warn(
+          `[chat] subagent stream state pull failed virtualId=${virtualId} subagentId=${subagentId}: ${toErrorMessage(err)}`,
+        )
       })
   }
 
@@ -527,7 +543,10 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * [subagent-live-stream-resync] seq 空洞 resync 消费入口（session.subagentStreamResync 帧的
    * renderer 分派终点）：
    * 1. 清 chunk 分区中间态（打字机残留 / expectedDeltaSeq / buffer，见清除原语）；
-   * 2. 触发历史重拉（subagentHistoryResync thunk）：按 message id 去重合并，已到达的 live
+   * 2. 推进分区 resyncEpoch + 删在途拉取槽（空洞前发起的流状态拉取响应迟到时按代次丢弃，
+   *    且槽位清空使 resync 后的新失步可立即再拉；factory 引用比对保证旧响应 settle 不
+   *    误删新槽）；
+   * 3. 触发历史重拉（subagentHistoryResync thunk）：按 message id 去重合并，已到达的 live
    *    entry 不丢；同 (virtualId, subagentId) 在途时 trailing 补跑一次（连续空洞打 N 次 RPC
    *    合并为在途 + 一次补跑，零定时器）。
    * msgSeq 保留不重置：与 runtime tee 侧同款约束——前端序号重置会与定稿水位 sealedMsgSeq
@@ -535,14 +554,21 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    */
   function resyncSubagentStream(virtualId: string, subagentId: string): void {
     if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因 resync 帧重建（重开拉取自恢复）
+    // 分区须在清态前自取：清除原语在分区不存在时早退，而 resyncEpoch 要落在同一分区实例上。
+    const state = chunkPartitions.get(virtualId)?.get(subagentId)
     clearSubagentStreamIntermediateState(virtualId, subagentId)
+    if (state !== undefined) state.resyncEpoch += 1
+    pullDedup.delete(`${virtualId}::${subagentId}`)
     if (!subagentHistoryResync) return // 未接线：只清态（core 单测 / 未装配环境）
     const key = `${virtualId}::${subagentId}`
     // trailing 去重：在途即复用 + 登记补拉标记（settle 后自动补跑一轮，多次触发合并一次）；
-    // 失败不重试（下一次 resync 帧事件驱动重触发——ADR-0122 首败即停）。
+    // 失败不重试（下一次 resync 帧事件驱动重触发——ADR-0122 首败即停），但显式出声。
     const { promise } = historyResyncDedup.run(key, () => subagentHistoryResync(virtualId, subagentId))
-    void promise.catch(() => {
-      // 失败信号由下一次空洞/chunk 重拉承接，静默收窄：失败重拉的内容权威仍随重开/重拉收敛。
+    void promise.catch((err: unknown) => {
+      // 失败信号由下一次空洞/chunk 重拉承接；内容权威仍随重开/重拉收敛，不泄漏内容。
+      console.warn(
+        `[chat] subagent history resync failed virtualId=${virtualId} subagentId=${subagentId}: ${toErrorMessage(err)}`,
+      )
     })
   }
 

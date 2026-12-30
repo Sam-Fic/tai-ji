@@ -1590,10 +1590,15 @@ describe('SubagentMirrorHub：seq 空洞 → resync 收敛（不降级，subagen
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toHaveLength(3)
 
     // live 恢复边界：resyncing 期 message_end/user/toolResult 全跳过，下一个 assistant
-    // message_start 退出 resyncing，后续 delta 照常产 chunk（msgSeq 保留接续 = 2）
+    // message_start 退出 resyncing（并在退出边界补发一条同区间 resync 帧），后续 delta 照常
+    // 产 chunk（msgSeq 保留接续 = 2）
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 4, piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '前' }] } })), 'utf8'))
     expect(published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')).toHaveLength(0)
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    // 退出边界补发第二条 resync 帧（同区间：让前端补拉首次重拉后才落盘的 entry）
+    const resyncAfterExit = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
+    expect(resyncAfterExit).toHaveLength(2)
+    expect(resyncAfterExit[1].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 2, gapToSeq: 2 })
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 6, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '恢复' } })), 'utf8'))
     const chunks = published.filter((p) => p.msg.type === 'subagent.stream_chunk')
     expect(chunks).toHaveLength(2)
@@ -1618,16 +1623,71 @@ describe('SubagentMirrorHub：seq 空洞 → resync 收敛（不降级，subagen
     const line = piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, line), 'utf8'))
 
-    // 首帧空洞：resync 帧 gap 0..0（previous 缺省 → gapFromSeq = 0）；无降级
+    // 首帧空洞：resync 帧 gap 0..0（previous 缺省 → gapFromSeq = 0）；该帧本身是 assistant
+    // message_start 复位边界 → 退出边界立即补发第二条同区间帧（无降级）
     const resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
-    expect(resyncFrames).toHaveLength(1)
+    expect(resyncFrames).toHaveLength(2)
     expect(resyncFrames[0].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 0, gapToSeq: 0 })
+    expect(resyncFrames[1].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 0, gapToSeq: 0 })
     expect(published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')).toHaveLength(0)
     // 当前帧（assistant message_start）即是复位边界：resync 后照常 feed → 退出 resyncing 消费本行
     expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: -1, lines: [''] })
     expect(warnings.some((w) => w.includes('first frame seq mismatch') && w.includes(REC))).toBe(true)
     // 证据面不受影响：首达帧仍落盘
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toEqual([`${line}\n`])
+  })
+
+  it('中段空洞后 message_end 被跳过 → 退出边界 resync 帧让前端可再次重拉补齐落盘 entry', () => {
+    const { hub, published } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '前半' } })), 'utf8'))
+    // 空洞（丢 seq 2）落在 assistant 流中段：resync 帧 1 到达时前端立刻重拉，但该消息尚未落盘
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '后半' } })), 'utf8'))
+    // 消息结束（pi 在 message_end 才写 JSONL）——resyncing 期该 entry 被 tee 跳过（不入 live）
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 4, piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '前半后半' }] } })), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')).toHaveLength(0)
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(1)
+    // 下一条 assistant message_start = resync 退出边界：补发同区间 resync 帧（此时 entry 已落盘，
+    // 前端第二次历史重拉可补齐该消息；两次帧共用 trailing 去重合并为在途 + 一次补跑）
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    const resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
+    expect(resyncFrames).toHaveLength(2)
+    expect(resyncFrames[1].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 2, gapToSeq: 2 })
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: true, msgSeq: 2, lastDeltaSeq: -1, lines: [''] })
+  })
+
+  it('重复/倒退 seq 帧（<= lastSeq）→ warn + 丢弃，不触发 resync；lastSeq 不回退（后续 +1 仍连续）', () => {
+    const { hub, published, warnings, logs } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+    const start = piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })
+    const delta = piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'a' } })
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, start), 'utf8'))
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, delta), 'utf8'))
+    // 重复帧（seq 1 重放）与倒退帧（seq 0）——写侧 seq 单调，只可能来自读取侧重放/乱序
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, delta), 'utf8'))
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, start), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(0)
+    expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(1) // 未重复发 chunk
+    expect(logs.get(REC)?.chunks).toHaveLength(2) // 丢弃帧不落盘（仍只 2 帧）
+    expect(warnings.some((w) => w.includes('stale mirror frame dropped') && w.includes('seq=1 after 1'))).toBe(true)
+    // lastSeq 保持 1：下一帧 seq 2 连续（丢弃帧不被误判为空洞）
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 2, delta), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(0)
+    expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(2)
+  })
+
+  it('tee 已放弃后遇 seq 空洞：只警告，不发 resync 帧（死流不再驱动前端反复重拉）', () => {
+    const { hub, published, warnings } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+    for (let seq = 0; seq < 50; seq += 1) {
+      hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, seq, '{broken json'), 'utf8'))
+    }
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toMatchObject({ degraded: true })
+    const resyncBefore = published.filter((p) => p.msg.type === 'session.subagentStreamResync').length
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 53, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(resyncBefore)
+    expect(warnings.some((w) => w.includes('seq gap after tee abandoned'))).toBe(true)
   })
 
   it('连续多次空洞：每次 resync + 一帧（区间随 previous 推进），degraded 帧恒零', () => {

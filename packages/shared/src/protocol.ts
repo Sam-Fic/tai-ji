@@ -2133,8 +2133,8 @@ export type ServerMessageType =
   | 'session.subagentEngineDefaultModelSet'
   // E 方案（subagent-realtime-channel §4.3）：runtime SubagentTee 产出的 subagent entry 增量帧
   | 'session.subagentEntriesAppended'
-  // DC-8（subagent-control-delivery-residue）：raw mirror seq 空洞降级的一次性广播信号
-  //（runtime SubagentMirrorHub notifyTeeAbandoned 时发布；payload 见 ServerMessageMapBase 对应条目）
+  // tee 放弃（连续翻译失败）的一次性广播信号（observability，无前端消费）——runtime
+  // SubagentMirrorHub notifyTeeAbandoned 时发布；payload 见 ServerMessageMapBase 对应条目
   | 'session.subagentStreamDegraded'
   // subagent-live-stream-resync：raw mirror seq 空洞的一次性 resync 广播信号（runtime
   // SubagentMirrorHub 空洞检测时发布；payload 见 ServerMessageMapBase 对应条目）——
@@ -3715,19 +3715,21 @@ export interface ServerMessageMapBase {
     entries: Array<import('./pi-entry').PiEntry | import('./pi-entry').PiToolCallEntryForm>
     model?: string
   }
-  // session.subagentStreamDegraded（DC-8，subagent-control-delivery-residue）：raw mirror
-  // seq 空洞 → runtime 停止 live 发布时的一次性广播信号（非 last-value 快照，幂等消费）。
-  // sessionId 是主 session id（bus 路由键 + 帧归属），subagentId 即 subagent 实例键（tee 帧口径）。
-  // 消费端（useSubagentTabData 恒订阅 handler）应用到与 session.getSubagentStreamState 拉取
-  // 响应同一 per-(virtualId, subagentId) 降级位——拉取响应的 degraded 字段仍是该位权威来源
-  //（推送只是「drawer 已打开且无后续 chunk」场景的即时性补强，缺席丢失由接入拉取兜底）。
+  // session.subagentStreamDegraded（subagent-control-delivery-residue）：tee 放弃（连续翻译
+  // 失败）后 runtime 停发 live 时的一次性广播信号（非 last-value 快照，幂等）。sessionId 是
+  // 主 session id（bus 路由键 + 帧归属），subagentId 即 subagent 实例键（tee 帧口径）。
+  // 帧保留为 observability（当前无前端消费；前端横幅已删 2026-12-30）——权威状态读
+  // session.getSubagentStreamState 的 degraded 字段（seq 空洞不产本帧，改走
+  // session.subagentStreamResync）。
   'session.subagentStreamDegraded': { sessionId: string; subagentId: string }
   // session.subagentStreamResync（subagent-live-stream-resync）：raw mirror seq 空洞的一次性
   // resync 广播（幂等消费）。sessionId 是主 session id（bus 路由键 + 帧归属），subagentId
   // 即 subagent 实例键（tee 帧口径）。gap 区间 = 丢失帧的 seq 范围：首帧 seq 不为 0 时
   // gapFromSeq = 0，否则 previous + 1；gapToSeq = 当前帧 seq - 1。消费端（useSubagentTabData
   // 恒订阅 handler）清 chunk 中间态 + 重拉子代理历史（按 message id 去重合并，已到达的
-  // live entry 不丢）——空洞由客户端补读收敛（ADR-0122 ③），区间字段仅诊断留痕。
+  // live entry 不丢）——空洞由客户端补读收敛（ADR-0122 ③），区间字段仅诊断留痕。tee 退出
+  // resync 的 message_start 边界会再发一条同区间帧（首次重拉早于空洞后 entry 落盘，该帧
+  // 触发第二次重拉补齐；前端 trailing 去重合并为在途一轮 + 一次补跑）。
   'session.subagentStreamResync': { sessionId: string; subagentId: string; gapFromSeq: number; gapToSeq: number }
   // ── session-trace（design D4 数据通路 A1，trace-runtime 单元）──
   // session.traceEntries：session.getTraceEntries 的 reply。source 区分数据通路：
@@ -3815,8 +3817,9 @@ export interface ServerMessageMapBase {
   //   stream_delta payload 的 lines 同形，消费端复用现有全量替换入口）；msgSeq = 该全文
   //   所属的消息序号；lastDeltaSeq = 这份全文包含到第几条 delta（水位：记录已处理到哪的
   //   位置标记，消费端用作去重判据）；
-  // - degraded（M3 relay-spawn-transport D6，additive）：raw mirror seq 空洞/镜像丢弃 →
-  //   true（live 发布已停止），消费端显式提示 reload 查看完整历史；非降级形态不带本字段。
+  // - degraded（M3 relay-spawn-transport D6，additive）：tee 放弃态（连续翻译失败）→
+  //   true（live 发布已停止，无 UI 呈现，按 reload 查看完整历史）；seq 空洞改走 resync
+  //   收敛、不再置本字段；非放弃形态不带本字段。
   // 失败走统一 error envelope（本 RPC 是同步内存读，设计内「无进行中流」= found:false
   // 合法回执，不是错误；无独立错误码词表）。
   'session.getSubagentStreamState': { found: boolean; msgSeq: number; lastDeltaSeq: number; lines: string[]; degraded?: boolean }

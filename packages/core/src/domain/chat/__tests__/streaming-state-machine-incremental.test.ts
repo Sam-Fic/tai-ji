@@ -80,6 +80,47 @@ describe('H7 — [subagent-live-stream-resync] resyncSubagentStream（seq 空洞
     expect(historyResync).toHaveBeenCalledWith(VID, 'r1')
   })
 
+  it('resync 前发起的 pull 响应迟到（msgSeq 相同、found:true、lines=旧文本）→ 不得重建 streaming 实体 / 不得写回旧文本；在途槽已清可再拉', async () => {
+    const VID = subagentVirtualId('s1', 'r1')
+    const partition = makeCountingPartitionRef([])
+    const messages = shallowRef<Map<string, ShallowRef<Message[]>>>(new Map([[VID, partition.ref]]))
+    let resolvePull: ((value: SubagentStreamStateSnapshot) => void) | undefined
+    const pull = vi.fn<(virtualId: string, subagentId: string) => Promise<SubagentStreamStateSnapshot>>(
+      () => new Promise<SubagentStreamStateSnapshot>((resolve) => { resolvePull = resolve }),
+    )
+    const sm = createStreamingStateMachine({
+      messages,
+      occupancies: { value: new Map() },
+      retryStates: { value: new Map() },
+      pendingSend: { value: new Set() },
+      clearOccupancy: () => {},
+      subagentStreamPull: pull,
+      subagentHistoryResync: () => Promise.resolve([]),
+    })
+
+    // 空洞前：打字机实体 + 失步 chunk 触发的在途 pull
+    sm.applySubagentStreamChunk(VID, 'r1', 1, 0, '旧')
+    sm.applySubagentStreamChunk(VID, 'r1', 1, 2, 'x')
+    expect(pull).toHaveBeenCalledTimes(1)
+    expect(partition.current()[0]?.content).toBe('旧')
+
+    sm.resyncSubagentStream(VID, 'r1')
+    // 中间态已清、在途槽已失效（resync 后的新失步可立即再拉）
+    expect(partition.current()).toHaveLength(0)
+    expect(sm._pullDedupForTest.has(`${VID}::r1`)).toBe(false)
+
+    // 旧响应迟到：msgSeq 与保留的 state.msgSeq 相同（1）、found:true、lines = 空洞前旧文本
+    resolvePull?.({ found: true, msgSeq: 1, lastDeltaSeq: 1, lines: ['旧文本'] })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(partition.current()).toHaveLength(0) // 不得重建 streaming 实体
+    const state = sm._chunkPartitionsForTest.get(VID)?.get('r1')
+    expect(state?.expectedDeltaSeq).toBe(0) // 旧响应未写回水位
+    expect(state?.buffer).toHaveLength(0)
+    expect(state?.resyncEpoch).toBe(1)
+  })
+
   it('在途合并：在途期间两次 resync → 完成后补跑一次（共两轮 thunk，零定时器）', async () => {
     const VID = subagentVirtualId('s1', 'r1')
     const partition = makeCountingPartitionRef([])

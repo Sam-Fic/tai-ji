@@ -364,17 +364,21 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       const handler = streamHandler()
       const chatStore = useChatStore()
       const resyncSpy = vi.spyOn(chatStore, 'resyncSubagentStream')
+      // open 加载已拉过一次历史：基线计数须在驱动帧前记录（否则重拉不发生的断言也能过）
+      const historyCallsBefore = vi.mocked(sessionApi.getSubagentHistory).mock.calls.length
 
       // subagentId 过滤：非本子代理的 resync 帧不分派
       handler({ type: 'session.subagentStreamResync', payload: { sessionId: MAIN_SID, subagentId: 'sub-other', gapFromSeq: 0, gapToSeq: 0 } })
       await settle(wrapper)
       expect(resyncSpy).not.toHaveBeenCalled()
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore)
 
       // 命中本子代理：清中间态 + 历史重拉（空洞经客户端补读收敛，ADR-0122 ③）
       handler({ type: 'session.subagentStreamResync', payload: { sessionId: MAIN_SID, subagentId: SUB_ID, gapFromSeq: 3, gapToSeq: 3 } })
       await settle(wrapper)
       expect(resyncSpy).toHaveBeenCalledWith(VIRTUAL_ID, SUB_ID)
-      expect(sessionApi.getSubagentHistory).toHaveBeenCalledWith(MAIN_SID, SUB_ID) // 重拉同一数据链
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore + 1) // 重拉同一数据链（+1）
+      expect(sessionApi.getSubagentHistory).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
     } finally {
       wrapper.unmount()
     }

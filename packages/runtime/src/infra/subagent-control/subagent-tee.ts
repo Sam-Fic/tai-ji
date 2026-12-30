@@ -23,10 +23,13 @@
  *
  * [M3 D6 degraded → subagent-live-stream-resync 修订]：镜像 seq 空洞由读取侧检测并调用
  * {@link SubagentTee.resync}（复位帧状态、跳到下一个 assistant message_start 继续 live），
- * 前端重拉历史补齐空洞——空洞不再降级。`degraded` 收窄为「tee 放弃」这一真失败态
+ * 前端重拉历史补齐空洞——空洞不再降级。首次重拉早于空洞后 assistant entry 落盘（pi
+ * 在 message_end 才写 JSONL），故退出 resync 的 message_start 边界再发一条同区间 resync
+ * 帧，让前端补拉落盘后的 entry。`degraded` 收窄为「tee 放弃」这一真失败态
  * （连续翻译失败 {@link TEE_MAX_CONSECUTIVE_FAILURES} 次）：此后停止发布 live
- * entries/chunks（feed 变 no-op），getStreamState 以 `degraded: true` 显式标注；reload 仍
- * 从 pi session/JSONL 恢复完整历史（tee 是实时派生视图，不是第二份权威）。
+ * entries/chunks（feed 变 no-op），getStreamState 以 `degraded: true` 显式标注；放弃态
+ * 不做 UI 呈现（仅 runtime warn + 该快照字段），reload 仍从 pi session/JSONL 恢复完整
+ * 历史（tee 是实时派生视图，不是第二份权威）。
  *
  * entry 原样透传（不在此层做内容截断）：image 块（toolResult content 的 base64）与
  * 输出文本的 live 可见性依赖完整透传，此前本层曾对 >256KB 的 toolResult 做整体替换
@@ -92,8 +95,9 @@ export type SubagentTeeStreamState = {
   lines: string[]
   /**
    * [subagent-live-stream-resync 修订] tee 放弃标注（additive，缺省不出现）：连续翻译失败
-   * 放弃该子代理 tee 分支 → true；此后 live 发布已停止，drawer 显式提示 reload 查看完整
-   * 历史。seq 空洞不再产生本标注（resync 收敛，found:false 既有语义）。非放弃形态不带本
+   * 放弃该子代理 tee 分支 → true；此后 live 发布已停止，由 runtime warn + 本字段
+   * observability 承载（无前端 UI 呈现，reload 从 pi session/JSONL 恢复完整历史）。
+   * seq 空洞不再产生本标注（resync 收敛，found:false 既有语义）。非放弃形态不带本
    * 字段（既有消费方逐字段相等断言不破）。
    */
   degraded?: boolean
@@ -134,6 +138,12 @@ export class SubagentTee {
    * user/toolResult 的 message_start 产 noop，见 event-adapter handleMessageStart）。
    */
   private _resyncing = false
+  /**
+   * [subagent-live-stream-resync] 本次 resync 的 gap 区间（resync() 写入）：退出 resyncing
+   * 的边界补发 resync 帧时复用同一区间。
+   */
+  private _resyncGapFromSeq = 0
+  private _resyncGapToSeq = 0
   private readonly virtualId: string
 
   constructor(private readonly opts: SubagentTeeOptions) {
@@ -164,13 +174,18 @@ export class SubagentTee {
    * live 消费。空洞丢的事件类型不可知；若丢的是 message_start，直接放开 feed 会让后续
    * delta 以「已定稿 msgSeq、deltaSeq = 0」拼到已定稿消息上——tee 侧跳边界是结构性保证。
    *
+   * gap 区间（读取侧从镜像 seq 推导，缺省 0/0）随复位保存：退出 resyncing 的边界会
+   * 补发一条同区间 resync 帧（见 handleLine），让前端补拉首次重拉后才落盘的 entry。
+   *
    * `msgSeq` 保留不重置：它是前端面向的序号，重置会与定稿水位（前端 sealedMsgSeq）碰撞。
    * 幂等（重复调用只重申同一状态）；abandoned / 已 dispose（state=null）时 no-op（放弃态
    * 不复活，空洞收敛让位于真失败）。
    */
-  resync(): void {
+  resync(gapFromSeq = 0, gapToSeq = 0): void {
     if (this._abandoned || this.state === null) return
     this._resyncing = true
+    this._resyncGapFromSeq = gapFromSeq
+    this._resyncGapToSeq = gapToSeq
     this.lineBuffer = ''
     const state = this.state
     state.currentMessageId = undefined
@@ -259,6 +274,20 @@ export class SubagentTee {
           return
         }
         this._resyncing = false
+        // [resync 退出边界补拉] 首次 resync 帧到达瞬间前端就发起第一次历史重拉，早于空洞后
+        // assistant entry 落盘（pi 在 message_end 才写 JSONL）——那段 entry 的 message_end 在
+        // resyncing 期已被跳过。退出边界补发一条同区间 resync 帧，让前端在落盘后再拉一次
+        // 补齐（与首次 resync 帧共用前端 Trailing 去重：连续两次合并为在途一轮 + settle 后
+        // 补跑一次）。只在此发一次——mirror 的 gap 检测只对 seq 帧生效，不会因本帧再触发。
+        this.opts.publish(this.opts.mainSessionId, {
+          type: 'session.subagentStreamResync',
+          payload: {
+            sessionId: this.opts.mainSessionId,
+            subagentId: this.opts.subagentId,
+            gapFromSeq: this._resyncGapFromSeq,
+            gapToSeq: this._resyncGapToSeq,
+          },
+        })
       }
       for (const ev of translated) {
         this.consumeEvent(ev, state, entries)
