@@ -256,7 +256,7 @@ import ModeDeclarationRow from './ModeDeclarationRow.vue'
 import { installPresetAutoLoad } from '@/composables/features/settings/usePiPresets'
 // [u8-pi-respawn] 恢复提示条重试（说明见 useSessionRespawnRetry 调用处注释）。
 import { useSessionRespawnRetry } from '@/composables/panel/useSessionRespawnRetry'
-import { getExecutingBash } from '@taiji/core'
+import { excludeDeliveryQueueMessages, getDeliveryProjectionRef, getExecutingBash } from '@taiji/core'
 import { useVirtuaFollow } from '@/composables/panel/useVirtuaFollow'
 import { usePinBottomGuard } from '@/composables/panel/usePinBottomGuard'
 import { useConstantHeightAssert } from '@/composables/panel/useConstantHeightAssert'
@@ -312,9 +312,14 @@ const { onRespawnRetry } = useSessionRespawnRetry(() => props.sessionId)
  *  （showLoadMore 为 false 时条不渲染，值无关）。 */
 const loadedTurns = computed(() => chat.getHistoryWindow(props.sessionId)?.loadedTurns ?? 0)
 
-/** 当前 session 的消息（getMessages 兼容接口：内部 unwrap 内层 ShallowRef 容器，
- *  Map.get + 内层 .value 依赖均被 computed track，响应性不变）。 */
-const currentMessages = computed(() => chat.getMessages(props.sessionId))
+/** 当前 session 的对话流消息：剔除仍由 composer 队列区承载（未送达非 direct 投递）的
+ *  user 条目，保证队列区 / 对话流互斥；delivered 退出队列后自然显示在对话流。 */
+const currentMessages = computed(() =>
+  excludeDeliveryQueueMessages(
+    chat.getMessages(props.sessionId),
+    getDeliveryProjectionRef().value.get(props.sessionId),
+  ),
+)
 
 /** session id（template 内多处引用：Turn :session-id / rail 等）。 */
 const sessionId = computed(() => props.sessionId)
