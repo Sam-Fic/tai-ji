@@ -125,7 +125,9 @@ function terminalStatusWithoutMessages(metaStatus?: SessionStatus): DerivedStatu
 
 /** 有消息历史时的终态判定：error > stopped（assistant 被中断）> done。 */
 function terminalStatusOfLastMessage(last: Message): DerivedStatus {
-  if (last.status === ERROR_STATUS) return 'error'
+  // [auto-retry-aggregate] retryOmitted 是已被恢复机制省略的中间失败（非终态失败），
+  // 即便它暂时排在消息尾部（如退避期重开 session、retryStates 尚未恢复）也不把会话判成 error。
+  if (last.status === ERROR_STATUS && last.retryOmitted !== true) return 'error'
   if (last.role === 'assistant' && last.isInterrupted) return 'stopped'
   return 'done'
 }

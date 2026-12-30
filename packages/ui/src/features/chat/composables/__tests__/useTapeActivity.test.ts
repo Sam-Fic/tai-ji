@@ -21,7 +21,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 const T0 = 1_000_000
-const counts = { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 1, totalDurationMs: 0, failedCount: 0 }
+const counts = { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 1, totalDurationMs: 0, failedCount: 0, retryCount: 0 }
 
 const flat = (block: FlatBlock['block'], flatIndex: number): FlatBlock => ({ assistantId: 'a1', assistantStatus: 'streaming', block, flatIndex })
 const segmentWith = (...blocks: FlatBlock[]): ProcessSegment => ({

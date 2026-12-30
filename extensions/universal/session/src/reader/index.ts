@@ -33,6 +33,7 @@ const SessionReadSchema = Type.Object({
       'outline',
       'expand',
       'detail',
+      'read',
       'search',
       'export',
       'extract',
@@ -44,7 +45,7 @@ const SessionReadSchema = Type.Object({
       // tool-declaration-slimming D1 终态：action 功能语义唯一承载点（工具 description 只留
       // 一句定位 + 边界；guidelines 只留纪律）。
       description:
-        'find (locate session), family (relations; recursive=tree), outline (turn overview), expand (one turn), detail (full text), search (grep, cross-session, ≤10 ids), export (to file), extract (messages/commands/files/commits/tool results), workflow (run overview), result (subagent final text, batch ≤10), doctor (environment diagnostics).',
+        'find (locate session), family (relations; recursive=tree), outline (turn overview), expand (one turn), detail (full text), read (kind-filtered timeline slice by entry-id range, full text), search (grep, cross-session, ≤10 ids), export (to file), extract (messages/commands/files/commits/tool results), workflow (run overview), result (subagent final text, batch ≤10), doctor (environment diagnostics).',
     },
   ),
   session: Type.Optional(
@@ -87,6 +88,50 @@ const SessionReadSchema = Type.Object({
   includeThinking: Type.Optional(
     Type.Boolean({
       description: 'detail: include thinking blocks. Default false.',
+    }),
+  ),
+  types: Type.Optional(
+    Type.Array(
+      StringEnum(
+        [
+          'user',
+          'assistant',
+          'error',
+          'thinking',
+          'toolcall',
+          'toolresult',
+          'bash',
+          'notice',
+          'custom',
+          'compaction',
+        ],
+        {
+          description:
+            'read: kinds to extract. []/omitted = pure dialogue (user+assistant text; toolcalls/thinking skipped). error = assistant stopReason:error + toolResult isError, annotated omitted-recovered vs active; bash = user ! command records only (model bash = toolcall/toolresult).',
+        },
+      ),
+      {
+        description:
+          'read: kinds to extract. Empty array = pure dialogue. Each matching entry renders one block headed by its full entry id ([id] kinds time).',
+      },
+    ),
+  ),
+  fromId: Type.Optional(
+    Type.String({
+      description:
+        'read: start entry id (full id from a previous read/expand/detail header, or unique prefix). Inclusive; omit = from sequence head.',
+    }),
+  ),
+  toId: Type.Optional(
+    Type.String({
+      description:
+        'read: end entry id (full id or unique prefix). Inclusive; omit = to sequence end.',
+    }),
+  ),
+  keyword: Type.Optional(
+    Type.String({
+      description:
+        'read: case-insensitive substring filter applied to the already type/range-filtered text (e.g. types:["error"] + keyword:"ECONNRESET").',
     }),
   ),
   allBranches: Type.Optional(
@@ -157,6 +202,9 @@ const guidelines = [
   // action 枚举间接锚定。tool-prompt 契约不锚本工具 guidelines（其 A8 是 subagent
   // 工具内指向本工具的交叉引用，非本清单的锚）。
   'Progressive reading: outline (~1500 tokens) → expand (one turn) → detail; defaults omit toolResult/thinking noise.',
+  // read action 三典型用法（默认纯对话 / error 定位 / id 区间深挖）。每条块头带完整
+  // entry id，可直接回传作 fromId/toId。
+  'action:"read": full timeline, one block per entry headed by its complete entry id (reusable as fromId/toId). Default = pure dialogue; types:["error"] lists failures (marked omitted-recovered when pi auto-retry already skipped them, active otherwise; add keyword to narrow); fromId/toId + types:["toolcall","thinking"] inspects between two ids; types:["bash"] is user ! commands only.',
   'find first (uuid fragment / name); TUI #references are full uuids. Never read raw .jsonl—use this tool.',
   // zcode 路由（U9）对 LLM 的唯一可见部分：sa-id 输入自动路由，无需任何参数；首遇
   // zcode_* 错误码前先有背景预告。
@@ -171,7 +219,7 @@ const guidelines = [
 // ---- 工具 description（tool-declaration-slimming D1 终态：一句定位 + 阅读纪律指针 + 边界；
 // action 一览与参数功能语义唯一承载点 = SessionReadSchema 的 action 枚举说明）----
 
-const description = `Read pi session files (conversation history) by semantic structure, not raw bytes. Progressive reading: outline → expand → detail. Do NOT use for the current session (the host provides it) or to edit sessions (pi has /resume /fork).`
+const description = `Read pi session files (conversation history) by semantic structure, not raw bytes. Progressive reading: outline → expand → detail; action:"read" slices the timeline by kind and entry-id range in full text. Do NOT use for the current session (the host provides it) or to edit sessions (pi has /resume /fork).`
 
 /**
  * 已注册过 TUI provider/command 的 pi 实例集合。

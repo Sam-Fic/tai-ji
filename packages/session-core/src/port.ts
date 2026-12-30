@@ -21,13 +21,14 @@
 /** 会话宿主种类。已知内置 `pi` / `zcode`；开放联合允许后续 harness 不改契约接入。 */
 export type HarnessKind = 'pi' | 'zcode' | (string & {})
 
-/** 11 个 `session_read` action 闭集（与工具 schema 枚举同源）。 */
+/** 12 个 `session_read` action 闭集（与工具 schema 枚举同源）。 */
 export const SESSION_READ_ACTIONS = [
   'find',
   'family',
   'outline',
   'expand',
   'detail',
+  'read',
   'search',
   'export',
   'extract',
@@ -38,11 +39,12 @@ export const SESSION_READ_ACTIONS = [
 
 export type SessionReadAction = (typeof SESSION_READ_ACTIONS)[number]
 
-/** 内容类 7 个 action（读会话内容本体）。 */
+/** 内容类 8 个 action（读会话内容本体）。 */
 export const SESSION_CONTENT_ACTIONS = [
   'outline',
   'expand',
   'detail',
+  'read',
   'search',
   'export',
   'extract',
@@ -51,7 +53,7 @@ export const SESSION_CONTENT_ACTIONS = [
 
 export type SessionContentAction = (typeof SESSION_CONTENT_ACTIONS)[number]
 
-/** 跨 harness 端口承接的 action = 内容类 7 个 + family（家族关系树）。 */
+/** 跨 harness 端口承接的 action = 内容类 8 个 + family（家族关系树）。 */
 export const SESSION_PORT_ACTIONS = [
   ...SESSION_CONTENT_ACTIONS,
   'family',
@@ -67,7 +69,7 @@ export type SessionPortAction = (typeof SESSION_PORT_ACTIONS)[number]
 export const SESSION_HOST_ACTIONS = ['doctor'] as const satisfies readonly SessionReadAction[]
 
 /**
- * 可进入 harness 能力面（`SessionCapabilities.actions`）的 action 全集 = 11 action 去掉
+ * 可进入 harness 能力面（`SessionCapabilities.actions`）的 action 全集 = 12 action 去掉
  * 宿主层 action（`doctor`）。适配器的 `actions` 声明只能从这个集合取：`doctor` 由
  * `session_read` 在解析/能力门之前直接分派（宿主环境自检，与 harness 无关）。
  */
@@ -77,6 +79,7 @@ export const SESSION_HARNESS_ACTIONS = [
   'outline',
   'expand',
   'detail',
+  'read',
   'search',
   'export',
   'extract',
@@ -119,13 +122,29 @@ export type ResolvedSession = {
 export type SessionCapabilities = {
   /** 支持 family（家族关系树） */
   readFamily: boolean
-  /** 支持全部内容类 7 个 action */
+  /** 支持全部内容类 8 个 action */
   readContent: boolean
   /** 支持写会话标题 */
   rename: boolean
   /** 本 harness 支持的 action 集合（能力单源） */
   actions: readonly SessionReadAction[]
 }
+
+/** `read` action 的内容种类闭集（工具 schema StringEnum 与此同源对拍）。 */
+export const READ_KINDS = [
+  'user',
+  'assistant',
+  'error',
+  'thinking',
+  'toolcall',
+  'toolresult',
+  'bash',
+  'notice',
+  'custom',
+  'compaction',
+] as const
+
+export type ReadKind = (typeof READ_KINDS)[number]
 
 /** `session_read` 读查询（与工具参数同形；schema 校验后的运行时形态）。 */
 export type SessionReadQuery = {
@@ -142,6 +161,14 @@ export type SessionReadQuery = {
   allBranches?: boolean
   granularity?: 'turn' | 'entry'
   cwd?: string
+  /** read action: 圈选种类（缺省/空 = 默认纯对话：user text + assistant text）。 */
+  types?: readonly ReadKind[]
+  /** read action: 起始 entry id（完整 id 或唯一前缀，闭区间含本条；缺省 = 序列头）。 */
+  fromId?: string
+  /** read action: 结束 entry id（闭区间含本条；缺省 = 序列尾）。 */
+  toId?: string
+  /** read action: 在筛选结果正文上的大小写不敏感子串二次过滤。 */
+  keyword?: string
   source?: 'main' | 'subagent'
   limit?: number
   what?: 'user-messages' | 'commands' | 'files' | 'commits' | 'tool-results'

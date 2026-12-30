@@ -2,7 +2,7 @@
  * pi harness 适配器（W5）：JSONL 读 + `pi.setSessionName` 改名。
  *
  * 能力声明（单源 = actions + rename，经 `defineSessionCapabilities` 派生）：
- * - harness 能力面 10 个 `session_read` action（find / workflow 仅 pi 支持，故 pi 是唯一支持全集的
+ * - harness 能力面 11 个 `session_read` action（find / workflow 仅 pi 支持，故 pi 是唯一支持全集的
  *   harness；`doctor` 属宿主层 action，不进能力面）
  * - `rename: true`（写会话标题走 pi 宿主 API `setSessionName`——只作用于当前会话，
  *   调用方传入的 ref 即当前会话引用）
@@ -37,7 +37,7 @@ import type { HarnessActionExecutor } from "./types.ts";
 export const PI_HARNESS = "pi";
 
 /**
- * pi 能力声明：harness 能力面 10 个 action（11 action 去掉宿主层 `doctor`——doctor 无会话
+ * pi 能力声明：harness 能力面 11 个 action（12 action 去掉宿主层 `doctor`——doctor 无会话
  * 引用，由 session_read 在能力门之前直接分派，不进任何 harness 的 capabilities）+ 可改名。
  */
 export const PI_CAPABILITIES: SessionCapabilities = defineSessionCapabilities({

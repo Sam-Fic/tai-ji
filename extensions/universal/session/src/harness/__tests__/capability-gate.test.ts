@@ -2,7 +2,7 @@
  * session_read 能力门端到端测试（W5 case-session-capability-gate-01）：
  * - zcode 会话 × workflow → 调用前能力门显式拒绝：结构化 `[unsupported_capability]`
  *   文案（harness=zcode action=workflow + 👉 恢复指引），不进内容读链
- * - 未知 action（schema 校验外绕过）→ 既有穷尽报错文案（11 action 全列举）
+ * - 未知 action（schema 校验外绕过）→ 既有穷尽报错文案（12 action 全列举）
  * - pi 会话 × 未知 action 不落到 zcode 能力门（保持既有错误范围）
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -56,11 +56,11 @@ describe("session_read 跨 harness 能力门（W5）", () => {
     ).rejects.toThrow(/👉/);
   });
 
-  it("未知 action → 既有穷尽报错文案（11 action 全列举）", async () => {
+  it("未知 action → 既有穷尽报错文案（12 action 全列举）", async () => {
     await expect(
       handleSessionRead({ action: "nope" as never }, { agentDir }),
     ).rejects.toThrow(
-      '未知 action ""nope""。👉 合法 action: find/family/outline/expand/detail/search/export/extract/workflow/result/doctor。',
+      '未知 action ""nope""。👉 合法 action: find/family/outline/expand/detail/read/search/export/extract/workflow/result/doctor。',
     );
   });
 });

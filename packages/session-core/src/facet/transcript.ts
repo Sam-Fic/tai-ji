@@ -26,7 +26,8 @@ export interface TranscriptEntryLike { // oe-exempt:20261227:framework:pi entry 
   summary?: unknown
   tokensBefore?: number
   customType?: string
-  content?: string
+  /** custom_message 顶层正文（pi CustomMessage.content = string | (TextContent|ImageContent)[]），消费侧按 string 收窄 */
+  content?: unknown
   display?: boolean
   details?: unknown
   provider?: string

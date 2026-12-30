@@ -213,6 +213,18 @@ export default [
       'max-lines': ['warn', { max: 585, skipBlankLines: true, skipComments: true }],
     },
   },
+  // chat 域 reducer 本体（apply-entry 三件套的 dispatch 骨架 + ChatStateCollector 三形态）：
+  // 职责内聚（单一 reducer 双路喂入的骨架单点），拆分（collector 群外移）属独立重构任务。
+  // [auto-retry-aggregate 2026-12] context_edit 省略回填（collector 三形态各加 markOmitted /
+  // recordPending 两方法 + mutable 共享片段 + dispatch case）净增 ~40 有效行，实测 541 > 500
+  // 微超——按「微超即提额，保留软上限告警」同型先例提 560，超限即再暴露；collector 群外移
+  // 属独立重构任务。
+  {
+    files: ['packages/core/src/domain/chat/apply-entry.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
+    },
+  },
   // shared 包 barrel 出口（全部 domain 的 re-export 聚合点——barrel 的职责即聚合，
   // 拆分不消行只移行）。provider-aggregation 域契约根（aggregation.ts 类型 + 纯函数
   // 出口，多端共用 SSOT）净增 57 行越过 500，540 > 500 微超即提额保留软上限告警

@@ -2494,6 +2494,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 退役——对话事实不再有缺口判定（文件只增），seq 只属传输簿记（client.ack）。
    */
   function applyRecord(sessionId: string, frame: ServerMessage): void {
+    // [auto-retry-aggregate] legacy 转发帧（无 ordinal）：event-adapter 对 pi entry_appended
+    // 的 entry 直通（pi 1.8.0 auto-retry 对 context_edit entry 发射事件），无文件序号概念——
+    // 不得切 filelog 模式（filelog 折叠器只服务带 pathVersion 的分区），经 legacy effects
+    // 消费（registry handler 只处理 context_edit 省略回填）。
+    if (
+      frame.type === 'message.entry_appended'
+      && typeof (frame.payload as { ordinal?: unknown }).ordinal !== 'number'
+      && foldStates.get(sessionId)?.fileLogMode !== true
+    ) {
+      dispatchMessageEventTo(sessionId, frame)
+      return
+    }
     const existing = foldStates.get(sessionId)
     if (existing?.fileLogMode === true || existing?.pathVersion !== undefined || frame.type === 'message.entry_appended'
       || (frame.type === 'message.message_end' && typeof (frame.payload as { ordinal?: unknown }).ordinal === 'number')) {

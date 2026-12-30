@@ -174,3 +174,23 @@ export function formatJsonIfValid(raw: unknown): string | null {
     return null
   }
 }
+
+/**
+ * 自动重试行内错误摘要（auto-retry-aggregate 方案 A）：取 error 文本首个非空行的前 60
+ * 字符（截断加省略号；60 涵盖 ECONNRESET / HTTP 状态码 / provider 报错首行等常见形态）。
+ * 行内摘要是展示压缩不是数据丢弃——完整原文由 SegmentRetryRow 的悬停浮层承载。
+ * 空文本 / 全空白 → 空串（调用方不渲染摘要段）。
+ */
+/** 自动重试行内摘要上限（auto-retry-aggregate 方案 A）：60 字符涵盖 ECONNRESET / HTTP
+ *  状态码 / provider 报错首行等常见形态，超出截断加省略号（完整原文走悬停浮层）。 */
+const RETRY_SUMMARY_MAX_CHARS = 60
+
+export function retryErrorSummary(error: string | undefined): string {
+  if (typeof error !== 'string') return ''
+  for (const line of error.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    return trimmed.length > RETRY_SUMMARY_MAX_CHARS ? `${trimmed.slice(0, RETRY_SUMMARY_MAX_CHARS)}…` : trimmed
+  }
+  return ''
+}

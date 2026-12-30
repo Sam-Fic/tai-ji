@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { effectScope, ref, shallowRef, nextTick } from 'vue'
 import { toRenderItems, toRenderItemsIncremental, createTurnRenderCache, turnStableId, type RenderItem, type TurnRenderCache } from '../message-turns'
+import { computeHasFoldable } from '../turn-derived'
 import { useSessionScopedState, registerSessionCleanup, triggerSessionCleanups, __clearSessionCleanupRegistryForTest, registerSessionEviction, triggerSessionEvictions, __clearSessionEvictionRegistryForTest } from '../../../foundation/use-session-scoped-state'
 import { type Message } from '@taiji/shared'
 
@@ -275,6 +276,34 @@ describe("message-turns.incremental [src/domain/chat/__tests__]", () => {
       })
       const r3 = toRenderItemsIncremental([makeMsg({ id: 'u2', role: 'user' }), cbTurn], false, createTurnRenderCache())
       expect(turnOf(r3[0]).hasFoldable).toBe(false)
+    })
+
+    // auto-retry-aggregate 方案 A 第四判据：retryOmitted 中间失败只产 retry 过程块（无
+    // thinking/toolCall）——「retry 段 + 一条纯 text 成功回复」回合必须开折叠门，否则过程
+    // 聚合卡 retry 行无 UI 入口（non-reasoning 模型首 token 即断连后重试成功的常见形态）
+    it('hasFoldable retry 过程块口径：retryOmitted 中间失败 + 纯 text 成功回复=true；纯 text 单正文=false（回归锚）', () => {
+      const retryOmitted: Message = {
+        id: 'a-retry',
+        role: 'assistant',
+        content: '',
+        status: 'error',
+        error: 'connect ECONNRESET',
+        retryOmitted: true,
+        timestamp: 0,
+      }
+      const ok: Message = {
+        id: 'a-ok',
+        role: 'assistant',
+        content: '重试成功后的正文',
+        status: 'complete',
+        timestamp: 1,
+      }
+      // 判据与 assistant-blocks retryBlockOf 同源：expandAssistantBlocks 产 kind 'retry' 即开窗
+      expect(computeHasFoldable([retryOmitted, ok])).toBe(true)
+      // 单条 retryOmitted 消息（零正文）同样开窗
+      expect(computeHasFoldable([retryOmitted])).toBe(true)
+      // 回归锚：只有纯 text 成功消息（无 retry/thinking/tool/多正文）→ 仍 false（折叠/展开同形）
+      expect(computeHasFoldable([ok])).toBe(false)
     })
   })
 

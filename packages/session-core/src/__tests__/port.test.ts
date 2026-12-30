@@ -1,8 +1,8 @@
 /**
  * `@zhushanwen/session-core/port` 契约测试（W5 case-session-port-01）：
- * - action 闭集/分片常量与工具 11 action 枚举同源
+ * - action 闭集/分片常量与工具 12 action 枚举同源
  * - defineSessionCapabilities 派生 readFamily / readContent（能力单源 = actions + rename）
- * - supportsAction 能力矩阵（pi 全支持；zcode 只支持内容 7 + family，find/workflow/doctor 拒绝）
+ * - supportsAction 能力矩阵（pi 全支持；zcode 只支持内容 8 + family，find/workflow/doctor 拒绝）
  * - 结构化错误（unsupported_capability）形状与 formatPortError 文案
  * - ./port 子路径导出目标文件真实存在
  */
@@ -41,17 +41,17 @@ const ZCODE_CAPABILITIES: SessionCapabilities = defineSessionCapabilities({
 })
 
 describe('port 常量分片', () => {
-  it('11 个 action 闭集 + 内容 7 + 跨 harness 8 + 仅 pi 2 + 宿主层 1', () => {
-    expect(SESSION_READ_ACTIONS).toHaveLength(11)
-    expect(SESSION_CONTENT_ACTIONS).toHaveLength(7)
+  it('12 个 action 闭集 + 内容 8 + 跨 harness 9 + 仅 pi 2 + 宿主层 1', () => {
+    expect(SESSION_READ_ACTIONS).toHaveLength(12)
+    expect(SESSION_CONTENT_ACTIONS).toHaveLength(8)
     expect(SESSION_PORT_ACTIONS).toEqual([...SESSION_CONTENT_ACTIONS, 'family'])
-    expect(SESSION_PORT_ACTIONS).toHaveLength(8)
+    expect(SESSION_PORT_ACTIONS).toHaveLength(9)
     expect(SESSION_PI_ONLY_ACTIONS).toEqual(['find', 'workflow'])
     expect(SESSION_HOST_ACTIONS).toEqual(['doctor'])
-    // 宿主层 action（doctor）不进任何 harness 能力面：能力面全集 = 11 - doctor
-    expect(SESSION_HARNESS_ACTIONS).toHaveLength(10)
+    // 宿主层 action（doctor）不进任何 harness 能力面：能力面全集 = 12 - doctor
+    expect(SESSION_HARNESS_ACTIONS).toHaveLength(11)
     expect(SESSION_HARNESS_ACTIONS).not.toContain('doctor')
-    // 内容 7 + family + 仅 pi 2 + 宿主层 1 = 11（分片不重不漏）
+    // 内容 8 + family + 仅 pi 2 + 宿主层 1 = 12（分片不重不漏）
     const covered = new Set<string>([
       ...SESSION_PORT_ACTIONS,
       ...SESSION_PI_ONLY_ACTIONS,
@@ -65,7 +65,7 @@ describe('port 常量分片', () => {
 })
 
 describe('defineSessionCapabilities（能力单源 = actions + rename）', () => {
-  it('pi 能力面 10 action（不含宿主层 doctor）+ rename → readFamily/readContent 均派生为 true', () => {
+  it('pi 能力面 11 action（不含宿主层 doctor）+ rename → readFamily/readContent 均派生为 true', () => {
     expect(PI_CAPABILITIES).toEqual({
       readFamily: true,
       readContent: true,
@@ -74,7 +74,7 @@ describe('defineSessionCapabilities（能力单源 = actions + rename）', () =>
     })
   })
 
-  it('zcode 只读：内容 7 + family → readFamily/readContent true，rename false', () => {
+  it('zcode 只读：内容 8 + family → readFamily/readContent true，rename false', () => {
     expect(ZCODE_CAPABILITIES).toEqual({
       readFamily: true,
       readContent: true,
@@ -103,14 +103,14 @@ describe('defineSessionCapabilities（能力单源 = actions + rename）', () =>
 })
 
 describe('supportsAction 能力矩阵', () => {
-  it('pi 支持 harness 能力面全部 10 个 action；宿主层 doctor 不进能力面', () => {
+  it('pi 支持 harness 能力面全部 11 个 action；宿主层 doctor 不进能力面', () => {
     for (const action of SESSION_HARNESS_ACTIONS) {
       expect(supportsAction(PI_CAPABILITIES, action)).toBe(true)
     }
     expect(supportsAction(PI_CAPABILITIES, 'doctor')).toBe(false)
   })
 
-  it('zcode 支持内容 7 + family，不支持 find / workflow / doctor', () => {
+  it('zcode 支持内容 8 + family，不支持 find / workflow / doctor', () => {
     for (const action of SESSION_PORT_ACTIONS) {
       expect(supportsAction(ZCODE_CAPABILITIES, action)).toBe(true)
     }

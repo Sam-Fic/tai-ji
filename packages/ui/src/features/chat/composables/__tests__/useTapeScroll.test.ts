@@ -60,7 +60,7 @@ function emptySegment(): ProcessSegment {
     members: [],
     groups: [],
     units: [],
-    counts: { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 0, totalDurationMs: 0, failedCount: 0 },
+    counts: { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 0, totalDurationMs: 0, failedCount: 0, retryCount: 0 },
     followedByText: false,
   }
 }

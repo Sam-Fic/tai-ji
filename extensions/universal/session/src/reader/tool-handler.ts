@@ -4,7 +4,7 @@
  * 分层约定（同 scheduler）：本文件零 pi 依赖——agentDir 作参数注入，
  * 不调用 getAgentDir()，可完全单测；pi 注册与 getAgentDir() 调用在 index.ts。
  *
- * 按 action 分发到 11 条路径，串联基座解析（session-core parse）+ M1 core（tree/turns/render）+ M2 discovery
+ * 按 action 分发到 12 条路径，串联基座解析（session-core parse）+ M1 core（tree/turns/render）+ M2 discovery
  *（find/subagents）+ doctor 的环境判定与根表渲染（u8，discovery/env）。content 给 LLM
  * 读（人类可读摘要），details 供程序化消费/测试断言。
  *
@@ -99,10 +99,9 @@ import {
 } from './core/execution-tree.js'
 // 同轮拆分的域模块（依赖方向：本模块 → 域模块 → handler-utils，无循环；
 // 域模块对本模块仅 type import——编译期擦除，同 result-action.ts 先例）。
-// stripHash/requireStr/SESSION_ID_PREFIX_LEN 经 handler-utils 供本模块与 result-action
+// stripHash/requireStr 经 handler-utils 供本模块与 result-action
 // 直接消费（ext-simplify-04 E5：同包 helper 获取范式单一化）。
 import {
-  SESSION_ID_PREFIX_LEN,
   err,
   pad,
   parseTurnIndex,
@@ -152,6 +151,7 @@ import {
   zcodeReadErrorMessage,
 } from './tool-format.js'
 import { doDoctor, type SessionReadSignals } from './doctor.js'
+import { doRead } from './read-action.js'
 // entry 兜底归因的 entry 级判定（同目录域模块，零 I/O 纯函数，复杂度偿还提取）。
 import { firstIncompleteAnchorReason } from './zcode-anchor-classify.js'
 
@@ -1000,9 +1000,9 @@ async function doExport(
     text = det
       .map((e) => {
         if (isToolResultSummary(e)) {
-          return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\ntoolResultSummary (${e.id.slice(0, SESSION_ID_PREFIX_LEN)})\n${entryReadableText(e)}`
+          return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\ntoolResultSummary (${e.id})\n${entryReadableText(e)}`
         }
-        return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\n${e.type}${e.message ? '/' + e.message.role : ''} (${e.id.slice(0, SESSION_ID_PREFIX_LEN)})\n${entryReadableText(e)}`
+        return `${'='.repeat(EXPORT_SEPARATOR_LEN)}\n${e.type}${e.message ? '/' + e.message.role : ''} (${e.id})\n${entryReadableText(e)}`
       })
       .join('\n')
     label = 'full'
@@ -1378,7 +1378,7 @@ async function doWorkflow(
 /**
  * session_read 工具的纯逻辑 handler（信号包注入，零 pi 依赖，可单测）。
  *
- * 按 params.action 分发到 do* 家族（11 个 action，与本文件各 action 实现一一对应）。
+ * 按 params.action 分发（12 个 action：find/doctor 宿主层直分派，result 批量与 search 跨会话直分派，其余走跨 harness 端口）。
  * F1(resolve)/F4/F5/F6 抛 Error（含 👉）；F2 多匹配与 find 零匹配返回结果不抛。
  *
  * @param signals 发现层信号包（design §7B：index.ts 采集 { agentDir, liveSessionDir? }，
@@ -1427,10 +1427,10 @@ export async function handleSessionRead(
       // 未知 action（schema 校验外绕过 / 未来新值未接线）：保持既有穷尽报错文案
       if (!(SESSION_READ_ACTIONS as readonly string[]).includes(params.action)) {
         throw err(
-          `未知 action "${JSON.stringify(params.action)}"。👉 合法 action: find/family/outline/expand/detail/search/export/extract/workflow/result/doctor。`,
+          `未知 action "${JSON.stringify(params.action)}"。👉 合法 action: find/family/outline/expand/detail/read/search/export/extract/workflow/result/doctor。`,
         )
       }
-      // 其余 8 个 action（family / 内容 7 / workflow）走跨 harness 端口：
+      // 其余 9 个 action（family / 内容 8）走跨 harness 端口：
       // 解析 → harness 判定 → 能力门（capabilities()）→ port.read 结构化结果
       return dispatchPortAction(params, signals, signal, cachedProvider)
     }
@@ -1662,6 +1662,17 @@ async function runResolvedAction(
       return doExpand(params, signals.agentDir, signals.liveSessionDir, resolved)
     case 'detail':
       return doDetail(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'read': {
+      // 编排在 read-action.ts；resolved 已在上层定位，pinned 注入防二次解析（同 result 形态），
+      // loadParsed 分流 pi JSONL / zcode 库读链
+      const pinned = resolved
+      return doRead(
+        params,
+        signals.agentDir,
+        { resolveSessionId: async () => pinned, loadParsed },
+        signals.liveSessionDir,
+      )
+    }
     case 'search':
       return doSearch(params, signals, signal, metadataProvider, resolved)
     case 'export':
@@ -1681,7 +1692,7 @@ async function runResolvedAction(
     }
     default:
       throw err(
-        `未知 action "${JSON.stringify(action)}"（端口执行器只承接 family / 内容 7 / workflow / result）。`,
+        `未知 action "${JSON.stringify(action)}"（端口执行器只承接 family / 内容 8 / workflow / result）。`,
       )
   }
 }

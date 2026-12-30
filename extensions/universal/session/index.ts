@@ -5,7 +5,7 @@
  * - manage：关闭 = 不调用宿主编排子工厂（9 个 managed-session 工具 + watch/notify 编排不注册）
  * - rename：关闭 = 不注册 rename_session 工具与 /auto-rename 命令（手动改名面）
  * - autoTitle：关闭 = 不注册 turn_end / message_end 自动标题 handler（自动命名面）
- * 会话读取（session_read 11 action + /session-pick + # 补全）本地纯读恒开。
+ * 会话读取（session_read 12 action + /session-pick + # 补全）本地纯读恒开。
  *
  * 包 = 部署与开关容器 ≠ 限界上下文：会话读取/命名上下文（本地读 + 跨 harness 端口）与
  * 宿主编排代理上下文（marker 客户端）仍在同包内分属两个上下文，托管会话状态机权威在

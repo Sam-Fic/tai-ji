@@ -144,7 +144,7 @@ export { parseBgNotifyDetails, parseCrossSessionSendDetails, COMPLETE_NOTIFY_CUS
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
   PiModelChangeEntry, PiCustomEntry, PiLabelEntry, PiCompactionEntry, PiBranchSummaryEntry,
-  PiCustomMessageEntry, PiToolCallEntryForm,
+  PiCustomMessageEntry, PiToolCallEntryForm, PiContextEditEntry,
 } from './pi-entry'
 export type { Segment } from './segments'
 export { segmentsToText, textToSegments, segmentsToPrompt, normalizeContent, normalizeSegmentOrder, needsBoundarySpace } from './segments'

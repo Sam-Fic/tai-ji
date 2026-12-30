@@ -61,7 +61,7 @@ describe("zcode harness 只读适配器", () => {
     return createZcodeHarnessPort({ execute });
   }
 
-  it("capabilities：内容 7 + family、rename=false、不实现 rename", () => {
+  it("capabilities：内容 8 + family、rename=false、不实现 rename", () => {
     const p = port();
     expect(p.harness).toBe(ZCODE_HARNESS);
     expect(p.capabilities()).toBe(ZCODE_CAPABILITIES);
@@ -73,6 +73,7 @@ describe("zcode harness 只读适配器", () => {
       "outline",
       "expand",
       "detail",
+      "read",
       "search",
       "export",
       "extract",

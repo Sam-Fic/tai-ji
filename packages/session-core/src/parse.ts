@@ -47,6 +47,12 @@ function isMessageRole(v: unknown): v is SessionMessageRole {
  * 归一化 message 字段：role 经值检查收窄。message 不存在（或非对象）时返回
  * undefined，entry 照常产出（message 缺省）；message 存在但 role 不在词表时抛
  * UnknownMessageRoleError（fail-fast，不静默丢 message）。
+ *
+ * 可选字段逐类型守卫拷贝（非白名单字段不保留——读到的就是接口声明的）：
+ * - assistant 侧：stopReason/errorMessage（error/aborted 判定与错误全文展示用）
+ * - toolResult 侧：isError（失败标志，types:['error'] 筛选依据）
+ * - bashExecution 侧：command/output/exitCode/cancelled/excludeFromContext
+ * - custom 消息侧：customType（message 内字段）
  */
 function parseEntryMessage(raw: unknown, line: number): Entry['message'] | undefined {
   if (raw === null || typeof raw !== 'object') return undefined
@@ -56,16 +62,33 @@ function parseEntryMessage(raw: unknown, line: number): Entry['message'] | undef
   if (Array.isArray(m.toolCalls)) message.toolCalls = m.toolCalls
   if (typeof m.toolName === 'string') message.toolName = m.toolName
   if (typeof m.toolCallId === 'string') message.toolCallId = m.toolCallId
+  if (typeof m.stopReason === 'string') message.stopReason = m.stopReason
+  if (typeof m.errorMessage === 'string') message.errorMessage = m.errorMessage
+  if (typeof m.isError === 'boolean') message.isError = m.isError
+  if (typeof m.command === 'string') message.command = m.command
+  if (typeof m.output === 'string' || m.output === null) message.output = m.output
+  if (typeof m.exitCode === 'number' || m.exitCode === null) message.exitCode = m.exitCode
+  if (typeof m.customType === 'string') message.customType = m.customType
+  if (typeof m.model === 'string') message.model = m.model
+  if (typeof m.cancelled === 'boolean') message.cancelled = m.cancelled
+  if (typeof m.excludeFromContext === 'boolean') message.excludeFromContext = m.excludeFromContext
   return message
 }
 
-/** 归一化剩余可选字段（customType/data/parentSession/cwd/summary）。 */
+/** 归一化剩余可选字段（customType/data/parentSession/cwd/summary + custom_message
+ *  顶层四字段 content/display/details + context_edit 两字段 targetId/replacement）。 */
 function assignOptionalFields(obj: Record<string, unknown>, entry: Entry): void {
   if (typeof obj.customType === 'string') entry.customType = obj.customType
   if (obj.data !== undefined) entry.data = obj.data
   if (typeof obj.parentSession === 'string') entry.parentSession = obj.parentSession
   if (typeof obj.cwd === 'string') entry.cwd = obj.cwd
   if (obj.summary !== undefined) entry.summary = obj.summary
+  if (obj.content !== undefined) entry.content = obj.content
+  if (typeof obj.display === 'boolean') entry.display = obj.display
+  if (obj.details !== undefined) entry.details = obj.details
+  if (typeof obj.targetId === 'string') entry.targetId = obj.targetId
+  if (obj.replacement !== undefined) entry.replacement = obj.replacement
+  if (typeof obj.tokensBefore === 'number') entry.tokensBefore = obj.tokensBefore
 }
 
 /**

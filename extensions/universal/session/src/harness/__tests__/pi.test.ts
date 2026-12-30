@@ -35,12 +35,12 @@ describe("pi harness 适配器", () => {
     return createPiHarnessPort({ execute, handle });
   }
 
-  it("capabilities：harness 能力面 10 action（不含宿主层 doctor）+ 可改名", () => {
+  it("capabilities：harness 能力面 11 action（不含宿主层 doctor）+ 可改名", () => {
     const p = port();
     expect(p.harness).toBe(PI_HARNESS);
     expect(p.capabilities()).toBe(PI_CAPABILITIES);
     expect(p.capabilities().rename).toBe(true);
-    expect(p.capabilities().actions).toHaveLength(10);
+    expect(p.capabilities().actions).toHaveLength(11);
     expect(p.capabilities().actions).not.toContain("doctor");
   });
 

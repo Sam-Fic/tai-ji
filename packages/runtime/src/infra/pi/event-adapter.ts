@@ -1625,7 +1625,26 @@ function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTrans
  * get_entries 权威拉取获得（ReplicatedState「事件只做失效」核心不变量）。
  */
 function handleEntryAppended(event: PiEntryAppendedEvent, _sid: string): PiTranslatedEvent[] {
-  const entry = event.entry as { type?: unknown; customType?: unknown } | null
+  const entry = event.entry as { type?: unknown; customType?: unknown; id?: unknown } | null
+  // [auto-retry-aggregate 方案 A] pi 1.8.0 auto-retry 链路对 context_edit entry 也发射
+  // entry_appended（_prepareRetry → appendContextEdit；此前全仓唯一发射点是 extension
+  // appendEntry）。产出无 ordinal 的 entry 直通转发帧：filelog 模式下该 entry 已由尾读
+  // 确认帧承载（文件行直通 reducer），本帧只在 legacy 非 filelog 投影分区被消费（core
+  // store 按「无 ordinal」分流到 legacy effects，不切 filelog 模式）；sessionId 必带
+  //（runtime → 前端隔离契约规则 7）。
+  if (entry !== null && typeof entry === 'object' && entry.type === 'context_edit') {
+    return [{
+      kind: 'message',
+      message: {
+        type: 'message.entry_appended',
+        payload: {
+          sessionId: _sid,
+          entryId: typeof entry.id === 'string' ? entry.id : '',
+          entry: event.entry,
+        },
+      },
+    }]
+  }
   // entry 本体经尾读确认进投影（文件行直通），本事件只产失效信号。
   if (!entry || entry.type !== 'custom' || typeof entry.customType !== 'string') return [{ kind: 'noop' }]
   return [{ kind: 'record-entry-appended', customType: entry.customType }]

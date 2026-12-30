@@ -40,6 +40,7 @@ vi.mock('vue-i18n', async () => {
   })
 })
 
+import { ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { Bell, CheckCircle2, TriangleAlert } from '@lucide/vue'
 import { Turn } from '@taiji/ui'
@@ -1061,6 +1062,57 @@ describe('正文颜色逐消息派生（chat-flow-text-color D1）', () => {
   })
 })
 
+describe('retryOmitted 正文去红（auto-retry-aggregate 方案 A：textUnitProps 抑制 error 行）', () => {
+  /**
+   * 带 partial 正文的 retryOmitted error assistant turn：contentBlocks [text] 走
+   * expandFromContentBlocks 主路径产 text 块；折叠态（默认 isExpanded=false）唯一单元
+   * 即该末位正文 → textUnitProps 补丁分支被真实命中。
+   */
+  function makeRetryOmittedTurn(retryOmitted: boolean): MessageTurn {
+    const assistant: Message = {
+      id: 'a1',
+      role: 'assistant',
+      content: 'partial 分析正文',
+      status: 'error',
+      error: 'ECONNRESET write EPIPE',
+      ...(retryOmitted ? { retryOmitted: true } : {}),
+      contentBlocks: [{ type: 'text', refId: 'text-0' }],
+      timestamp: NOW,
+    }
+    return {
+      index: 1,
+      user: { id: 'u1', role: 'user', content: 'hi', status: 'complete', timestamp: NOW },
+      assistants: [assistant],
+      isStreaming: false,
+      hasFoldable: true,
+    }
+  }
+  const mountAndProbe = (turn: MessageTurn) =>
+    mount(Turn, {
+      props: { turn, sessionId: SID, isLastTurn: true },
+      global: {
+        provide: mockChatProvide({}),
+        stubs: { UserBubble: true, TurnMeta: true, TurnSummary: true, ChangeSetCard: true, MarkdownRenderer: MdInlineStub },
+      },
+    })
+
+  it('retryOmitted 消息留有 partial 正文：正文可见且无红字 error 行（TextRow 漏红防护）', () => {
+    const wrapper = mountAndProbe(makeRetryOmittedTurn(true))
+    // 用户可见 DOM 断言 1：partial 正文仍在（不被吞）
+    expect(wrapper.find('[data-testid="block-text"]').exists()).toBe(true)
+    expect(wrapper.find('.md-stub').text()).toBe('partial 分析正文')
+    // 用户可见 DOM 断言 2：error 追加行不在场——中间失败的红字由过程卡 retry 行承载
+    expect(wrapper.find('[data-testid="block-text-error"]').exists()).toBe(false)
+  })
+
+  it('回归锚：同形态消息无 retryOmitted 标记 → 红字 error 行照常在场', () => {
+    const wrapper = mountAndProbe(makeRetryOmittedTurn(false))
+    const errRow = wrapper.find('[data-testid="block-text-error"]')
+    expect(errRow.exists()).toBe(true)
+    expect(errRow.text()).toContain('ECONNRESET write EPIPE')
+  })
+})
+
 // ═══ 模型切换行 trace 按序锚插入（chat-flow-v2 G9）══════════════════════════════
 
 /**
@@ -1216,5 +1268,80 @@ describe('Turn 变更集卡归属', () => {
     const card = wrapper.find('[data-testid="change-set-card"]')
     expect(card.exists()).toBe(true)
     expect(card.text()).toBe(`1:${CS_SID}`)
+  })
+})
+
+// ─── auto-retry-aggregate 方案 A：retry 段回合的折叠门与过程卡入口 ─────────
+//
+// 缺口形态：回合内只有 retryOmitted 中间失败（retry 过程块）+ 一条纯 text 成功回复
+// （无 thinking/toolCall）——core computeHasFoldable 第四判据（retry 块）开着门时，
+// TurnMeta 折叠按钮可点，展开后 buildTraceUnits 产出 aggregate 单元、过程卡内可见 retry 行。
+// TurnMeta 不 stub（折叠按钮真实可点）；展开态经 mock deps 的 isExpanded/toggleExpand
+// 状态对驱动（与 renderer useTurnExpansion store 同形：点击翻转 → 双消费方同步响应）。
+describe('auto-retry-aggregate 方案 A: retry 段回合的展开入口（TurnMeta → 过程卡 → retry 行）', () => {
+  /** 中间失败（status error + retryOmitted，零正文 → fallback 只产 retry 块）+ 成功纯 text 回复 */
+  function makeRetryThenTextTurn(): MessageTurn {
+    const omitted: Message = {
+      id: 'a-retry',
+      role: 'assistant',
+      content: '',
+      status: 'error',
+      error: 'connect ECONNRESET',
+      retryOmitted: true,
+      timestamp: NOW,
+    }
+    const ok: Message = {
+      id: 'a-ok',
+      role: 'assistant',
+      content: '重试成功后的正文',
+      status: 'complete',
+      timestamp: NOW + 800,
+    }
+    return {
+      index: 1,
+      user: { id: 'u1', role: 'user', content: 'hi', status: 'complete', timestamp: NOW },
+      assistants: [omitted, ok],
+      isStreaming: false,
+      // 真实管线在该形态下恒 true（core computeHasFoldable 第四判据，同文件族单测锁口径）
+      hasFoldable: true,
+    }
+  }
+
+  function mountRetryTurn(expanded: { value: boolean }) {
+    return mount(Turn, {
+      props: { turn: makeRetryThenTextTurn(), sessionId: SID, isLastTurn: false },
+      global: {
+        provide: mockChatProvide({
+          isExpanded: () => expanded.value,
+          toggleExpand: vi.fn(() => {
+            expanded.value = !expanded.value
+          }),
+        }),
+        // TurnMeta 不 stub：折叠按钮是本用例的驱动入口
+        stubs: { UserBubble: true, TurnSummary: true, ChangeSetCard: true, MarkdownRenderer: MdInlineStub },
+      },
+    })
+  }
+
+  it('折叠态无聚合卡 → 点 TurnMeta 折叠按钮展开 → 过程卡出现 → 点卡头见 retry 行', async () => {
+    const expanded = ref(false)
+    const wrapper = mountRetryTurn(expanded)
+    // 用户可见 DOM 断言 1：折叠态只有末位正文，过程卡与摘要行都不渲染
+    expect(wrapper.find('[data-testid="process-aggregate"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="block-text"]').text()).toContain('重试成功后的正文')
+    // 用户可见 DOM 断言 2：TurnMeta 折叠按钮在场且未禁用（hasFoldable=true 开门）
+    const foldBtn = wrapper.find('button.turn-meta')
+    expect(foldBtn.exists()).toBe(true)
+    expect(foldBtn.attributes('disabled')).toBeUndefined()
+    // 点击展开 → turnExpanded 翻 true → retry 段的聚合单元入列（过程卡可见）
+    await foldBtn.trigger('click')
+    expect(wrapper.find('[data-testid="process-aggregate"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(true)
+    // 用户可见 DOM 断言 3：点开卡头（组件本地展开态）→ 展平区 retry 行在场，错误摘要可见
+    await wrapper.find('[data-testid="agg-summary-row"]').trigger('click')
+    const retryRow = wrapper.find('[data-testid="agg-retry-row"]')
+    expect(retryRow.exists()).toBe(true)
+    expect(retryRow.find('[data-testid="agg-retry-error"]').text()).toContain('ECONNRESET')
   })
 })

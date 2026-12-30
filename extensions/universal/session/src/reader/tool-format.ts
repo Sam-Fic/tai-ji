@@ -329,7 +329,7 @@ export function formatOutlineTail(r: OutlineResult): string {
 export function formatExpandText(turn: string, entries: EntryBrief[]): string {
   const lines = entries.map(
     (e) =>
-      `  [${e.index}] ${e.type}${e.role ? '/' + e.role : ''} ${e.brief}${
+      `  [${e.index}] ${e.type}${e.role ? '/' + e.role : ''} (${e.id}) ${e.brief}${
         e.omittedBytes > 0 ? ' ' + formatBytesMarker(e.omittedBytes) : ''
       }`,
   )
@@ -393,11 +393,11 @@ export function formatDetailText(
   const body = entries
     .map((e) => {
       if (isToolResultSummary(e)) {
-        // v2 O3：摘要态渲染（summary + 头 3 行 + 看全文提示）
-        return `---\ntoolResultSummary (${e.id.slice(0, SESSION_ID_PREFIX_LEN)})\n${e.summary}\n     │ 共 ${e.totalLines} 行，前 3 行：${e.headLines}\n     │ （+ includeToolResult:true 看全文）`
+        // v2 O3：摘要态渲染（summary + 头 3 行 + 看全文提示）；完整 id（read 的 fromId/toId 直接回传）
+        return `---\ntoolResultSummary (${e.id})\n${e.summary}\n     │ 共 ${e.totalLines} 行，前 3 行：${e.headLines}\n     │ （+ includeToolResult:true 看全文）`
       }
       const role = e.message ? `/${e.message.role}` : ''
-      return `---\n${e.type}${role} (${e.id.slice(0, SESSION_ID_PREFIX_LEN)})\n${entryReadableText(e)}`
+      return `---\n${e.type}${role} (${e.id})\n${entryReadableText(e)}`
     })
     .join('\n')
   return `${head}\n${body}`

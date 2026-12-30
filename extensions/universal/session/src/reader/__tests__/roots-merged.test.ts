@@ -1595,13 +1595,13 @@ describe("result", () => {
     ).rejects.toThrow(/空条目/)
   })
 
-  it('10. 未知 action 报错文案含 result（11 action 全列举，含 doctor）', async () => {
+  it('10. 未知 action 报错文案含 result（12 action 全列举，含 doctor）', async () => {
     await expect(
       handleSessionRead(
         { action: 'bogus' } as unknown as SessionReadParams,
         { agentDir: dir },
       ),
-    ).rejects.toThrow(/find\/family\/outline\/expand\/detail\/search\/export\/extract\/workflow\/result\/doctor/)
+    ).rejects.toThrow(/find\/family\/outline\/expand\/detail\/read\/search\/export\/extract\/workflow\/result\/doctor/)
   })
 })
 });

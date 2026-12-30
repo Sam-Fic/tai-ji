@@ -2,7 +2,7 @@
  * zcode harness 只读适配器（W5）：基于 `@zhushanwen/zcode-session-source` 读 sqlite 会话库。
  *
  * 能力声明（单源 = actions + rename）：
- * - 内容类 7 个 action + family（跨 harness 端口承接面）——zcode 会话可读内容与家族关系
+ * - 内容类 8 个 action + family（跨 harness 端口承接面）——zcode 会话可读内容与家族关系
  * - **不实现 rename**（`rename` 缺省 undefined，`capabilities().rename === false`）：
  *   zcode 会话库是只读消费源，标题写入无权威通道
  * - 不支持 `find` / `workflow` / `doctor`：落到 zcode harness 的组合由能力门显式拒绝
@@ -38,7 +38,7 @@ import type { HarnessActionExecutor } from "./types.ts";
 
 export const ZCODE_HARNESS = "zcode";
 
-/** zcode 能力声明：内容 7 + family；只读不可改名。 */
+/** zcode 能力声明：内容 8 + family；只读不可改名。 */
 export const ZCODE_CAPABILITIES: SessionCapabilities = defineSessionCapabilities({
   actions: SESSION_PORT_ACTIONS,
   rename: false,

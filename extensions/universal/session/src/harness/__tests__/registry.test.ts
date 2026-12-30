@@ -1,7 +1,7 @@
 /**
  * harness 端口注册表能力矩阵测试（W5 case-session-harness-matrix-01）：
  * - 静态对象表含 pi / zcode 两个适配器；未知 harness 返回 undefined
- * - 能力声明单源 = actions + rename（pi：11 action + rename；zcode：内容 7 + family，无 rename）
+ * - 能力声明单源 = actions + rename（pi：12 action + rename；zcode：内容 8 + family，无 rename）
  * - supportsAction 组合矩阵：pi 全支持；zcode 支持内容 7 + family，拒绝 find / workflow / doctor
  * - unsupportedActionError：不支持组合产出结构化 unsupported_capability（含恢复指引），支持组合 undefined
  */
@@ -37,7 +37,7 @@ describe("harness 注册表（静态对象表）", () => {
 });
 
 describe("能力声明（单源 = actions + rename）", () => {
-  it("pi：harness 能力面 10 action（不含宿主层 doctor）+ 可改名 + readFamily/readContent 派生 true", () => {
+  it("pi：harness 能力面 11 action（不含宿主层 doctor）+ 可改名 + readFamily/readContent 派生 true", () => {
     const caps = HARNESS_PORTS.pi.capabilities();
     expect(caps).toBe(PI_CAPABILITIES);
     expect(caps.actions).toEqual([...SESSION_HARNESS_ACTIONS]);
@@ -47,7 +47,7 @@ describe("能力声明（单源 = actions + rename）", () => {
     expect(caps.readContent).toBe(true);
   });
 
-  it("zcode：内容 7 + family、不可改名（rename 方法缺省）", () => {
+  it("zcode：内容 8 + family、不可改名（rename 方法缺省）", () => {
     const port = HARNESS_PORTS.zcode;
     const caps = port.capabilities();
     expect(caps).toBe(ZCODE_CAPABILITIES);
@@ -64,7 +64,7 @@ describe("能力声明（单源 = actions + rename）", () => {
 });
 
 describe("能力门矩阵（supportsAction / unsupportedActionError）", () => {
-  it("pi 支持 harness 能力面 10 action（能力门放行）；宿主层 doctor 不属能力面（工具层直接分派，不进能力门）", () => {
+  it("pi 支持 harness 能力面 11 action（能力门放行）；宿主层 doctor 不属能力面（工具层直接分派，不进能力门）", () => {
     for (const action of SESSION_HARNESS_ACTIONS) {
       expect(supportsAction(PI_CAPABILITIES, action)).toBe(true);
       expect(unsupportedActionError(PI_HARNESS, action)).toBeUndefined();
@@ -75,11 +75,11 @@ describe("能力门矩阵（supportsAction / unsupportedActionError）", () => {
       harness: "pi",
       action: "doctor",
     });
-    // 11 action 全集 = harness 能力面 10 + 宿主层 doctor
+    // 12 action 全集 = harness 能力面 11 + 宿主层 doctor
     expect([...SESSION_HARNESS_ACTIONS, "doctor"].sort()).toEqual([...SESSION_READ_ACTIONS].sort());
   });
 
-  it("zcode 支持内容 7 + family，能力门放行", () => {
+  it("zcode 支持内容 8 + family，能力门放行", () => {
     for (const action of ["family", ...SESSION_CONTENT_ACTIONS] as const) {
       expect(supportsAction(ZCODE_CAPABILITIES, action)).toBe(true);
       expect(unsupportedActionError(ZCODE_HARNESS, action)).toBeUndefined();

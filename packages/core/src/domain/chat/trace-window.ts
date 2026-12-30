@@ -27,7 +27,8 @@ import type { ProcessSegment, ProcessSegmentUnit, ProcessToolGroup } from './pro
  * 拍平后的渲染块单元。
  * - assistantId：所属 assistant 的 Message.id
  * - assistantStatus：所属 assistant 的 Message.status（MessageStatus，'streaming'|'complete'|'error'）
- * - block：原始有序块（复用 OrderedBlock，kind:'thinking'|'tool'|'text'|'agentgraph'）
+ * - block：原始有序块（复用 OrderedBlock，kind:'thinking'|'tool'|'text'|'agentgraph'|'retry'；
+ *   retry = 已被 pi 恢复机制省略的中间失败块，auto-retry-aggregate 方案 A）
  * - flatIndex：全 turn 内一维时序下标（从 0 全局递增，跨 assistant 连续）
  */
 export interface FlatBlock {
@@ -202,6 +203,7 @@ export function splitProcessSegments(blocks: FlatBlock[]): ProcessSegment[] {
   let thinkingCount = 0
   let totalDurationMs = 0
   let failedCount = 0
+  let retryCount = 0
 
   // 收拢当前开放工具组：组级三条口径（durationMs / failedCount / hasRunning）与段级口径
   // 同 pass 算好——组资格判定复用 runBaseOf（RUN_GROUP_TOOLS 类型表），不另设第二判定源。
@@ -243,6 +245,7 @@ export function splitProcessSegments(blocks: FlatBlock[]): ProcessSegment[] {
         thinkingCount,
         totalDurationMs,
         failedCount,
+        retryCount,
       },
       followedByText,
     })
@@ -255,6 +258,7 @@ export function splitProcessSegments(blocks: FlatBlock[]): ProcessSegment[] {
     thinkingCount = 0
     totalDurationMs = 0
     failedCount = 0
+    retryCount = 0
   }
 
   for (const fb of blocks) {
@@ -265,6 +269,16 @@ export function splitProcessSegments(blocks: FlatBlock[]): ProcessSegment[] {
       continue
     }
     members.push(fb)
+    if (fb.block.kind === 'retry') {
+      // [auto-retry-aggregate 方案 A] retry 块并入过程段成员（不切段）：与 thinking 同为
+      // 独立成行的 member 单元（不入工具组——retry 打断工具组连续性，组资格只看工具类型）；
+      // retryCount 计入段级口径，不计 failedCount / 分类步数 / 耗时（见 ProcessSegmentCounts.retryCount
+      // 契约——已省略的恢复尝试，不是失败终态）。
+      flushGroup()
+      retryCount += 1
+      units.push({ kind: 'member', block: fb })
+      continue
+    }
     if (fb.block.kind === 'thinking') {
       thinkingCount += 1
       totalDurationMs += thinkingDurationMs(fb.block)

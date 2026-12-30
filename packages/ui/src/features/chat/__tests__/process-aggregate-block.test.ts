@@ -119,6 +119,7 @@ function emptyCounts(): ProcessSegmentCounts {
     thinkingCount: 0,
     totalDurationMs: 0,
     failedCount: 0,
+    retryCount: 0,
   };
 }
 
@@ -224,6 +225,7 @@ describe('process-aggregate-block tri-state (event-driven)', () => {
           thinkingCount: 1,
           totalDurationMs: 3000,
           failedCount: 0,
+          retryCount: 0,
         },
       }),
       true,
@@ -318,7 +320,7 @@ function makeFailedSegment(over: Partial<ProcessSegment> = {}): ProcessSegment {
   return makeSegment([ok, bad], {
     groups: [group],
     units: [{ kind: 'group', group }],
-    counts: makeCounts({ categoryCounts: { explore: 0, edit: 0, exec: 2 }, failedCount: 1, totalDurationMs: 2200 }),
+    counts: makeCounts({ categoryCounts: { explore: 0, edit: 0, exec: 2 }, failedCount: 1, retryCount: 0, totalDurationMs: 2200 }),
     ...over,
   });
 }
