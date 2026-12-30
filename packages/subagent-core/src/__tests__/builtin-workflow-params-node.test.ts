@@ -162,7 +162,7 @@ describe("P1-6 内置脚本 parameters schema（@pi-meta + AJV assertArgsAgainst
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: "5" })).toThrow(WorkflowOpError);
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: 5 })).not.toThrow();
     }
-    for (const key of ["autoCommit", "skipCleanAgents", "recheckAfterFix", "fallowScan"]) {
+    for (const key of ["autoCommit", "skipCleanAgents", "recheckAfterFix", "fallowScan", "zeroSuggestions"]) {
       expect(String(props[key]?.description)).toContain("JSON boolean");
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: "false" })).toThrow(WorkflowOpError);
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: false })).not.toThrow();

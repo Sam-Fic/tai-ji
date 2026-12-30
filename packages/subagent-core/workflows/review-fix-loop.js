@@ -10,8 +10,11 @@
 // 存在性校验 + 从 schema 数据确定性补写（文件总线的可靠性锚点）。
 // 批次用于表达前置依赖（fallow 静态分析等前置检查必须先完成，后续审查才有意义）。
 // 修复范围 = 全部等级（must-fix + suggestion/minor）；批内某 agent 已无任何等级问题
-// （must-fix 与 suggestion 全 0）则后续轮跳过，优化 token 效率。终止/收敛判定仍以
-// must-fix 为主驱动，但任何「成功类」终止（clean/converged/A4 全降级）都要求 suggestion 也为 0。
+// （must-fix 与 suggestion 全 0）则后续轮跳过，优化 token 效率。终止判定以 must-fix
+// 为主驱动：默认（zeroSuggestions=false）must-fix 清零即停止 reviewer 循环，残余
+// suggestion 转 deferred 并随 result.residualSuggestions 带出；传 zeroSuggestions=true
+// 恢复旧行为——任何「成功类」终止（clean/converged/A4 全降级）都要求 suggestion 也为 0。
+// maxRounds 硬上限不受 zeroSuggestions 影响，始终有效。
 // stuck 检测只看 must-fix（suggestion 主观新冒不谈 stuck，由 maxRounds 硬顶兜底）。
 //
 // 问题清单守门（假 clean 防护）：state.issues 是「问题是否全部解决」的唯一权威——四个
@@ -63,7 +66,7 @@
 /* @pi-meta
 name: review-fix-loop
 description: >-
-  多批串行审查-修复循环：批内并行 review 聚合全部等级问题（must-fix + suggestion）后迭代修复直到 clean，终止判定以 must-fix 驱动且要求 suggestion 同样归零（唯一带写操作与 commit 副作用的内置 workflow，autoCommit 默认 false）
+  多批串行审查-修复循环：批内并行 review 聚合问题后迭代修复，默认 must-fix 清零即停止 reviewer 循环（残余 suggestion 作为 residualSuggestions 返回；传 zeroSuggestions: true 恢复 suggestion 也清零才终止）（唯一带写操作与 commit 副作用的内置 workflow，autoCommit 默认 false）
 when: 用户要 review 并迭代修复至 clean
 notFor: 单纯审查不改代码
 phases: [Review, Aggregate, Fix]
@@ -77,6 +80,7 @@ parameters:
     stuckThreshold: { type: integer, default: 3, minimum: 1, description: "停滞轮次阈值；必须传 JSON number（整数），字符串数字会被 schema 前置拒绝" }
     skipCleanAgents: { type: boolean, default: true, description: "是否跳过已 clean 的 agent；必须传 JSON boolean，字符串 'true'/'false' 会被 schema 前置拒绝" }
     recheckAfterFix: { type: boolean, default: false, description: "fix 后是否全批重审；必须传 JSON boolean，字符串 'true'/'false' 会被 schema 前置拒绝" }
+    zeroSuggestions: { type: boolean, default: false, description: "是否要求 suggestion（minor）也清零才终止循环；默认 false = must-fix 清零即停止并返回残余建议；必须传 JSON boolean，字符串 'true'/'false' 会被 schema 前置拒绝" }
     fixAgent: { type: string }
     maxFixAttempts: { type: integer, default: 2, minimum: 1, description: "单问题修复尝试上限；必须传 JSON number（整数），字符串数字会被 schema 前置拒绝" }
     convergeNewIssues: { type: integer, default: 1, minimum: 1, description: "新发现收敛阈值；必须传 JSON number（整数），字符串数字会被 schema 前置拒绝" }
@@ -103,6 +107,7 @@ usage: |
   - batch1..batchN 与 agents 互斥（至少传一个 batchN）；值 = agentRef（.md 绝对路径，<available_subagents> 的 <location>）
   - fixAgent：fix 阶段执行者（agentRef），缺省用通用 subagent + 内联 fixPrompt
   - fallowScan=true 仅 targetType=git-diff 合法（前置静态分析批次，不占 batchN）
+  - zeroSuggestions 默认 false：must-fix 清零即停止 reviewer 循环，残余 suggestion 转 deferred 并随 result.residualSuggestions 返回；传 true 恢复旧行为（suggestion 也清零才终止），maxRounds 硬上限不受其影响
   - 示例（pi 工具调用）：workflow_run(name="<review-fix-loop.js 绝对路径>", args={ targetType: "git-diff", target: "main", batch1: "/path/fallow-agent.md,/path/reviewer.md", autoCommit: true })
   - 运行中查询/控制：workflow_control(action="status", runId=...)；六动词 status / list / stop / discard / resume / setModel
   - 示例（zsw 宿主直参语法；`zsw` 为 CLI 简写，实际以注入段 node "<绝对路径>/bin/zsw.js" 形态为准）：zsw workflow --workflow review-fix-loop --task "<任务书>" --workdir <绝对路径>（per-workflow 参数用 zsw 专属 flag --target-type/--target/--batch1 等，语义见 @pi-meta parameters）
@@ -239,7 +244,7 @@ const VALID_ARG_KEYS = new Set([
   "targetType", "target", "agents", "batchNames", "reviewPrompt", "fixPrompt",
   "autoCommit", "maxRounds", "stuckThreshold", "skipCleanAgents",
   "recheckAfterFix", "fixAgent", "maxFixAttempts", "convergeNewIssues", "convergeRounds",
-  "fallowScan", "aggregatorModel",
+  "fallowScan", "aggregatorModel", "zeroSuggestions",
 ]);
 
 /**
@@ -2739,6 +2744,61 @@ function refreshTrackedFields(target, source, fields) {
             target[f] = v;
     }
 }
+/** 条目关闭态：fixed/deferred/disputed——与既有 hasOpenResidue / buildRemaining /
+ *  buildRoundReconciliation 的非关闭词表同源（deferred 是有意退出修复队列的未修复条目，
+ *  disputed 是待人工裁决的申述，均不算 must-fix 残留）。 */
+function isClosedStatus(status) {
+    return status === "fixed" || status === "deferred" || status === "disputed";
+}
+/** 是否存在未关闭（非 fixed/deferred/disputed）的非 minor 条目（must-fix 残留谓词）：
+ *  pi 侧传 Object.values(state.issues || {})，zcode 侧传 issues 数组。默认终止判据
+ *  （zeroSuggestions=false，must-fix 清零即停）用它做清单级兜底——本轮聚合活跃视图
+ *  为 0 不蕴涵清单已清（fix-attempted 等 pi 中间态仍在场时不得按 must-fix 清零收工）。 */
+function hasUnclosedMustFix(entries) {
+    for (const e of entries || []) {
+        if (!e || typeof e !== "object")
+            continue;
+        if (e.severity !== "minor" && !isClosedStatus(e.status))
+            return true;
+    }
+    return false;
+}
+/** 剩余未关闭非 minor 条目数（LoopResult.mustFixRemaining 口径）：must-fix 清零退出
+ *  与 clean 退出时为 0；max-rounds 且 must-fix>0 时 >0。与 hasUnclosedMustFix 同谓词。 */
+function countUnclosedMustFix(entries) {
+    let n = 0;
+    for (const e of entries || []) {
+        if (!e || typeof e !== "object")
+            continue;
+        if (e.severity !== "minor" && !isClosedStatus(e.status))
+            n++;
+    }
+    return n;
+}
+/** 残余 suggestion 结构化收集（LoopResult.residualSuggestions 口径）：minor 且未
+ *  fixed/disputed 的条目（含 open/regressed/fix-attempted/deferred——已移交 deferred
+ *  的残余 suggestion 也随它带出，不静默吞掉）；id = 清单键（pi 侧字典键 / zcode 侧条目
+ *  id），title/files 缺失时兜底空串/空数组。 */
+function collectResidualSuggestions(entries) {
+    const out = [];
+    for (const e of entries || []) {
+        if (!e || typeof e !== "object")
+            continue;
+        if (e.severity !== "minor" || e.status === "fixed" || e.status === "disputed")
+            continue;
+        out.push({
+            id: typeof e.id === "string" ? e.id : "",
+            severity: "minor",
+            // files 归一与族内 normalizeEntryFiles 同口径（trim + 剔空白项）；pi 条目不落 files
+            //（buildIssueEntry 无该键）→ 兜底空数组，zcode 侧 IssueRecord.files 有真实值
+            files: Array.isArray(e.files)
+                ? e.files.filter((f) => typeof f === "string" && f.trim() !== "").map((f) => f.trim())
+                : [],
+            title: typeof e.title === "string" ? e.title : "",
+        });
+    }
+    return out;
+}
 /**
  * content 补修子循环（设计 commit-content-self-heal 路线 B；ctx 注入平台差异）。
  *
@@ -2880,7 +2940,7 @@ function failFastAgent(call, failedLabel) {
 for (const key of Object.keys($ARGS)) {
   if (VALID_ARG_KEYS.has(key)) continue;
   if (/^batch\d+$/.test(key)) continue;
-  fail("未知参数: " + key + "（合法参数: targetType/target/batch1..batchN/agents/batchNames/reviewPrompt/fixPrompt/autoCommit/maxRounds/stuckThreshold/skipCleanAgents/recheckAfterFix/fallowScan/fixAgent/maxFixAttempts/convergeNewIssues/convergeRounds/aggregatorModel）");
+  fail("未知参数: " + key + "（合法参数: targetType/target/batch1..batchN/agents/batchNames/reviewPrompt/fixPrompt/autoCommit/maxRounds/stuckThreshold/skipCleanAgents/recheckAfterFix/fallowScan/fixAgent/maxFixAttempts/convergeNewIssues/convergeRounds/aggregatorModel/zeroSuggestions）");
 }
 
 const targetType = $ARGS.targetType;
@@ -2912,6 +2972,10 @@ const autoCommit = coerceBool($ARGS.autoCommit, false);
 const maxRounds = coerceInt($ARGS.maxRounds, 10);
 const stuckThreshold = coerceInt($ARGS.stuckThreshold, 3);
 const skipCleanAgents = coerceBool($ARGS.skipCleanAgents, true);
+// 默认终止判据（zeroSuggestions=false）：must-fix 清零即停止 reviewer 循环——残余
+// suggestion 转 deferred 并随 result.residualSuggestions 带出（不静默吞掉）；true 恢复
+// 旧行为（suggestion 也清零才成功终止）。maxRounds 硬上限不受本参数影响。
+const zeroSuggestions = coerceBool($ARGS.zeroSuggestions, false);
 // 默认 recheckAfterFix=false：clean agent 下轮跳过（与 skipCleanAgents=true 字面语义一致），
 // RC-5（fix 后全批全量重审放大 token）在默认场景消失。传 true 启用可选强回归模式：fix 后重派
 // 全批，clean agent 走限定 prompt（buildScopedRecheckPrompt，只审 modifiedFiles，5.5）。
@@ -4190,6 +4254,31 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     // 的清单活跃视图——open/regressed 的 critical 条数。走到此处 = 本轮聚合成功；
     // 失败终态轮保持 null（轨迹侧剔除，不推未知值）
     roundCritical = countLedgerCritical(state.issues);
+    // ── 默认终止判据（zeroSuggestions=false）：must-fix 清零即停止 reviewer 循环 ──
+    // 位置在 stuck/needs-redesign 之前：minor 残余不触发 stuck/熔断语义，掩盖 must-fix
+    // 已清零的出口。mustFix===0 只代表本轮聚合活跃视图为 0——清单级兕底谓词
+    // （shared 单源 hasUnclosedMustFix）确认无未关闭非 minor 条目（fix-attempted 等
+    // 中间态在场时不得按本分支 clean 退出，继续既有 fix/reconcile 流程）。
+    if (!zeroSuggestions && mustFix === 0 && !hasUnclosedMustFix(Object.values(state.issues || {}))) {
+      // 未关闭 minor 条目移交 deferred：既有 hasOpenResidue / buildRemaining / remaining
+      // 不再把已移交的 suggestion 误报成阻塞残留，同时 residualSuggestions 完整带出
+      //（不静默吞掉）。已 deferred 的保留原 reason，同样纳入 residualSuggestions。
+      for (const i of Object.values(state.issues || {})) {
+        if (!i || i.severity !== "minor" || i.status === "fixed" || i.status === "deferred" || i.status === "disputed") continue;
+        i.status = "deferred";
+        i.deferredReason = "must-fix 已清零，残余 suggestion 退出循环并随 residualSuggestions 返回调用方";
+        i.history.push({ round, status: "deferred" });
+      }
+      state.knownRemaining = computeKnownRemaining(state.issues);
+      const residualCount = buildResidualSuggestions(state.issues).length;
+      log("Must-fix cleared with " + residualCount + " residual suggestion(s) — stopping reviewer loop (pass zeroSuggestions: true to also clear suggestions).");
+      batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
+      await saveState(state);
+      finalMessage = "Batch " + batchIndex + " round " + round + ": must-fix 已清零，剩余 " + residualCount
+        + " 条 suggestion（minor）随 residualSuggestions 返回；传 zeroSuggestions: true 可要求 suggestion 也清零。";
+      batchClean = true; // resolveBatchTerminated(batchClean, terminated) → "clean"；多批场景推进后续批次
+      break;
+    }
     if (stuck.stuck) {
       const stuckIds = (stuck.stuckIds || []).join(", ");
       log("Stuck: issue(s) not converging for " + stuckThreshold + " rounds: " + stuckIds + ". Stopping.");
@@ -4244,7 +4333,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       const activeIssues = Object.values(state.issues || {})
         .filter((i) => i.status === "open" || i.status === "regressed");
       const noActiveIssues = trackedCount === 0 ? mustFix === 0 : activeIssues.length === 0;
-      if (conv.converged && noActiveIssues && suggestion === 0) {
+      if (conv.converged && noActiveIssues && (suggestion === 0 || (!zeroSuggestions && mustFix === 0))) {
         // MF-2 ④：converged 消息列出 open issue ID（对齐 max-rounds 的 remainingIds 逻辑）。
         // 门槛保证正常路径此处为空；状态漂移时调用方仍能看到残留而非「无 deferred」误报。
         const remainingIds = Object.entries(state.issues || {})
@@ -4794,6 +4883,26 @@ function buildRemaining(issues) {
     .map(([id, i]) => ({ id, title: i.title || "", severity: i.severity || "unknown", status: i.status }));
 }
 
+/** 终态 mustFixRemaining（LoopResult 新字段，zcode 同名同构）：剩余未关闭非 minor 条目数
+ *  （shared countUnclosedMustFix 单源谓词，pi 侧字典值直传）。抽成函数是为了让
+ *  review-fix-loop-mustfix-stop.test.ts 的 extractFn 机制能直测。
+ * @param issues state.issues（{id: entry} 映射；可为 undefined，空态返回 0）
+ */
+function buildMustFixRemaining(issues) {
+  return countUnclosedMustFix(Object.values(issues || {}));
+}
+
+/** 终态残余 suggestion 结构化清单（LoopResult 新字段，zcode 同名同构；shared
+ *  collectResidualSuggestions 单源收集，id = 清单键）：minor 且未 fixed/disputed
+ *  （含 deferred——移交的残余 suggestion 完整带出）。抽成函数同上为 extractFn 直测。
+ * @param issues state.issues（{id: entry} 映射；可为 undefined，空态返回 []）
+ */
+function buildResidualSuggestions(issues) {
+  return collectResidualSuggestions(
+    Object.entries(issues || {}).map(([id, i]) => ({ id, ...(i && typeof i === "object" ? i : {}) })),
+  );
+}
+
 log("\n=== Loop Complete ===");
 await saveState(state);
 
@@ -4802,6 +4911,10 @@ await saveState(state);
 // 拆字符串；给出 id/title/severity/status 四字段后，「converged 却 remaining 非空」这类
 // 自相矛盾终态在消费侧可机器判定。残留口径 = status != fixed/deferred（与 message 同源）。
 const remaining = buildRemaining(state.issues);
+// 终态新字段（zcode 同名同构）：mustFixRemaining / residualSuggestions——默认终止判据
+// （must-fix 清零即停）的返回契约，残余 suggestion 不静默消失（线上事故同型防护）。
+const mustFixRemaining = buildMustFixRemaining(state.issues);
+const residualSuggestions = buildResidualSuggestions(state.issues);
 
 // 2026-09-23 disputed 申述裁决权移交：收敛/clean 终态若存在未裁决申述，升级 needs-human
 //——修复成果照常入账（commit 已完成），人类按 result.disputed 的反证逐项裁决后处置
@@ -4823,6 +4936,10 @@ const result = {
   runDir: RUN_ROOT,
   // B2：残留问题结构化清单（消费方可机器判定「converged 却 remaining 非空」类矛盾终态）
   remaining,
+  // 默认终止判据（zeroSuggestions=false）的新字段：must-fix 清零即停时 mustFixRemaining
+  // 为 0，残余 suggestion 随 residualSuggestions 带出（不静默吞掉）
+  mustFixRemaining,
+  residualSuggestions,
   // disputed 申述清单（needs-human 终态的主要消费方；人类按 evidence 逐项裁决）
   disputed: disputedOutstanding,
   // 5.9 terminated 透出：非 clean 时 message 含终止原因 + 残留 ID 清单 + deferred 理由
@@ -4832,7 +4949,9 @@ const result = {
   // 5.9 视觉区分：非 clean 终止加 [UNRESOLVED] 前缀（tool 结果即主 agent 可见层，
   // launcher 透传 message——无需跨模块渲染特判，W5C3 决策更新）
   message: terminated === "clean"
-    ? "All batches clean. " + totalFixed + " issue(s) fixed total. State: " + STATE_FILE
+    ? "All batches clean. " + totalFixed + " issue(s) fixed total."
+      + (residualSuggestions.length > 0 ? " Residual suggestions: " + residualSuggestions.length + " (see residualSuggestions)." : "")
+      + " State: " + STATE_FILE
     : terminated === "converged" || terminated === "needs-human"
       ? (terminated === "needs-human" ? "[NEEDS-HUMAN] " : "") + finalMessage + " " + totalFixed + " issue(s) fixed total. State: " + STATE_FILE
       : "[UNRESOLVED] " + finalMessage + ". State: " + STATE_FILE,

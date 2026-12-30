@@ -478,9 +478,12 @@ describe("内置 workflow 脚本静态检查", () => {
       expect(props[key]?.type).toBe("integer");
       expect(String(props[key]?.description)).toContain("JSON number");
     }
-    for (const key of ["autoCommit", "skipCleanAgents", "recheckAfterFix", "fallowScan"]) {
+    for (const key of ["autoCommit", "skipCleanAgents", "recheckAfterFix", "fallowScan", "zeroSuggestions"]) {
       expect(props[key]?.type).toBe("boolean");
       expect(String(props[key]?.description)).toContain("JSON boolean");
     }
+    // 默认终止判据契约锁定：must-fix 清零即停为默认（default:false），描述文本含 must-fix 驱动含义
+    expect(props.zeroSuggestions?.default).toBe(false);
+    expect(String(props.zeroSuggestions?.description)).toContain("must-fix");
   });
 });

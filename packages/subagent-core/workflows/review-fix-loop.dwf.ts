@@ -1,6 +1,7 @@
 /* zcode-workflow
 description: review-fix-loop 的 zcode 原生版（v1.15 环境加固）：多维并行 review（4 个一批）→ LLM
-  聚合裁决 → 分组并行 fix → R2+ 逐条对账重审，直到收敛或熔断。v1.15 加固：①启动时确定性解析 node 绝对路径（PATH 无 nvm
+  聚合裁决 → 分组并行 fix → R2+ 逐条对账重审，默认 must-fix 清零即停止 reviewer 循环（残余 minor
+  随 residualSuggestions 返回；zeroSuggestions: true 恢复 suggestion 也清零才终止），或熔断。v1.15 加固：①启动时确定性解析 node 绝对路径（PATH 无 nvm
   的引擎环境结构性免疫），不可定位则以 environment-failure 快速终态附恢复指引；②全部命令执行经 safeRun 兜底——spawn
   类异常派环境恢复诊断 agent 后重试一次，仍败返回合成失败对象走调用方失败分支，不再裸抛炸 run；③git commit 经 PATH
   前缀注入（nodeBin+pnpm 目录），pre-commit 钩子子进程可找到工具链。
@@ -40,13 +41,19 @@ args:
     type: number
     description: must-fix 连续不降轮次熔断阈值
     default: 3
+  zeroSuggestions:
+    type: boolean
+    description: 是否要求 suggestion（minor）也清零才终止循环；默认 false = must-fix 清零即停止并返回残余建议（residualSuggestions）
+    default: false
 */
 // coverage-file-gate-exempt: 构建期壳模板——文件含字面 @@STITCH@@ 占位行，语法上不可 import；可执行语义只在与 shared 段拼接后的单文件脚本体内存在（该脚本体由 zcode 工作流引擎承载）。行为验证由产物一致性门禁（review-fix-loop-build.test.ts）与双实现对账（scripts/check-rfl-parity.mjs）承担，单测无加载面
 // review-fix-loop — zcode 原生动态工作流版
 // 与 pi/zsw 内置版（@zhushanwen/subagent-core workflows/review-fix-loop.js）语义同源：
 // 多维并行 review（4 个一批分批并行）→ LLM 聚合裁决（去重 + 证据分级 + 修复分组）→
 // 分组并行 fix（组间文件不相交、并发 3，commit 由工作流统一执行）→ R2+ 逐条对账
-// （fixed 须实证）→ 熔断（stuck / needs-redesign / max-rounds）。
+// （fixed 须实证）→ 默认（zeroSuggestions=false）must-fix 清零即停止 reviewer 循环
+// （残余 minor 转 deferred 并随 result.residualSuggestions 带出；传 true 恢复 suggestion
+// 也清零才终止）→ 熔断（stuck / needs-redesign / max-rounds，不受 zeroSuggestions 影响）。
 // 可靠性防御（2026-09-20 补齐，v1.14 与 pi 版对齐；此前为 prompt 单层容错）：
 // base 锁定（run 启动锁 commit hash 防 ref 漂移）/ 聚合重试（第二跳注入失败原因，
 // 不对「已写好报告 + 返回畸形」盲重试）/ reviewer 返回无效回注重试一次（同一 reviewer
@@ -89,7 +96,7 @@ const DEFAULT_REVIEWERS: string[] = [];
 const base = typeof args.base === "string" && args.base.trim() !== "" ? args.base : "main";
 // 未知参数白名单（对齐 pi 版 VALID_ARG_KEYS）：拼错键名（如 base_ref）会被静默忽略并
 // 回落默认值——比直接报错危险，故 fail-fast 列白名单。
-const VALID_ARG_KEYS = new Set(["base", "autoCommit", "maxFixAttempts", "maxRounds", "reportDir", "reviewers", "skipCleanAgents", "stuckThreshold"]);
+const VALID_ARG_KEYS = new Set(["base", "autoCommit", "maxFixAttempts", "maxRounds", "reportDir", "reviewers", "skipCleanAgents", "stuckThreshold", "zeroSuggestions"]);
 for (const key of Object.keys(args)) {
   if (!VALID_ARG_KEYS.has(key)) {
     throw new Error(`未知参数: ${key}（合法参数: ${[...VALID_ARG_KEYS].join("/")}）——拼错的参数会被静默忽略并回落默认值，故 fail-fast`);
@@ -113,6 +120,10 @@ const stuckThreshold =
 const maxFixAttempts =
   typeof args.maxFixAttempts === "number" && args.maxFixAttempts >= 1 ? Math.floor(args.maxFixAttempts) : 2;
 const skipCleanAgents = typeof args.skipCleanAgents === "boolean" ? args.skipCleanAgents : true;
+// 默认终止判据（zeroSuggestions=false）：must-fix 清零即停止 reviewer 循环——残余 minor
+// 转 deferred 并随 result.residualSuggestions 带出（不静默吞掉）；true 恢复旧行为（suggestion
+// 也清零才成功终止）。maxRounds 硬上限不受本参数影响。
+const zeroSuggestions = typeof args.zeroSuggestions === "boolean" ? args.zeroSuggestions : false;
 const autoCommit = typeof args.autoCommit === "boolean" ? args.autoCommit : true;
 // ── 命令执行兜底层（2026-10-11 事故加固；声明于最早命令调用之前，防 let TDZ）──
 // 事故：workflow 引擎执行环境 PATH 无 nvm node（git 在 /usr/bin 不受影响），
@@ -376,6 +387,12 @@ interface LoopResult { // oe-exempt:20261023:framework:zcode dynamic-workflow �
   aggregatedFile: string | null;
   /** 终态仍活跃（open/regressed）的问题 */
   remaining: { id: string; title: string; severity: string; status: string }[];
+  /** 剩余未关闭（非 fixed/deferred/disputed）非 minor 条目数：默认终止判据（must-fix
+   *  清零即停）与 clean 退出时为 0；max-rounds 且 must-fix>0 时 >0 */
+  mustFixRemaining: number;
+  /** 残余 suggestion 条目（minor 且未 fixed/disputed，含 deferred——移交的残余
+   *  suggestion 完整带出不静默吞掉）；id = 清单键 */
+  residualSuggestions: { id: string; severity: string; files: string[]; title: string }[];
   /** fixer 误报申述清单（待人类裁决；needs-human 终态的主要消费方） */
   disputed: { id: string; title: string; severity: string; evidence: string }[];
   /** 一句话终态说明 */
@@ -582,6 +599,70 @@ function refreshTrackedFields(
   }
 }
 
+/** 终态残留判定/收集的清单条目最小形状：pi 侧字典值经 Object.entries 映射补 id，
+ *  zcode 侧 IssueRecord 数组元素直接兼容——两侧谓词经此单源，防「同一不变量两侧各自
+ *  表达」漂移（check-rfl-parity 登记的差异只接受宿主形态差异，不接受语义分叉）。 */
+interface LedgerEntryLike { // oe-exempt:20261023:framework:双平台单源契约——两侧清单条目异构（pi 字典值 / zcode 数组元素），经此最小形状注入统一谓词
+  id?: unknown;
+  severity?: unknown;
+  status?: unknown;
+  title?: unknown;
+  files?: unknown;
+}
+
+/** 条目关闭态：fixed/deferred/disputed——与既有 hasOpenResidue / buildRemaining /
+ *  buildRoundReconciliation 的非关闭词表同源（deferred 是有意退出修复队列的未修复条目，
+ *  disputed 是待人工裁决的申述，均不算 must-fix 残留）。 */
+function isClosedStatus(status: unknown): boolean {
+  return status === "fixed" || status === "deferred" || status === "disputed";
+}
+
+/** 是否存在未关闭（非 fixed/deferred/disputed）的非 minor 条目（must-fix 残留谓词）：
+ *  pi 侧传 Object.values(state.issues || {})，zcode 侧传 issues 数组。默认终止判据
+ *  （zeroSuggestions=false，must-fix 清零即停）用它做清单级兜底——本轮聚合活跃视图
+ *  为 0 不蕴涵清单已清（fix-attempted 等 pi 中间态仍在场时不得按 must-fix 清零收工）。 */
+function hasUnclosedMustFix(entries: Array<LedgerEntryLike | null | undefined>): boolean {
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" && !isClosedStatus(e.status)) return true;
+  }
+  return false;
+}
+
+/** 剩余未关闭非 minor 条目数（LoopResult.mustFixRemaining 口径）：must-fix 清零退出
+ *  与 clean 退出时为 0；max-rounds 且 must-fix>0 时 >0。与 hasUnclosedMustFix 同谓词。 */
+function countUnclosedMustFix(entries: Array<LedgerEntryLike | null | undefined>): number {
+  let n = 0;
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" && !isClosedStatus(e.status)) n++;
+  }
+  return n;
+}
+
+/** 残余 suggestion 结构化收集（LoopResult.residualSuggestions 口径）：minor 且未
+ *  fixed/disputed 的条目（含 open/regressed/fix-attempted/deferred——已移交 deferred
+ *  的残余 suggestion 也随它带出，不静默吞掉）；id = 清单键（pi 侧字典键 / zcode 侧条目
+ *  id），title/files 缺失时兜底空串/空数组。 */
+function collectResidualSuggestions(entries: Array<LedgerEntryLike | null | undefined>): Array<{ id: string; severity: string; files: string[]; title: string }> {
+  const out: Array<{ id: string; severity: string; files: string[]; title: string }> = [];
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" || e.status === "fixed" || e.status === "disputed") continue;
+    out.push({
+      id: typeof e.id === "string" ? e.id : "",
+      severity: "minor",
+      // files 归一与族内 normalizeEntryFiles 同口径（trim + 剔空白项）；pi 条目不落 files
+      //（buildIssueEntry 无该键）→ 兜底空数组，zcode 侧 IssueRecord.files 有真实值
+      files: Array.isArray(e.files)
+        ? e.files.filter((f): f is string => typeof f === "string" && f.trim() !== "").map((f) => f.trim())
+        : [],
+      title: typeof e.title === "string" ? e.title : "",
+    });
+  }
+  return out;
+}
+
 /**
  * content 补修子循环（设计 commit-content-self-heal 路线 B；ctx 注入平台差异）。
  *
@@ -751,7 +832,11 @@ async function finish(terminated: LoopResult["terminated"], round: number, messa
   const remaining = issues
     .filter((i) => i.status === "open" || i.status === "regressed")
     .map((i) => ({ id: i.id, title: i.title, severity: i.severity, status: i.status }));
-  const result: LoopResult = { terminated, rounds: round, runDir, aggregatedFile: lastAggPath, remaining, disputed, message };
+  // 终态新字段（pi 同名同构）：mustFixRemaining / residualSuggestions——shared 单源谓词
+  //（zcode 侧 issues 数组直接兼容 LedgerEntryLike），残余 suggestion 不静默消失
+  const mustFixRemaining = countUnclosedMustFix(issues);
+  const residualSuggestions = collectResidualSuggestions(issues);
+  const result: LoopResult = { terminated, rounds: round, runDir, aggregatedFile: lastAggPath, remaining, mustFixRemaining, residualSuggestions, disputed, message };
   // runDir 未落定（node/skillDataDir 探针失败的 environment-failure 快速终态）无处落盘，
   // 直接返回
   if (runDir !== "") {
@@ -768,6 +853,8 @@ async function finish(terminated: LoopResult["terminated"], round: number, messa
       runDir: result.runDir,
       aggregatedFile: result.aggregatedFile,
       remaining: result.remaining,
+      mustFixRemaining: result.mustFixRemaining,
+      residualSuggestions: result.residualSuggestions,
       disputed: result.disputed,
       message: result.message,
       fixAttemptsMax,
@@ -1481,6 +1568,27 @@ const nextIssues: IssueRecord[] = (agg.issues ?? [])
   // 与 mustFix 的 critical+major 口径有意不同——设计 §5.1 按族定义）
   criticalTrajectory.push(active.filter((i) => i.severity === "critical").length);
   report({ round, reviewers: ordered.map((d) => d.name), mustFix, suggestion, openIssues: active.map((i) => i.id) });
+
+  // ── 默认终止判据（zeroSuggestions=false）：must-fix 清零即停止 reviewer 循环 ──
+  // 位置在 stuck/needs-redesign 之前：minor 残余不触发熔断语义，掩盖 must-fix 已清零的
+  // 出口。mustFix = active（只含 open/regressed）中非 minor 数——===0 已保证无 open/regressed
+  // 非 minor；清单级兕底谓词（shared 单源）拦 fix-attempted 形态等未关闭非 minor 中间态
+  //（zcode 无此状态，防御性一致，防两侧谓词漂移）。
+  if (!zeroSuggestions && mustFix === 0 && !hasUnclosedMustFix(issues)) {
+    // 未关闭 minor 条目移交 deferred：remaining 不再误报阻塞残留，residualSuggestions
+    // 完整带出（不静默吞掉）；已 deferred 的保留原 reason，同样纳入收集。
+    let residualCount = 0;
+    for (const it of issues) {
+      if (it.severity !== "minor" || it.status === "fixed" || it.status === "disputed") continue;
+      if (it.status !== "deferred") {
+        it.status = "deferred";
+        it.deferredReason = "must-fix 已清零，残余 suggestion 退出循环并随 residualSuggestions 返回调用方";
+      }
+      residualCount += 1;
+    }
+    log(`第 ${round} 轮 must-fix 已清零，剩余 ${residualCount} 条 suggestion（minor）随 residualSuggestions 返回；传 zeroSuggestions: true 可要求 suggestion 也清零`);
+    return finish("converged", round, `第 ${round} 轮 must-fix 已清零，剩余 ${residualCount} 条 suggestion（minor）随 residualSuggestions 返回；传 zeroSuggestions: true 可要求 suggestion 也清零`);
+  }
 
   // 熔断判定（顺序对齐 zsw 版：stuck → needs-redesign）
   if (mustFix > 0 && mustFix >= prevMustFix) numStreak += 1;

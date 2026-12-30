@@ -21,6 +21,7 @@
       "src/__tests__/builtin-workflows-structure.test.ts",
       "src/__tests__/derive-closed-display-parity.test.ts",
       "src/__tests__/project-builtin-workflows.test.ts",
+      "src/__tests__/review-fix-loop-mustfix-stop.test.ts",
       "src/__tests__/review-fix-loop-shared.test.ts",
       "src/__tests__/robustness-medium-batch2.test.ts",
       "src/__tests__/smoke.test.ts",
