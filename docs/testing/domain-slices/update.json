@@ -26,7 +26,7 @@
   },
   "tests": [
     "packages/runtime/src/services/update/__tests__/**",
-    "packages/runtime/src/transport/__tests__/update-message-handler.test.ts",
+    "packages/runtime/src/services/update/__tests__/update-domain-bundle.test.ts",
     "apps/electron/main/test/update-b1-handlers.test.ts",
     "packages/core/src/transport/api/__tests__/update-domain.test.ts"
   ],

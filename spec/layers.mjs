@@ -83,7 +83,7 @@ export const layers = [
         ".githooks/check_pi_type_leak.py",
         ".githooks/check_platform_divergences.py",
       ],
-      tests: ["packages/runtime/src/services/update/__tests__/check-sources.test.ts"],
+      tests: ["packages/runtime/src/services/update/__tests__/update-domain-bundle.test.ts"],
       sourceRefs: ["intent-20"],
     },
     {
@@ -127,7 +127,7 @@ export const layers = [
       ],
       tests: [
         "packages/runtime/src/services/update/__tests__/update-state.test.ts",
-        "packages/runtime/src/services/update/__tests__/autocheck.test.ts",
+        "packages/runtime/src/services/update/__tests__/update-domain-bundle.test.ts",
       ],
       sourceRefs: ["intent-20"],
     },
@@ -143,10 +143,7 @@ export const layers = [
         "packages/runtime/src/index.ts",
         "packages/runtime/src/services/update/__tests__/**",
       ],
-      tests: [
-        "packages/runtime/src/services/update/__tests__/update-orchestrator.test.ts",
-        "packages/runtime/src/services/update/__tests__/b1-bridge.test.ts",
-      ],
+      tests: ["packages/runtime/src/services/update/__tests__/update-domain-bundle.test.ts"],
       sourceRefs: ["intent-02", "intent-20"],
     },
   ],
@@ -167,7 +164,7 @@ export const layers = [
         "packages/runtime/src/services/update/b1-bridge.ts",
         "packages/runtime/src/services/update/orchestrator.ts",
       ],
-      tests: ["packages/runtime/src/transport/__tests__/update-message-handler.test.ts"],
+      tests: ["packages/runtime/src/services/update/__tests__/update-domain-bundle.test.ts"],
       sourceRefs: ["intent-02", "intent-20"],
     },
     {
