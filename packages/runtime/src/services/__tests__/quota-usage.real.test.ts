@@ -22,6 +22,7 @@ import type { IProviderCredentialResolver } from '../ports/provider-credential-r
 import { QuotaService } from '../quota-service.js'
 import {
   CURSORS_FILE_NAME,
+  LEDGER_EXTRACTOR_VERSION,
   LEDGER_FILE_NAME,
   appendRecords,
   buildRecordKey,
@@ -190,6 +191,41 @@ describe('ingestSync 主会话源', () => {
     await ingestSync()
     const agg = await aggSources()
     expect(agg.totals.input).toBe(7)
+  })
+
+  it('游标无 ev（旧版提取器）→ 世代 +1 全文件重解回填 tx，旧世代保留不入统计不双计', async () => {
+    writeMainSession('s1.jsonl', [sessionHead, assistant(100)])
+    await ingestSync()
+    // 手工降级为旧版提取器时代的完整形态：游标剥 ev + 账本当代 m 行剥 tx
+    const cursorsPath = join(ingestDir, 'usage-ledger', CURSORS_FILE_NAME)
+    const raw = JSON.parse(readFileSync(cursorsPath, 'utf8')) as Record<string, Record<string, unknown>>
+    expect(Object.keys(raw).length).toBeGreaterThan(0)
+    for (const c of Object.values(raw)) delete c.ev
+    writeFileSync(cursorsPath, JSON.stringify(raw))
+    const ledgerPath = join(ingestDir, 'usage-ledger', LEDGER_FILE_NAME)
+    const lines = readFileSync(ledgerPath, 'utf8').split('\n').filter((l) => l !== '')
+    const downgraded = lines.map((l) => {
+      const rec = JSON.parse(l) as Record<string, unknown>
+      if (rec.t === 'm') delete rec.tx
+      return JSON.stringify(rec)
+    })
+    writeFileSync(ledgerPath, downgraded.join('\n') + '\n')
+    // 源文件零追加：无 ev 检查时本应幂等零增量；提取器版本落后 → 强制全文件重解
+    const r = await ingestSync()
+    expect(r.counters.appended).toBeGreaterThanOrEqual(1)
+    const { records } = await readLedger(undefined)
+    const mRows = records.filter((x): x is UsageLedgerMessageRow => x.t === 'm')
+    const genOf = (x: UsageLedgerMessageRow) => parseRecordKey(x.k)?.g ?? 0
+    const maxGen = Math.max(...mRows.map(genOf))
+    expect(maxGen).toBe(2) // 世代 +1：新世代行键不撞旧键，聚合只取最大世代故不双计
+    // 当代行由新提取器产出 → 恒写 tx（含 0）；旧世代行保留（缺 tx = 未观测）
+    expect(mRows.filter((x) => genOf(x) === maxGen).every((x) => x.tx !== undefined)).toBe(true)
+    expect(mRows.some((x) => genOf(x) === 1 && x.tx === undefined)).toBe(true) // 旧世代行保留（缺 tx = 未观测）
+    const agg = await aggSources()
+    expect(agg.totals.input).toBe(100) // 只统计当代 → 不双计
+    // 重解写回的游标恒带当前提取器版本（一次重解即收敛，不会逐轮重扫）
+    const cursors = await readCursors(undefined)
+    expect(Object.values(cursors).every((c) => c.ev === LEDGER_EXTRACTOR_VERSION)).toBe(true)
   })
 
   it('源文件删除 → 游标条目剪除、账本记录保留（B6，统计不回退）', async () => {

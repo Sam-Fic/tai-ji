@@ -19,7 +19,7 @@ const owner = {
   p: 'zai-coding-cn', m: 'glm-5.3-flash', pr: 'tai-ji-workspace', src: 'main', eng: 'pi', run: null,
 }
 const m = (n) => ({ v: 1, k: store.buildRecordKey(fk, 1, n), t: 'm', ts: 1796100000000, d: '2026-12-01',
-  o: `${fk}:0`, th: 1200, tc: 1, tw: true, u: { i: 12000, o: 900, cr: 4000, cw: 0, r: 350, c: 0.012 } })
+  o: `${fk}:0`, th: 1200, tc: 1, tx: 600, tw: true, u: { i: 12000, o: 900, cr: 4000, cw: 0, r: 350, c: 0.012 } })
 const t = (n) => ({ v: 1, k: store.buildRecordKey(fk, 1, n), t: 't', ts: 1796100000000, d: '2026-12-01',
   o: `${fk}:0`, tn: 'read', du: 320 })
 

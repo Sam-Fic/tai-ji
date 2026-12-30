@@ -35,6 +35,18 @@ export interface StatsRowInput {
   cacheRead?: number
   cacheWrite?: number
   costUSD?: number
+  thinkTurns?: number
+  thinkingCharsSq?: number
+  toolCallTurns?: number
+  toolErrors?: number
+  textCalls?: number
+  textChars?: number
+  textThinkChars?: number
+  textTokens?: number
+  replyTextOnly?: number
+  replyThinkOnly?: number
+  replyToolOnly?: number
+  replyThinkTool?: number
 }
 
 /** 单行 statsRows（未给的字段取 0）。 */
@@ -45,6 +57,18 @@ export function makeStatsRow(input: StatsRowInput): UsageStatsRow {
     durationMs: 0,
     thinkingChars: 0,
     thinkingCount: 0,
+    thinkTurns: 0,
+    thinkingCharsSq: 0,
+    toolCallTurns: 0,
+    toolErrors: 0,
+    textCalls: 0,
+    textChars: 0,
+    textThinkChars: 0,
+    textTokens: 0,
+    replyTextOnly: 0,
+    replyThinkOnly: 0,
+    replyToolOnly: 0,
+    replyThinkTool: 0,
     toolCalls: 0,
     tools: [],
     input: 0,

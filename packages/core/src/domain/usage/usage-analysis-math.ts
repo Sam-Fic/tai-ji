@@ -124,8 +124,8 @@ function zeroMetrics(): MetricsLike {
  */
 function saturatingAdd(current: number, delta: number): number {
   const sum = current + delta
-  if (Number.isFinite(sum)) return sum
-  return Number.MAX_SAFE_INTEGER
+  if (!Number.isFinite(sum) || sum > Number.MAX_SAFE_INTEGER) return Number.MAX_SAFE_INTEGER
+  return sum
 }
 
 /** 对比统计行累加态（key = d\0provider\0model\0src；工具名用 Map 防 __proto__ 污染）。 */
@@ -138,13 +138,25 @@ interface StatsBucket {
   durationMs: number
   thinkingChars: number
   thinkingCount: number
+  thinkTurns: number
+  thinkingCharsSq: number
+  toolCallTurns: number
   toolCalls: number
+  toolErrors: number
   tools: Map<string, number>
   input: number
   output: number
   cacheRead: number
   cacheWrite: number
   costUSD: number
+  textCalls: number
+  textChars: number
+  textThinkChars: number
+  textTokens: number
+  replyTextOnly: number
+  replyThinkOnly: number
+  replyToolOnly: number
+  replyThinkTool: number
 }
 
 /** 对比统计行投影：桶 → 契约行（date/provider/model/src 升序；工具计数 count desc/name asc）。 */
@@ -175,6 +187,18 @@ function projectStatsRows(buckets: Map<string, StatsBucket>): UsageStatsRow[] {
       cacheRead: bucket.cacheRead,
       cacheWrite: bucket.cacheWrite,
       costUSD: bucket.costUSD,
+      thinkTurns: bucket.thinkTurns,
+      thinkingCharsSq: bucket.thinkingCharsSq,
+      toolCallTurns: bucket.toolCallTurns,
+      toolErrors: bucket.toolErrors,
+      textCalls: bucket.textCalls,
+      textChars: bucket.textChars,
+      textThinkChars: bucket.textThinkChars,
+      textTokens: bucket.textTokens,
+      replyTextOnly: bucket.replyTextOnly,
+      replyThinkOnly: bucket.replyThinkOnly,
+      replyToolOnly: bucket.replyToolOnly,
+      replyThinkTool: bucket.replyThinkTool,
     }))
 }
 
@@ -210,6 +234,22 @@ function toSourceTotals(metrics: MetricsLike): UsageAnalysisSourceTotals {
  * @param filter 筛选条件
  * @param now 参照「今天」（注入便于测试）
  */
+/**
+ * 回复形态四象限计数（互斥且穷尽：`th > 0` × `tw === true`，Σ = 该桶 `calls`）。
+ * 抽成独立纯函数（无闭包引用）：四分支是完整判定树，内联进累加链会把聚合器主函数的
+ * 行数与圈复杂度都顶过限。
+ */
+function accumulateReplyQuadrant(bucket: StatsBucket, event: UsageLedgerMessageRow): void {
+  if (event.th > 0) {
+    if (event.tw === true) bucket.replyThinkTool += 1
+    else bucket.replyThinkOnly += 1
+  } else if (event.tw === true) {
+    bucket.replyToolOnly += 1
+  } else {
+    bucket.replyTextOnly += 1
+  }
+}
+
 /**
  * 聚合器（增量喂数形态）：runtime 侧经 streamLedger 两遍逐行喂数，事件记录**零驻留**
  * （100× 规模 ≈ 537 万条，全量数组堆峰值超预算一个数量级——合入点审查 AB2）。
@@ -395,6 +435,27 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
     modelCost.set(modelKey, (modelCost.get(modelKey) ?? 0) + costUSD)
   }
 
+  /** m 行行为特征累加（观测子集四量仅收 `tx !== undefined` 行，与思考/总调用分开）。 */
+  function accumulateAssistantStatsRow(bucket: StatsBucket, event: UsageLedgerMessageRow, outputTokens: number): void {
+    bucket.calls += 1
+    bucket.durationMs = saturatingAdd(bucket.durationMs, event.du ?? 0)
+    bucket.thinkingChars = saturatingAdd(bucket.thinkingChars, event.th)
+    if (event.tc > 0) bucket.thinkingCount += 1
+    // 真思考口径 = th > 0（过滤端点吐出的空 thinking 块 tc>0 但 th=0）
+    if (event.th > 0) {
+      bucket.thinkTurns += 1
+      bucket.thinkingCharsSq = saturatingAdd(bucket.thinkingCharsSq, event.th * event.th)
+    }
+    if (event.tw === true) bucket.toolCallTurns += 1
+    accumulateReplyQuadrant(bucket, event)
+    if (event.tx !== undefined) {
+      bucket.textCalls += 1
+      bucket.textChars = saturatingAdd(bucket.textChars, event.tx)
+      bucket.textThinkChars = saturatingAdd(bucket.textThinkChars, event.th)
+      bucket.textTokens = saturatingAdd(bucket.textTokens, outputTokens)
+    }
+  }
+
   /** 对比统计行累积：与全局桶同一批事件（筛选/去重/世代已在上游裁决）。 */
   function accumulateStatsRow(
     event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>,
@@ -422,17 +483,27 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
         cacheRead: 0,
         cacheWrite: 0,
         costUSD: 0,
+        thinkTurns: 0,
+        thinkingCharsSq: 0,
+        toolCallTurns: 0,
+        toolErrors: 0,
+        textCalls: 0,
+        textChars: 0,
+        textThinkChars: 0,
+        textTokens: 0,
+        replyTextOnly: 0,
+        replyThinkOnly: 0,
+        replyToolOnly: 0,
+        replyThinkTool: 0,
       }
       statsBuckets.set(key, bucket)
     }
     if (event.t === 'm') {
-      bucket.calls += 1
-      bucket.durationMs = saturatingAdd(bucket.durationMs, event.du ?? 0)
-      bucket.thinkingChars = saturatingAdd(bucket.thinkingChars, event.th)
-      if (event.tc > 0) bucket.thinkingCount += 1
+      accumulateAssistantStatsRow(bucket, event, token.o)
     } else if (event.t === 't') {
       bucket.toolCalls += 1
       bucket.tools.set(event.tn, (bucket.tools.get(event.tn) ?? 0) + 1)
+      if (event.err === true) bucket.toolErrors += 1
     }
     bucket.input = saturatingAdd(bucket.input, token.i)
     bucket.output = saturatingAdd(bucket.output, token.o)

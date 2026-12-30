@@ -37,7 +37,7 @@ const lines = [
   { type: 'session', id: 's1', timestamp: '2026-12-10T00:00:00.000Z', cwd: '/work/probe' },
   // pa/m1：思考 1 次（2 块共 12 字）+ 工具调用（read×2、custom_tool×1）+ du
   assistant('2026-12-10T00:01:00.000Z', 'pa', 'm1', { input: 1000, output: 100, cacheRead: 200, cacheWrite: 50, cost: { total: 0.01 } },
-    { durationMs: 2000, content: [{ type: 'thinking', thinking: 'abcdefgh' }, { type: 'thinking', thinking: 'ijkl' }, { type: 'toolCall', id: 'c1', name: 'read' }, { type: 'toolCall', id: 'c2', name: 'read' }] }),
+    { durationMs: 2000, content: [{ type: 'thinking', thinking: 'abcdefgh' }, { type: 'thinking', thinking: 'ijkl' }, { type: 'text', text: '你好世界' }, { type: 'toolCall', id: 'c1', name: 'read' }, { type: 'toolCall', id: 'c2', name: 'read' }] }),
   toolResult('2026-12-10T00:01:05.000Z', 'c1', 'read', 300),
   toolResult('2026-12-10T00:01:06.000Z', 'c2', 'read', 200),
   // pa/m1 第二次调用：无思考、无 du（缺 du 按 0）
@@ -91,12 +91,31 @@ try {
       `${d10.input}/${d10.output}/${d10.cacheRead}/${d10.cacheWrite}`)
     check('costUSD 累加', Math.abs(d10.costUSD - 0.015) < 1e-9, `got ${d10.costUSD}`)
     check('tools 为数组形态（非对象）', Array.isArray(d10.tools))
+    // 行为特征字段：thinkTurns=1（th=12），thinkingCharsSq=144，toolCallTurns=2（两条 m 均带工具），text 观测子集 2 行全有 tx
+    check('行为特征字段：thinkTurns/toolCallTurns/text 配对子集正确',
+      d10.thinkTurns === 1 && d10.thinkingCharsSq === 144 && d10.toolCallTurns === 2
+      && d10.textCalls === 2 && d10.textChars === 4 && d10.textThinkChars === 12 && d10.textTokens === 150,
+      JSON.stringify(d10))
+    // 回复形态四象限（互斥 Σ=calls）：第一条 m 行思考+read → thinkTool；第二条无思考带 custom_tool → toolOnly
+    check('四象限：thinkTool=1 / toolOnly=1（互斥，其余 0）',
+      d10.replyThinkTool === 1 && d10.replyToolOnly === 1 && d10.replyThinkOnly === 0 && d10.replyTextOnly === 0,
+      JSON.stringify([d10.replyTextOnly, d10.replyThinkOnly, d10.replyToolOnly, d10.replyThinkTool]))
   }
 
   const d11 = rows.find((r) => r.date === '2026-12-11' && r.provider === 'pa')
   check('pa/m1@12-11 思考 3 字 + grep×1', !!d11 && d11.thinkingChars === 3 && d11.toolCalls === 1 && d11.tools[0]?.name === 'grep')
+  check('pa/m1@12-11 四象限：thinkTool=1（thinking 与 grep 同一条回复）',
+    !!d11 && d11.replyThinkTool === 1 && d11.replyTextOnly + d11.replyThinkOnly + d11.replyToolOnly === 0,
+    JSON.stringify(d11))
+  const m2 = rows.find((r) => r.model === 'm2')
+  check('pb/m2 四象限：textOnly=1（无思考无工具）',
+    !!m2 && m2.replyTextOnly === 1 && m2.replyThinkOnly + m2.replyToolOnly + m2.replyThinkTool === 0,
+    JSON.stringify(m2))
   const m3 = rows.find((r) => r.model === 'm3')
   check('pb/m3 无工具无思考（tools=[]、thinkingCount=0）', !!m3 && m3.tools.length === 0 && m3.thinkingCount === 0 && m3.thinkingChars === 0)
+  check('pb/m3 四象限：textOnly=1',
+    !!m3 && m3.replyTextOnly === 1 && m3.replyThinkOnly + m3.replyToolOnly + m3.replyThinkTool === 0,
+    JSON.stringify(m3))
 
   // provider / model 动态（不硬编码）
   const catalog = listModelCatalog(rows)
@@ -131,6 +150,48 @@ try {
   const cmp = buildComparison(rows, { start: '2026-12-10', end: '2026-12-11', dimension: 'model', selectedModels: new Set(['pa/m1', 'pb/m2']) }, 'calls')
   check('buildComparison 两模型序列', cmp.series.map((s) => s.id).join(',') === 'pa/m1,pb/m2', cmp.series.map((s) => s.id).join(','))
   check('aggregateStatsTotals 区间合计 calls=5', aggregateStatsTotals(rows, '2026-12-10', '2026-12-11').calls === 5)
+
+  // ── 提取器版本回填：老游标（无 ev）触发世代 +1 全量重解补 tx，不双计；已删源文件记录保留且不进观测子集 ──
+  const s2Path = join(projDir, 's2.jsonl')
+  const richLine = assistant('2026-12-10T02:01:00.000Z', 'pa', 'm1', { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+    { content: [{ type: 'thinking', thinking: 'abc' }, { type: 'text', text: 'hello' }] })
+  writeFileSync(sessionPath, [
+    { type: 'session', id: 's1', timestamp: '2026-12-10T00:00:00.000Z', cwd: '/work/probe' }, richLine,
+  ].map((l) => JSON.stringify(l)).join('\n') + '\n')
+  writeFileSync(s2Path, [
+    { type: 'session', id: 's2', timestamp: '2026-12-10T00:00:00.000Z', cwd: '/work/probe' },
+    assistant('2026-12-10T03:01:00.000Z', 'pa', 'm1', { input: 7, output: 7, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+      { content: [{ type: 'text', text: 'world!!' }] }),
+  ].map((l) => JSON.stringify(l)).join('\n') + '\n')
+  await ingestSync()
+  const callsBaseline = (await agg(baseFilter)).statsRows.reduce((a, r) => a + r.calls, 0)
+
+  // 模拟旧版账本：剥掉 ledger 里 m 行的 tx 与游标的 ev；随后删除 s2 源文件（G2 已删会话保护场景）
+  const fsMod = await import('node:fs')
+  const ledgerFile = join(process.env.TAIJI_AGENT_DATA_DIR, 'usage-ledger', 'ledger.jsonl')
+  const rawLedger = fsMod.readFileSync(ledgerFile, 'utf8').split('\n').filter(Boolean).map((line) => {
+    const j = JSON.parse(line)
+    if (j.t === 'm') delete j.tx
+    return JSON.stringify(j)
+  })
+  fsMod.writeFileSync(ledgerFile, rawLedger.join('\n') + '\n')
+  const cursorsFile = join(process.env.TAIJI_AGENT_DATA_DIR, 'usage-ledger', 'cursors.json')
+  const curs = JSON.parse(fsMod.readFileSync(cursorsFile, 'utf8'))
+  for (const k of Object.keys(curs)) if (!k.startsWith('__')) delete curs[k].ev
+  fsMod.writeFileSync(cursorsFile, JSON.stringify(curs))
+  fsMod.rmSync(s2Path)
+
+  await ingestSync()
+  const afterBackfill = await agg(baseFilter)
+  const backRows = afterBackfill.statsRows
+  check('版本回填不双计（calls 与入账基线完全一致）',
+    backRows.reduce((a, r) => a + r.calls, 0) === callsBaseline,
+    `got ${backRows.map((r) => `${r.calls}:${r.input}:${r.output}`).join(',')} expectedCalls=${callsBaseline}`)
+  check('已删源文件 s2 的 m 行保留且不计入 text 观测子集（存在 textCalls < calls 桶）',
+    backRows.some((r) => r.textCalls < r.calls))
+  const m1Back = backRows.find((r) => r.textChars === 5)
+  check('存活源文件经版本重扫回填出 tx=5（hello）与思考字符 th=3', !!m1Back && m1Back.textThinkChars === 3 && m1Back.textTokens === 20,
+    JSON.stringify(backRows))
 
   console.log(failures === 0 ? 'stats-rows-ok' : `FAILURES=${failures}`)
 } finally {

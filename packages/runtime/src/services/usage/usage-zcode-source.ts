@@ -120,6 +120,7 @@ function turnRowToRecord(
   }
   const dur = typeof row.duration_ms === 'number' && Number.isFinite(row.duration_ms) ? row.duration_ms : null
   if (dur !== null) record.du = dur
+  if (num(row.tool_call_count) > 0) record.tw = true
   return record
 }
 
