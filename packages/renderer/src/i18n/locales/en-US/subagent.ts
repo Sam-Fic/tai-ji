@@ -10,8 +10,6 @@
  */
 export default {
   sideDrawer: {
-    /** Live-stream hard-failure notice (tee abandoned after repeated parse failures; seq gaps now converge via client re-pull instead). Disk is authoritative, reload for the full history */
-    subagentStreamDegraded: 'Live stream stopped (repeated event parse failures); reload for the full history',
     /** Stop-reason hover title (SubagentTab header subagent-stop-reason; pre-existing missing key backfilled) */
     subagentStopReason: 'Last round stop reason',
     /** Last-round failure cause hover title (subagent-observability §3.4 u8: lastTurn.failure fact) */

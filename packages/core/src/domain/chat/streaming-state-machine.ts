@@ -17,7 +17,6 @@
  * 业务参数。store.ts 仅做 ref 委托（纯转发，无逻辑），不再有模块级 *Impl 反模式
  * （原为绕 max-lines-per-function 拆分）。
  */
-import { ref } from 'vue'
 import type { ContentBlock, Message, ServerMessageMap, ToolCall } from '@taiji/shared'
 import { extractMainSessionId, isActiveTurnPhase, isSubagentVirtualId } from '@taiji/shared'
 import {
@@ -145,8 +144,6 @@ interface SubagentChunkPartitionState {
   buffer: SubagentStreamChunk[]
   /** 已定稿最高消息序号（单调水位，从不重置；清除消息按携带 msgSeq 置位） */
   sealedMsgSeq: number
-  /** [M3 D6] live 流降级标注（reply.degraded 透传）：true = 镜像已停止发布，内容以落盘为准 */
-  degraded: boolean
   /**
    * [F17] 未合并增量链表（ADR-0205 同款 textChunks 思想的分区内部形态）：O(1) 追加，
    * 批尾 flushPendingChunkAppend 单次 join 合并。
@@ -241,7 +238,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 两条驱逐路径（独立上限 evictVirtualPartitionsIfNeeded / 主会话 subagent 前缀联动）
    * 删除分区时同步登记 evictedVirtualVids（lru.ts 单一事实源），
    * 全部分区创建入口（本函数与 applySubagentStreamChunk / applySubagentStreamState /
-   * sealSubagentStream / markSubagentStreamDegraded）统一以 isEvictedVirtualKey 直调
+   * sealSubagentStream）统一以 isEvictedVirtualKey 直调
    * 拦截。缺拦截时驱动逐出后 messages 分区已删，下一条 chunk 到达 getOrCreate 以空
    * 数组重建分区 + upsert 复活 messages（文本头段丢失），驱逐-复活可无限循环。丢弃后
    * 流式内容按既有重开恢复链路（access 拉取 applySubagentEntries 灌流 + 失步拉取全量
@@ -287,13 +284,6 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   const chunkPartitions = new Map<string, Map<string, SubagentChunkPartitionState>>()
 
   /**
-   * degraded 位的响应式版本号：分区表是纯流式簿记（非响应式，ADR-0049 例外），而 degraded
-   * 是 UI 可见流状态（SubagentTab 提示条，M3 D6）——位翻转时 bump 版本，读口先 track
-   * 版本再取分区真值（单一事实源 = 分区 degraded，不建第二份派生视图）。
-   */
-  const degradedVersion = ref(0)
-
-  /**
    * 同子代理在途拉取去重（C-data-18：禁止手写「同 key 并发异步去重 + settle 清理」
    * 同构实现，一律组装 createInflightDedup；key = `${virtualId}::${subagentId}`）。
    * 槽独立于分区实例：分区清除/重建不弃在途拉取，其 settle（成功/失败）照常由 factory
@@ -310,14 +300,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   const historyResyncDedup = createInflightDedup<unknown>({ trailing: true })
 
   function createChunkPartition(): SubagentChunkPartitionState {
-    return { msgSeq: 0, expectedDeltaSeq: 0, buffer: [], sealedMsgSeq: 0, degraded: false, pendingTextChunks: undefined }
-  }
-
-  /** 写分区 degraded 位（仅翻转时 bump 版本——读口依赖此版本建立响应式追踪）。 */
-  function setPartitionDegraded(state: SubagentChunkPartitionState, degraded: boolean): void {
-    if (state.degraded === degraded) return
-    state.degraded = degraded
-    degradedVersion.value += 1
+    return { msgSeq: 0, expectedDeltaSeq: 0, buffer: [], sealedMsgSeq: 0, pendingTextChunks: undefined }
   }
 
   function getOrCreateChunkPartition(virtualId: string, subagentId: string): SubagentChunkPartitionState {
@@ -484,10 +467,6 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   function applySubagentStreamState(virtualId: string, subagentId: string, response: SubagentStreamStateSnapshot): void {
     if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不复活（含在途拉取驱逐后才 settle 的迟到响应，内部 applySubagentStreamDelta / 回放均不可达）
     const state = getOrCreateChunkPartition(virtualId, subagentId)
-    // 0. degraded（M3 D6）先于按序判定透传：reply 是 tee 当前状态的全量快照，非累计事件；
-    //    found=false 的降级回执（协议形态 msgSeq=0）会走分支 1 早退，故必须先采集。
-    //    非降级快照（字段缺省 = 未降级）覆盖回 false —— 查询快照即当前事实。
-    setPartitionDegraded(state, response.degraded === true)
     // 1. ≤ sealedMsgSeq → 已定稿，丢弃
     if (response.msgSeq <= state.sealedMsgSeq) return
     // 2. < 当前 msgSeq → 陈旧响应，丢弃
@@ -523,10 +502,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 打字机残留（sa-* streaming 实体）清掉、expectedDeltaSeq 归零、buffer 清空。拉取响应
    * found:false 分支（applySubagentStreamState 分支 3）的语义即「无进行中流 → 中间态失效」，
    * 本原语是该语义的单一实现（禁第二份：空洞后中间态与该分支同一世界观——流已断，残留
-   * 打字机与失步缓冲都是陈旧投影）。
-   *
-   * 不动 degraded 位：resync 是可恢复收敛，放弃态（真失败）只由拉取快照/degraded 帧写。
-   * 分区不存在 = 无中间态，早退不创建（避免幽灵分区）。
+   * 打字机与失步缓冲都是陈旧投影）。分区不存在 = 无中间态，早退不创建（避免幽灵分区）。
    */
   function clearSubagentStreamIntermediateState(virtualId: string, subagentId: string): void {
     const state = chunkPartitions.get(virtualId)?.get(subagentId)
@@ -550,7 +526,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   /**
    * [subagent-live-stream-resync] seq 空洞 resync 消费入口（session.subagentStreamResync 帧的
    * renderer 分派终点）：
-   * 1. 清 chunk 分区中间态（打字机残留 / expectedDeltaSeq / buffer，见清除原语；不动 degraded）；
+   * 1. 清 chunk 分区中间态（打字机残留 / expectedDeltaSeq / buffer，见清除原语）；
    * 2. 触发历史重拉（subagentHistoryResync thunk）：按 message id 去重合并，已到达的 live
    *    entry 不丢；同 (virtualId, subagentId) 在途时 trailing 补跑一次（连续空洞打 N 次 RPC
    *    合并为在途 + 一次补跑，零定时器）。
@@ -589,19 +565,6 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
   }
 
   /**
-   * [DC-8] 降级位推送写入口（session.subagentStreamDegraded 广播的消费侧）：runtime tee 放弃
-   * 通知（notifyTeeAbandoned，[subagent-live-stream-resync] 后降级 = tee 放弃真失败态）的一次性
-   * 信号直写 per-(virtualId, subagentId) degraded 位——与拉取响应
-   * （applySubagentStreamState 第 0 步）同一位，推送只是即时性补强，拉取快照仍是权威
-   * 来源（非降级快照会把位覆盖回 false）。幂等（位已真时 setPartitionDegraded 零副作用），
-   * 分区不存在时创建（只置位不动消息实体）。
-   */
-  function markSubagentStreamDegraded(virtualId: string, subagentId: string): void {
-    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因降级广播重建（真值随重开拉取响应恢复）
-    setPartitionDegraded(getOrCreateChunkPartition(virtualId, subagentId), true)
-  }
-
-  /**
    * 分区/子代理级清除（生命周期挂点：子代理删除 / 虚拟分区删除路径由 renderer 接线，
    * ADR-0049 分区范式）。subagentId 缺省删整个 virtualId 名下全部分区。
    */
@@ -610,12 +573,10 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     if (!byRecord) return
     if (subagentId === undefined) {
       chunkPartitions.delete(virtualId)
-      degradedVersion.value += 1 // 降级读口响应式刷新（分区删除也是 degraded 位变化）
       return
     }
     if (!byRecord.delete(subagentId)) return
     if (byRecord.size === 0) chunkPartitions.delete(virtualId)
-    degradedVersion.value += 1
   }
 
   /**
@@ -625,14 +586,11 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * shared isSubagentVirtualId——非三段键不属于任何 main session 名下）。
    */
   function clearSubagentChunkStateForSession(sessionId: string): void {
-    let cleared = false
     for (const virtualId of [...chunkPartitions.keys()]) {
       if (isSubagentVirtualId(virtualId) && extractMainSessionId(virtualId) === sessionId) {
         chunkPartitions.delete(virtualId)
-        cleared = true
       }
     }
-    if (cleared) degradedVersion.value += 1 // 降级读口响应式刷新（分区删除也是 degraded 位变化）
   }
 
   /**
@@ -644,17 +602,6 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 自己的分区表；测试隔离经 foundation __clearSessionEvictionRegistryForTest。
    */
   registerSessionEviction(clearSubagentChunkStateForSession)
-
-  /**
-   * subagent 流降级读口（M3 D6 前端落点，组件/composable 消费）：true = 该子代理的 live
-   * 流已降级（镜像 seq 空洞 → runtime 停止发布，内容以落盘为准；重开/刷新可见完整历史）。
-   * 响应式依赖 degradedVersion（分区表非响应式，见其注释）；分区清除后回落 false。
-   */
-  function isSubagentStreamDegraded(virtualId: string, subagentId: string): boolean {
-    // 版本依赖：degraded 位翻转时触发下游 computed 重算（分区表非响应式）
-    void degradedVersion.value
-    return chunkPartitions.get(virtualId)?.get(subagentId)?.degraded ?? false
-  }
 
   /**
    * finalizeAllStreaming 的候选 session 集合构造（W3 / W-S3，模块作用域）。
@@ -781,9 +728,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     applySubagentStreamState,
     requestSubagentStreamState,
     sealSubagentStream,
-    markSubagentStreamDegraded,
     resyncSubagentStream,
-    isSubagentStreamDegraded,
     clearSubagentChunkState,
     clearSubagentChunkStateForSession,
     finalizeMessages,

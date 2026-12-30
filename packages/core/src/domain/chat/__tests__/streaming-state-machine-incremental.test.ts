@@ -45,7 +45,7 @@ function streamingAssistant(id: string, content: string): Message {
 }
 
 describe('H7 — [subagent-live-stream-resync] resyncSubagentStream（seq 空洞收敛）', () => {
-  it('复用 found:false 原语清态：打字机残留移除 + expectedDeltaSeq/buffer 归零；thunk 恰一次；degraded 位不动', async () => {
+  it('复用 found:false 原语清态：打字机残留移除 + expectedDeltaSeq/buffer 归零；thunk 恰一次', async () => {
     const VID = subagentVirtualId('s1', 'r1')
     const partition = makeCountingPartitionRef([])
     const messages = shallowRef<Map<string, ShallowRef<Message[]>>>(new Map([[VID, partition.ref]]))
@@ -60,26 +60,22 @@ describe('H7 — [subagent-live-stream-resync] resyncSubagentStream（seq 空洞
       subagentHistoryResync: historyResync,
     })
 
-    // 预置空洞前中间态：打字机实体（chunk 管线开新消息）+ 失步缓冲 + 降级位
+    // 预置空洞前中间态：打字机实体（chunk 管线开新消息）+ 失步缓冲
     sm.applySubagentStreamChunk(VID, 'r1', 1, 0, 'a')
     sm.applySubagentStreamChunk(VID, 'r1', 1, 2, 'x') // 失步入 buffer + 触发流状态拉取
     expect(partition.current()[0]?.content).toBe('a')
     expect(partition.current()[0]?.status).toBe('streaming')
     expect(sm._chunkPartitionsForTest.get(VID)?.get('r1')?.buffer).toHaveLength(1)
-    sm.markSubagentStreamDegraded(VID, 'r1')
-    expect(sm.isSubagentStreamDegraded(VID, 'r1')).toBe(true)
 
     sm.resyncSubagentStream(VID, 'r1')
     await Promise.resolve()
     await Promise.resolve()
 
-    // 中间态全清：expectedDeltaSeq 归零、buffer 清空、打字机残留（sa-* streaming 实体）移除；
-    // degraded 位不动（resync 是可恢复收敛，非真失败）。
+    // 中间态全清：expectedDeltaSeq 归零、buffer 清空、打字机残留（sa-* streaming 实体）移除
     const state = sm._chunkPartitionsForTest.get(VID)?.get('r1')
     expect(state?.expectedDeltaSeq).toBe(0)
     expect(state?.buffer).toHaveLength(0)
     expect(partition.current()).toHaveLength(0) // streaming 实体已移除（权威内容归重拉）
-    expect(sm.isSubagentStreamDegraded(VID, 'r1')).toBe(true)
     expect(historyResync).toHaveBeenCalledTimes(1)
     expect(historyResync).toHaveBeenCalledWith(VID, 'r1')
   })
@@ -281,12 +277,10 @@ describe('H7 — [F17/E5] LRU 驱逐清理接线（registerSessionEviction）', 
       clearOccupancy: () => {},
     })
 
-    // s1 名下两个子代理分区 + s2 名下一个（含降级位，验证清理后读口回落）
+    // s1 名下两个子代理分区 + s2 名下一个
     sm.applySubagentStreamChunk(vidS1, 'r1', 1, 0, 'a')
     sm.applySubagentStreamChunk(vidS1b, 'r2', 1, 0, 'b')
     sm.applySubagentStreamChunk(vidS2, 'r9', 1, 0, 'c')
-    sm.markSubagentStreamDegraded(vidS1, 'r1')
-    expect(sm.isSubagentStreamDegraded(vidS1, 'r1')).toBe(true)
     expect(sm._chunkPartitionsForTest.size).toBe(3)
 
     // 注册成立：工厂创建即挂接驱逐回调
@@ -294,7 +288,6 @@ describe('H7 — [F17/E5] LRU 驱逐清理接线（registerSessionEviction）', 
     expect(sm._chunkPartitionsForTest.has(vidS1)).toBe(false)
     expect(sm._chunkPartitionsForTest.has(vidS1b)).toBe(false)
     expect(sm._chunkPartitionsForTest.has(vidS2)).toBe(true)
-    expect(sm.isSubagentStreamDegraded(vidS1, 'r1')).toBe(false) // 分区清除后读口回落 false
     expect(sm._chunkPartitionsForTest.get(vidS2)?.get('r9')?.msgSeq).toBe(1)
 
     // 幂等：重复驱逐与无分区会话 no-op 不抛错

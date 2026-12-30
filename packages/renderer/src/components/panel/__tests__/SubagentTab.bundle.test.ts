@@ -1,27 +1,24 @@
 /**
- * SubagentTab 组件域合并产物（round 6 renderer 测试压缩）：三文件同产物
+ * SubagentTab 组件域合并产物（round 6 renderer 测试压缩）：两文件同产物
  * （SubagentTab.model-popover 保留独立——其测真实 ModelSelectPopover 渲染，与本产物
  * 的 ModelSelectPopover mock 结构性互斥）。
  *
  * 并入来源（基名）：
- *  - SubagentTab.degraded（live 流降级提示条，4 例）
  *  - SubagentTab.model-label（模型标签槽四分支，8 例）
  *  - SubagentTab.tabs（二级 tab 编排，8 例）
  *
- * mock 注册与互斥核查（三源归一）：
+ * mock 注册与互斥核查（两源归一）：
  *  - drawer domain / stores(subagent·panel·chat) / ModelSelectPopover /
  *    ui/popover 五路成员子集 → 统一并集工厂；ModelSelectPopover 取 model-label 的
- *    富形态（含 model-select-stub testid，degraded/tabs 节断言不触富形态差异面）。
- *  - subagent store 的 getRecordsBySession：三源各自 fixture → 共享 subagentRecordsList
+ *    富形态（含 model-select-stub testid，tabs 节断言不触富形态差异面）。
+ *  - subagent store 的 getRecordsBySession：两源各自 fixture → 共享 subagentRecordsList
  *    reactive 数组，各节 beforeEach 重播本节初始记录（tabs 原文件正文零引用
  *    recordsFixture 字段、无跨用例累积依赖，重播语义等价）。
- *  - panel store 的 focusedSessionId：ref 形（degraded/model-label）与 getter 形（tabs）
+ *  - panel store 的 focusedSessionId：ref 形（model-label）与 getter 形（tabs）
  *    → 统一 getter 形（共享 panelFocusedSid，各节 beforeEach 重播 'main-1'）。
- *  - chat store 的 isSubagentStreamDegraded：degraded 记录版 → 统一记录版共享
- *    degradedRef/degradedQueries（model-label/tabs 节 beforeEach 重播 false）。
- *  - 三源逐字相同：MessageStream stub / useSubagentTabData / vue-i18n（t→key +
+ *  - 两源逐字相同：MessageStream stub / useSubagentTabData / vue-i18n（t→key +
  *    createI18n 桩）。
- *  - 各节 beforeEach 增补的重播行（panelFocusedSid / degradedRef /
+ *  - 各节 beforeEach 增补的重播行（panelFocusedSid /
  *    subagentRecordsList）见各节内注释。
  *  [B6 G6-2b 删旧] 旧 '@/stores/workflow' mock 与 workflowRecordsFixture 随旧 store 删除。
  *
@@ -31,16 +28,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { nextTick, reactive, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { JSDOM } from 'jsdom'
 import SubagentTab from '../SubagentTab.vue'
 import { useSubagentStore } from '@/stores/subagent'
 import { openSubagent, clearSubagentSelection } from '@taiji/core/domain/drawer'
 
-// ── 共享 fixture（三节各按 beforeEach 重播）──
-/** 降级位 fixture（chat store 读口闭包在测试内改值，computed 追踪） */
-const degradedRef = ref(false)
-/** 读口查询记录：断言组件传对了 (virtualId, subagentId) */
-const degradedQueries: Array<{ virtualId: string; subagentId: string }> = []
+// ── 共享 fixture（各节按 beforeEach 重播）──
 const drawerState = {
   selectedSubagentId: ref<string | null>('subagent:main-1:sa-1'),
 }
@@ -70,7 +62,7 @@ const closeDrawerTabMock = vi.fn((_sid: string, vid: string) => {
 })
 
 // drawer 域 importOriginal 部分 mock（真模块承接 barrel 全导出与顶层绑定，只覆写
-// 组件消费的读侧/写侧桩——三源成员并集）。
+// 组件消费的读侧/写侧桩——两源成员并集）。
 vi.mock('@taiji/core/domain/drawer', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/domain/drawer')>()
   return {
@@ -97,16 +89,6 @@ vi.mock('@/stores/panel', () => ({
   }),
 }))
 
-// ── chat store readers 面（core 流状态机的 degraded 位；记录版共享）──
-vi.mock('@/stores/chat', () => ({
-  useChatStore: () => ({
-    isSubagentStreamDegraded: (virtualId: string, subagentId: string) => {
-      degradedQueries.push({ virtualId, subagentId })
-      return degradedRef.value
-    },
-  }),
-}))
-
 vi.mock('@/stores/subagent', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/stores/subagent')>()
   return {
@@ -122,7 +104,7 @@ vi.mock('@/stores/subagent', async (importOriginal) => {
   }
 })
 
-// ── 展示重树桩（三源逐字相同）──
+// ── 展示重树桩（两源逐字相同）──
 vi.mock('../MessageStream.vue', () => ({ default: { name: 'MessageStream', template: '<div data-testid="message-stream-stub" />' } }))
 vi.mock('@/composables/panel/useSubagentTabData', () => ({
   useSubagentTabData: () => ({
@@ -167,7 +149,7 @@ vi.mock('vue-i18n', () => ({
   })),
 }))
 
-// ═══════════ 来源节：SubagentTab.degraded ═══════════
+// ── 共享 subagent record fixture（model-label / tabs 节共用重播）──
 
 const subagentRecordFixture: Record<string, unknown> = {
   subagentId: 'sa-1',
@@ -181,77 +163,6 @@ const subagentRecordFixture: Record<string, unknown> = {
 }
 recordsListDyn = () => [subagentRecordFixture]
 
-
-describe('SubagentTab.degraded', () => {
-const subagentRecordFixture: Record<string, unknown> = {
-  subagentId: 'sa-1',
-  sessionFile: '/sub/sa-1.jsonl',
-  agent: 'worker',
-  slug: 'work',
-  task: 't',
-  status: 'running',
-  model: 'p/stamped',
-  engine: undefined,
-}
-
-const DEGRADED_TESTID = 'subagent-stream-degraded'
-const VIDEO_ID = 'subagent:main-1:sa-1'
-
-function mountTab(): ReturnType<typeof mount> {
-  return mount(SubagentTab, {
-    global: {
-      stubs: { teleport: true },
-      config: { globalProperties: {} },
-    },
-  })
-}
-
-beforeEach(() => {
-  degradedRef.value = false
-  degradedQueries.length = 0
-  // 合并产物增补：共享 fixture 重播（原文件为工厂内联常量/ref）
-  panelFocusedSid.value = 'main-1'
-  recordsListDyn = () => [subagentRecordFixture]
-  drawerTabsFixture.tabs = []
-  drawerTabsFixture.active = null
-  drawerTabsFixture.lastClosed = null
-  drawerState.selectedSubagentId.value = VIDEO_ID
-  void JSDOM
-})
-
-describe('SubagentTab live 流降级提示条（M3 D6）', () => {
-  it('未降级：无提示条，对话流正常渲染', () => {
-    const wrapper = mountTab()
-    expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
-  })
-
-  it('降级：提示条可见（i18n 文案锚 + role=status），读口查询键 = (虚拟 id, record id)', async () => {
-    degradedRef.value = true
-    const wrapper = mountTab()
-    await nextTick()
-
-    const bar = wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`)
-    expect(bar.exists()).toBe(true)
-    expect(bar.text()).toContain('panel.sideDrawer.subagentStreamDegraded')
-    expect(bar.attributes('role')).toBe('status')
-
-    expect(degradedQueries.at(-1)).toEqual({ virtualId: VIDEO_ID, subagentId: 'sa-1' })
-  })
-
-  it('降级恢复：读口回落 false → 提示条消失（响应式重算，非首帧快照）', async () => {
-    degradedRef.value = true
-    const wrapper = mountTab()
-    await nextTick()
-    expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(true)
-
-    degradedRef.value = false
-    await nextTick()
-    expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
-  })
-
-})
-})
 
 // ═══════════ 来源节：SubagentTab 无重复面板头（drawer-restyle G9/F18/F20） ═══════════
 
@@ -282,13 +193,11 @@ describe('SubagentTab 无重复面板头（G9/F18/F20）', () => {
   beforeEach(() => {
     record = baseRecord()
     panelFocusedSid.value = 'main-1'
-    degradedRef.value = false
     recordsListDyn = () => [record]
     drawerTabsFixture.tabs = []
     drawerTabsFixture.active = null
     drawerTabsFixture.lastClosed = null
     drawerState.selectedSubagentId.value = 'subagent:main-1:sa-1'
-    void JSDOM
   })
 
   it('删除重复面板头：不渲染 agent / slug / 引擎徽标 / 头部模型触发器（模型入口归 Composer subagent 通道）', () => {
@@ -341,13 +250,11 @@ beforeEach(() => {
   vi.clearAllMocks()
   panelFocusedSid.value = 'main-1'
   // 合并产物增补：共享 fixture 重播（原 recordsFixture 模块级初始 3 条，正文零字段引用）
-  degradedRef.value = false
   recordsListDyn = () => [subagentRecordFixture]
   drawerTabsFixture.tabs = []
   drawerTabsFixture.active = null
   drawerTabsFixture.lastClosed = null
   drawerState.selectedSubagentId.value = null
-  void JSDOM
 })
 
 describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {

@@ -9,9 +9,6 @@
  */
 export default {
   sideDrawer: {
-    /** live 流真失败提示（tee 放弃：连续翻译失败；seq 空洞已改 resync 客户端补读收敛）。
-     *  内容以落盘为准，刷新见完整历史 */
-    subagentStreamDegraded: '实时流已停止（事件解析连续失败），刷新后可见完整历史',
     /** 停因词悬停提示（SubagentTab 标题栏 subagent-stop-reason；存量缺键补齐） */
     subagentStopReason: '上一轮停因',
     /** 轮回执失败分类悬停提示（subagent-observability §3.4 u8：lastTurn.failure 事实） */

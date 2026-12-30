@@ -105,21 +105,10 @@ export function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void
   ctx.chatApplyDelta(ctx.virtualId, payload.lines)
 }
 
-/** session.subagentStreamDegraded 帧（DC-8）：runtime tee 放弃通知（notifyTeeAbandoned；
- *  [subagent-live-stream-resync] 后降级 = tee 放弃真失败态）的一次性推送——按
- *  subagentId 过滤后写 per-(virtualId, subagentId) 降级位（chunkOps.markDegraded → core 状态机
- *  与拉取响应 degraded 字段同一位）。chunkOps 未接线时忽略（与 chunk 帧同款兼容形态）。 */
-export function applyDegradedFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
-  if (ctx.chunkOps === undefined) return
-  const payload = msg.payload as { subagentId?: string }
-  if (payload.subagentId !== ctx.subagentId) return
-  ctx.chunkOps.markDegraded(ctx.virtualId, ctx.subagentId)
-}
-
 /** session.subagentStreamResync 帧（subagent-live-stream-resync）：runtime seq 空洞 resync 的
  *  一次性推送——按 subagentId 过滤后清 chunk 中间态 + 触发历史重拉（chunkOps.resync → core
  *  resyncSubagentStream；空洞经客户端补读收敛，ADR-0122 ③）。chunkOps 未接线时忽略
- * （与 chunk/degraded 帧同款兼容形态）。 */
+ * （与 chunk 帧同款兼容形态）。 */
 export function applyResyncFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
   if (ctx.chunkOps === undefined) return
   const payload = msg.payload as { subagentId?: string }
@@ -127,18 +116,13 @@ export function applyResyncFrame(msg: StreamFrame, ctx: StreamFrameContext): voi
   ctx.chunkOps.resync(ctx.virtualId, ctx.subagentId)
 }
 
-/** 构造 stream 帧处理函数（chunk / stream_delta / degraded / resync 四通道分派；双键订阅共用同一处理函数，
+/** 构造 stream 帧处理函数（chunk / stream_delta / resync 三通道分派；双键订阅共用同一处理函数，
  *  每条消息只命中一键）。 */
 function createStreamFrameHandler(ctx: StreamFrameContext): (msg: StreamFrame) => void {
   return (msg) => {
     // ── R 路径增量 chunk（唯一内容推送通道）──
     if (msg.type === 'subagent.stream_chunk') {
       applyChunkFrame(msg, ctx)
-      return
-    }
-    // ── DC-8：live 流降级一次性信号（payload.sessionId = 主 sid，经主键订阅命中）──
-    if (msg.type === 'session.subagentStreamDegraded') {
-      applyDegradedFrame(msg, ctx)
       return
     }
     // ── subagent-live-stream-resync：seq 空洞 resync 一次性信号（payload.sessionId = 主 sid）──
@@ -164,8 +148,6 @@ interface SubagentStreamChunkOps {
   seal: (virtualId: string, subagentId: string, msgSeq: number) => void
   /** 触发点①接入拉取（订阅建立完成后运行中 record 主动拉取）→ chat.requestSubagentStreamState（core 在途拉取去重） */
   requestState: (virtualId: string, subagentId: string) => void
-  /** session.subagentStreamDegraded 帧（DC-8）→ chat.markSubagentStreamDegraded（与拉取响应 degraded 同一位） */
-  markDegraded: (virtualId: string, subagentId: string) => void
   /** session.subagentStreamResync 帧（subagent-live-stream-resync）→ chat.resyncSubagentStream（清中间态 + 历史重拉） */
   resync: (virtualId: string, subagentId: string) => void
 }
@@ -450,9 +432,6 @@ export const useSubagentStore = defineStore('subagent', () => {
    *   事件必发的 entry 帧派生视图覆盖）。W 路径清除帧无 msgSeq，不进 chunk 状态机（§4.1）。
    * - `subagent.stream_delta` lines 非空（W 路径全量形态，R 路径已不产生）→ chatApplyDelta
    *   全量替换原样（W 产生端不动，行为零变化）。
-   * - `session.subagentStreamDegraded`（DC-8，一次性降级信号，payload.sessionId = 主 sid
-   *   经主键订阅命中）→ chunkOps.markDegraded 写 per-(virtualId, subagentId) 降级位（与拉取
-   *   响应 degraded 字段同一位，core 状态机单点）。chunkOps 缺省时忽略（同 chunk 帧兼容形态）。
    * - `session.subagentStreamResync`（subagent-live-stream-resync，一次性 resync 信号，
    *   payload.sessionId = 主 sid 经主键订阅命中）→ chunkOps.resync 清 chunk 中间态 + 历史重拉
    *   （空洞经客户端补读收敛）。chunkOps 缺省时忽略（同款兼容形态）。

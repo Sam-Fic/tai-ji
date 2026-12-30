@@ -41,7 +41,7 @@ import {
   type NodeState,
 } from '@/stores/fileTree'
 import { nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
-import { applyChunkFrame, applyDegradedFrame, applyDeltaFrame, applyResyncFrame } from '@/stores/subagent'
+import { applyChunkFrame, applyDeltaFrame, applyResyncFrame } from '@/stores/subagent'
 import type {
   FileNode,
   GitFileStatus,
@@ -1341,7 +1341,6 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
       applyChunk: vi.fn(),
       seal: vi.fn(),
       requestState: vi.fn(),
-      markDegraded: vi.fn(),
       resync: vi.fn(),
     }
     const ctx = {
@@ -1373,12 +1372,6 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
     applyDeltaFrame({ type: 'subagent.stream_delta', payload: { subagentId: 'sa-1', lines: undefined, msgSeq: 3 } }, ctx as Ctx)
     expect(chunkOps.seal).toHaveBeenCalledWith('v-1', 'sa-1', 3)
     expect(ctx.chatFinalizeStream).toHaveBeenCalledWith('v-1')
-  })
-
-  it('degraded 帧旧键 subagentId → markDegraded（DC-8 一次性降级信号可读）', () => {
-    const { ctx, chunkOps } = makeCtx()
-    applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'sa-1' } }, ctx as Ctx)
-    expect(chunkOps.markDegraded).toHaveBeenCalledWith('v-1', 'sa-1')
   })
 
   it('resync 帧旧键 subagentId → resync（空洞收敛：清中间态 + 历史重拉，subagent-live-stream-resync）', () => {

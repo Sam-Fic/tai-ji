@@ -3370,9 +3370,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       streamingStateMachine.sealSubagentStream(virtualId, subagentId, msgSeq)
       touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
     },
-    markSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.markSubagentStreamDegraded(virtualId, subagentId),
     resyncSubagentStream: (virtualId: string, subagentId: string) => streamingStateMachine.resyncSubagentStream(virtualId, subagentId),
-    isSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.isSubagentStreamDegraded(virtualId, subagentId),
     clearSubagentChunkState: (virtualId: string, subagentId?: string) => streamingStateMachine.clearSubagentChunkState(virtualId, subagentId),
     clearSubagentChunkStateForSession: (sessionId: string) => streamingStateMachine.clearSubagentChunkStateForSession(sessionId),
     applySubagentEntries,
@@ -3491,7 +3489,6 @@ export type ChatStoreReaders = Pick<
   | 'getBaselinePrependTick'
   | 'getSubmitSeq'
   | 'getHistoryWindow'
-  | 'isSubagentStreamDegraded'
   | 'getDiagnosticsCounts'
 >
 
@@ -3511,7 +3508,7 @@ export type ChatStoreOps = Pick<
   | 'applyBodySnapshot'
   | 'prependHistory' | 'applySubagentStreamDelta' | 'finalizeSubagentStream'
   | 'applySubagentStreamChunk' | 'applySubagentStreamState' | 'requestSubagentStreamState'
-  | 'sealSubagentStream' | 'markSubagentStreamDegraded' | 'resyncSubagentStream' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'
+  | 'sealSubagentStream' | 'resyncSubagentStream' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'
   | 'applySubagentEntries' | 'appendUser'
   | 'applyMessageEvent' | 'finalizeSession'
   | 'sealStreamingAssistants'

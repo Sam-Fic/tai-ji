@@ -81,19 +81,6 @@
         <span>{{ t('panel.sideDrawer.subagentCoarseHint', { engine: coarseHintEngine }) }}</span>
       </div>
 
-      <!-- live 流降级提示（M3 relay-spawn-transport D6）：镜像 seq 空洞 → runtime 停止
-           live 发布，reply.degraded=true 经 core 流状态机透传；内容以落盘为准，
-           刷新/重开拉全量历史。 -->
-      <div
-        v-if="streamDegraded"
-        class="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-warn-soft px-3.5 py-1.5 text-[length:var(--text-2xs)] text-warn"
-        role="status"
-        data-testid="subagent-stream-degraded"
-      >
-        <TriangleAlert class="size-3 shrink-0 opacity-80" aria-hidden="true" />
-        <span>{{ t('panel.sideDrawer.subagentStreamDegraded') }}</span>
-      </div>
-
       <!-- 错误态：历史加载失败（fail-fast，提供重试入口，不阻塞主对话流）——
            StateBlock error 档（图标 danger 60% + 标题 fg + 说明 dim + ghost 重试）；
            outcome 摘要为附属信息行保留在块外（A8：详情页永不白屏；替换清单留痕） -->
@@ -156,10 +143,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertCircle, Bot, Clock, TriangleAlert } from '@lucide/vue'
+import { AlertCircle, Bot, Clock } from '@lucide/vue'
 import { Button, EmptyState, HoverCopy } from '@taiji/ui'
 import { useSubagentSelection } from '@taiji/core/domain/drawer'
-import { useChatStore } from '@/stores/chat'
 import {
   useSubagentStore,
   isSubagentVirtualId,
@@ -184,7 +170,6 @@ import { useSubagentModel } from '@/composables/features/subagent/useSubagentMod
 import { useSubagentHeaderMeta } from '@/composables/features/subagent/useSubagentHeaderMeta'
 
 const { t } = useI18n()
-const chatStore = useChatStore()
 const subagentStore = useSubagentStore()
 
 const { selectedSubagentId } = useSubagentSelection()
@@ -255,16 +240,6 @@ const coarseHintVisible = computed<boolean>(() => {
   const record = currentRecord.value
   if (!record || recordEngine(record) === DEFAULT_ENGINE_ID) return false
   return subagentStore.isStreamingSubagent(extractMainSessionId(activeTab.value ?? ''), record.subagentId)
-})
-
-/** live 流真失败可见性（M3 D6 → subagent-live-stream-resync 修订）：core 流状态机透传
- * degraded=true（仅 tee 放弃态：连续翻译失败；seq 空洞已改 resync 客户端补读收敛）。
- * 恢复 = 刷新/重开拉全量历史（内容以落盘为准）。 */
-const streamDegraded = computed<boolean>(() => {
-  const vid = activeTab.value
-  const record = currentRecord.value
-  if (!vid || !record) return false
-  return chatStore.isSubagentStreamDegraded(vid, record.subagentId)
 })
 
 /** coarse 提示的引擎名（可见时 record.engine 恒非空非 pi） */
