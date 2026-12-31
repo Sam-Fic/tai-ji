@@ -49,17 +49,17 @@
     "ajv": "^8.17.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0",
     "@types/node": "^24.0.0",
     "@vitest/coverage-v8": "^4.1.12",
     "vitest": "^4.1.12"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0",
     "typebox": "1.3.27"
   },
   "peerDependenciesMeta": {

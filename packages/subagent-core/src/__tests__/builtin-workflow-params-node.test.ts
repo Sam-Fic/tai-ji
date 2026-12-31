@@ -12,7 +12,8 @@ import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { parseResourceMeta } from "../shared/meta-parser.ts";
-import { checkScriptStatic, WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/static-check.ts";
+import { checkScriptStatic } from "../workflow/sandbox/static-check.ts";
+import { WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/facade-names.ts";
 import { WorkflowOpError } from "../workflow/application/errors.ts";
 import { WorkflowEngine } from "../workflow/engine/engine.ts";
 import { assertArgsAgainstSchema } from "../workflow/engine/engine-support.ts";
@@ -109,9 +110,9 @@ describe("P1-6 内置脚本 parameters schema（@pi-meta + AJV assertArgsAgainst
     ).not.toThrow();
   });
 
-  it("review-fix-loop：targetType/target 必填 + batch1/agents oneOf 互斥 + minLength:1 + additionalProperties:false", () => {
+  it("review-fix-loop：targetType/target 必填 + batch1/agents oneOf 互斥 + minLength:1 + additionalProperties:false", async () => {
     const source = readBuilt("review-fix-loop");
-    expect(checkScriptStatic(source)).toEqual([]);
+    expect(await checkScriptStatic(source)).toEqual([]);
     const params = parametersOf("review-fix-loop");
     expect(params.required).toEqual(["targetType", "target"]);
     expect(params.additionalProperties).toBe(false);

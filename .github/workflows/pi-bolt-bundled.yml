@@ -1,0 +1,193 @@
+name: pi-bolt-bundled
+
+# Every Taiji release ships platform packages that bundle AOT-compiled extensions
+# (Pi-Bolt supported platforms) and official Pi fallback packages (unsupported platforms).
+# The Pi-Bolt base (official Pi tree + runtime) is NOT built here: it is reused from the
+# `pi-bolt-v<PI_VERSION>` GitHub Release produced by pi-bolt-base.yml when PI_VERSION changes.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-bolt-bundled-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve release and base
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.event.release.tag_name, 'v') && !startsWith(github.event.release.tag_name, 'pi-bolt-'))
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      pi_version: ${{ steps.release.outputs.pi_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: release
+        name: Resolve app version and Pi version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./apps/electron/package.json').version")
+          PI_VERSION=$(node --input-type=module -e "import { PI_VERSION } from './packages/shared/src/pi-distribution.ts'; console.log(PI_VERSION)")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "pi_version=$PI_VERSION" >> "$GITHUB_OUTPUT"
+          BASE_TAG="pi-bolt-v${PI_VERSION}"
+          if ! gh release view "$BASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::基座 release ${BASE_TAG} 不存在——先运行 pi-bolt-base 工作流（PI_VERSION 升级时触发）或手动 workflow_dispatch"
+            exit 1
+          fi
+          echo "release version=$VERSION, pi version=$PI_VERSION, base=$BASE_TAG"
+
+  build-bolt:
+    name: Bundle AOT ${{ matrix.platform }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            os: macos-latest
+          - platform: linux-x64
+            os: ubuntu-latest
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: pnpm/action-setup@v4
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
+      - name: Stage builtin extensions
+        run: bash scripts/prepare-builtin-extensions.sh
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3 rsync
+      - name: Ensure bash 4.4+ (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if [ ! -x /opt/homebrew/bin/bash ]; then brew install bash; fi
+      - name: Download base build inputs for Pi ${{ needs.prepare.outputs.pi_version }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PI_VERSION: ${{ needs.prepare.outputs.pi_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .run/base .run/pi-bolt-work
+          gh release download "pi-bolt-v${PI_VERSION}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "pi-bolt-work-${{ matrix.platform }}-${PI_VERSION}.tar.gz" \
+            --dir .run/base --clobber
+          tar -xzf ".run/base/pi-bolt-work-${{ matrix.platform }}-${PI_VERSION}.tar.gz" -C .run/pi-bolt-work
+          test -d ".run/pi-bolt-work/pi-v${PI_VERSION}/packages/coding-agent/dist"
+          test -x .run/pi-bolt-work/runtime/bun
+      - name: Build extension-level AOT bundle
+        env:
+          PI_VERSION: ${{ needs.prepare.outputs.pi_version }}
+        run: |
+          set -euo pipefail
+          node scripts/pi-bolt/build.mjs bundle \
+            --platform "${{ matrix.platform }}" \
+            --pi-version "$PI_VERSION" \
+            --work .run/pi-bolt-work \
+            --out .run/pi-bolt/bundle \
+            --extensions apps/electron/resources/extensions/@zhushanwen
+      - name: Package bundled platform tarball
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/pi-bolt/package.mjs \
+            --out .run/pi-bolt/bundle \
+            --platform "${{ matrix.platform }}" \
+            --version "$VERSION" \
+            --dest .run/pi-bolt/release \
+            --report ".run/pi-bolt/release/bundle-${{ matrix.platform }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-bolt-bundled-${{ matrix.platform }}
+          path: .run/pi-bolt/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-fallback:
+    name: Package official Pi fallback platforms
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Package official Pi fallback (darwin-x64, win32-arm64, win32-x64)
+        env:
+          PI_VERSION: ${{ needs.prepare.outputs.pi_version }}
+          # win32-x64 stays on official fallback until the PowerShell Pi-Bolt builder path is validated.
+          PI_DIST_PLATFORMS: darwin-x64,win32-arm64,win32-x64
+        run: |
+          set -euo pipefail
+          node scripts/pi-dist/pi-dist.mjs build "${{ needs.prepare.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-bolt-fallback
+          path: .run/pi-dist/${{ needs.prepare.outputs.version }}/pi-binary-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish platform packages
+    needs: [prepare, build-bolt, build-fallback]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: platform-tarballs
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify all six platform packages present
+        run: |
+          set -euo pipefail
+          ls -la platform-tarballs
+          for p in darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64 win32-arm64; do
+            ls platform-tarballs/pi-binary-"$p"-${{ needs.prepare.outputs.version }}.tgz >/dev/null
+          done
+          echo "six platform tarballs present"
+      - name: Publish to npm (skip already-published versions)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$RUNNER_TEMP/.npmrc"
+          for f in platform-tarballs/*.tgz; do
+            META=$(tar -xOf "$f" package/package.json)
+            NAME=$(printf '%s' "$META" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.parse(d).name))")
+            if npm view "${NAME}@${VERSION}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+              echo "skip ${NAME}@${VERSION} (already published)"
+              continue
+            fi
+            NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "$f" --access public
+          done

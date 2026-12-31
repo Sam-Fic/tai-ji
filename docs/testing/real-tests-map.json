@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-31T10:34:43.861Z",
+  "generatedAt": "2026-12-31T12:05:48.022Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -229,6 +229,19 @@
       "testFile": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts",
       "impl": [
         "packages/runtime/src/infra/installers/npm-installer.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/compiled-bundle-process-manager.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/compiled-bundle.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/compiled-bundle.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/compiled-bundle.ts"
       ]
     },
     {

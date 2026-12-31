@@ -14,6 +14,8 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { extensionPackageDirFromEnv } from '@zhushanwen/pi-ext-kit/guards'
+
 import { QUOTA_WATCH_CLI_FILENAME } from './quota-watch-constants.ts'
 
 /** staged 包目录在仓库内的相对段（bundle-extensions.mjs STAGED_ROOT 同字面量）。 */
@@ -48,6 +50,13 @@ export function quotaWatchCliEnvironmentForm(moduleUrl: string): 'repo' | 'stand
  * @param moduleUrl 调用方模块自身 URL（import.meta.url——bundle 与源码两形态的定位锚）
  */
 export function resolveQuotaWatchCliPath(moduleUrl: string): string | null {
+  // env 资源根（Pi-Bolt AOT 烘焙路径 → 运行时资源根 override）：staged scope 根下
+  // 本包产物文件在场才命中；缺失回退下方双形态探测，语义不变。
+  const envPkgDir = extensionPackageDirFromEnv('pi-provider')
+  if (envPkgDir !== undefined) {
+    const envForm = join(envPkgDir, QUOTA_WATCH_CLI_FILENAME)
+    if (existsSync(envForm)) return envForm
+  }
   const bundleForm = fileURLToPath(new URL(`./${QUOTA_WATCH_CLI_FILENAME}`, moduleUrl))
   if (existsSync(bundleForm)) return bundleForm
   const sourceDir = dirname(fileURLToPath(moduleUrl))

@@ -389,7 +389,7 @@ async function executeInstallCore(deps: IpcHandlerDeps, compatibleRestartHandler
       currentAppVersion: currentVersion,
       releaseVersion: release.version,
       installedPiVersion: resolveInstalledPiVersion(getDataDir(), release.compat?.piVersion),
-      downloadPi: async (version) => { await ensurePiVersion(version) },
+      downloadPi: async (version) => { await ensurePiVersion(version, undefined, release.version) },
       restartPi: async () => { await restartRuntimeOntoCachedPi(deps) },
       // app 升级支的退出调度由下方 install 流程统一编排；此处不重复调用。
       restartApp: async () => {},
@@ -418,7 +418,7 @@ async function executeInstallCore(deps: IpcHandlerDeps, compatibleRestartHandler
         // 与能力查询（keepsPiAlive 同口径降级）一致，UI 不许下做不到的保活承诺。
         ferryBlockedReason: releaseChangesPi(release.compat)
           ? 'pi-version-changes'
-          : (hasInstalledPi(getDataDir(), PI_VERSION) ? undefined : 'pi-binary-not-cached'),
+          : (hasInstalledPi(getDataDir(), app.getVersion()) ? undefined : 'pi-binary-not-cached'),
         scheduleQuit: () => setImmediate(() => app.quit()),
       })
     }
@@ -584,9 +584,9 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   onPiGuidance(sendPiGuidance)
   // readPiGuidance 的 null = pi 已装或无 marker（正常态），必须原样透传：
   // renderer 对 null 不渲染引导条；兜底成 pending 会把正常态误报成「pi 未安装」假失败。
-  ipcMain.handle(PI_GET_GUIDANCE, async () => readPiGuidance(getDataDir()))
+  ipcMain.handle(PI_GET_GUIDANCE, async () => readPiGuidance(getDataDir(), app.getVersion()))
   ipcMain.handle(PI_RETRY_SETUP, async () => {
-    const result = await predownloadPi(getDataDir())
+    const result = await predownloadPi(getDataDir(), PI_VERSION, undefined, app.getVersion())
     // 下载成功后让 runtime 接上新装的 pi。不接的话 runtime 要么停在启动失败、要么在用
     // PATH 上的 pi 并记住了路径，用户得重启整个应用才换得过来；点「重试」要的就是这一步。
     if (result.ready) {
@@ -597,7 +597,7 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
         console.error(`[pi-install] runtime restart after pi install failed: ${toErrorMessage(error)}`)
       }
     }
-    return readPiGuidance(getDataDir())
+    return readPiGuidance(getDataDir(), app.getVersion())
   })
   const compatibleRestartHandler: CompatibleRestartHandler = deps.compatibleRestartHandler ?? (deps.holder ? {
     onCompatibleRestart: async context => {
@@ -624,7 +624,7 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   const holderBoundRestart = deps.compatibleRestartHandler === undefined && deps.holder !== undefined
   const liveCompatibleRestartCapability = (): CompatibleRestartCapability => {
     if (holderBoundRestart && compatibleRestartCapability.keepsPiAlive
-      && (!deps.holder!.stdinCommandable || !hasInstalledPi(getDataDir(), PI_VERSION))) {
+      && (!deps.holder!.stdinCommandable || !hasInstalledPi(getDataDir(), app.getVersion()))) {
       return { keepsPiAlive: false }
     }
     return compatibleRestartCapability

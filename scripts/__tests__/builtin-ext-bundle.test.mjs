@@ -163,11 +163,15 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 			? readdirSync(chunkDir).filter((f) => f.endsWith(".js")).map((f) => join(chunkDir, f))
 			: [];
 
-		
-		
-		const DEFINE_ANCHOR = /SubagentService\s*=/;
-		const definers = [...pkgIndexes, ...chunkFiles].filter((p) => DEFINE_ANCHOR.test(readFileSync(p, "utf8")));
+		// 定义锚：minify + keepNames 产物的类名注册形态 `s(this,"SubagentService")`
+		//（带引号字面量仅由 keepNames 名字注册产生；裸字样会被提示/日志文案干扰，
+		// 实测 pi-canvas 入口含无引号裸字样但不命中本锚）
+		const DEFINE_ANCHOR = '"SubagentService"';
+		const definers = [...pkgIndexes, ...chunkFiles].filter((p) => readFileSync(p, "utf8").includes(DEFINE_ANCHOR));
 		expect(definers.length, "subagent-core 定义在全 staged 产物恰好一份（无重复拷贝）").toBe(1);
+		// 拓扑注：多引擎退役后 staged 集合里 subagent-core 仅 subagent-workflow 一个消费者，
+		// esbuild 将其内联进该入口（不在 _shared chunk）——只断「定义恰好一份」，不断分块位置。
+		// 跨包共享拓扑回归时，此处应补充「定义落 _shared + 消费入口 import 边 ≥2」断言。
 	});
 
 	it("TC8: bundle 拷贝 pi.skills 资源目录（M6a-04，manifest 资源拷贝分支）", () => {

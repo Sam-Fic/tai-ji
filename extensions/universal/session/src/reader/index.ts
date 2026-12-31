@@ -1,8 +1,12 @@
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
 import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent'
 import { getAgentDir, SessionManager } from '@earendil-works/pi-coding-agent'
 import { StringEnum } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
 import type { Static } from '@earendil-works/pi-schema'
+import { getExtensionsRootEnv } from '@zhushanwen/pi-ext-kit/guards'
 import { setPiHandle } from '@zhushanwen/pi-ext-kit/logger'
 import { bindPiHarnessHandle } from '../harness/pi.js'
 import type { SessionMetadataProvider } from './discovery/find.js'
@@ -24,6 +28,22 @@ import { renderSessionReadResult } from './tui/tool-render.js'
  */
 
 // ---- TypeBox 参数 schema（design §3.4 14 字段）----
+
+/**
+ * bundleUrl 信号取值（Pi-Bolt AOT 烘焙路径 → 运行时资源根 override）：env 命中时指向
+ * staged 包目录形态（…/extensions/@zhushanwen/pi-session/index.js）——发行形态
+ * 判定（discovery/env.ts detectDistribution）需要 …/extensions/ 路径形态识别 resolved
+ * 发行版；env 缺失（独立 pi / 源码形态）保持传入的 import.meta.url 原值。
+ *
+ * 目录名用 pi-session（runtime 注入的 env scope 根按 staged 目录名拼接）：本文件源码
+ * 历史上属 pi-session-reader 包，dev 侧重组后 reader 已并入 pi-session 包，staged
+ * 树只有 pi-session/ 目录——env 命中分支拼原包名会指向不存在的目录。
+ */
+export function resolveBundleUrlSignal(moduleUrl: string): string {
+  const root = getExtensionsRootEnv()
+  if (root === undefined) return moduleUrl
+  return pathToFileURL(join(root, 'pi-session', 'index.js')).href
+}
 
 const SessionReadSchema = Type.Object({
   action: StringEnum(
@@ -288,7 +308,7 @@ export default function sessionReaderExtension(pi: ExtensionAPI): void {
         agentDir: getAgentDir(),
         liveSessionDir,
         env: process.env,
-        bundleUrl: import.meta.url,
+        bundleUrl: resolveBundleUrlSignal(import.meta.url),
       }
       // u11：标题元数据 provider 随信号包注入（provider 抛错由发现层单目录降级，
       // 不会变成工具错误——宿主 listAll 异常不得打断 find 的「能找到 session」底线）。

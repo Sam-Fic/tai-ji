@@ -70,8 +70,8 @@
     "@zhushanwen/extension-protocol": "workspace:*"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-ai": "^1.8.0"
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-ai": "^1.12.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
@@ -82,8 +82,8 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
     "@types/node": "^24.0.0",
     "@vitest/coverage-v8": "^4.1.12",
     "esbuild": "^0.28.2",

@@ -65,7 +65,7 @@ import { PI_VERSION } from '@taiji/shared'
 // 两个被 mock 的模块内都有 mkdtemp；这里不写 `typeof import('…')` 取类型，因为文件池判据
 // 的动态 import 正则连类型位置一起匹配，会把本文件误判进集成文件池。
 const piMocks = vi.hoisted(() => ({
-  ensurePiInstalled: vi.fn<(dataDir: string | undefined, version: string, onProgress?: (downloaded: number, total?: number) => void) => Promise<unknown>>(),
+  ensurePiInstalled: vi.fn<(dataDir: string | undefined, version: string, onProgress?: (downloaded: number, total?: number) => void, packageVersion?: string) => Promise<unknown>>(),
   hasInstalledPi: vi.fn<(dataDir: string | undefined, version: string) => boolean>(),
   resolveInstalledPiVersion: vi.fn<(dataDir: string | undefined, target?: string) => string>(),
 }))
@@ -539,7 +539,7 @@ describe('升级前备齐清单声明的 pi', () => {
     })
     await handlers.get('update:install')!({}, {})
     expect(order).toEqual(['pi', 'install'])
-    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function))
+    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function), '0.9.0')
   })
 
   it('安装步补下 pi 时推进度：先 downloading，换装开始后转 replacing', async () => {

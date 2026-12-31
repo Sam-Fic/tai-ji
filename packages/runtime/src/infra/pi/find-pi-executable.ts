@@ -43,7 +43,10 @@ export function findPiExecutable(projectRoot: string): string {
 
 /** Packaged mode：数据目录版本缓存优先，PATH 兜底。 */
 function findPackagedPi(binaryName: string): string {
-  const cached = join(getPiRuntimeCacheDir(undefined, PI_VERSION), binaryName)
+  // Taiji app 版本（tsup define 注入；dev tsx 无值回退 PI_VERSION）：平台包按 app 版本发布，
+  // runtime-cache 目录 pi-<appVersion> 与 main 安装器的 packageVersion 同源。
+  const cacheVersion = (process.env.TAIJI_AGENT_VERSION as string | undefined) ?? PI_VERSION
+  const cached = join(getPiRuntimeCacheDir(undefined, cacheVersion), binaryName)
   if (existsSync(cached)) {
     console.log(`[process-manager] using runtime-cache pi: ${cached}`)
     return cached

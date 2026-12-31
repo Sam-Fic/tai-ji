@@ -212,7 +212,9 @@ export function getPiSessionsDir(dataDir?: string): string {
 
 /** pi 平台包运行文件版本缓存（引擎级目录，不进入 session 树）。 */
 export function getPiRuntimeCacheDir(dataDir?: string, version?: string): string {
-  if (version !== undefined && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
+  // version 在 bundled 分发语义下 = 平台包版本（Taiji app 版本，可能带预发布标签）；
+  // 允许 x.y.z 与 x.y.z-prerelease 两形态，避免预发布构建 app 无法定位缓存目录。
+  if (version !== undefined && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('pi-version-invalid')
   return version === undefined
     ? join(dataDir ?? getDataDir(), 'runtime-cache')
     : join(dataDir ?? getDataDir(), 'runtime-cache', `pi-${version}`)

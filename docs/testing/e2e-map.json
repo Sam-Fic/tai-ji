@@ -9794,5 +9794,22 @@
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R1 态（pre-commit vitest-guard 段 + CI invariants 固定环节——接线 SSOT = .githooks/install-hooks.sh vitest 防线挂载检查段；本表 run 面 = 检查脚本自身 / 防线工厂 / 门控标记变更）。scripts/__tests__/check-vitest-guard.test.mjs = 检查脚本自身的 vitest*.config 全变体收集逻辑自测（集成门控 mkdtemp fixture，TAIJI_TEST_INTEGRATION 开时随 scripts 根 vitest.config 收集）。"
     }
+,
+    {
+      "id": "E2E-PIBOLT-01",
+      "summary": "Pi-Bolt AOT 构建/打包工具箱（scripts/pi-bolt/{build,package}.mjs）：官方 Pi 源码 + Pi-Bolt toolchain/runtime 构建 base/bundle AOT，复用 base revision，npm 平台 tarball 打包；真实 AOT 构建与 RPC smoke 由发布工作流/手动执行",
+      "scope": ["scripts/pi-bolt/**"],
+      "layer": "L1",
+      "assets": [
+        { "kind": "script", "ref": "scripts/pi-bolt/build.mjs" },
+        { "kind": "script", "ref": "scripts/pi-bolt/package.mjs" }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/pi-bolt/build.mjs --help && node scripts/pi-bolt/package.mjs --help",
+      "owner": "scripts/pi-bolt",
+      "authority": "scripts/pi-bolt/README.md",
+      "note": "R2 态：构建工具箱本体（仓库不含 Pi 源码，真实构建在 CI/手动拉取官方 Pi 与 Pi-Bolt toolchain 后执行；本 rule 只登记小镇静态 CLI 冒烟与 diff 触发面）。实际 AOT 构建/RPC smoke 见 scripts/pi-bolt/README.md 与验证记录。"
+    }
   ]
 }

@@ -330,9 +330,10 @@ describe('PS-84 —— extension 层 models 即最终可见集合 + 注册时逐
     expect(fnLine).toBeGreaterThan(0)
     expect(apiThrow, 'extensionModelFromDefinition 内 api 缺失抛错点缺失').toBeGreaterThan(fnLine)
     expect(baseUrlThrow, 'extensionModelFromDefinition 内 baseUrl 缺失抛错点缺失').toBeGreaterThan(fnLine)
-    // 四级兜底继承的实装落点（R3 保守档的对照面）
-    const defaultsLine = lineOf(src, 'function findExtensionModelDefaults(models, definition) {')
-    expect(defaultsLine, 'findExtensionModelDefaults（兜底继承）缺失').toBeGreaterThan(0)
+    // 四级兜底继承的实装落点（R3 保守档的对照面）；1.12.0 改名 findModelDefaults 且签名带
+    // type 维度（image/classifier 兜底按类型过滤，不再共用 chat 的候选集）
+    const defaultsLine = lineOf(src, 'function findModelDefaults(models, type, modelId, api) {')
+    expect(defaultsLine, 'findModelDefaults（兜底继承）缺失').toBeGreaterThan(0)
   })
 
   it('源码层：validateExtensionProvider 是 registerProvider 的前置校验入口', () => {
@@ -379,13 +380,17 @@ describe('PS-85 —— 扩展进程内可经 pi-ai 官方导出拿到三态判�
     expect(getBuiltinModels('no-such-catalog-provider')).toEqual([])
   })
 
-  it('源码层：三个导出实装于 pi-ai 的 providers/all.js', () => {
+  it('源码层：三个导出实装于 pi-ai 的 providers/all.js（generatedAt 自 1.12.0 拆独立模块）', () => {
     const src = PI_AI_ALL()
     expect(lineOf(src, 'export function getBuiltinProviders() {')).toBeGreaterThan(0)
     expect(lineOf(src, 'export function getBuiltinModels(provider) {')).toBeGreaterThan(0)
-    expect(lineOf(src, 'export function getBuiltinModelDataGeneratedAt() {')).toBeGreaterThan(0)
+    // 1.12.0：getBuiltinModelDataGeneratedAt 的实装从 providers/all.js 拆到
+    // providers/model-data-generated-at.js，all.js 保留 re-export（导入面不变，运行时层断言仍过）
+    expect(lineOf(src, 'export { getBuiltinModelDataGeneratedAt } from "./model-data-generated-at.js";')).toBeGreaterThan(0)
+    const genAtSrc = readDist(PI_AI_DIST!, join('providers', 'model-data-generated-at.js'))
+    expect(lineOf(genAtSrc, 'export function getBuiltinModelDataGeneratedAt() {')).toBeGreaterThan(0)
     // 时刻锚读的是编译期 manifest 的 generatedAt 字段（非运行时时钟）
-    expect(lineOf(src, 'const generatedAt = Date.parse(modelDataManifest.generatedAt);')).toBeGreaterThan(0)
+    expect(lineOf(genAtSrc, 'const generatedAt = Date.parse(modelDataManifest.generatedAt);')).toBeGreaterThan(0)
   })
 })
 
@@ -432,7 +437,9 @@ describe('PS-87 —— refreshModels 钩子 falsy 返回=保留注入集（R7 �
     const publishLine = lineOfAfter(
       src,
       'if (refreshed) {',
-      'applyExtension(providerId, applyModelsJson(providerId, getAllProviderModels(base), config), {',
+      // 1.12.0：applyModelsJson 多传第 4 参 extension（checkApiType 读取扩展的 streamSimple /
+      // images / classifiers 实现表）；falsy 发布分支的语义不变
+      'applyExtension(providerId, applyModelsJson(providerId, getAllProviderModels(base), config, extension), {',
     )
     expect(publishLine, '发布分支内的 applyExtension 缺失').toBeGreaterThan(branchLine)
   })

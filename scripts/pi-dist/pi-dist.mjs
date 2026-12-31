@@ -8,17 +8,24 @@ import { dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { PI_PLATFORM_MATRIX, piBinaryName, piPackageName } from '../../packages/shared/src/pi-distribution.ts'
+import { PI_PLATFORM_MATRIX, PI_VERSION, piBinaryName, piPackageName } from '../../packages/shared/src/pi-distribution.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const args = process.argv.slice(2)
 const mode = args[0] ?? 'verify'
 if (!['verify', 'build', 'publish', 'dry-run'].includes(mode)) throw new Error('usage: pi-dist.mjs <verify|build|publish|dry-run> [version]')
-const version = args[1] ?? process.env.PI_VERSION
-if (!version || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('exact pi version required')
+// 上游 Pi 版本（下载 release 资产/校验 SHA256SUMS）与平台包版本（npm package.json version）
+// 解耦：平台包按 Taiji app 版本发布（bundled 每次 release 重建）；未传 PACKAGE_VERSION 时
+// 两者同值，保持 pi-dist-publish.yml 旧的手工按 Pi 版本发布语义。
+const upstreamVersion = process.env.PI_VERSION ?? args[1] ?? PI_VERSION
+const version = args[1] ?? process.env.PACKAGE_VERSION ?? upstreamVersion
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+if (!version || !VERSION_RE.test(version)) throw new Error('exact package version required')
+if (!upstreamVersion || !/^\d+\.\d+\.\d+$/.test(upstreamVersion)) throw new Error('exact pi version required')
 const out = join(ROOT, '.run', 'pi-dist', version)
 mkdirSync(out, { recursive: true })
-const base = `https://github.com/earendil-works/pi/releases/download/v${version}`
+const base = `https://github.com/earendil-works/pi/releases/download/v${upstreamVersion}`
+const platformFilter = (process.env.PI_DIST_PLATFORMS ?? '').split(',').map((s) => s.trim()).filter(Boolean)
 async function download(url, file) {
   const response = await fetch(url, { signal: AbortSignal.timeout(120_000) })
   if (!response.ok) throw new Error(`download-failed:${url}:${response.status}`)
@@ -55,6 +62,7 @@ async function extract(asset, destination) {
     'pi/pi', 'pi/assets', 'pi/theme', 'pi/export-html', 'pi/package.json', 'pi/photon_rs_bg.wasm'])
 }
 for (const [platform, arch] of PI_PLATFORM_MATRIX) {
+  if (platformFilter.length > 0 && !platformFilter.includes(`${platform}-${arch}`)) continue
   const assetName = upstreamAsset(platform, arch)
   const asset = join(out, assetName)
   const expected = sums.get(assetName)

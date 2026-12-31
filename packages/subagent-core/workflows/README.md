@@ -71,7 +71,7 @@ N 条独立任务一次并行派发、结果合并交付，走 `subagent_start` 
 
 ## 沙箱 API（脚本内可见的 10 个注入名）
 
-沙箱 facade 唯一权威清单 = `src/workflow/sandbox/static-check.ts` 的 `WORKFLOW_FACADE_NAMES`（共 10 个），静态检查会拦截顶层同名声明（`facade_shadow`）：
+沙箱 facade 唯一权威清单 = `src/workflow/sandbox/facade-names.ts` 的 `WORKFLOW_FACADE_NAMES`（共 10 个），静态检查会拦截顶层同名声明（`facade_shadow`）：
 
 | facade | 说明 |
 |--------|------|

@@ -406,6 +406,11 @@ async function bundleAllExtensions() {
 			target: "node18",
 			sourcemap: true,
 			keepNames: true,
+			// 压缩 JS 文本（pi loader 的 jiti 冷缓存瓶颈 = Babel 转换产物文本，体积减半即
+			// 转换开销减半；keepNames 保留函数/类名防 constructor.name/stack 依赖断裂。
+			// 实测 23 包 + _shared 3.87→1.92 MiB，冷/热启动 RSS -9%、ready -6%~10%，
+			// 功能核对 get_commands=33 / todo 成功 / extensionErrors=0）。
+			minify: true,
 			external: EXTERNAL,
 			outdir: STAGED_ROOT,
 			chunkNames: `${SHARED_CHUNK_DIR}/chunk-[hash]`,

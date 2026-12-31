@@ -1,7 +1,5 @@
-
-
 import { buildDispatchFramePrelude } from "./causal-context.ts";
-import { WORKFLOW_FACADE_NAMES } from "./static-check.ts";
+import { WORKFLOW_FACADE_NAMES } from "./facade-names.ts";
 import type { WorkerScriptContext } from "./worker-protocol.ts";
 
 

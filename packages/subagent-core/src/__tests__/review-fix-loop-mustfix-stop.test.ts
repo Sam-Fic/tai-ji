@@ -26,7 +26,7 @@ import vm from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
-import { WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/static-check";
+import { WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/facade-names";
 import {
   collectResidualSuggestions,
   countUnclosedMustFix,

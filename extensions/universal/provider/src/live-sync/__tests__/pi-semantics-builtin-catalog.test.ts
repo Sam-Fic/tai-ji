@@ -168,16 +168,19 @@ afterAll(() => {
 
 // ─────────────────────────────────────────────────────────────────────
 describe('PS-116 ① —— 内置 provider 逐个套 withRemoteCatalog（chat 段 / 全类型两个合并口）', () => {
-  it('源码层：create 的 builtinProviders().map 对非 special-case provider 套 withRemoteCatalog', () => {
+  it('源码层：create 的 builtinProviders 逐个包装（非 special-case provider 套 withRemoteCatalog）', () => {
     const src = MODEL_RUNTIME()
-    const mapLine = lineOf(src, 'builtinProviderCatalog.builtinProviders().map((provider) => {')
-    expect(mapLine, '内置 provider 逐个包装的映射点缺失').toBeGreaterThan(0)
-    const remoteLine = lineOfAfter(src, 'builtinProviderCatalog.builtinProviders().map((provider) => {', 'return withRemoteCatalog(provider, options.catalogBaseUrl, builtinModelDataGeneratedAt);')
-    const personalizedLine = lineOfAfter(src, 'builtinProviderCatalog.builtinProviders().map((provider) => {', 'return withPersonalizedCatalog(provider, personalizeOpenRouterCatalog, options.catalogBaseUrl, builtinModelDataGeneratedAt);')
-    expect(remoteLine, 'withRemoteCatalog 包装缺失——内置 provider 不再获得 pi.dev 目录').toBeGreaterThan(mapLine)
-    // openrouter / radius 是显式例外（个性化目录 / 网关 provider），必须仍是例外而非全面替换
-    expect(personalizedLine, 'openrouter 的 withPersonalizedCatalog 例外分支缺失').toBeGreaterThan(mapLine)
-    expect(lineOf(src, 'if (provider.id === "radius")')).toBeGreaterThan(mapLine)
+    // 1.12.0：包装点从 `builtinProviders().map(...)` 链改为「数组展开 + 统一 .map」——数组
+    // 额外并入了 app 自备 client 的 googleAiUltraProvider（上游 CLI app 自注册形态）。
+    const listLine = lineOf(src, '...builtinProviderCatalog.builtinProviders(),')
+    expect(listLine, '内置 provider 数组展开点缺失').toBeGreaterThan(0)
+    // radius 直通例外 → openrouter 个性化目录例外 → 其余 withRemoteCatalog，三者按序
+    const radiusLine = lineOfAfter(src, '...builtinProviderCatalog.builtinProviders(),', 'if (provider.id === "radius")')
+    expect(radiusLine, 'radius 直通例外缺失').toBeGreaterThan(listLine)
+    const personalizedLine = lineOfAfter(src, 'if (provider.id === "radius")', 'return withPersonalizedCatalog(provider, personalizeOpenRouterCatalog, options.catalogBaseUrl, builtinModelDataGeneratedAt);')
+    expect(personalizedLine, 'openrouter 的 withPersonalizedCatalog 例外分支缺失').toBeGreaterThan(radiusLine)
+    const remoteLine = lineOfAfter(src, 'withPersonalizedCatalog(provider, personalizeOpenRouterCatalog, options.catalogBaseUrl, builtinModelDataGeneratedAt);', 'return withRemoteCatalog(provider, options.catalogBaseUrl, builtinModelDataGeneratedAt);')
+    expect(remoteLine, 'withRemoteCatalog 包装缺失——内置 provider 不再获得 pi.dev 目录').toBeGreaterThan(personalizedLine)
   })
 
   it('源码层：getModels 只合并 chat 段、getAllModels 合并全类型，且 refreshModelsAuth 恒 configured', () => {

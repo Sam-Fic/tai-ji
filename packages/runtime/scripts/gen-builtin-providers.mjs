@@ -344,6 +344,13 @@ const NO_CLIENT_ID_PROVIDERS = new Set(['openrouter'])
 // Sign in with ChatGPT 实现改名为 openai-chatgpt.js（dist/auth/oauth/load.js 动态 import 同名源文件）。
 const OAUTH_FILE_ALIASES = { openai: 'openai-chatgpt' }
 
+// 「catalog 在册但 builtinProviders() 刻意排除」的 app 自注册型 provider（pi-ai 1.12.0 起）。
+// google-ai-ultra：上游 googleAiUltraProvider(client) 要求 app 自备 Google OAuth client
+//（Google 逐 app 审批，见 dist/providers/google-ai-ultra.js 头注释），taiji 未注册该
+// client，OAuth 流程不可完成 → 快照不产模板。显式登记而非静默跳过：未来新 catalog-only
+// provider 不在此集合仍 throw（E6 fail-visible 保持，升级门禁强制人工裁决是否可服务化）。
+const CATALOG_ONLY_PROVIDERS = new Set(['google-ai-ultra'])
+
 function extractClientId(src) {
   // ① base64 混淆（`const CLIENT_ID = decode("...")`，decode = atob）
   const b64 = src.match(/const CLIENT_ID = decode\("([^"]+)"\)/)
@@ -568,13 +575,23 @@ export function generateBuiltinProviders() {
   // 建立 id -> provider 映射供按需取对象字段
   const providerMap = new Map(builtinProviders().map((p) => [p.id, p]))
 
-  const catalogProviders = catalogIds.map((id) => {
-    const provider = providerMap.get(id)
-    if (!provider) {
+  // catalog ⊇ builtinProviders（1.12.0 起）：先按可服务性过滤再取对象。
+  // 集合外的 catalog-only id 仍 throw（fail-visible），集合内的记 warn 跳过。
+  const providerIds = catalogIds.filter((id) => {
+    if (providerMap.has(id)) return true
+    if (!CATALOG_ONLY_PROVIDERS.has(id)) {
       throw new Error(
         `provider '${id}' in catalog (getBuiltinProviders) but missing from builtinProviders() — pi-ai 版本不一致?`,
       )
     }
+    console.warn(
+      `[gen-builtin-providers] catalog-only provider '${id}' 跳过（app 自注册型，快照不产模板；见 CATALOG_ONLY_PROVIDERS 注释）`,
+    )
+    return false
+  })
+
+  const catalogProviders = providerIds.map((id) => {
+    const provider = providerMap.get(id)
     const models = getBuiltinModels(id)
     const oauthConfig = provider.auth?.oauth ? extractOAuthConfigFromFile(provider.id) : undefined
     if (oauthConfig) {

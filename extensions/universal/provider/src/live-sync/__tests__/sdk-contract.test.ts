@@ -81,16 +81,17 @@ describe('① 完整 Model 对象入注 → 组合结果字段等价（前提 7 
   })
 
   it('超集属性：定义形状未声明的字段（enabled / lab / providers）同样保留', async () => {
-    // radius/balanced 是内置目录里可选字段最全的模型之一：thinkingLevelMap /
+    // radius/claude-fable-5 是内置目录里可选字段最全的模型之一：thinkingLevelMap /
     // inputLimits / enabled / lab / providers 俱全，其中后三者不在 ProviderChatModelConfig
     // 的声明形状里——它们能存活即证明「Model 对象是定义形状的超集」。
-    const source = getBuiltinModels('radius').find((m) => m.id === 'balanced')
+    //（[1.12.0] 旧样本 radius/balanced 已从 catalog 消失，换 claude-fable-5，字段齐全性同）
+    const source = getBuiltinModels('radius').find((m) => m.id === 'claude-fable-5')
     expect(source).toBeDefined()
 
     const rt = await newRuntime()
     rt.registerProvider('radius', { models: [{ ...source! }] })
 
-    const got = rt.getModel('radius', 'balanced')
+    const got = rt.getModel('radius', 'claude-fable-5')
     expect(got).toEqual(source)
     expect(got!.thinkingLevelMap).toEqual(source!.thinkingLevelMap)
     expect(got!.inputLimits).toEqual(source!.inputLimits)
@@ -101,15 +102,16 @@ describe('① 完整 Model 对象入注 → 组合结果字段等价（前提 7 
   })
 
   it('规范化登记：组合对象的 headers 恒为 undefined，但请求期头解析仍读原始定义', async () => {
-    // github-copilot/claude-fable-5 是内置目录里少数自带 headers 的模型——用它才能观测到
+    // github-copilot/claude-fable-5.1 是内置目录里少数自带 headers 的模型——用它才能观测到
     // pi 对 headers 的硬置行为（无 headers 的模型上该字段本来就是 undefined，测不出差异）。
-    const source = getBuiltinModels('github-copilot').find((m) => m.id === 'claude-fable-5')
+    //（[1.12.0] 旧样本 id claude-fable-5 在 catalog 中已不带 headers，现役带 headers 的是 5.1）
+    const source = getBuiltinModels('github-copilot').find((m) => m.id === 'claude-fable-5.1')
     expect(source?.headers).toBeDefined()
 
     const rt = await newRuntime()
     rt.registerProvider('github-copilot', { models: [{ ...source! }] })
 
-    const got = rt.getModel('github-copilot', 'claude-fable-5')!
+    const got = rt.getModel('github-copilot', 'claude-fable-5.1')!
     // 组合对象上 headers 被清空（pi 硬置）——这是唯一与源对象不一致的字段
     expect(Object.prototype.hasOwnProperty.call(got, 'headers')).toBe(true)
     expect(got.headers).toBeUndefined()

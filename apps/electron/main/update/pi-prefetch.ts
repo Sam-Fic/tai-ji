@@ -40,14 +40,17 @@ export class PiPrefetchError extends Error {
 export async function ensureReleasePi(release: LatestReleaseInfo, onProgress?: PiProgress): Promise<void> {
   const version = release.compat?.piVersion
   if (version === undefined) return
-  await ensurePiVersion(version, onProgress)
+  // 平台包版本 = release 的 Taiji app 版本（每次 release 重新发布 bundled 二进制），
+  // 上游 piVersion 仍是 1.12.x 语义；旧版本按上游版本发的包在未传 packageVersion 时保持兼容。
+  await ensurePiVersion(version, onProgress, release.version)
 }
 
-/** 指定版本未装则下载；失败包成 PiPrefetchError，调用方据此区分「应用包有效、只差 pi」。 */
-export async function ensurePiVersion(version: string, onProgress?: PiProgress): Promise<void> {
-  if (hasInstalledPi(getDataDir(), version)) return
+/** 指定 pi 版本的平台包未装（按 packageVersion 定位缓存目录）则下载；失败包成 PiPrefetchError。 */
+export async function ensurePiVersion(version: string, onProgress?: PiProgress, packageVersion?: string): Promise<void> {
+  const targetVersion = packageVersion ?? version
+  if (hasInstalledPi(getDataDir(), targetVersion)) return
   try {
-    await ensurePiInstalled(getDataDir(), version, onProgress)
+    await ensurePiInstalled(getDataDir(), version, onProgress, targetVersion)
   } catch (err) {
     throw new PiPrefetchError(version, toErrorMessage(err))
   }

@@ -21,9 +21,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../../test-guard/integration-gate.ts'
 
+import { EXTENSIONS_ROOT_ENV } from '@zhushanwen/pi-ext-kit/guards'
 import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
 /** logger 捕获（card-05-7 静默断言用；其余用例不断言日志内容）。 */
@@ -34,7 +35,7 @@ vi.mock('@zhushanwen/pi-ext-kit/logger', () => ({
 
 import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
 
-import { resolveQuotaWatchCliPath } from '../cli-path.ts'
+import { quotaWatchCliEnvironmentForm, resolveQuotaWatchCliPath } from '../cli-path.ts'
 import { probeReadableFile, readableProbeFailureText } from '../fs-read-guard.ts'
 import { buildQuotaPresetView } from '../fetcher-view.ts'
 import { readProviderInfoTable } from '../fetcher-resolve.ts'
@@ -535,6 +536,40 @@ describe('resolveQuotaWatchCliPath：双形态探测', () => {
     writeFileSync(join(dir, 'mod.js'), '', 'utf8')
     expect(resolveQuotaWatchCliPath(moduleUrl)).toBeNull()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+})
+
+describe('resolveQuotaWatchCliPath：env 资源根 override（TAIJI_EXTENSIONS_ROOT）', () => {
+  let saved: string | undefined
+
+  beforeEach(() => {
+    saved = process.env[EXTENSIONS_ROOT_ENV]
+  })
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env[EXTENSIONS_ROOT_ENV]
+    else process.env[EXTENSIONS_ROOT_ENV] = saved
+  })
+
+  it('env 命中 + 产物在场 → 返回 env 包目录下的产物（优先于 bundle/repo 探测）', () => {
+    const dir = makeDataDir()
+    const pkgDir = join(dir, 'pi-provider')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(pkgDir, 'quota-watch-cli.js'), '', 'utf8')
+    process.env[EXTENSIONS_ROOT_ENV] = dir
+
+    expect(resolveQuotaWatchCliPath(pathToFileURL(join(dir, 'src', 'mod.js')).href)).toBe(
+      join(pkgDir, 'quota-watch-cli.js'),
+    )
+  })
+
+  it('env 命中但产物缺失 → 回退现逻辑（独立模块形态 → null，环境形态判定不受 env 影响）', () => {
+    const dir = makeDataDir()
+    process.env[EXTENSIONS_ROOT_ENV] = dir
+    const moduleUrl = pathToFileURL(join(dir, 'mod.js')).href
+
+    expect(resolveQuotaWatchCliPath(moduleUrl)).toBeNull()
+    expect(quotaWatchCliEnvironmentForm(moduleUrl)).toBe('standalone')
   })
 })
 

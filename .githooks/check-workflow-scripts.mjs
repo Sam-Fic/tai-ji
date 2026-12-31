@@ -34,8 +34,9 @@ const root = parseRootArg(process.argv);
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const subagentSrc = (rel) => pathToFileURL(join(REPO_ROOT, "packages/subagent-core/src", rel)).href;
 
-const [{ checkScriptStatic, WORKFLOW_FACADE_NAMES }, { parseResourceMeta }] = await Promise.all([
+const [{ checkScriptStatic }, { WORKFLOW_FACADE_NAMES }, { parseResourceMeta }] = await Promise.all([
   tsImport(subagentSrc("workflow/sandbox/static-check.ts"), import.meta.url),
+  tsImport(subagentSrc("workflow/sandbox/facade-names.ts"), import.meta.url),
   tsImport(subagentSrc("shared/meta-parser.ts"), import.meta.url),
 ]);
 
@@ -77,7 +78,7 @@ const scripts = WORKFLOW_SCRIPT_SCAN_DIRS.flatMap((rel) => listScripts(join(root
 const errors = [];
 const checked = [];
 
-function checkBuiltinScript(target) {
+async function checkBuiltinScript(target) {
   const source = readFileSync(target.path, "utf8");
   const meta = parseResourceMeta(source, "workflow");
   if (meta === null || meta.kind !== "workflow" || !Array.isArray(meta.phases)) {
@@ -90,7 +91,7 @@ function checkBuiltinScript(target) {
     });
   }
 
-  for (const v of checkScriptStatic(source)) {
+  for (const v of await checkScriptStatic(source)) {
     errors.push({
       label: target.label,
       ruleId: v.ruleId,
@@ -114,7 +115,7 @@ function checkBuiltinScript(target) {
   checked.push(target.label);
 }
 
-for (const target of scripts) checkBuiltinScript(target);
+for (const target of scripts) await checkBuiltinScript(target);
 
 console.log(`[check-workflow-scripts] 扫描 ${checked.length} 个脚本（${WORKFLOW_SCRIPT_SCAN_DIRS.join(" + ")} 顶层 .js：meta + 静态检查 + 沙箱形参构造）`);
 

@@ -1,9 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent'
 import { Check } from 'typebox/value'
+import { EXTENSIONS_ROOT_ENV } from '@zhushanwen/pi-ext-kit/guards'
 
 /**
  * M3 pi 边界层（src/index.ts）单测（MF-6：此前该层零测试）。
@@ -39,7 +41,7 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
   },
 }))
 
-import sessionReaderExtension from '../index.js'
+import sessionReaderExtension, { resolveBundleUrlSignal } from '../index.js'
 
 interface FakePi {
   pi: Record<string, unknown>
@@ -416,5 +418,34 @@ describe('sessionReaderExtension - TypeBox schema 与 SessionReadParams 对齐',
     expect(Check(schema, { action: 'doctor', includeSubagents: false })).toBe(true)
     expect(Check(schema, { action: 'doctor', includeSubagents: 'yes' })).toBe(false)
     expect(Check(schema, { action: 'doctor', includeSubagents: 1 })).toBe(false)
+  })
+})
+
+describe('resolveBundleUrlSignal：env 资源根 override（TAIJI_EXTENSIONS_ROOT）', () => {
+  let saved: string | undefined
+
+  beforeEach(() => {
+    saved = process.env[EXTENSIONS_ROOT_ENV]
+  })
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env[EXTENSIONS_ROOT_ENV]
+    else process.env[EXTENSIONS_ROOT_ENV] = saved
+  })
+
+  it('env 缺失 → 原样返回传入的模块 URL（现行为不变）', () => {
+    delete process.env[EXTENSIONS_ROOT_ENV]
+    const url = 'file:///repo/extensions/universal/session-reader/src/index.ts'
+    expect(resolveBundleUrlSignal(url)).toBe(url)
+  })
+
+  it('env 命中 → 指向 staged 包目录形态（…/<root>/pi-session/index.js，发行形态判定需要 …/extensions/ 路径）', () => {
+    const root = join(tmpdir(), 'resources', 'extensions', '@zhushanwen')
+    process.env[EXTENSIONS_ROOT_ENV] = root
+
+    expect(resolveBundleUrlSignal('file:///repo/src/index.ts')).toBe(
+      pathToFileURL(join(root, 'pi-session', 'index.js')).href,
+    )
+    expect(resolveBundleUrlSignal('file:///repo/src/index.ts')).toContain('/extensions/@zhushanwen/')
   })
 })

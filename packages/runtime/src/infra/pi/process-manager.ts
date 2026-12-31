@@ -17,6 +17,12 @@ import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 // E-2（subagent-realtime-channel §4.2/§4.4）：findPiExecutable 抽出为共享函数
 // （引擎受托 spawn 真实 pi 复用同一决策链），原调用点行为零变化。
 import { findPiExecutable } from './find-pi-executable.js'
+import {
+  buildCompiledExtensionsEnv,
+  readCompiledBundleInfo,
+  resolveBundledExtensionsRoot,
+  transformCompiledSpawnOptions,
+} from './compiled-bundle.js'
 import { getCrashLog } from '../crash-log.js'
 // agent-dir-bridge：设置页 agent 扫描目录注入（同漏斗，六处 spawn 一处生效；
 // 同层 infra/pi discovery-store——discovery.json SSOT 读 + env 组装单源）
@@ -33,6 +39,32 @@ import { EPHEMERAL_SESSION_ID_PREFIX, removeEphemeralSessionTree } from '../logg
 interface ManagedProcess {
   client: RpcClient
   cwd: string
+}
+
+/** semver 数值三元组（x.y.z）匹配：三段纯数字即可（不校验前导零/预发布后缀——
+ *  这里是展示/记录用途的版本提取，非依赖比较，宽松形态足够）。 */
+const SEMVER_RE = /(\d+\.\d+\.\d+)/
+
+/**
+ * 解析 `pi --version` stdout 为 piVersion（纯函数，官方 Pi / Pi-Bolt 分发双格式兼容）。
+ *
+ * 解析优先级：
+ * 1. Pi-Bolt 分发格式（`Pi-Bolt <boltVersion>, Pi <piVersion>, darwin-arm64, JIT off`）——
+ *    优先提取 `Pi <x.y.z>` 中的**上游 Pi 版本**：app.info.piVersion 的语义是 pi 版本而非
+ *    bolt 分发版本（版本锚点、升级判断、诊断归因全部锚 pi 上游），首个 semver 是
+ *    1.7.4（bolt 版本）不能直接采信；`Pi-Bolt` 前缀因 `Pi` 后跟 `-` 非空白不会被本分支误命中。
+ * 2. 官方输出（`1.12.0`，可能含前后空白/多行）——取首个合法 semver。
+ * 3. 无合法 semver：非空输出返回 trim 后原文（保持旧 `.trim()` 行为——未知格式的原始
+ *    文本对展示/诊断仍可见，不静默吞）；空输出返回空串（getPiVersion 的
+ *    `|| 'unknown'` 兜底契约不变）。
+ */
+export function parsePiVersion(stdout: string): string {
+  const text = stdout.trim()
+  const boltPi = /Pi\s+(\d+\.\d+\.\d+)/.exec(text)
+  if (boltPi) return boltPi[1] as string
+  const semver = SEMVER_RE.exec(text)
+  if (semver) return semver[1] as string
+  return text
 }
 
 /** spawn 失败转译：可识别的 spawn/ENOENT 类失败换成带恢复指引的可操作错误，其余原样透传。
@@ -114,19 +146,22 @@ export class ProcessManager implements IProcessManager {
    *
    * 缓存语义：成功值永久缓存；失败不缓存——每次调用重新探测（pi 缺失/装好后版本
    * 即时反映，不做时间窗负缓存）。
+   *
+   * execSync 输出经 parsePiVersion 规范化（官方 `1.12.0` 与 Pi-Bolt 分发行
+   * `Pi-Bolt 1.7.4, Pi 1.12.0, ...` 双格式，取上游 Pi 版本）后缓存，缓存值恒为 semver。
    */
   async getPiVersion(): Promise<string> {
     if (this.piVersionCache) return this.piVersionCache
     try {
       const piPath = await this.getPiPath()
       const cmd = piPath !== 'pi' ? `"${piPath}" --version` : 'pi --version'
-      const version = execSync(cmd, {
+      const output = execSync(cmd, {
         encoding: 'utf-8',
         timeout: 5_000,
         // C-proc-09：出站契约构建器组装 env（pi --version 只读探测，白名单基座保留 PATH/HOME）
         env: buildOutboundChildEnv({ parentEnv: process.env }),
-      }).trim()
-      this.piVersionCache = version || 'unknown'
+      })
+      this.piVersionCache = parsePiVersion(output) || 'unknown'
       return this.piVersionCache
     } catch (e) {
       console.warn('[process-manager] failed to detect pi version:', e)
@@ -185,9 +220,15 @@ export class ProcessManager implements IProcessManager {
     }
 
     const piPath = await this.getPiPath()
-    const injectionEnv = this.buildSpawnInjectionEnv(piPath, cwd)
+    // Pi-Bolt AOT bundled 装配（compiled-bundle）：piPath 同目录 build-info.json 判定为
+    // bundled 且 staged extensions 根在场才转换 spawn 参数与注入 env；任一缺失保持
+    // 磁盘 --extension/--skill 原语义（零行为变化）。
+    const compiled = this.resolveCompiledSpawnOptions(piPath, options)
+    const injectionEnv = this.buildSpawnInjectionEnv(piPath, cwd, compiled?.extensionsRoot)
     const held = await this.resolveHeldInstance(sessionId, options)
-    const client = new RpcClient({ cwd, ...options, sessionId, holderSessionId: sessionId, holderInstanceId: held?.instanceId ?? options?.holderInstanceId, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
+    // compiled 转换结果后置覆盖 options 的同名键：RpcClient 内 buildPiMainAgentArgs 与
+    // recordSpawnMarkers 均读 this.options（本处合并产物），args 与 markers 自动一致。
+    const client = new RpcClient({ cwd, ...options, ...(compiled ? { skillPaths: compiled.skillPaths, extensionPaths: compiled.extensionPaths } : {}), sessionId, holderSessionId: sessionId, holderInstanceId: held?.instanceId ?? options?.holderInstanceId, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
     try {
       await client.start()
     } catch (e) {
@@ -247,7 +288,63 @@ export class ProcessManager implements IProcessManager {
     return client
   }
 
-  private buildSpawnInjectionEnv(piPath: string, cwd?: string): Record<string, string> {
+  /**
+   * Pi-Bolt AOT bundled 装配解析（compiled-bundle）：piPath 同目录 build-info.json 判定为
+   * bundled（mode=bundle + 非空 plugins）且 staged extensions scope 根在场时，把 options
+   * 的磁盘 extensionPaths（scope 根内一层包目录且命中 plugins）改写为 `builtin:<pkg>` 并
+   * 收集命中包的 pi.skills；否则返回 undefined = 零行为变化。
+   *
+   * bundled 判定成立但 staged 根缺失（打包漏拷 extraResources / dev 树不完整）：warn 带
+   * 恢复提示后返回 undefined，不阻断 spawn——磁盘路径原语义（宁可绕过 AOT / 重复加载，
+   * 不丢会话启动），由 warn 把异常形态留在诊断面。
+   */
+  private resolveCompiledSpawnOptions(piPath: string, options?: RpcClientOptions): {
+    skillPaths?: string[]
+    extensionPaths?: string[]
+    extensionsRoot: string
+  } | undefined {
+    const bundleInfo = readCompiledBundleInfo(piPath)
+    if (!bundleInfo) return undefined
+    const packaged = isPackaged()
+    const extensionsRoot = resolveBundledExtensionsRoot(this.projectRoot, packaged)
+    if (!extensionsRoot) {
+      const expected = packaged
+        ? join(this.projectRoot, 'extensions', '@zhushanwen')
+        : join(this.projectRoot, 'resources', 'extensions', '@zhushanwen')
+      console.warn(
+        `[process-manager] pi binary is Pi-Bolt bundled (plugins: ${bundleInfo.plugins.join(', ')}) `
+        + `but staged extensions dir is missing (expected ${expected}) — disk --extension paths kept as-is `
+        + `(bypasses AOT / double-loads builtin extensions). Restore the staged extensions tree `
+        + `(${packaged ? 'electron-builder extraResources output' : 'prepare-builtin-extensions stage'}) and retry.`,
+      )
+      return undefined
+    }
+    const transformed = transformCompiledSpawnOptions(
+      { skillPaths: options?.skillPaths, extensionPaths: options?.extensionPaths, noSkills: options?.noSkills },
+      { bundleInfo, extensionsRoot },
+    )
+    return { skillPaths: transformed.skillPaths, extensionPaths: transformed.extensionPaths, extensionsRoot }
+  }
+
+  /**
+   * spawn 注入 env 组装。键序即覆盖优先级：
+   * DATA_DIR < PATH 补齐 < bundled 扩展根（compiled），
+   * 调用方 options.env 最终覆盖。
+   *
+   * - PATH：pi 可执行文件所在目录前置（spawn('pi', ...) 解析）。
+   * - TAIJI_AGENT_DATA_DIR 显式注入：pi 主会话进程内的 extension（subagent-workflow
+   *   engine 层运行日志/隔离池）需要与 runtime 同源的 dataDir。dev 模式下 Electron
+   *   已设置该 env、经 TAIJI_ 白名单透传成立；prod 默认路径（~/.taiji）下 runtime
+   *   进程 env 没有该变量（shared getDataDir 缺省时不写 env），透传链断——故此处
+   *   用 getConfigDir()（读同一 env + 同一缺省）显式补齐。
+   * - B3 出站注入组（docs/architecture/env-propagation-boundary.md §5-U3）：本对象经
+   *   RpcClientOptions.env 传入，由 rpc-client start() 的 buildOutboundChildEnv 作为
+   *   extras 在过滤基座之上整体覆盖。PI_CODING_AGENT_DIR 由 rpc-client 在构建器输出之上追加。
+   * - compiled 扩展根（Pi-Bolt AOT bundled，compiled-bundle）：TAIJI_EXTENSIONS_ROOT =
+   *   staged 扩展 scope 根，编译态扩展读该 env 做烘焙资源路径的运行时 fallback；
+   *   仅 bundled 二进制 + staged 根双在场时注入。
+   */
+  private buildSpawnInjectionEnv(piPath: string, cwd?: string, compiledExtensionsRoot?: string): Record<string, string> {
     const piDir = piPath !== 'pi' ? join(piPath, '..') : undefined
     const pathEnv: Record<string, string> = {}
     if (piDir) {
@@ -257,10 +354,14 @@ export class ProcessManager implements IProcessManager {
     // user-discovery/project-discovery 两发现根）。cwd 缺省不注入（调用方无 cwd 语义时
     // 两发现根退化为 pi 默认，与不传一致）。
     const discoveryAgentDirsEnv = cwd ? getDiscoveryAgentDirsSpawnEnv(cwd) : {}
+    const compiledExtensionsEnv = compiledExtensionsRoot !== undefined
+      ? buildCompiledExtensionsEnv(compiledExtensionsRoot)
+      : {}
     return {
       TAIJI_AGENT_DATA_DIR: getConfigDir(),
       ...pathEnv,
       ...discoveryAgentDirsEnv,
+      ...compiledExtensionsEnv,
     }
   }
 
