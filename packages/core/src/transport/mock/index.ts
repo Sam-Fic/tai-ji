@@ -853,9 +853,9 @@ const sessionImpl = {
    * Mock subagent 列表。
    * s3（E2E 默认激活 session）返回 fixture，其他 session 返回空——
    * 让 E2E 能验证「切 session 后列表刷新」（切到无数据 session 看空态，切回 s3 看列表）。
-   * [RT-4#8] 形态对齐 real（getSubagents 结构化返回；mock 恒非 oversize）。
+   * 形态对齐 real（getSubagents 结构化返回；mock 恒非 oversize）。
    */
-  async getSubagents(sessionId: string): Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }> {
+  async getSubagents(sessionId: string): Promise<{ subagents: Subagent[]; found?: boolean; batchInProgress?: boolean }> {
     await sleep(TIMING.ack)
     // found: true = mock 的 session 恒在册（fixture session 无「不在册」形态）
     return { subagents: sessionId === 's3' ? fixtureSubagents.map((s) => ({ ...s })) : [], found: true }

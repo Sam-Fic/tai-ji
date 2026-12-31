@@ -1000,8 +1000,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     await bad.closed // 拒绝后断连
   })
 
-  it('首帧非 hello → hello_reject expected_hello + 断连；hello 前沉默超过窗 → 连接被断', async () => {
-    const { server } = await setupServer({ helloTimeoutMs: 30 })
+  it('首帧非 hello → hello_reject expected_hello + 断连；hello 前沉默无时间窗（ADR-0190 不超时断连）', async () => {
+    const { server, agent } = await connectAgent()
 
     const nonHello = new TestAgent(server.listeningSocketPath)
     await nonHello.opened
@@ -1012,7 +1012,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
 
     const silent = new TestAgent(server.listeningSocketPath)
     await silent.opened
-    await silent.closed // hello 窗 30ms 内无 hello → 服务端断连
+    let silentClosed = false
+    void silent.closed.then(() => { silentClosed = true })
+
+    // 序锚（非固定 sleep）：同服务器其他连接完成两轮完整 open 往返，证明事件循环持续推进，
+    // 沉默连接未被时间窗判死销毁（旧 hello 30ms 窗早已触发）。
+    await agent.open(launchSpec(), 'anchor-hello-1')
+    await agent.open(launchSpec(), 'anchor-hello-2')
+    expect(silentClosed).toBe(false)
+    silent.destroy()
   })
 
   it('engine_open → spawn 引擎 → engine_opened{pid}；pid 文件形状（runtimePid/instanceId/hostKind）', async () => {
@@ -1072,7 +1080,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
   })
 
   it('engine_close 有界等待：引擎在窗内退出 → engine_closed 真实 code（reason engine_exit）；只关本通道', async () => {
-    const { agent } = await connectAgent({ closeGraceMs: 500 })
+    const { agent } = await connectAgent()
     const first = expectOpened(await agent.open(launchSpec({ args: ['--exit-on', 'dispose-now'] }), 1))
     const second = expectOpened(await agent.open(launchSpec({ engineId: 'fake-engine-2' }), 2))
     // dispose 帧（扩展先发 dispose 再发 engine_close 的语义）；fixture 见 dispose-now 即退
@@ -1088,16 +1096,23 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     await agent.waitFor((f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineFrame, 'second channel still frames')
   })
 
-  it('engine_close 超时（--hang 不退）→ 有界等待后组杀（reason killed_by_control）', async () => {
+  it('engine_close 无 grace 时间窗：发送 stdin EOF 通知，引擎自行延迟退出不被提前杀，exit 后收割并回真实 code', async () => {
     const { killed, killGroup } = killGroupRecorder()
-    const { agent } = await connectAgent({
-      closeGraceMs: 30,
-      killGroup,
-    })
-    const { channelId, pid } = expectOpened(await agent.open(launchSpec({ args: ['--hang'] }), 1))
+    const { agent } = await connectAgent({ killGroup })
+    // 引擎收到 bye 后延迟退出（模拟 dispose 异步落盘）；engine_close 在其退出前到达
+    const { channelId, pid } = expectOpened(
+      await agent.open(launchSpec({ args: ['--exit-on', 'bye', '--exit-code', '0', '--exit-delay-ms', '200'] }), 1),
+    )
+    agent.sendFrame(channelId, 'bye')
     agent.send({ v: 1, kind: SUBAGENT_CONTROL_FRAME_KINDS.engineClose, channelId })
-    // 组杀判定（真实组杀效果由门控用例覆盖）：grace 超时必杀该通道引擎组
-    await expectKilledByControlClose(agent, pid, killed)
+    const closed = await agent.waitForFrame(
+      (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineClosed && f.channelId === channelId,
+      'engine_closed after natural delayed exit',
+    )
+    // 未被 3s grace（或注入的任何 grace）抢占为 killed_by_control：按真实退出归因
+    expect(closed.reason).toBe(SUBAGENT_CONTROL_CLOSED_REASONS.engineExit)
+    expect(closed.code).toBe(0)
+    expect(killed).toContain(pid)
   })
 
   it('engine_open 失败面：相对路径 invalid_launch / 根会话不一致 session / 重复 id duplicate', async () => {
@@ -1115,13 +1130,26 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     expect(dup2.code).toBe('duplicate')
   })
 
-  it('open 超时：launch 解析挂起 → engine_open_failed engine_open_timeout（占位被超时覆盖）', async () => {
+  it('open 无时间窗：launch 解析挂起不判超时不杀占位；解析完成后正常 engine_opened', async () => {
+    type Launch = { command: string; args: string[]; electronRunAsNode: boolean }
+    let resolveSlow!: (launch: Launch) => void
     const { agent } = await connectAgent({
-      openTimeoutMs: 20,
-      resolveLaunch: () => new Promise(() => {}), // 永不 resolve：模拟执行器解析挂起
+      resolveLaunch: () => new Promise<Launch>((res) => { resolveSlow = res }),
     })
-    const result = await agent.open(launchSpec(), 'slow')
-    expect(result.failed?.code).toBe('engine_open_timeout')
+    agent.send({ v: 1, kind: SUBAGENT_CONTROL_FRAME_KINDS.engineOpen, id: 'slow-open', launch: launchSpec() })
+    // 序锚（非固定 sleep）：后发一条必失败回的 open（相对路径 invalid_launch），其回包到达
+    // = 'slow-open' 帧已被完整处理并进入 pendingOpens，此刻不得有 engine_open_failed/open_timeout
+    const invalid = await agent.openExpectFailed(launchSpec({ entryPath: 'relative/x.mjs' }), 'barrier-open')
+    expect(invalid.code).toBe('invalid_launch')
+    expect(agent.frames.some((f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineOpenFailed && String(f.id) === 'slow-open')).toBe(false)
+
+    resolveSlow({ command: process.execPath, args: ['-e', 'process.exit(0)'], electronRunAsNode: false })
+    const opened = await agent.waitForFrame(
+      (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineOpened && String(f.id) === 'slow-open',
+      'slow-open eventually opened',
+    )
+    expect(opened.channelId).toBeTruthy()
+    agent.destroy()
   })
 
   it('背压溢出：下行队列超上限 → error engine_backpressure_overflow + engine_closed killed_by_control + 组杀', async () => {
@@ -1202,7 +1230,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     const { server, agent } = await connectAgent({
       channelQueueMaxBytes: 8 * 1024 * 1024,
       connectionQueueMaxBytes: 100 * 1024,
-      closeGraceMs: 500,
       downStdinForTest: (channelId) => backpressuredChannels.has(channelId) ? fakeBackpressuredStdin() : undefined,
       killGroup,
     })
@@ -1260,7 +1287,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     const { server, agent } = await connectAgent({
       channelQueueMaxBytes: 8 * 1024 * 1024,
       connectionQueueMaxBytes: limit,
-      closeGraceMs: 500,
     })
     const slow = expectOpened(
       await agent.open(launchSpec({ engineId: 'fake-engine-slow', args: ['--no-read-stdin'] }), 'slow'),
@@ -1295,7 +1321,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     // 同时入队，drain 时重写 → 背压下的 run/cancel/dispose 帧双投。这里让引擎前
     // 若干帧不读 stdin（write 恒 false → 进入背压），随后恢复读取并逐帧回 response；
     // 断言 120 个 id 全部且仅出现一次、顺序保持（FIFO）、无 error 帧。
-    const { agent } = await connectAgent({ closeGraceMs: 1_000 })
+    const { agent } = await connectAgent()
     const { channelId } = expectOpened(
       await agent.open(launchSpec({ engineId: 'fake-engine-paused', args: ['--stdin-pause'] }), 1),
     )
@@ -1336,7 +1362,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     const { warnSpy, logSpy } = spyIntentionalCloseLogs()
     const { killed, killGroup } = killGroupRecorder()
     const { agent } = await connectAgent({
-      closeGraceMs: 2_000,
       killGroup,
     })
     const { channelId, pid } = expectOpened(
@@ -1358,7 +1383,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     const { warnSpy, logSpy } = spyIntentionalCloseLogs()
     const { killed, killGroup } = killGroupRecorder()
     const { agent } = await connectAgent({
-      closeGraceMs: 2_000,
       killGroup,
     })
     const { channelId, pid } = expectOpened(
@@ -1445,7 +1469,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     const { server, agent } = await connectAgent({
       channelQueueMaxBytes: 16 * 1024 * 1024,
       connectionQueueMaxBytes: 64 * 1024 * 1024,
-      closeGraceMs: 2_000,
     })
     const { channelId } = expectOpened(await agent.open(
       launchSpec({ args: ['--emit-lines-on', 'emit-now', '8', String(1024 * 1024), '--exit-on', 'die-now'] }),
@@ -1574,7 +1597,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
   it('planner②：opening 占位计入每连接 channel 上限（并发 open 不能绕过）', async () => {
     const { server, agent } = await connectAgent({
       maxChannelsPerConnection: 2,
-      openTimeoutMs: 10_000,
       resolveLaunch: () => new Promise(() => {}), // 两个 open 都停在 opening 占位
     })
     agent.send({ v: 1, kind: SUBAGENT_CONTROL_FRAME_KINDS.engineOpen, id: 'p1', launch: launchSpec() })
@@ -1650,25 +1672,24 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     agent.destroy()
   })
 
-  it('m-rt-8：open 超时后迟到 resolveLaunch 失败 → 只回一帧 engine_open_failed', async () => {
+  it('m-rt-8：open 占位中止（连接断开）后迟到 resolveLaunch 失败 → 不二次回包、不抛错', async () => {
     let rejectLaunch!: (reason?: unknown) => void
     const { agent } = await connectAgent({
-      openTimeoutMs: 20,
       resolveLaunch: () => new Promise((_resolve, reject) => { rejectLaunch = reject }),
     })
-    const result = await agent.open(launchSpec(), 'late-open')
-    expect(result.failed?.code).toBe('engine_open_timeout')
-
+    agent.send({ v: 1, kind: SUBAGENT_CONTROL_FRAME_KINDS.engineOpen, id: 'late-open', launch: launchSpec() })
+    // 序锚：另开一个必失败的 open 拿到回复 = 前一帧 engine_open 已进入 pendingOpens 占位
+    const barrier = await agent.openExpectFailed(launchSpec({ entryPath: 'relative/b.mjs' }), 'barrier')
+    expect(barrier.code).toBe('invalid_launch')
+    // 连接断开（destroyConnection 将 pendingOpens 全部标 aborted 并清空）：触发迟到 reject 分支
+    agent.destroy()
     rejectLaunch(new Error('late resolve failure'))
-    // 迟到失败的判定是纯微任务链（failOpening 对已超时占位同步 return，无 IO）：
-    // setImmediate 轮转先于回调执行前排空全部微任务；若门控失效多发帧，其 socket
-    // 写会在环回上于同样的事件循环序内到达客户端——比固定 200ms 盲等抗 CPU 忙
+    // 微任务排空（无 IO 盲等）：若 failOpening 未按 aborted 门控短路会尝试对已销毁 socket 写帧
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
     const failures = agent.frames.filter(
       (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineOpenFailed && String(f.id) === 'late-open',
     )
-    expect(failures).toHaveLength(1)
-    agent.destroy()
+    expect(failures).toHaveLength(0)
   })
 })
 
@@ -1917,7 +1938,6 @@ describe.skipIf(gatedSkip)(
         PATH: `${fakePiDir}${delimiter}${process.env.PATH ?? ''}`,
         HOME: process.env.HOME ?? '',
       },
-      closeGraceMs: 1_000,
     })
     servers.push(server)
     await server.init()
@@ -1987,13 +2007,13 @@ describe.skipIf(gatedSkip)(
       const dispose = await host.request(3, 'dispose', {})
       expect((dispose.result as { ok?: boolean }).ok).toBe(true)
 
-      // 5) engine_close → 有界等待 → 组杀 → engine_closed；真实引擎进程树全灭
+      // 5) engine_close → stdin EOF 通知 → 薄壳 armEngineSelfDestruct 自灭杀组 → exit → engine_closed
       agent.send({ v: ENGINE_PROTOCOL_VERSION, kind: SUBAGENT_CONTROL_FRAME_KINDS.engineClose, channelId: opened.channelId })
       const closed = await agent.waitForFrame(
         (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineClosed && f.channelId === opened.channelId,
         'engine_closed from real engine channel',
       )
-      expect(closed.reason).toBe(SUBAGENT_CONTROL_CLOSED_REASONS.killedByControl)
+      expect([SUBAGENT_CONTROL_CLOSED_REASONS.engineExit, SUBAGENT_CONTROL_CLOSED_REASONS.engineSignal]).toContain(closed.reason)
       await waitFor(() => !isPidAlive(opened.pid), 'real engine process reaped')
       await waitFor(() => !isPidAlive(childPid), 'fake pi child reaped with engine group')
       expect(server.getChannelForTest(opened.channelId)).toBeUndefined()
@@ -2020,7 +2040,6 @@ describe.skipIf(gatedSkip)(
         PATH: `${fakePiDir}${delimiter}${process.env.PATH ?? ''}`,
         HOME: process.env.HOME ?? '',
       },
-      closeGraceMs: 1_000,
       publish: (sid: string, msg: ServerMessage) => published.push({ sid, msg }),
     })
     servers.push(server)
@@ -2095,7 +2114,7 @@ describe.skipIf(gatedSkip)(
         (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineClosed && f.channelId === opened.channelId,
         'engine_closed from reused-record channel',
       )
-      expect(closed.reason).toBe(SUBAGENT_CONTROL_CLOSED_REASONS.killedByControl)
+      expect([SUBAGENT_CONTROL_CLOSED_REASONS.engineExit, SUBAGENT_CONTROL_CLOSED_REASONS.engineSignal]).toContain(closed.reason)
       await waitFor(() => !isPidAlive(opened.pid), 'real engine process reaped (reuse case)')
     } finally {
       host.stop()

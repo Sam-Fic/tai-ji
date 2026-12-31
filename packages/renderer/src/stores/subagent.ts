@@ -162,16 +162,14 @@ export const useSubagentStore = defineStore('subagent', () => {
   const partition = createPartitionedRecords<Subagent>()
 
   /**
-   * 每 session 加载态三件套（loading / loadError / oversize 分区，ADR-0049 派）。
-   * 实现单源在 lib/partitioned-session-records 的 createPartitionedLoadState
-   * （待裁决项 1 收敛 2026-10-04，原手抄 71 行退役）；facet 的领域语义注释保留在各
-   * 使用点——loading：split 双面板并行拉取任一 pane 的在途/失败不得遮蔽另一 pane；
+   * 每 session 加载态（loading / loadError 分区，ADR-0049 派）。
+   * 实现单源在 lib/partitioned-session-records 的 createPartitionedLoadState；
+   * loading：split 双面板并行拉取任一 pane 的在途/失败不得遮蔽另一 pane；
    * loadError：失败设该 sid 分区错误消息（全局单值形态会把 pane A 的失败显示到 pane B，
-   * 分区化治根）；oversize：[RT-4#8] session 文件 >32MB 列表不可用，置位时保留旧分区
-   * 数据（不可用 ≠ 删空），面板据此显示降级提示而非空列表。
+   * 分区化治根）。oversize 降级已随 32MB 预检废弃退役。
    */
   const loadState = createPartitionedLoadState()
-  const { isLoadingOf, loadErrorOf, oversizeOf } = loadState
+  const { isLoadingOf, loadErrorOf } = loadState
 
   // ── 非响应式资源表（参照 chat.ts streamingTimers 模式）──
   /**
@@ -348,18 +346,10 @@ export const useSubagentStore = defineStore('subagent', () => {
     if (!sessionId) return // 空 sid 不写分区
     loadState.beginLoad(sessionId)
     try {
-      // [RT-4#8] 结构化返回：oversize=true 时 records 恒空（文件 >32MB 列表不可用）——
-      // 置降级标志 + 保留旧分区数据（不可用 ≠ 删空），面板显示降级提示而非空列表。
       // [待裁决项 4] found=false = 会话不在册（pi 延迟落盘窗口 / 扫描竞态）——「读不到
       // 会话」≠「会话数据为空」，保留分区不覆盖；found=true 的空列表是真实空，直接覆盖
-      // （真实删空语义；原连续空计数 strike 检查随歧义根治退役）。缺省（undefined，mock /
-      // 旧 runtime）按 found 处理。推送路径是权威数据，不经本判定。
-      const { subagents: records, oversize, found } = await sessionApi.getSubagents(sessionId)
-      if (oversize) {
-        loadState.setOversize(sessionId)
-        return
-      }
-      loadState.clearOversize(sessionId)
+      // （真实删空语义）。缺省（undefined，mock）按 found 处理。推送路径是权威数据，不经本判定。
+      const { subagents: records, found } = await sessionApi.getSubagents(sessionId)
       if (found === false) return
       applyRecords(sessionId, records)
     } catch (e) {
@@ -375,7 +365,7 @@ export const useSubagentStore = defineStore('subagent', () => {
   /** 清空所有 subagent 分区 + 停止所有 streaming（全局重置场景用） */
   function clearSubagents(): void {
     for (const pid of streamUnsub.keys()) stopStream(pid)
-    // RD-3#12：全局重置须整表替换 records + 全清 loading/error（+ oversize）三 facet，
+    // RD-3#12：全局重置须整表替换 records + 全清 loading/error 两 facet，
     // 与 clearSession 全清语义对齐——残留 loading=true → spinner 永转 / 残留 error → 错误态卡死。
     partition.recordsBySession.value = new Map()
     loadState.clearAll()
@@ -518,7 +508,6 @@ export const useSubagentStore = defineStore('subagent', () => {
     recordsBySession: partition.recordsBySession,
     isLoadingOf,
     loadErrorOf,
-    oversizeOf,
     // getters
     isRunning,
     isStreamingSubagent,

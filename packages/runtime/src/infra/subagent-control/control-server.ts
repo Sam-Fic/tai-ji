@@ -47,9 +47,6 @@ import {
   CHANNEL_QUEUE_MAX_FRAMES,
   CONNECTION_QUEUE_MAX_BYTES,
   MAX_CHANNELS_PER_CONNECTION,
-  CONTROL_HELLO_TIMEOUT_MS,
-  ENGINE_OPEN_TIMEOUT_MS,
-  ENGINE_CLOSE_GRACE_MS,
   STDERR_TAIL_CHARS,
   CONTROL_FRAME_ERROR_CODES,
   byteLengthOf,
@@ -96,7 +93,7 @@ export type ControlServerOptions = {
   piCommand?: string
   /** runtime env 快照（引擎 env 基座；缺省 process.env）。 */
   runtimeEnv?: NodeJS.ProcessEnv
-  /** 引擎 launch 解析注入（测试挂起模拟 open 超时）。 */
+  /** 引擎 launch 解析注入（测试可注入挂起 Promise 验证无 open 超时判死）。 */
   resolveLaunch?: (opts: EngineNodeLaunchOptions) => Promise<EngineNodeLaunch>
   /** 宿主 execPath 覆盖（测试；缺省 process.execPath，runtime sidecar 矩阵②）。 */
   execPath?: string
@@ -109,10 +106,10 @@ export type ControlServerOptions = {
    * ——单测形态：镜像仍可查询状态，不产帧副作用）。
    */
   publish?: MirrorPublish
-  // ── 时间窗与上限（D8；测试注入小值）──
-  helloTimeoutMs?: number
-  openTimeoutMs?: number
-  closeGraceMs?: number
+  // ── 容量与并发上限（D8；测试可注入）──
+  // 时间判死窗（hello / engine_open / engine_close / 写出排空）已全部退役
+  // （2026-12-31 ADR-0190 对齐）：通道状态只由事件推进（hello 帧 / spawn+opened /
+  // exit / error / socket close / 队列溢出事实），挂死与对端不读收终归人或断连事件。
   maxFrameBytes?: number
   maxChannelsPerConnection?: number
   channelQueueMaxBytes?: number
@@ -134,11 +131,8 @@ export type ControlServerOptions = {
   downStdinForTest?: (channelId: string) => DownStdin | null | undefined
 }
 
-/** 构造期解析出的时间窗/上限（ControlServerOptions 缺省注入的集中落点）。 */
+/** 构造期解析出的上限参数（ControlServerOptions 缺省注入的集中落点）。 */
 type ResolvedControlLimits = {
-  helloTimeoutMs: number
-  openTimeoutMs: number
-  closeGraceMs: number
   maxFrameBytes: number
   maxChannelsPerConnection: number
   channelQueueMaxBytes: number
@@ -158,9 +152,6 @@ type ResolvedControlPaths = {
 
 function resolveControlLimits(opts: ControlServerOptions): ResolvedControlLimits {
   return {
-    helloTimeoutMs: opts.helloTimeoutMs ?? CONTROL_HELLO_TIMEOUT_MS,
-    openTimeoutMs: opts.openTimeoutMs ?? ENGINE_OPEN_TIMEOUT_MS,
-    closeGraceMs: opts.closeGraceMs ?? ENGINE_CLOSE_GRACE_MS,
     maxFrameBytes: opts.maxFrameBytes ?? CONTROL_MAX_FRAME_BYTES,
     maxChannelsPerConnection: opts.maxChannelsPerConnection ?? MAX_CHANNELS_PER_CONNECTION,
     channelQueueMaxBytes: opts.channelQueueMaxBytes ?? CHANNEL_QUEUE_MAX_BYTES,
@@ -186,8 +177,7 @@ function resolveControlPaths(opts: ControlServerOptions): ResolvedControlPaths {
 type PendingOpen = {
   key: string
   spec: EngineLaunchSpecWire
-  timer: NodeJS.Timeout
-  /** 超时已裁决（spawn 竞态回来的迟到结果按 open_timeout 杀组丢弃）。 */
+  /** 连接已销毁导致中止（spawn 竞态回来的迟到结果直接按进程组清理，不回 engine_opened）。 */
   aborted: boolean
 }
 
@@ -207,7 +197,6 @@ type ConnState = {
    * 连接保持可用（D8 通道归因关通道、不升连连接的落地形态）。
    */
   discardingUntilNewline: boolean
-  helloTimer: NodeJS.Timeout
   pendingOpens: Map<string, PendingOpen>
   /** 已受理过的 engine_open requestId（按 id 幂等：重复 id → duplicate）。 */
   seenOpenIds: Set<string>
@@ -238,8 +227,7 @@ type ChannelCtx = {
    * host/childStateChanged 信封解析；仅 Windows 树杀兜底消费，其余帧保持不透明）。
    */
   pidSet: Set<number>
-  closeTimer: NodeJS.Timeout | null
-  /** 控制面已裁决杀组（engine_close 超时 / 背压溢出 / 断连 fan-out / open 超时 / 递归树杀）。 */
+  /** 控制面已裁决杀组（背压溢出 / 断连 fan-out / 递归树杀 / 父通道关闭）。 */
   killRequested: boolean
   /**
    * engine_close（intentional）已受理：引擎在 grace 窗内自行退出属正常关闭路径，
@@ -261,7 +249,6 @@ const SPAWN_FAILURE_EXIT_CODE = 127
  * 这是失败动作的回收层有界兜底（ADR-0122 回收层允许默认有界），不是对账补偿——
  * 正常路径由 drain 事件驱动，定时器只在「客户端不消费」这一故障形态下兜底。
  */
-const OVERFLOW_FLUSH_TIMEOUT_MS = 1_000
 
 /**
  * 连接静默关闭（best-effort）：半关闭/destroyed 流上 `socket.end()` 会同步抛
@@ -290,9 +277,6 @@ export class SubagentControlServer {
   private channelSeq = 0
   private deinitialized = false
 
-  private readonly helloTimeoutMs: number
-  private readonly openTimeoutMs: number
-  private readonly closeGraceMs: number
   private readonly maxFrameBytes: number
   private readonly maxChannelsPerConnection: number
   private readonly channelQueueMaxBytes: number
@@ -320,9 +304,6 @@ export class SubagentControlServer {
     this.projectRoot = paths.projectRoot
     this.engineNodeEnv = opts.engineNodeEnv ?? {}
     this.runtimeEnv = opts.runtimeEnv ?? { ...process.env }
-    this.helloTimeoutMs = limits.helloTimeoutMs
-    this.openTimeoutMs = limits.openTimeoutMs
-    this.closeGraceMs = limits.closeGraceMs
     this.maxFrameBytes = limits.maxFrameBytes
     this.maxChannelsPerConnection = limits.maxChannelsPerConnection
     this.channelQueueMaxBytes = limits.channelQueueMaxBytes
@@ -481,14 +462,9 @@ export class SubagentControlServer {
       buffer: '',
       bufferBytes: 0,
       discardingUntilNewline: false,
-      helloTimer: setTimeout(() => {
-        // hello 等待窗（D8 三窗之一）：连上不说 hello 的连接没有存在价值
-        logger.warn(`[subagent-control] hello timeout, destroying connection ${conn.id}`)
-        this.destroyConnection(conn, 'hello_timeout')
-      }, this.helloTimeoutMs),
       pendingOpens: new Map(),
       seenOpenIds: new Set(),
-      out: new ConnectionOutboundQueue(socket, OVERFLOW_FLUSH_TIMEOUT_MS),
+      out: new ConnectionOutboundQueue(socket),
       downQueueBytes: 0,
       awaitingDrain: false,
     }
@@ -616,7 +592,6 @@ export class SubagentControlServer {
         return
       }
       conn.helloDone = true
-      clearTimeout(conn.helloTimer)
       this.writeFrame(conn, {
         v: SUBAGENT_CONTROL_PROTOCOL_VERSION,
         kind: SUBAGENT_CONTROL_FRAME_KINDS.helloOk,
@@ -708,13 +683,10 @@ export class SubagentControlServer {
       return
     }
 
-    // opening 占位先于 spawn（连接关闭/超时能覆盖它）
+    // opening 占位先于 spawn（连接断连时能覆盖它）
     const opening: PendingOpen = {
       key,
       spec,
-      timer: setTimeout(() => {
-        this.abortOpening(conn, opening)
-      }, this.openTimeoutMs),
       aborted: false,
     }
     conn.pendingOpens.set(key, opening)
@@ -747,7 +719,7 @@ export class SubagentControlServer {
     const child = this.spawnChildOrFail(conn, opening, launch, env)
     if (child === null) return
     if (opening.aborted || conn.destroyed) {
-      // spawn 与超时/断连的竞态：刚拿到的进程立即按进程组终止，不回 engine_opened（迟到结果丢弃）
+      // spawn 与断连的竞态：刚拿到的进程立即按进程组清理，不回 engine_opened（迟到结果丢弃）
       this.killGroup(child.pid, `late-spawn ${spec.engineId}`)
       return
     }
@@ -813,7 +785,6 @@ export class SubagentControlServer {
 
   /** spawn 后并发复检超限：杀刚拿到的进程 + 回 engine_open_failed（与 handleEngineOpen 同文案）。 */
   private rejectOverLimitOpening(conn: ConnState, opening: PendingOpen, child: ChildProcess): void {
-    clearTimeout(opening.timer)
     conn.pendingOpens.delete(opening.key)
     this.killGroup(child.pid, `channel-limit ${opening.spec.engineId}`)
     this.replyOpenFailed(conn, frameIdOf(opening.key), CONTROL_FRAME_ERROR_CODES.channelLimit,
@@ -845,7 +816,6 @@ export class SubagentControlServer {
     this.ctxs.set(channelId, ctx)
     this.writePidFileQuietly(pidFile, spec, child)
 
-    clearTimeout(opening.timer)
     conn.pendingOpens.delete(opening.key)
     this.writeFrame(conn, {
       v: SUBAGENT_CONTROL_PROTOCOL_VERSION,
@@ -885,7 +855,6 @@ export class SubagentControlServer {
       pendingUpBytes: 0,
       stderrTail: '',
       pidSet: new Set(),
-      closeTimer: null,
       killRequested: false,
       intentionalClose: false,
       closedReason: null,
@@ -917,37 +886,11 @@ export class SubagentControlServer {
     }
   }
 
-  /** open 超时（D8 三窗之一）：中止占位；spawn 已赢下竞态则连引擎一起按进程组终止（open_timeout）。 */
-  private abortOpening(conn: ConnState, opening: PendingOpen): void {
-    opening.aborted = true
-    conn.pendingOpens.delete(opening.key)
-    // 占位期通道反查（spawn 成功但应答被超时抢先的竞态形态；openKey 精确归属）
-    const rec = this.registry.listByConnection(conn.id).find((r) => r.openKey === opening.key)
-    if (rec === undefined) {
-      this.replyOpenFailed(conn, frameIdOf(opening.key), CONTROL_FRAME_ERROR_CODES.openTimeout,
-        `engine_open timed out after ${String(this.openTimeoutMs)}ms`,
-        'Check the engine executor and entryPath; retry with a fresh request id.')
-      return
-    }
-    const ctx = this.ctxs.get(rec.channelId)
-    if (ctx === undefined) return
-    this.writeFrame(conn, {
-      v: SUBAGENT_CONTROL_PROTOCOL_VERSION,
-      kind: SUBAGENT_CONTROL_FRAME_KINDS.error,
-      channelId: rec.channelId,
-      code: CONTROL_FRAME_ERROR_CODES.openTimeout,
-      message: `engine_open timed out after ${String(this.openTimeoutMs)}ms`,
-      recovery: 'The engine process was aborted by the runtime.',
-    })
-    this.terminateChannel(ctx, SUBAGENT_CONTROL_CLOSED_REASONS.openTimeout, 'open_timeout')
-  }
-
   private failOpening(conn: ConnState, opening: PendingOpen, code: string, message: string, recovery: string): void {
-    // 迟到失败不二次回包（m-rt-8）：超时/断连已裁决并删除占位后，resolveLaunch 才
+    // 迟到失败不二次回包（m-rt-8）：断连已裁决并删除占位后，resolveLaunch 才
     // reject 的路径不得再发一帧 engine_open_failed（客户端 pending 已清，重复帧只会
     // 污染协议面与后续「单应答」断言）。
     if (opening.aborted || !conn.pendingOpens.has(opening.key)) return
-    clearTimeout(opening.timer)
     conn.pendingOpens.delete(opening.key)
     this.replyOpenFailed(conn, frameIdOf(opening.key), code, message, recovery)
   }
@@ -983,7 +926,14 @@ export class SubagentControlServer {
     ctx.down.push(frame.line)
   }
 
-  /** engine_close（D4）：有界等待引擎退出（dispose 异步落盘窗），超时按进程组终止；只影响本通道。 */
+  /**
+   * engine_close（D4，纯事件驱动 2026-12-31）：标记 intentional close → 经下行队列
+   * 保序发送 stdin EOF（已入队帧全部写出后再半关闭 stdin）→ 引擎的 stdin EOF 监听
+   * （armEngineSelfDestruct）立即自灭并收割自身进程组 → OS 'exit' 事件到达触发
+   * finalizeClosed 回 engine_closed。全程无 grace 定时器/时间窗（旧 3s grace 杀组
+   * 曾打断终态写盘并令 close 空等 3 秒）。引擎不响应 EOF（僵死/非契约引擎）→
+   * 收终归人（用户手动停止）或连接断开 fan-out（socket close 事件）收终。
+   */
   private handleEngineClose(conn: ConnState, frame: ControlEngineCloseFrame): void {
     const ctx = this.ctxs.get(frame.channelId)
     if (ctx === undefined || ctx.conn !== conn) {
@@ -1000,13 +950,9 @@ export class SubagentControlServer {
     if (ctx.rec.state !== 'open') return // 幂等：重复/已关闭通道的 engine_close 忽略
     ctx.rec.state = 'closing'
     ctx.intentionalClose = true // D7：intentional close 路径（exit 日志不走「意外退出」口径）
-    ctx.closeTimer = setTimeout(() => {
-      ctx.closeTimer = null
-      logger.warn(`[subagent-control] engine_close grace (${String(this.closeGraceMs)}ms) elapsed, killing group channelId=${frame.channelId}`)
-      this.terminateChannel(ctx, SUBAGENT_CONTROL_CLOSED_REASONS.killedByControl, 'engine_close_grace_elapsed')
-    }, this.closeGraceMs)
-    // exit 事件在窗口内到达 → finalizeClosed 走真实 code/signal（engine_exit/engine_signal），
-    // pid 文件随 exit 确认删除（D7）；无 exit（kill 链失败）时文件保留给启动 sweep。
+    ctx.down.end()
+    // EOF → 引擎自灭 → exit 到达 → finalizeClosed 走真实 code/signal
+    // （engine_exit/engine_signal）并 killChannelGroup 兜底收割残留孙进程，pid 文件随 exit 确认删除。
   }
 
   // ── 子进程事件挂载 ───────────────────────────────────────────────────────────
@@ -1107,16 +1053,12 @@ export class SubagentControlServer {
 
     child.once('exit', (code, signal) => {
       ctx.exitSeen = true
-      if (ctx.closeTimer !== null) {
-        clearTimeout(ctx.closeTimer)
-        ctx.closeTimer = null
-      }
       // 日志分类与按进程组终止的判据解耦：
-      // - unexpectedForLog：非控制面裁决且非 engine_close（intentional）窗内退出 → 「意外退出」
+      // - unexpectedForLog：非控制面裁决且非 engine_close（intentional）后退出 → 「意外退出」
       //   warn 口径（D7 两分）；
       // - shouldKillGroup：只要 exit 且未经控制面裁决（killRequested）就按进程组终止——按进程组终止只收割
-      //   残留子进程（负 pid 对已死组长仍有效），engine_close 窗内引擎自行退出同样要
-      //   兜底其孤儿（不能因日志口径而失去兜底）。
+      //   残留子进程（负 pid 对已死组长仍有效），engine_close 后引擎自行退出同样要
+      //   收割其孤儿孙进程（不能因日志口径而失去收割）。
       const unexpectedForLog = !ctx.killRequested && !ctx.intentionalClose
       const shouldKillGroup = !ctx.killRequested
       const reason: SubagentControlClosedReason = ctx.closedReason
@@ -1248,10 +1190,6 @@ export class SubagentControlServer {
     ctx.killRequested = true
     ctx.closedReason = reason
     if (ctx.rec.state === 'open') ctx.rec.state = 'closing'
-    if (ctx.closeTimer !== null) {
-      clearTimeout(ctx.closeTimer)
-      ctx.closeTimer = null
-    }
     logger.warn(`[subagent-control] kill decision action=terminate_channel channelId=${ctx.rec.channelId} `
       + `engineId=${ctx.rec.engineId} pid=${String(ctx.rec.pid)} mainSessionId=${ctx.rec.mainSessionId} `
       + `parentSubagentId=${ctx.rec.parentSubagentId ?? '-'} reason=${why}`)
@@ -1269,10 +1207,6 @@ export class SubagentControlServer {
     if (ctx.cleanedUp) return
     ctx.cleanedUp = true
     const rec = ctx.rec
-    if (ctx.closeTimer !== null) {
-      clearTimeout(ctx.closeTimer)
-      ctx.closeTimer = null
-    }
     // down 队列随通道终结释放：连接级聚合计数同步扣减（迟到 drain 不再回调本通道）。
     ctx.down.dispose()
     // 递归树杀（D4：父通道关闭/被杀 → 递归杀子通道引擎组；登记面 = subagentId→parentSubagentId）
@@ -1328,9 +1262,7 @@ export class SubagentControlServer {
   private destroyConnection(conn: ConnState, why: string): void {
     if (conn.destroyed) return
     conn.destroyed = true
-    clearTimeout(conn.helloTimer)
     for (const opening of conn.pendingOpens.values()) {
-      clearTimeout(opening.timer)
       opening.aborted = true
     }
     conn.pendingOpens.clear()

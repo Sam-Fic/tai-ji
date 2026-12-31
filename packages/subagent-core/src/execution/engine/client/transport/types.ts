@@ -26,7 +26,7 @@
 // - pidfile/reaper 仅 local 模式注册（impl-plan u-m3-local 验收③）：进程面收割段
 //   按 localTransport 实例有无编排，runtime 模式无 pidfile、无进程组收割。
 // - 错误码面：transport 错误用 SDK ENGINE_TRANSPORT_ERROR_CODES 族
-//   （engine_transport_unavailable / _lost / engine_open_timeout / engine_frame_too_large /
+//   （engine_transport_unavailable / _lost / engine_frame_too_large /
 //   engine_backpressure_overflow），EngineClient.connectOnce 原样 preserve（不包装成
 //   engine_crashed）；control socket 关闭的 fan-out 码 = engine_transport_lost。
 //   engine_closed 的 reason 值域 = SDK SUBAGENT_CONTROL_CLOSED_REASONS（wire 契约；

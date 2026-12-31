@@ -8,9 +8,9 @@
  *   publish diff；[reload-closeout D2] 发布门基线从 merge 变化信号换成已发布快照水位，
  *   检查/发布门处丢帧 = 水位滞留 → agent_settled 边沿单路径对账补发（定时路径已随
  *   ADR-0122 退役，见文件尾退役登记），稳态零帧）；
- * - 磁盘读侧/动作/引擎配置：getSubagents（[W1 / D6] 读请求只读事件
- *   派生视图——entry 游标 + 事件 tail 双源单点合并，见 events-projection.ts；v1 巨文件
- *   会话 oversize 分流走旧格式惰性兼容读路径）、getPlanState（[U5 / D6] 与前两者同一
+ * - 磁盘读侧/动作/引擎配置：getSubagents（读请求只读事件
+ *   派生视图——entry 游标 + 事件 tail 双源单点合并，见 events-projection.ts；任意文件
+ *   大小统一投影路径）、getPlanState（[U5 / D6] 与前两者同一
  *   续读链读 cache.planState——plan 派生挂点 = buildProjection 首建 / 续读核对 /
  *   异步续读 / 截断整建 / applyRecordEntries live entry 拉取五处，独立全文解析已退役）、
  *   getSubagentHistory（record.sessionFile 直读）、
@@ -40,7 +40,6 @@ import type {
   PlanDocMeta,
 } from '@taiji/shared'
 import { isPlainRecord, isSubagentRunning } from '@taiji/shared'
-import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；旧 workflow-record 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
@@ -70,7 +69,6 @@ import { getSessionStoreDir } from '@taiji/shared/session-store-paths'
 import { ZCODE_PI_SYNCED_PROVIDER_CONFIG_SEGMENTS } from '@zhushanwen/subagent-engine-sdk'
 import type { IProcessManager, IPiEngine } from '../ports/pi-engine.js'
 import { getHistoryFromFilePath, type HistoryFileReadResult } from '../session-history.js'
-import { extractSubagentsFromSessionFile } from './subagent-extractor.js'
 import {
   extractRecordEngine,
   readEngineSubagentHistory,
@@ -245,9 +243,9 @@ type RecordPublishSource = RecordRefreshTrigger | 'event-projection' | 'async-re
 type AsyncReconcileKind = 'truncate-rebuild' | 'oversize-increment'
 
 /**
- * [RT-4#8] getSubagents 的读侧结果：records + oversize 降级标志。
- * oversize=true（session 文件 >32MB 预检阈值）时子代理恒空数组——「列表不可用」
- * 与「无记录」显式分形，transport reply 透传 oversize 供 renderer 面板显示降级提示。
+ * getSubagents 的读侧结果：records + found 会话存在性标志。
+ * [RT-4#8] oversize 降级标志已随 32MB 预检阈值退役（2026-12-31）：任意大小的
+ * 会话文件统一走投影路径，子代理列表不再因文件大小降级为空。
  *
  * found（待裁决项 4）会话存在性标志：false = 主会话文件不在册（pi 首条消息前延迟落盘
  * 窗口 / 扫描竞态）——「读不到会话」与「会话存在但列表为空」显式分形：renderer 拿到
@@ -261,9 +259,8 @@ type AsyncReconcileKind = 'truncate-rebuild' | 'oversize-increment'
  * 过渡期机制：随重写 M5 旧派生视图退场而删除（加载态概念以登记表 schema 字段
  * 形态进重写 M0 契约，D10）。
  */
-export interface OversizeAwareResult<T> {
+export interface SubagentQueryResult<T> {
   records: T[]
-  oversize: boolean
   found: boolean
   /** [U1-lite D10] 批进行中标志（additive；详见接口注释）。 */
   batchInProgress: boolean
@@ -438,15 +435,9 @@ export function encodeDirectiveText(text: string): string {
 }
 
 /**
- * [W1 / D6] 读 RPC 的旧格式分流闸：会话文件 >32MB = v1 巨文件时代会话（v1 全量
- * 快照条目膨胀的产物形态）→ 走旧格式惰性兼容读路径（32MB 预检语义专属域）。
- * stat 失败（含 ENOENT）不分流——派生视图冷启动的流式扫描对缺文件按空条目处理
- * （pi 延迟写入窗口），错误分级由下游承载。
+ * [W1 / D6] 读 RPC 的旧格式分流闸已随 32MB 阈值退役（2026-12-31）：任意大小的
+ * 会话文件统一走内存投影路径（流式扫描冷启动 + 续读游标，内存占用与文件大小无关）。
  */
-function isSessionFileOversize(filePath: string): boolean {
-  const stat = tryStatOrNull(filePath)
-  return stat !== null && stat.size > READ_PRECHECK_MAX_BYTES
-}
 
 export class SessionRecords {
   /**
@@ -713,14 +704,13 @@ export class SessionRecords {
     })
     if (meta !== undefined) {
       const scan = scanRecordFamilyEntriesFromSessionFile(meta.filePath)
-      projection.applyEntryBatch(scan !== null ? scan.entries : [])
-      // 游标登记：null = 未读（v1 巨文件回落——扫描上界外，续读核对不适用该形态）
-      cache.projectionEntryOffset = scan !== null ? scan.nextOffset : null
+      projection.applyEntryBatch(scan.entries)
+      cache.projectionEntryOffset = scan.nextOffset
       // [U5 plan 冷路径归一 D6] 首建全量轮的 plan 派生（喂数 = 同一次扫描产出，与子代理
       // 族共用同一游标推进；派生函数单源 = scanPlanStateEntries）。冷启动裁剪边界：扫描
       // 产出是行预过滤子集（对话行缺席），活跃路径裁剪的全量 parent 链构造不出来——走
       // scanPlanStateEntries 缺省分支（全集逆序取首，边界登记见 plan-state-extractor 头注释）
-      mergePlanState(cache, scanPlanStateEntries(scan !== null ? scan.entries : []), true)
+      mergePlanState(cache, scanPlanStateEntries(scan.entries), true)
     } else {
       cache.projectionEntryOffset = null
     }
@@ -746,8 +736,6 @@ export class SessionRecords {
    * - size < 游标 → 截断/重写（compaction 重写 / 外部截断）→ 唯一保留整体重建的场景：
    *   [U3 D3] 后台化——异步整建完成后原子切换（V4），本轮返回当前快照；旧实例在
    *   在途窗口内持续可读（不 dispose）
-   * - 主文件 >32MB（v1 巨文件形态）→ 跳过核对（查询走 isSessionFileOversize 分流的
-   *   旧格式惰性兼容读路径，oversize 路径不受游标改造影响）
    * - stat 失败（延迟写入窗口 / 删除竞态——found=false 分形由调用方 scanSessions 承接）
    *   → 本轮跳过，事实喂入链与下轮查询收敛
    */
@@ -756,37 +744,34 @@ export class SessionRecords {
     cache: RecordEntriesCache,
     meta: QuerySessionRef | undefined,
   ): void {
+    // 事件源核对先行且不受主 JSONL 状态/大小门控：.events 是独立事实源（与主文件是否
+    // 落盘、stat 是否成功、文件多大无关），查询路径恒核对（游标增量、幂等）。
+    if (cache.projection !== null) cache.projection.reconcileEventSources()
     if (meta === undefined || cache.projection === null) return
     const fileStat = tryStatOrNull(meta.filePath)
     if (!fileStat) return
     const size = fileStat.size
-    if (size > READ_PRECHECK_MAX_BYTES) return
     const offset = cache.projectionEntryOffset
     if (offset !== null && size < offset) {
       // [U3 D3] 截断/重写：整体重建后台化——快照应答 + 异步整建 + 原子切换（V4）
       this.scheduleAsyncProjectionReconcile(sessionId, cache, meta, size, 'truncate-rebuild')
-      cache.projection.reconcileEventSources()
       return
     }
     if (offset !== null && size === offset) {
-      // 主文件零重算；事件域独立核对（readdir 逐文件 size/游标 + 删档反向分支）
-      cache.projection.reconcileEventSources()
+      // 主文件零重算（事件域已在上方独立核对）
       return
     }
     const budgetBytes = this.deps.querySyncBudgetBytes ?? QUERY_SYNC_BUDGET_BYTES
     if (size - (offset ?? 0) > budgetBytes) {
       // [U3 D3] 超预算增量（巨量新增 entry / 大导入）：快照应答 + 异步分片续读
       this.scheduleAsyncProjectionReconcile(sessionId, cache, meta, size, 'oversize-increment')
-      cache.projection.reconcileEventSources()
       return
     }
     // 预算内：同步续读增量段（offset null = 首读 / 降级投影期主文件补读：从 0 全量）
     const scan = scanRecordFamilyEntriesFromSessionFile(meta.filePath, offset ?? 0)
-    if (scan === null) return // stat 与读之间增长超界（竞态防御）：游标不动，下轮再核
     if (scan.truncated) {
       // 核对窗口内文件被截断（stat 后竞态）：整体重建后台化（同截断分支）
       this.scheduleAsyncProjectionReconcile(sessionId, cache, meta, size, 'truncate-rebuild')
-      cache.projection.reconcileEventSources()
       return
     }
     cache.projection.applyEntryBatch(scan.entries)
@@ -794,7 +779,6 @@ export class SessionRecords {
     // [U5 plan 冷路径归一 D6] 增量段 plan 派生（喂数 = 同一次续读扫描产出；增量语义 =
     // mergePlanState false——本段无 plan entry 保持基线，有则覆盖，与 live 增量轮同款）
     mergePlanState(cache, scanPlanStateEntries(scan.entries), false)
-    cache.projection.reconcileEventSources()
   }
 
   /**
@@ -892,8 +876,7 @@ export class SessionRecords {
    * 恰一次——「原子切换」在续读形态 = 单次批应用 + 单次发布（无中间态外露，V4 无半态）。
    *
    * 中止形态（游标不动、结果丢弃，下一轮核对重新判定）：任务执行期间文件被截断
-   * （aborted-truncated → 下轮判截断调度整建）/ 读侧超扫描上界（aborted-oversize →
-   * 下轮走 oversize 跳过核对门）。活实例核对同整建任务（布防/换实例 → 作废）。
+   * （aborted-truncated → 下轮判截断调度整建）。活实例核对同整建任务（布防/换实例 → 作废）。
    */
   private async runAsyncResumeTask(
     sessionId: string,
@@ -907,9 +890,8 @@ export class SessionRecords {
     try {
       const entries: unknown[] = []
       let nextOffset = startOffset ?? 0
-      let aborted: 'truncated' | 'oversize' | null = null
+      let aborted: 'truncated' | null = null
       for await (const scan of scanRecordFamilyInSegments(meta.filePath, nextOffset, budgetBytes)) {
-        if (scan === null) { aborted = 'oversize'; break }
         for (const entry of scan.entries) entries.push(entry)
         nextOffset = scan.nextOffset
         if (scan.truncated) { aborted = 'truncated'; break }
@@ -1159,6 +1141,11 @@ export class SessionRecords {
     // 返回本轮实际发布的帧类型序列（观测事件域键载荷，空数组 = 零帧轮）。
     const projection = this.ensureProjection(sessionId, cache)
     projection.applyEntryBatch(entries, { fullRebuild: isFullRebuild })
+    // 推补充、拉为主（ADR-0097）：entry 批来自 pi get_entries（不含只落 .events 文件的
+    // subagent-turn-ended 等运行态事件），而推送报告允许未 ack 丢弃不重推——每轮对账
+    // 必须同时核对磁盘 .events 事件源（游标增量 + seq 幂等去重），否则推送丢失的
+    // turn-ended 会让子代理在内存投影里永久停在 running（本次事故：56 个假 running）。
+    projection.reconcileEventSources()
     this.syncCacheFromProjection(cache, projection)
     // [message-revoke U6d] G2 二分在此落点：plan 路径（随树）仅全量重建传 leafId 活跃路径
     // 裁剪（scanPlanStateEntries 第二参——被撤子树的 plan-state entry 不进派生态）；
@@ -1285,13 +1272,6 @@ export class SessionRecords {
   }
 
   /**
-   * [RT-4#8] oversize 降级每会话首见 warn：面板 retry / 切回反复拉取不刷屏（骨架
-   * extractWithPrecheck 的 warn 逐调用一条，此处收敛为每会话 + 每类别一次）。类别并集
-   * key（`sid:kind`）字符串量级 = 会话数 × 2，进程生命周期内无清理必要（非派生缓存）。
-   */
-  private readonly oversizeWarned = new Set<string>()
-
-  /**
    * [enhanceSubagentDetails 拆分] 单子代理增强（目标值一次展开；键不冲突，
    * 与原「override 先套、recent 再套」的顺序叠加产物逐字段等价）。override/recent
    * 任一缺席不造键；chatCapable 恒造键（引擎续聊能力派生位，GUI composer 可见性
@@ -1355,25 +1335,6 @@ export class SessionRecords {
       enhanced[i] = enhancedRecord
     }
     return enhanced ?? records
-  }
-
-  private warnOversizeOnce(sessionId: string, kind: 'subagents' | 'plan'): void {
-    const key = `${sessionId}:${kind}`
-    if (this.oversizeWarned.has(key)) return
-    this.oversizeWarned.add(key)
-    // [U5 plan 冷路径归一 D6] plan 分形文案：plan 是单 View 非列表（降级形态 = inactive
-    // view，与列表族的「空列表 + oversize 标志」不同构，warn 可观测性由本行承担）
-    if (kind === 'plan') {
-      console.warn(
-        `[session-service] plan state unavailable: session file exceeds read precheck threshold (sid=${sessionId}) —` +
-        ` getPlanState returns inactive view; panel shows default (inactive) plan state`,
-      )
-      return
-    }
-    console.warn(
-      `[session-service] ${kind} list unavailable: session file exceeds read precheck threshold (sid=${sessionId}) —` +
-      ` list RPC returns empty with oversize flag; panel shows degraded hint`,
-    )
   }
 
   /**
@@ -1470,32 +1431,14 @@ export class SessionRecords {
     return false
   }
 
-  async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> {
+  async getSubagents(sessionId: string): Promise<SubagentQueryResult<Subagent>> {
     // 找主 session 文件路径（[U2 D5] 查询定位走直查单点，扫描仅 miss 回退）。
     const target = this.resolveQuerySessionRef(sessionId)
     // [待裁决项 4] 会话不在册（延迟落盘窗口 / 扫描竞态）→ found=false 显式分形，
     // 不再与「会话存在但真空列表」共用同一空返回（renderer 据此保留分区）。
-    if (!target) return { records: [], oversize: false, found: false, batchInProgress: false }
-    // [W1 / D6] 读请求只读内存派生视图；oversize（>32MB = v1 巨文件时代会话）走旧格式
-    // 惰性兼容读路径（32MB 预检语义退役至此专属——extractor 预检在该路径降级空列表
-    // + oversize 标志 + warn，[RT-4#8] 语义原样保留）。
-    if (isSessionFileOversize(target.filePath)) {
-      const { records, oversize } = extractSubagentsFromSessionFile(target.filePath)
-      if (oversize) this.warnOversizeOnce(sessionId, 'subagents')
-      // 详情载荷增强与派生视图分支同构（分叉态重载消费不因巨文件降级缺字段）。
-      // resolved 透传：target 已在手，覆盖查询不再二次全目录扫描。
-      // oversize 兼容读路径是同步整文件提取，无批概念，batchInProgress 恒 false。
-      return {
-        records: this.enhanceSubagentDetails(
-          sessionId,
-          records,
-          { cwd: target.cwd, filePath: target.filePath },
-        ),
-        oversize,
-        found: true,
-        batchInProgress: false,
-      }
-    }
+    if (!target) return { records: [], found: false, batchInProgress: false }
+    // 读请求只读内存派生视图（流式扫描冷启动 + 续读游标，任意文件大小统一路径——
+    // 2026-12-31 废弃 32MB oversize 分流与旧格式兼容读路径）。
     const cache = this.ensureRecordEntriesCache(sessionId)
     // target 透传 = 查询核对素材（[U1 续读化] size/游标核对，见 ensureProjection 注释）
     const projection = this.ensureProjection(sessionId, cache, target)
@@ -1508,7 +1451,6 @@ export class SessionRecords {
         Array.from(projection.subagents.values()),
         { cwd: target.cwd, filePath: target.filePath },
       ),
-      oversize: false,
       found: true,
       batchInProgress,
     }
@@ -1715,20 +1657,12 @@ export class SessionRecords {
    *
    * 文件不存在、无 plan-state entry 等「从未进过 plan」形态归一为「未激活」缺省 View
    * （INACTIVE_PLAN_STATE_VIEW，对齐 extension DEFAULT_PLAN_STATE——RPC reply 契约
-   * planState 无 null 域，GUI 端 isActive:false 即不渲染 PlanModeBar）；oversize（>32MB
-   * v1 巨文件时代会话）同归缺省 View（验收条款③降级形态，warnOversizeOnce 每会话一次）。
+   * planState 无 null 域，GUI 端 isActive:false 即不渲染 PlanModeBar）。
    */
   async getPlanState(sessionId: string): Promise<PlanStateView> {
     // [U2 D5] 查询定位走直查单点（与 getSubagents 同理）。
     const target = this.resolveQuerySessionRef(sessionId)
     if (!target) return INACTIVE_PLAN_STATE_VIEW
-    // oversize 分流（与 getSubagents 同位）：v1 巨文件走旧格式惰性兼容读路径
-    // 族，续读核对对其跳过（reconcileProjectionOnQuery 上界门）——plan 无列表语义，降级
-    // 为「未激活」缺省 View 即降级形态本体（对齐退役前 extractor 的 oversize 语义）。
-    if (isSessionFileOversize(target.filePath)) {
-      this.warnOversizeOnce(sessionId, 'plan')
-      return INACTIVE_PLAN_STATE_VIEW
-    }
     const cache = this.ensureRecordEntriesCache(sessionId)
     // target 透传 = 查询核对素材（[U1 续读化] size/游标核对；plan 派生随同一次核对续读推进）
     this.ensureProjection(sessionId, cache, target)

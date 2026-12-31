@@ -25,12 +25,9 @@ export class ConnectionOutboundQueue {
   private awaitingDrain = false
   private overflowed = false
   private closeAfterFlush = false
-  private closeTimer: NodeJS.Timeout | null = null
 
   constructor(
     private readonly socket: net.Socket,
-    /** 排空等待上界：对端持续不读时兜底 destroy（显式失败动作的回收层有界兜底）。 */
-    private readonly flushTimeoutMs: number,
   ) {}
 
   get pendingBytes(): number {
@@ -88,25 +85,17 @@ export class ConnectionOutboundQueue {
 
   /**
    * 连接级溢出收尾：不再写完即 destroy（排队的 error 帧会丢），等队列排空后 end；
-   * 对端持续不读时由 flushTimeoutMs 兜底 destroy。
+   * 纯事件驱动（2026-12-31 ADR-0190 对齐）：删除 1s 不排空即 destroy 的时间窗，
+   * 对端持续不读时挂起等待 drain（数据不丢），容量再次溢出由容量上限事实裁决。
    */
   beginCloseAfterFlush(): void {
     if (this.closeAfterFlush) return
     this.closeAfterFlush = true
-    this.closeTimer = setTimeout(() => {
-      this.closeTimer = null
-      if (!this.closeAfterFlush || this.socket.destroyed) return
-      this.socket.destroy()
-    }, this.flushTimeoutMs)
     this.finishIfDrained()
   }
 
-  /** 连接销毁：丢弃未写出帧（逐个释放 per-channel 计数）、清定时器。 */
+  /** 连接销毁：丢弃未写出帧（逐个释放 per-channel 计数）。 */
   dispose(): void {
-    if (this.closeTimer !== null) {
-      clearTimeout(this.closeTimer)
-      this.closeTimer = null
-    }
     this.closeAfterFlush = false
     for (const frame of this.frames) frame.onDequeued?.()
     this.frames = []
@@ -118,10 +107,6 @@ export class ConnectionOutboundQueue {
     if (!this.closeAfterFlush || this.socket.destroyed) return
     if (this.frames.length > 0 || this.awaitingDrain) return
     this.closeAfterFlush = false
-    if (this.closeTimer !== null) {
-      clearTimeout(this.closeTimer)
-      this.closeTimer = null
-    }
     try {
       this.socket.end()
     // eslint-disable-next-line taste/no-silent-catch -- 半关闭竞态：无需再关

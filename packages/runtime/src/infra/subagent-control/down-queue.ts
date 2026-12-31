@@ -16,6 +16,8 @@ export type DownStdin = {
   destroyed: boolean
   write(chunk: string): boolean
   once(event: 'drain', listener: () => void): unknown
+  /** 半关闭 stdin（排干内核缓冲后发送 EOF；fake 可不实现）。 */
+  end?(): unknown
 }
 
 export type ChannelDownQueueDeps = {
@@ -36,6 +38,8 @@ export class ChannelDownQueue {
   private pending: Array<{ line: string; bytes: number }> = []
   private pendingBytes = 0
   private awaitingDrain = false
+  private endRequested = false
+  private eofSent = false
 
   constructor(private readonly deps: ChannelDownQueueDeps) {}
 
@@ -61,6 +65,16 @@ export class ChannelDownQueue {
     }
     // write false = 本帧已被 Node 受理并在 drain 前写出：只登记等待，绝不入队重写。
     if (!ok) this.armDrain(stdin)
+  }
+
+  /**
+   * 保序半关闭（engine_close 事件驱动）：先把已入队未写的帧全部写入 stdin，再发送
+   * EOF——薄壳的 armEngineSelfDestruct 监听 stdin EOF 立即自灭并收割自身进程组，
+   * runtime 随后由 OS 'exit' 事件完成 finalizeClosed（全程无定时器/时间窗）。
+   */
+  end(): void {
+    this.endRequested = true
+    this.endStdinIfDrained()
   }
 
   /** 通道终结：释放队列并把连接级聚合计数扣回。 */
@@ -98,6 +112,10 @@ export class ChannelDownQueue {
 
   private flush(): void {
     this.awaitingDrain = false
+    if (this.endRequested && this.pending.length === 0) {
+      this.endStdinIfDrained()
+      return
+    }
     const stdin = this.deps.getStdin()
     if (stdin === undefined || stdin === null || stdin.destroyed) return
     while (this.pending.length > 0) {
@@ -116,6 +134,20 @@ export class ChannelDownQueue {
         this.armDrain(stdin)
         return
       }
+    }
+    if (this.endRequested) this.endStdinIfDrained()
+  }
+
+  private endStdinIfDrained(): void {
+    if (!this.endRequested || this.eofSent || this.pending.length > 0 || this.awaitingDrain) return
+    this.eofSent = true
+    const stdin = this.deps.getStdin()
+    if (stdin === undefined || stdin === null || stdin.destroyed) return
+    try {
+      stdin.end?.()
+    } catch (e) {
+      // stdin 已随引擎退出销毁（EPIPE/ERR_STREAM_DESTROYED）——exit 链路接管
+      logger.debug(`[subagent-control] stdin.end failed (exit path takes over) channelId=${this.deps.channelId}: ${toErrorMessage(e)}`)
     }
   }
 }

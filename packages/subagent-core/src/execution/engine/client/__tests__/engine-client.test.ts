@@ -2317,21 +2317,22 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
   describe("传输错误码面（验收②）", () => {
     /**
-     * runtime open 超时裁决的回包形态（control-server abortOpening → engine_open_failed
-     * {engine_open_timeout}）：客户端无 open 时间窗（ADR-0190），超时码只能由 runtime 帧裁决。
+     * runtime 拒开裁决的回包形态（engine_open_failed）：客户端与 runtime 均无 open
+     * 时间窗（ADR-0190，runtime open_timeout 已于 2026-12-31 退役），失败只能由 runtime
+     * 显式裁决帧送达。
      */
-    function openTimeoutFailedFrame(id: unknown): FakeFrame {
+    function runtimeRejectOpenFrame(id: unknown, code = "engine_backpressure_overflow"): FakeFrame {
       return {
         v: SUBAGENT_CONTROL_PROTOCOL_VERSION,
         kind: K.engineOpenFailed,
         id,
-        code: "engine_open_timeout",
-        message: "engine_open timed out after 10000ms",
-        recovery: "Check the engine executor and entryPath; retry with a fresh request id.",
+        code,
+        message: "engine open rejected by runtime",
+        recovery: "Close idle engine channels before opening more.",
       };
     }
 
-    it("engine_open_timeout：静默 runtime 不在本端判超时（open 挂起）；runtime 裁决超时帧 → open 以超时码 reject", async () => {
+    it("open 无超时：静默 runtime 不在本端判超时（open 挂起）；runtime 裁决拒开帧 → open reject", async () => {
       const server = await startServer();
       server.holdOpen = true;
       const silent = makeTransport(server);
@@ -2346,9 +2347,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(settled).toBe(false);
 
       server.holdOpen = false;
-      server.onEngineOpen = (socket, frame) => server.sendControl(socket, openTimeoutFailedFrame(frame.id));
+      server.onEngineOpen = (socket, frame) => server.sendControl(socket, runtimeRejectOpenFrame(frame.id));
       const adjudicated = makeTransport(server);
-      await expect(adjudicated.open(makeSpec())).rejects.toMatchObject({ code: "engine_open_timeout" });
+      await expect(adjudicated.open(makeSpec())).rejects.toMatchObject({ code: "engine_backpressure_overflow" });
     });
 
     it("迟到 engine_opened（本端 pending 已被 runtime 失败裁决清掉）→ 丢弃并补发 engine_close（不让 runtime 留下无人认领的通道）", async () => {
@@ -2364,8 +2365,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await waitForSocket(() => server.frames.some((f) => f.kind === K.engineOpen), "engine_open sent");
       const openId = server.frames.find((f) => f.kind === K.engineOpen)?.id;
       // pending 被清的可达路径 = runtime 对该 open 先作失败裁决（本端已无 open 超时窗）
-      server.sendToAll(openTimeoutFailedFrame(openId));
-      await expect(opening).rejects.toMatchObject({ code: "engine_open_timeout" });
+      server.sendToAll(runtimeRejectOpenFrame(openId));
+      await expect(opening).rejects.toMatchObject({ code: "engine_backpressure_overflow" });
       server.sendToAll({ v: 1, kind: K.engineOpened, id: openId, channelId: "ch-late", pid: process.pid });
       await waitForSocket(
         () => server.frames.some((f) => f.kind === K.engineClose && f.channelId === "ch-late"),
@@ -2405,7 +2406,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         // [R2A-N3①] 通道终局（非关闭竞态）不是连接丢失：原 code 透传，不落
         // engine_transport_lost（D10 的 lost 专指 control 连接中途丢失）。
         ["unknown_channel", "unknown_channel"],
-        ["engine_open_timeout", "engine_open_timeout"],
         ["engine_frame_too_large", "engine_frame_too_large"],
         ["engine_backpressure_overflow", "engine_backpressure_overflow"],
         // SDK transport 族 / 引擎透传码原样保留（不重复收敛）。

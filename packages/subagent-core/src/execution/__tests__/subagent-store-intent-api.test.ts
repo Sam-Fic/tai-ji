@@ -18,6 +18,7 @@
 // mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
 
 import * as fs from "node:fs";
+import { recordToSubagent } from "../persistence/subagent-store-rebuild.ts";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -441,6 +442,28 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
         type: "subagent-turn-ended",
         stopReason: "completed",
       });
+    });
+
+    it("turn-ended 同步即写 record stopReason 与读视图（同步返回 boolean、不等引擎退出、不经引擎 RPC）", async () => {
+      const okRec = makeRecord("chat-sr-ok", { turnIndex: 0 });
+      const failRec = makeRecord("chat-sr-fail", { turnIndex: 0 });
+      await store.register(okRec);
+      await store.register(failRec);
+
+      // settleTurn 返回值为同步 boolean（非 Promise）：函数返回的同一拍内存 record、读视图、
+      // .events 文件均已写入 stopReason——不 await 引擎退出、也不向引擎发任何请求。
+      const okRet: boolean = store.settleTurn("chat-sr-ok", { kind: "success", content: "done text", engineStopReason: "stop" });
+      expect(okRet).toBe(true);
+      expect(okRec.stopReason).toBe("stop");
+      expect(recordToSubagent(okRec).stopReason).toBe("stop");
+      expect(recordToSubagent(okRec).status).toBe("idle");
+      expect(lastRunLogEvent(manifestDir, "chat-sr-ok")).toMatchObject({ type: "subagent-turn-ended", stopReason: "stop" });
+
+      const failRet: boolean = store.settleTurn("chat-sr-fail", { kind: "failed", reason: "engine died before exit" });
+      expect(failRet).toBe(true);
+      expect(failRec.stopReason).toBe("failed");
+      expect(recordToSubagent(failRec).stopReason).toBe("failed");
+      expect(lastRunLogEvent(manifestDir, "chat-sr-fail")).toMatchObject({ type: "subagent-turn-ended", stopReason: "failed" });
     });
 
     it("失败回合：lastError 写原因、result=前值??失败摘要", async () => {

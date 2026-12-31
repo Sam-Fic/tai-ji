@@ -59,7 +59,7 @@
  * - prompt_rejected：pi 对 prompt 命令回 success:false（已送达但被拒绝）——带 pi 的
  *   error 文本，与 not_delivered 分型防误诊（D3 不采用合并条目）；
  * - spawn_handshake_timeout：引擎 spawn 握手窗口超时——runtime/引擎停在
- *   spawn/handshake 的显式失败（control 侧同类失败码 = engine_open_timeout）。
+ *   spawn/handshake 的显式失败。
  */
 export const ENGINE_SPAWN_DELIVERY_ERROR_CODES = [
   "engine_prompt_not_delivered",
@@ -79,16 +79,15 @@ export type EngineSpawnDeliveryErrorCode =
  *   显式可见，不静默回退 local spawn；
  * - transport_lost：control 连接中途丢失（与 engine 自身 crash 区分）——标记不可用、
  *   fan-out 该连接全部 in-flight，不在同一连接重试；
- * - open_timeout：engine_open 超时（runtime spawn/归属卡住）；
  * - frame_too_large：单帧（含 partial-line 缓冲）超 32MB 上限——不截断、按 channel
  *   归因关闭；
  * - backpressure_overflow：channel（32MB/4096 帧）或连接聚合（256MB）待写队列溢出——
  *   不丢帧、不静默，溢出面（channel/connection）标注在 detail。
+ * （engine_open_timeout 已于 2026-12-31 随 runtime open 时间窗一并退役，不再产生。）
  */
 export const ENGINE_TRANSPORT_ERROR_CODES = [
   "engine_transport_unavailable",
   "engine_transport_lost",
-  "engine_open_timeout",
   "engine_frame_too_large",
   "engine_backpressure_overflow",
 ] as const;
@@ -125,9 +124,6 @@ export const ENGINE_TRANSPORT_ERROR_RECOVERY: Record<
   engine_transport_lost:
     "The control connection to the runtime was lost mid-flight (runtime restart or crash). In-flight requests were rejected; " +
     "restart taiji (or wait for the runtime to come back) and re-run the task — the connection is not retried in place.",
-  engine_open_timeout:
-    "The runtime did not finish opening the engine channel in time (spawn/attribution stalled). Check the runtime log " +
-    "(engine opened / kill decision lines), then re-run the task.",
   engine_frame_too_large:
     "A single frame exceeded the control-plane size limit and the channel was closed without truncation. " +
     "Shrink the task/result payload (e.g. point the agent at files instead of inlining them) and re-run.",

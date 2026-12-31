@@ -66,9 +66,9 @@ export function isSubagentControlFrameKind(
  * engine_closed 帧 reason 值域（引擎通道终局归因，D8/D10）：
  * - engine_exit：引擎进程自行退出（code 承载退出码）；
  * - engine_signal：被信号终止（signal 承载信号名）；
- * - killed_by_control：runtime 主动杀组（engine_close 有界等待超时 / 背压溢出 /
- *   连接关闭 fan-out 等控制面裁决）；
- * - open_timeout：engine_open 超时被 runtime 中止杀组（迟到 engine_opened 丢弃）。
+ * - killed_by_control：runtime 主动杀组（背压溢出 / 连接关闭 fan-out / 父通道关闭
+ *   等控制面裁决——engine_close 时间窗杀组与 engine_open 超时杀组已于 2026-12-31
+ *   退役，open_timeout 不再是 closed reason）。
  * 意外退出（engine_exit/engine_signal）→ runtime 无条件 killEngineGroup（D7）；
  * runtime transport 把 reason 映射进 onExit info（stderrTail 同帧携带）。
  */
@@ -76,7 +76,6 @@ export const SUBAGENT_CONTROL_CLOSED_REASONS = {
   engineExit: "engine_exit",
   engineSignal: "engine_signal",
   killedByControl: "killed_by_control",
-  openTimeout: "open_timeout",
 } as const;
 
 export type SubagentControlClosedReason =

@@ -30,10 +30,8 @@
  * services/workflow-next（新域 run log + 领域 apply/replay 复用），本模块只服务 record
  * 记录域。
  *
- * 流式读上界（32MB 预检退役为旧格式兼容路径专属的对应面）：新路径的会话文件
- * 流式扫描（session-file-extraction.ts 的 scanRecordFamilyEntriesFromSessionFile，
- * 按块读 + 行预过滤，扫描字节上界 = READ_PRECHECK_MAX_BYTES）；事件文件按
- * tail 原语只读完整行边界。
+ * 会话文件流式扫描（session-file-extraction.ts 的 scanRecordFamilyEntriesFromSessionFile，
+ * 按块读 + 行预过滤，无文件大小上界）；事件文件按 tail 原语只读完整行边界。
  */
 
 import { readdirSync } from 'node:fs'
@@ -633,12 +631,6 @@ export class SessionEventProjection {
         if (opts.sessionFilePath !== undefined) {
           let offset: number | null = 0
           for await (const scan of scanRecordFamilyInSegments(opts.sessionFilePath, 0, opts.segmentBudgetBytes)) {
-            if (scan === null) {
-              // 扫描字节上界外（oversize 回落）：游标 null（未读语义），与 buildProjection 同形；
-              // 已应用的前片内容幂等留存，下一轮从 0 续读补齐
-              offset = null
-              break
-            }
             projection.applyEntryBatch(scan.entries)
             collectPlanStateEntries(scan.entries, planEntries)
             offset = scan.nextOffset

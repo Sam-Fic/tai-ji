@@ -63,7 +63,7 @@ import type { Credential } from './services/auth/auth-storage.js'
 import type { IPiEngine, PiEventListener } from './services/ports/pi-engine.js'
 import type { IManagedSessionView } from './services/session/types.js'
 import type { DeliverySubmitResult } from './services/session/session-delivery-registry.js'
-import type { OversizeAwareResult } from './services/session/session-records.js'
+import type { SubagentQueryResult } from './services/session/session-records.js'
 import type { CatalogRefreshResult } from './services/provider-catalog-refresh.js'
 
 /**
@@ -259,10 +259,9 @@ export interface ISessionService {
   /**
    * 获取 session 派生的 subagent 列表（从主 session JSONL 的 subagent toolCall/toolResult 提取）。
    * 纯磁盘读取，不依赖 pi 进程活跃。文件不存在或无 subagent 调用时返回空数组。
-   * [RT-4#8] 返回结构化结果：oversize=true（文件 >32MB 预检阈值）时子代理恒空——
-   * 「列表不可用」与「无 subagent」显式分形（reply 透传 oversize 供面板降级提示）。
+   * 返回结构化结果：found=false 与 found=true 空列表显式分形（无 32MB oversize 降级）。
    */
-  getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>>
+  getSubagents(sessionId: string): Promise<SubagentQueryResult<Subagent>>
   /**
    * 获取 subagent 的对话流历史（直读 subagent JSONL，复用 convertPiHistory 转换）。
    * subagentId 对应 Subagent.subagentId，从 getSubagents 结果中查找 sessionFile 路径。

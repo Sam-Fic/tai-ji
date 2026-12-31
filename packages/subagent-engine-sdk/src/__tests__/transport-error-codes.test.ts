@@ -38,12 +38,11 @@ describe("引擎侧 spawn/送达错误码（D10 engine 侧 3 码，u-m2-engine-a
   });
 });
 
-describe("runtime 控制面传输错误码（D10 runtime 侧 5 码，connectOnce preserve 白名单）", () => {
+describe("runtime 控制面传输错误码（D10 runtime 侧 4 码，connectOnce preserve 白名单）", () => {
   it("词表成员精确锁定（D5：connectOnce 原样保留 code 与 recovery，不再包装 engine_crashed）", () => {
     expect([...ENGINE_TRANSPORT_ERROR_CODES]).toEqual([
       "engine_transport_unavailable",
       "engine_transport_lost",
-      "engine_open_timeout",
       "engine_frame_too_large",
       "engine_backpressure_overflow",
     ]);
@@ -62,17 +61,17 @@ describe("runtime 控制面传输错误码（D10 runtime 侧 5 码，connectOnce
 });
 
 describe("全族共同契约（验收条款①：^engine_ pattern + 家族分离）", () => {
-  it("8 码全部过 ^engine_ 前缀（协议 error 帧 code 词法约束 schema.ts protocolErrorSchema pattern）", () => {
+  it("7 码全部过 ^engine_ 前缀（协议 error 帧 code 词法约束 schema.ts protocolErrorSchema pattern）", () => {
     const all = [...ENGINE_SPAWN_DELIVERY_ERROR_CODES, ...ENGINE_TRANSPORT_ERROR_CODES];
-    expect(all).toHaveLength(8);
+    expect(all).toHaveLength(7);
     for (const code of all) {
       expect(code).toMatch(/^engine_/);
     }
   });
 
-  it("家族分离：两族 8 码互不重复且都不进 ENGINE_PROTOCOL_ERROR_CODES 主词表（主词表=引擎 error 帧+core 同步拦截核心集，13 成员不扩）", () => {
+  it("家族分离：两族 7 码互不重复且都不进 ENGINE_PROTOCOL_ERROR_CODES 主词表（主词表=引擎 error 帧+core 同步拦截核心集，13 成员不扩）", () => {
     const all = [...ENGINE_SPAWN_DELIVERY_ERROR_CODES, ...ENGINE_TRANSPORT_ERROR_CODES];
-    expect(new Set(all).size).toBe(8);
+    expect(new Set(all).size).toBe(7);
     const core = new Set<string>(ENGINE_PROTOCOL_ERROR_CODES);
     for (const code of all) {
       expect(core.has(code)).toBe(false);

@@ -491,7 +491,7 @@ export class EngineClient {
   /**
    * 连接失败的对外错误收口（[ADR-0122] 单次失败即显式上报 + 标记不可用，无自动重建）：
    * transport 错误码白名单原样 preserve（不包装成 engine_crashed）：runtime 通道的
-   * transport_unavailable/lost/open_timeout/frame_too_large/backpressure_overflow 与协议
+   * transport_unavailable/lost/frame_too_large/backpressure_overflow 与协议
    * 版本越界同属「错误即语义」面（impl-plan u-m3-local 验收②）；其余（含 engine_not_found
    * 等启动解析错误）维持既有 engine_crashed 包装。
    */
