@@ -68,8 +68,8 @@ export type FailureCause =
 /** [S-1-4] 跨包类型锁：本文件手写 FailureCause 与 wire 校验权威（extension-protocol
  * subagent-bg-notify 的 TypeBox schema Static = FailureCauseContract；subagent-core
  * execution/pi/types.ts 亦别名对齐到该权威）双向可赋值——任一侧 class/kind 词表、
- * engine 前缀面（`engine_${string}` ↔ schema ^engine_.*$ 模板字面量）或可选字段
- * 形态漂移即编译红。
+ * engine 前缀面（`engine_${string}`；wire schema 只能给下界 minLength:7，pattern 是
+ * 契约判定器越界关键词）或可选字段形态漂移即编译红。
  */
 export const FAILURE_CAUSE_CONTRACT_LOCK: AssertMutuallyAssignable<FailureCause, FailureCauseContract> = true
 

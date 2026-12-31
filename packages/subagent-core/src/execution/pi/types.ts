@@ -131,8 +131,9 @@ export type FailureRetryability = true | false | "conditional";
 
 // [S-1-4] FailureCause 单源 = extension-protocol subagent-bg-notify 的 TypeBox schema
 // Static（FailureCauseContract）：wire 校验值域与 TS 类型同一出处（engine kind =
-// `engine_${string}` 模板面，schema 侧以 ^engine_.*$ 模板字面量对齐，消除 minLength:8
-// 与模板的值域劈叉）。本文件别名 re-export，不再手写副本。
+// `engine_${string}` 模板面；wire schema 只能停在下界 minLength:7——pattern 是契约
+// 判定器越界关键词，出现即 COMPAT_UNDECIDABLE，前缀面由模板类型与运行时
+// startsWith('engine_') 准入门承载）。本文件别名 re-export，不再手写副本。
 export type FailureCause = FailureCauseContract;
 
 
