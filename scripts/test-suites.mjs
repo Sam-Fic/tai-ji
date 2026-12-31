@@ -119,6 +119,9 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-log-level-ssot.test.mjs',
   'scripts/__tests__/check-extension-features.test.mjs',
   'scripts/__tests__/cache-probe.test.mjs',
+  // chat-enter 入场动画登记门禁自测（透明帧滞留防再发，install-hooks.sh 挂载点同文件族）；
+  // ci.yml scripts guards run 行需同步追加本文件
+  'scripts/__tests__/check-chat-entrance-registry.test.mjs',
 ]
 
 /**

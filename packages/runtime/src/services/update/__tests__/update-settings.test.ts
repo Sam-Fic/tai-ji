@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  CORRUPT_UPDATE_SETTINGS_FALLBACK,
   DEFAULT_UPDATE_SETTINGS,
   UPDATE_SOURCE_PREFS,
   getUpdateSettings,
@@ -57,9 +58,9 @@ describe('update-settings（runtime 迁移）', () => {
     expect(JSON.parse(readFileSync(settingsFile(), 'utf-8'))).toEqual(merged)
   })
 
-  it('损坏 JSON / 非法字段逐字段回退默认值', () => {
+  it('损坏 JSON → fail-closed 默认（autoUpdate 关闭）；非法字段逐字段回退默认值', () => {
     writeFileSync(settingsFile(), '{ not json')
-    expect(getUpdateSettings(updateDir)).toEqual(DEFAULT_UPDATE_SETTINGS)
+    expect(getUpdateSettings(updateDir)).toEqual(CORRUPT_UPDATE_SETTINGS_FALLBACK)
 
     writeFileSync(
       settingsFile(),

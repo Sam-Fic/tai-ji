@@ -10,8 +10,6 @@
  */
 export default {
   sideDrawer: {
-    /** Live-stream degraded notice (mirror seq gap → runtime stopped publishing; disk is authoritative, reload for full history) */
-    subagentStreamDegraded: 'Live stream degraded — content follows the saved transcript; reload for the full history',
     /** Stop-reason hover title (SubagentTab header subagent-stop-reason; pre-existing missing key backfilled) */
     subagentStopReason: 'Last round stop reason',
     /** Last-round failure cause hover title (subagent-observability §3.4 u8: lastTurn.failure fact) */

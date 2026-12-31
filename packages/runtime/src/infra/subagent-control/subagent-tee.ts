@@ -21,10 +21,15 @@
  * 的只读派生视图（形状与 session.getSubagentStreamState reply payload 逐字段一致），供 RPC 层
  * 原样透传；不保留任何 delta 历史或切分边界索引（拉取语义 = 当前全量状态，非历史区间）。
  *
- * [M3 D6 degraded]：镜像 seq 空洞（写侧丢弃/丢失）由读取侧检测并调用
- * {@link SubagentTee.markDegraded}——此后停止发布 live entries/chunks（feed 变 no-op），
- * getStreamState 以 `degraded: true` 显式标注；reload 仍从 pi session/JSONL 恢复完整历史
- * （tee 是实时派生视图，不是第二份权威）。
+ * [M3 D6 degraded → subagent-live-stream-resync 修订]：镜像 seq 空洞由读取侧检测并调用
+ * {@link SubagentTee.resync}（复位帧状态、跳到下一个 assistant message_start 继续 live），
+ * 前端重拉历史补齐空洞——空洞不再降级。首次重拉早于空洞后 assistant entry 落盘（pi
+ * 在 message_end 才写 JSONL），故退出 resync 的 message_start 边界再发一条同区间 resync
+ * 帧，让前端补拉落盘后的 entry。`degraded` 收窄为「tee 放弃」这一真失败态
+ * （连续翻译失败 {@link TEE_MAX_CONSECUTIVE_FAILURES} 次）：此后停止发布 live
+ * entries/chunks（feed 变 no-op），getStreamState 以 `degraded: true` 显式标注；放弃态
+ * 不做 UI 呈现（仅 runtime warn + 该快照字段），reload 仍从 pi session/JSONL 恢复完整
+ * 历史（tee 是实时派生视图，不是第二份权威）。
  *
  * entry 原样透传（不在此层做内容截断）：image 块（toolResult content 的 base64）与
  * 输出文本的 live 可见性依赖完整透传，此前本层曾对 >256KB 的 toolResult 做整体替换
@@ -49,6 +54,7 @@ import { toErrorMessage } from '../../utils/errors.js'
 import { translate } from '../pi/event-adapter.js'
 import type { PiEvent } from '../pi/pi-protocol.js'
 import type { PiTranslatedEvent } from '../../services/session/types.js'
+import { PI_EVENT } from '../pi/pi-protocol.js'
 
 /** 连续失败放弃阈值（§4.3：如 ≥50）。 */
 export const TEE_MAX_CONSECUTIVE_FAILURES = 50
@@ -89,9 +95,11 @@ export type SubagentTeeStreamState = {
   /** 当前消息累积全文（textAccumulated 的 split('\n') 形态，与旧 stream_delta payload 的 lines 同形）。 */
   lines: string[]
   /**
-   * [M3 D6] 镜像降级标注（additive，缺省不出现）：seq 空洞/镜像丢弃 → true；此后
-   * live 发布已停止，drawer 显式提示 reload 查看完整历史。非降级形态不带本字段
-   * （既有消费方逐字段相等断言不破）。
+   * [subagent-live-stream-resync 修订] tee 放弃标注（additive，缺省不出现）：连续翻译失败
+   * 放弃该子代理 tee 分支 → true；此后 live 发布已停止，由 runtime warn + 本字段
+   * observability 承载（无前端 UI 呈现，reload 从 pi session/JSONL 恢复完整历史）。
+   * seq 空洞不再产生本标注（resync 收敛，found:false 既有语义）。非放弃形态不带本
+   * 字段（既有消费方逐字段相等断言不破）。
    */
   degraded?: boolean
 }
@@ -125,7 +133,18 @@ export class SubagentTee {
   }
   private consecutiveFailures = 0
   private _abandoned = false
-  private _degraded = false
+  /**
+   * [subagent-live-stream-resync] seq 空洞后的复位中标志：resync() 置位，handleLine 跳过
+   * 所有行直到翻译出 assistant message_start 边界（空洞后唯一无猜测的复位边界——翻译层对
+   * user/toolResult 的 message_start 产 noop，见 event-adapter handleMessageStart）。
+   */
+  private _resyncing = false
+  /**
+   * [subagent-live-stream-resync] 本次 resync 的 gap 区间（resync() 写入）：退出 resyncing
+   * 的边界补发 resync 帧时复用同一区间。
+   */
+  private _resyncGapFromSeq = 0
+  private _resyncGapToSeq = 0
   private readonly virtualId: string
 
   constructor(private readonly opts: SubagentTeeOptions) {
@@ -142,23 +161,44 @@ export class SubagentTee {
     return this._abandoned
   }
 
-  /** 镜像是否已降级（M3 D6：seq 空洞/帧损坏 → 停止发布，状态查询带 degraded 标注）。 */
+  /**
+   * tee 是否已放弃（读口名保持 degraded：M3 D6 既有消费方不变；语义收窄 = 仅 tee 放弃态
+   * ——seq 空洞已改走 resync 收敛，不再进入本位）。getStreamState 的 degraded 标注同源。
+   */
   get degraded(): boolean {
-    return this._degraded
+    return this._abandoned
   }
 
   /**
-   * [M3 D6] 标记降级：停止后续 live 发布（feed 变 no-op），getStreamState 带
-   * `degraded: true`。幂等；不 dispose（状态快照保留给查询，reload 路径不受影响）。
+   * [subagent-live-stream-resync] seq 空洞复位：帧状态全量重置后进入 resyncing 态——
+   * 后续行被跳过，直到翻译出 assistant `message.message_start` 边界（handleLine）才恢复
+   * live 消费。空洞丢的事件类型不可知；若丢的是 message_start，直接放开 feed 会让后续
+   * delta 以「已定稿 msgSeq、deltaSeq = 0」拼到已定稿消息上——tee 侧跳边界是结构性保证。
+   *
+   * gap 区间（读取侧从镜像 seq 推导，缺省 0/0）随复位保存：退出 resyncing 的边界会
+   * 补发一条同区间 resync 帧（见 handleLine），让前端补拉首次重拉后才落盘的 entry。
+   *
+   * `msgSeq` 保留不重置：它是前端面向的序号，重置会与定稿水位（前端 sealedMsgSeq）碰撞。
+   * 幂等（重复调用只重申同一状态）；abandoned / 已 dispose（state=null）时 no-op（放弃态
+   * 不复活，空洞收敛让位于真失败）。
    */
-  markDegraded(): void {
-    this._degraded = true
+  resync(gapFromSeq = 0, gapToSeq = 0): void {
+    if (this._abandoned || this.state === null) return
+    this._resyncing = true
+    this._resyncGapFromSeq = gapFromSeq
+    this._resyncGapToSeq = gapToSeq
     this.lineBuffer = ''
+    const state = this.state
+    state.currentMessageId = undefined
+    state.toolCallContentIndex.clear()
+    state.textAccumulated = ''
+    state.deltaSeq = 0
+    state.inFlight = false
   }
 
-  /** 镜像字节入口（同一子代理的读取侧按到达顺序喂入；降级/放弃后为 no-op）。 */
+  /** 镜像字节入口（同一子代理的读取侧按到达顺序喂入；放弃后为 no-op，resyncing 态内部跳行）。 */
   feed(bytes: Buffer): void {
-    if (this._abandoned || this._degraded || this.state === null) return
+    if (this._abandoned || this.state === null) return
     this.lineBuffer += bytes.toString('utf-8')
     // 仅处理完整行；残留尾部留缓冲等下一批字节
     let nl = this.lineBuffer.indexOf('\n')
@@ -197,7 +237,7 @@ export class SubagentTee {
   getStreamState(): SubagentTeeStreamState {
     const state = this.state
     if (state === null || !state.inFlight) {
-      return this._degraded
+      return this.degraded
         ? { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true }
         : { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
     }
@@ -207,8 +247,60 @@ export class SubagentTee {
       lastDeltaSeq: state.deltaSeq - 1,
       lines: state.textAccumulated.split('\n'),
     }
-    if (this._degraded) snapshot.degraded = true
+    if (this.degraded) snapshot.degraded = true
     return snapshot
+  }
+
+  /**
+   * resync 退出边界判定（review BL-2/DG-2）：
+   * - assistant message_start：翻译层对 user/system/toolResult 的 message_start 产 noop
+   *   （event-adapter handleMessageStart），故「可见的 message_start」恒为 assistant 消息开始；
+   * - assistant message_end：自包含 entry（不依赖帧累积状态），尾段空洞（末条 assistant 消息
+   *   内，无后续 message_start）靠它退出 resync 并消费 entry。
+   * run/turn 收尾（agent_end/turn_end，pi 侧 NULL_EVENTS 翻译为空）是最后一档强制退出点，
+   * 由 handleLine 结合原始 event.type 判定——否则 _resyncing 永不清位、第二条 resync 帧
+   * 永不发出，末条消息在已打开 drawer 静默缺失。
+   */
+  private isResyncExitBoundary(translated: PiTranslatedEvent[]): boolean {
+    return translated.some((ev) => {
+      if (ev.kind !== 'message') return false
+      if (ev.message.type === 'message.message_start') return true
+      if (ev.message.type !== 'message.message_end') return false
+      const entry = (ev.message.payload as { entry?: unknown }).entry as PiMessageEntry | undefined
+      return entry?.message?.role === 'assistant'
+    })
+  }
+
+  /**
+   * resync 态门禁（review BL-2/DG-2）：非退出边界返回 false（调用方丢弃本事件）；退出边界
+   * 清位并补发一条同区间 resync 帧后返回 true。run 收尾（agent_end/turn_end，翻译为空）
+   * 无 message 边界时强制退出（warn 留痕）。
+   */
+  private tryExitResync(translated: PiTranslatedEvent[], eventType: string): boolean {
+    const boundarySeen = this.isResyncExitBoundary(translated)
+    const runEnded = eventType === PI_EVENT.agentEnd || eventType === PI_EVENT.turnEnd
+    if (!boundarySeen && !runEnded) return false
+    this._resyncing = false
+    if (!boundarySeen) {
+      logger.warn(
+        `[subagent-tee] resync exited at run end without message boundary subagentId=${this.opts.subagentId} event=${eventType}`,
+      )
+    }
+    // [resync 退出边界补拉] 首次 resync 帧到达瞬间前端就发起第一次历史重拉，早于空洞后
+    // assistant entry 落盘（pi 在 message_end 才写 JSONL）——那段 entry 的 message_end 在
+    // resyncing 期已被跳过。退出边界补发一条同区间 resync 帧，让前端在落盘后再拉一次
+    // 补齐（与首次 resync 帧共用前端 Trailing 去重：连续两次合并为在途一轮 + settle 后
+    // 补跑一次）。只在此发一次——mirror 的 gap 检测只对 seq 帧生效，不会因本帧再触发。
+    this.opts.publish(this.opts.mainSessionId, {
+      type: 'session.subagentStreamResync',
+      payload: {
+        sessionId: this.opts.mainSessionId,
+        subagentId: this.opts.subagentId,
+        gapFromSeq: this._resyncGapFromSeq,
+        gapToSeq: this._resyncGapToSeq,
+      },
+    })
+    return true
   }
 
   private handleLine(line: string): void {
@@ -222,6 +314,11 @@ export class SubagentTee {
       const state = this.state!
       const entries: Array<PiEntry | PiToolCallEntryForm> = []
       const translated = translate(event, this.virtualId)
+      if (this._resyncing && !this.tryExitResync(translated, event.type)) {
+        // 跳过不是翻译失败：成功 translate 后主动丢弃，不向放弃阈值累积。
+        this.consecutiveFailures = 0
+        return
+      }
       for (const ev of translated) {
         this.consumeEvent(ev, state, entries)
       }

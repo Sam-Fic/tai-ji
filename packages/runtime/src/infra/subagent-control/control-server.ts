@@ -1079,7 +1079,7 @@ export class SubagentControlServer {
     })
 
     // fd3 = raw mirror 通道（TAIJI_ENGINE_RAW_MIRROR=1 宣告；stdio[3] 在 spawn 时开启）。
-    // 字节流 → SubagentMirrorHub（NDJSON 行解析 + seq 空洞→degraded + SubagentTee +
+    // 字节流 → SubagentMirrorHub（NDJSON 行解析 + seq 空洞→resync + SubagentTee +
     // 磁盘镜像 pi-subagent-*.jsonl）；data 监听即进入 flowing（无需 resume），流错误不逃逸。
     const mirrorStream = child.stdio[3]
     if (mirrorStream !== null && mirrorStream !== undefined

@@ -15,7 +15,7 @@
 <template>
   <div
     class="agg-expanded flex flex-col"
-    :class="bodyIn ? 'agg-body-in' : ''"
+    :class="bodyIn ? 'agg-body-in chat-enter' : ''"
     data-testid="agg-expanded"
   >
     <div
@@ -23,7 +23,7 @@
       :key="row.key"
       v-memo="rowMemoDeps(row, i)"
       v-bind="rowAnchorAttrs"
-      class="agg-row-in"
+      class="agg-row-in chat-enter"
       :data-testid="`agg-row-${i}`"
     >
       <SegmentThinkingRow

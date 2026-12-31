@@ -10452,6 +10452,32 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "host-bridge 子桥消费面接线回归（fs-pool 门控池：自建 mkdtemp 自删；通道经 setHostBridgeChannel 真槽 + 版本校验装配）。"
+    },
+    {
+      "id": "E2E-CHATENTER-01",
+      "summary": "chat-enter 一次性入场动画登记门禁：from/0% 帧 opacity:0 的一次性入场动画，消费类使用串必须挂 chat-enter 标记（登记点 renderer style.css 的 .app-hidden 放行规则 + aggregate-motion.css 的 .turn-offscreen 跳终态规则），两处规则在位且语义正确——透明帧滞留（d0a54b997 家族）防再发",
+      "scope": [
+        ".githooks/check_chat_entrance_registry.mjs",
+        ".githooks/install-hooks.sh",
+        "scripts/__tests__/check-chat-entrance-registry.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": ".githooks/check_chat_entrance_registry.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-chat-entrance-registry.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm exec vitest run scripts/__tests__/check-chat-entrance-registry.test.mjs",
+      "owner": "scripts/",
+      "authority": "packages/renderer/src/style.css#对话内容的一次性入场动画从",
+      "note": "判定唯一源 = .githooks/check_chat_entrance_registry.mjs（候选解析 / 扫描范围同文件）；对消费处的强制拦截不经本对账（pre-commit 直跑检查本体），本 rule 只看护判定语义自身的回归。设计取舍（B 源采 animation:none 跳终态而非 paused）记录于 aggregate-motion.css 注释。"
     }
   ]
 }

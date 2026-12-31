@@ -352,8 +352,8 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     }
   })
 
-  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见；subagentId 过滤', async () => {
-    // done record：无接入拉取（避免拉取响应 found:false 把降级位覆盖回 false——拉取快照是权威源）
+  it('[subagent-live-stream-resync] resync 帧（主 sid 路由）→ chatStore.resyncSubagentStream 被调（清中间态 + 历史重拉）；subagentId 过滤', async () => {
+    // done record：无接入拉取（零基线，resync 调用次数只来自测试驱动帧）
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
@@ -361,26 +361,24 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     try {
       await settle(wrapper)
 
-      // 生产路由按 payload.sessionId = 主 sid 走主键订阅；双键共用同一 handler 函数对象——
-      // 断言主键注册点与虚拟分区键是同一函数（接线不漂移），经 handler 直接驱动。
       const handler = streamHandler()
-      const mainCall = vi.mocked(events.on).mock.calls.findLast(([key]) => key === MAIN_SID)
-      expect(mainCall?.[1]).toBe(handler)
+      const chatStore = useChatStore()
+      const resyncSpy = vi.spyOn(chatStore, 'resyncSubagentStream')
+      // open 加载已拉过一次历史：基线计数须在驱动帧前记录（否则重拉不发生的断言也能过）
+      const historyCallsBefore = vi.mocked(sessionApi.getSubagentHistory).mock.calls.length
 
-      const bar = () => wrapper.find('[data-testid="subagent-stream-degraded"]')
-      expect(bar().exists()).toBe(false)
-
-      // subagentId 过滤：非本子代理的降级帧不分派（降级位保持 false）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: 'sub-other' } })
+      // subagentId 过滤：非本子代理的 resync 帧不分派
+      handler({ type: 'session.subagentStreamResync', payload: { sessionId: MAIN_SID, subagentId: 'sub-other', gapFromSeq: 0, gapToSeq: 0 } })
       await settle(wrapper)
-      expect(bar().exists()).toBe(false)
+      expect(resyncSpy).not.toHaveBeenCalled()
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore)
 
-      // 命中本子代理：一次性信号直写降级位 → 提示条可见（无任何 chunk/拉取参与）。
-      // 本文件用真实 i18n（非 key 回显桩）——断言 zh-CN 实文（i18n key 锚见 SubagentTab.degraded.test.ts）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: SUB_ID } })
+      // 命中本子代理：清中间态 + 历史重拉（空洞经客户端补读收敛，ADR-0122 ③）
+      handler({ type: 'session.subagentStreamResync', payload: { sessionId: MAIN_SID, subagentId: SUB_ID, gapFromSeq: 3, gapToSeq: 3 } })
       await settle(wrapper)
-      expect(bar().exists()).toBe(true)
-      expect(bar().text()).toContain('实时流已降级')
+      expect(resyncSpy).toHaveBeenCalledWith(VIRTUAL_ID, SUB_ID)
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore + 1) // 重拉同一数据链（+1）
+      expect(sessionApi.getSubagentHistory).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
     } finally {
       wrapper.unmount()
     }

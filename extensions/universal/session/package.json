@@ -57,7 +57,7 @@
   ],
   "scripts": {
     "typecheck": "npx tsc --noEmit",
-    "test": "vitest run --pool=threads",
+    "test": "vitest run --pool=threads --maxWorkers=1",
     "test:watch": "vitest"
   },
   "dependencies": {

@@ -100,7 +100,7 @@ export function useProcessAggregateState(params: {
     params.turnStreaming.value &&
     !params.segment.value.followedByText &&
     params.segment.value.members.length === 1
-      ? 'agg-enter'
+      ? 'agg-enter chat-enter'
       : ''
   return { isLive, expanded, toggleExpanded, entranceClass }
 }

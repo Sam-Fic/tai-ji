@@ -64,7 +64,7 @@
          自启 turn（user:null 无 trigger）两者皆不渲染。 -->
     <div
       v-else-if="turn.trigger === 'bg-notify' && isWorkingTurn"
-      class="mx-auto flex w-full min-w-0 items-center gap-2 py-1.5 animate-notice-in"
+      class="mx-auto flex w-full min-w-0 items-center gap-2 py-1.5 animate-notice-in chat-enter"
       data-testid="turn-trigger-bgnotify"
     >
       <span class="h-px flex-1 bg-[image:linear-gradient(to_right,transparent,var(--border-strong)_18%,var(--border-strong)_82%,transparent)]" />
@@ -204,7 +204,7 @@
           v-for="unit in traceUnits"
           :key="unitKey(unit)"
           v-memo="unitMemoDeps(unit)"
-          class="trace-blk"
+          class="trace-blk chat-enter"
           :class="unit.kind === 'text' ? 'trace-blk--text' : ''"
           :data-testid="unit.kind === 'notice' ? 'turn-switch-notice' : undefined"
         >

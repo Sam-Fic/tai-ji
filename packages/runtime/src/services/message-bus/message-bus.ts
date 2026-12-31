@@ -204,6 +204,11 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // 同款理由）；消费端幂等（降级位单次翻转），回放重复帧零副作用。缺席丢失的兜底 =
   // 接入拉取（session.getSubagentStreamState 的 degraded 字段是权威来源）。
   'session.subagentStreamDegraded': 'stream',
+  // subagent live 流空洞 resync 一次性信号（subagent-live-stream-resync）：低频（每次空洞
+  // 至多一帧）+ 需可靠送达——stream 入 ring（session.subagentStreamDegraded 同款理由）；
+  // 消费端幂等（清中间态 + 在途合并重拉），回放重复帧零副作用（重拉按 message id 去重）。
+  // 缺席丢失的兜底 = 重开 drawer 接入拉取/重拉（与 degraded 同族）。
+  'session.subagentStreamResync': 'stream',
   'terminal.alive': 'stream',
   'terminal.exit': 'stream',
   'terminal.ack': 'stream',

@@ -187,7 +187,7 @@ subagent 运行状态的内存单源（`packages/subagent-core/src/execution/per
 
 - **subagent.stream_chunk 消息型**：唯一的内容推送通道。runtime 对子代理的每个文本增量发一条 `{ sessionId, subagentId, msgSeq, deltaSeq, delta }`，`delta` 是真增量片段（非累积全文）。transient 主题（不分配 seq、不入 ring、不写快照，断连即丢、无回放），推送允许丢失，正确性由拉取收敛兜底。
 - **msgSeq / deltaSeq 双序号**：`msgSeq` = 每个子代理独立的 assistant 消息序号，表达消息边界（产生端从 1 开始——首条 assistant 消息 = 1，message_start 递进；消费端状态机初始 0）；`deltaSeq` = per-message 从 0 递增。消费端按双序号拼合：边界推进（msgSeq 前向变化）开新消息并重置 deltaSeq 期望值；msgSeq 回退（陈旧 chunk）丢弃不推进；序号连续即追加；跳号即失步。
-- **session.getSubagentStreamState RPC**：拉取某 record 当前流状态的只读快照（`SubagentTee` 既有内存状态的派生视图，不新增保留状态）。入参 `{ sessionId, subagentId }`；出参 `{ found, msgSeq, lastDeltaSeq, lines, degraded? }`。`found: false` = 该 record 无进行中流（未开始或已定稿，合法回执非错误）；`found: true` 时 `lines` = 当前消息累积全文（消费端复用现有全量替换入口），`lastDeltaSeq` = 这份全文包含到第几条 delta；`degraded: true`（additive，缺省不出现）= raw mirror 出现 seq 空洞/丢弃，live 视图已停止更新、reload 不受影响。失败走统一 error envelope，无独立错误码词表。
+- **session.getSubagentStreamState RPC**：拉取某 record 当前流状态的只读快照（`SubagentTee` 既有内存状态的派生视图，不新增保留状态）。入参 `{ sessionId, subagentId }`；出参 `{ found, msgSeq, lastDeltaSeq, lines, degraded? }`。`found: false` = 该 record 无进行中流（未开始或已定稿，合法回执非错误）；`found: true` 时 `lines` = 当前消息累积全文（消费端复用现有全量替换入口），`lastDeltaSeq` = 这份全文包含到第几条 delta；`degraded: true`（additive，缺省不出现）= tee 放弃态（连续翻译失败），live 视图已停止更新、reload 不受影响（seq 空洞改走 resync 收敛，不置本字段）。失败走统一 error envelope，无独立错误码词表。
 - **水位（watermark，记录已处理到哪的位置标记）**：`lastDeltaSeq` 在消费端的用法——拉取响应携带的 `lastDeltaSeq` 标记这份全文覆盖到哪条 delta，`<= 水位` 的在途/缓冲 chunk 丢弃，`> 水位` 的按序回放；跨通道（RPC 应答 × 广播）拼接正确性靠水位 + 缓冲回放保证。
 - **sealedMsgSeq**：消费端状态机的定稿水位——已定稿到的最高消息序号，单调推进、从不重置（清除消息按其携带的 msgSeq 置位）。用于丢弃「定稿后同消息序号的晚到拉取响应」，防止已定稿消息被复活。
 
@@ -225,7 +225,7 @@ control 连接上的一次引擎进程生命周期单元（`channelId`）：`eng
 
 ### degraded（live 流降级）
 
-raw mirror 的显式降级标注（additive）：写侧 seq 按 `subagentId` 进程级单调、首条必须为 0；任一 record 首条非 0 或后续非 `last+1`（空洞/丢弃/坏条目）→ 该 record `degraded:true`，停止发布 live 视图，`session.getSubagentStreamState` 响应带 `degraded`，磁盘镜像与 reload 不受影响。可见性 = 拉取触发（订阅建立 / chunk 失步）：drawer 已开且 seq 空洞后无新 chunk 时提示条不即时出现，重开/刷新后 visible；即时推送面未实现。**代码映射**：`packages/runtime/src/infra/subagent-control/{mirror,subagent-tee}.ts`、core `streaming-state-machine.ts`、renderer `SubagentTab.vue`。
+tee 放弃态标注（additive）：写侧 seq 按 `subagentId` 进程级单调、首条必须为 0；首条非 0 或后续前向跳号（seq 空洞）→ runtime 复位 tee（resync）并发 `session.subagentStreamResync` 帧，前端清 chunk 中间态 + 重拉历史补齐空洞（不降级）；重复/倒退帧警告并丢弃。`degraded:true` 仅表示 tee 放弃（连续翻译失败，恒 50 次）：停止发布 live 视图，`session.getSubagentStreamState` 响应带 `degraded`，磁盘镜像与 reload 不受影响；放弃态无 UI 呈现（仅 runtime warn + 快照字段）。**代码映射**：`packages/runtime/src/infra/subagent-control/{mirror,subagent-tee}.ts`、core `streaming-state-machine.ts`。
 
 ### prompt 送达回执（prompt delivery receipt）
 

@@ -138,7 +138,7 @@ const newSessionKbd = computed(() => formatKbd('n'))
   <!-- 可见性闸：非默认模式 + presets 已加载（E7 ①③ 不渲染，避免误报「已删除」） -->
   <div
     v-if="isVisible"
-    class="mode-declaration-row content-col flex min-w-0 animate-notice-in items-center gap-2 py-1.5"
+    class="mode-declaration-row content-col flex min-w-0 animate-notice-in chat-enter items-center gap-2 py-1.5"
     data-testid="mode-declaration-row"
   >
     <!-- 两端渐隐横线（SystemNotice 同规格） -->

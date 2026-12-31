@@ -766,15 +766,14 @@ textarea {
 
 /* 对话内容的一次性入场动画从 opacity:0 起播，失焦时暂停会把新内容永久留在透明帧。
    这些动画均有终点，后台播完即静止；让它们继续完成不恢复持续动画的 GPU 空转。
-   新增内容入场动画必须同步登记此处，真实 Chromium 回归见
+   登记点 = chat-enter 标记类（单一登记处，2026-12-30 起替代手工类名清单）：
+   标记本身零视觉语义，入场动画消费处与动画类同一字符串挂 chat-enter 即完成登记。
+   机器检查 .githooks/check_chat_entrance_registry.mjs 强制「from 帧 opacity:0 的
+   一次性入场动画 ↔ 消费处挂标记」对账；回合级暂停源的对侧登记在
+   packages/ui/src/features/chat/process-aggregate/aggregate-motion.css
+   （.turn-offscreen .chat-enter）。真实 Chromium 回归见
    e2e/visual/hidden-animation-pause.spec.ts。 */
-.app-hidden .agg-text-enter,
-.app-hidden .agg-enter,
-.app-hidden .agg-body-in,
-.app-hidden .agg-row-in,
-.app-hidden .agg-think-tx,
-.app-hidden .animate-notice-in,
-.app-hidden .trace--just-done .trace-blk {
+.app-hidden .chat-enter {
   animation-play-state: running !important;
 }
 

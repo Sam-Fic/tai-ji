@@ -53,7 +53,7 @@
              （justDone）播一次性 notice-in 高亮。工作态与无收纳轮维持原状态字。 -->
         <span
           class="tm-status font-mono text-[length:var(--text-xs)] text-neutral-dim tabular-nums"
-          :class="justDone && foldedSegments.length > 0 ? 'animate-notice-in' : ''"
+          :class="justDone && foldedSegments.length > 0 ? 'animate-notice-in chat-enter' : ''"
         >
           <span v-if="foldedSegments.length > 0" class="lbl inline-flex flex-wrap items-center gap-x-1">
             <template v-for="(seg, i) in foldedSegments" :key="seg.type">

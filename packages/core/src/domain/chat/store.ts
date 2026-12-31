@@ -208,6 +208,13 @@ export interface ChatStoreOptions {
    * 缺省 = chunk 失步拉取 no-op（缓冲保留，见 streaming-state-machine.ts 契约注释）。
    */
   subagentStreamPull?: (virtualId: string, subagentId: string) => Promise<SubagentStreamStateSnapshot>
+  /**
+   * [subagent-live-stream-resync] subagent 历史重拉执行器（core 不直接发 RPC，renderer 层
+   * 注入）。session.subagentStreamResync 帧到达时经此拉全量子代理历史（fetchAndInject →
+   * seedSubagentHistory，按 message id 去重合并）。缺省 = resync 只清 chunk 中间态不重拉
+   * （见 streaming-state-machine.ts resyncSubagentStream 契约注释）。
+   */
+  subagentHistoryResync?: (virtualId: string, subagentId: string) => Promise<unknown>
 }
 
 /** [H1 批内单次 join] 批内 delta 累积态（applyDeltaBatchToInflight 族私有累加器）。 */
@@ -397,6 +404,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     pendingSend,
     clearOccupancy,
     subagentStreamPull: options.subagentStreamPull,
+    subagentHistoryResync: options.subagentHistoryResync,
   })
 
   // ── 派生态 ──
@@ -2622,9 +2630,50 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * （历史为前、既有 live 消息按 id 去重追加），否则下一条 live entry 仍会用只有
    * 帧内消息的缓冲整体替换分区、丢掉刚 fetch 的历史。
    */
+  /**
+   * [subagent-live-stream-resync] 子代理消息稳定身份签名（review DG-1）：live entry 无 id
+   *（reducer 派生 e<N>，apply-entry.ts deriveBaseId）与 reload 历史 id（pi uuid）不交集，
+   * 按 message id 去重恒 miss → 重拉合并/迟到 live entry 会重复插入同一条消息。签名 =
+   * role + 文本归一 + toolCall id 序，供 seedSubagentHistory 合并与 live entry 判重共用。
+   */
+  function subagentMessageSignature(message: Message): string {
+    const content = message.content as unknown
+    let text: string
+    if (typeof content === 'string') text = content
+    else if (Array.isArray(content)) {
+      text = content
+        .map((b) =>
+          b !== null && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string'
+            ? (b as { text: string }).text
+            : JSON.stringify(b),
+        )
+        .join('')
+    } else if (content !== null && typeof content === 'object' && typeof (content as { text?: unknown }).text === 'string') {
+      text = (content as { text: string }).text
+    } else {
+      text = JSON.stringify(content ?? '')
+    }
+    const toolIds = (message.toolCalls ?? []).map((tc) => tc.id).join(',')
+    return `${message.role}|${text}|${toolIds}`
+  }
+
   function seedSubagentHistory(sessionId: string, history: Message[]): void {
     clearEvictedVirtualKey(sessionId)
-    commitMessages(messages, sessionId, truncateToolOutputBatchCached(history, mainProjectedCache))
+    const prev = messages.value.get(sessionId)?.value ?? []
+    const historyIds = new Set(history.map((m) => m.id))
+    const historySigs = new Set(history.map((m) => subagentMessageSignature(m)))
+    // [resync merge] 历史快照不含未定稿消息：在途 streaming 实体（chunk delta 累积，只活在
+    // messages 分区、不在 entryStates 缓冲）整表回写时必须保留，否则正在流的正文被抹掉、
+    // 下一条 delta 从尾字符重新起头（review BL-1）。
+    const streamingTail = prev.filter(
+      (m) =>
+        m.role === 'assistant' &&
+        m.status === 'streaming' &&
+        !historyIds.has(m.id) &&
+        !historySigs.has(subagentMessageSignature(m)),
+    )
+    const merged = streamingTail.length > 0 ? [...history, ...streamingTail] : history
+    commitMessages(messages, sessionId, truncateToolOutputBatchCached(merged, mainProjectedCache))
     const existing = entryStates.get(sessionId)
     if (existing === undefined || existing.state.messages.length === 0) {
       entryStates.set(sessionId, createChatViewStateBuffer(historySeedState(history)))
@@ -2632,9 +2681,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
     const seeded = historySeedState(history)
     const seen = new Set(seeded.messages.map((message) => message.id))
+    const seenSigs = new Set(seeded.messages.map((message) => subagentMessageSignature(message)))
     for (const message of existing.state.messages) {
       if (seen.has(message.id)) continue
+      const sig = subagentMessageSignature(message)
+      // live entry 无 id（派生 e<N>）与历史 uuid 不交集：按内容签名判重（review DG-1）。
+      if (seenSigs.has(sig)) continue
       seen.add(message.id)
+      seenSigs.add(sig)
       seeded.messages.push(message)
     }
     for (const toolCallId of existing.state.deliveredToolResultIds) {
@@ -2827,13 +2881,32 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    */
   const subagentProjectedCache = new WeakMap<Message, Message>()
 
+  /**
+   * [review DG-1] 无 id 的 live entry 是否已以另一 id 空间（history uuid）存在于缓冲区：
+   * 用 applyEntry 在空态派生候选消息，再与 buffer 现有消息按 subagentMessageSignature
+   * 判重。命中 = 同一逻辑消息已在（重拉种子），跳过 feed 防重复。
+   */
+  function isDuplicateLiveSubagentEntry(virtualId: string, entry: PiEntry): boolean {
+    const buf = entryStates.get(virtualId)
+    if (buf === undefined || buf.state.messages.length === 0) return false
+    const derived = applyEntry(createInitialChatViewState(), entry).messages
+    const candidate = derived[derived.length - 1]
+    if (candidate === undefined) return false
+    const sig = subagentMessageSignature(candidate)
+    return buf.state.messages.some((m) => subagentMessageSignature(m) === sig)
+  }
+
   function applySubagentEntries(virtualId: string, entries: Array<PiEntry | PiToolCallEntryForm>): void {
     // [prune-adversarial P-02-2] 重开灌流（access 拉取回填）即解除 LRU 驱逐登记：被驱逐
     // 分区重新驻留，后续 chunk 恢复正常写入（未登记键 delete 幂等 no-op）
     clearEvictedVirtualKey(virtualId)
     // PiEntry 先喂 reducer（fold 顺序敏感：assistant 定稿 → toolResult 的窗口配对回填依赖顺序）
     for (const entry of entries) {
-      if (entry.type !== 'toolCall') applyEntryFrame(virtualId, entry)
+      if (entry.type === 'toolCall') continue
+      // [review DG-1] 无 id 的 live entry 与历史 uuid 消息按内容签名判重，防 resync
+      // 重拉与迟到 live entry 叠加产生重复 assistant 消息。
+      if (entry.type === 'message' && entry.id === undefined && isDuplicateLiveSubagentEntry(virtualId, entry)) continue
+      applyEntryFrame(virtualId, entry)
     }
     // 基线派生视图（无 PiEntry 的纯 toolCall 帧不触发派生视图——分区保持，overlay 直接操作 ref）。
     // 已生成过派生视图的消息引用直接复用上次产物（reducer 不截断、历史 toolCall 原文 MB 级时
@@ -3362,8 +3435,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       streamingStateMachine.sealSubagentStream(virtualId, subagentId, msgSeq)
       touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
     },
-    markSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.markSubagentStreamDegraded(virtualId, subagentId),
-    isSubagentStreamDegraded: (virtualId: string, subagentId: string) => streamingStateMachine.isSubagentStreamDegraded(virtualId, subagentId),
+    resyncSubagentStream: (virtualId: string, subagentId: string) => streamingStateMachine.resyncSubagentStream(virtualId, subagentId),
     clearSubagentChunkState: (virtualId: string, subagentId?: string) => streamingStateMachine.clearSubagentChunkState(virtualId, subagentId),
     clearSubagentChunkStateForSession: (sessionId: string) => streamingStateMachine.clearSubagentChunkStateForSession(sessionId),
     applySubagentEntries,
@@ -3482,7 +3554,6 @@ export type ChatStoreReaders = Pick<
   | 'getBaselinePrependTick'
   | 'getSubmitSeq'
   | 'getHistoryWindow'
-  | 'isSubagentStreamDegraded'
   | 'getDiagnosticsCounts'
 >
 
@@ -3502,7 +3573,7 @@ export type ChatStoreOps = Pick<
   | 'applyBodySnapshot'
   | 'prependHistory' | 'applySubagentStreamDelta' | 'finalizeSubagentStream'
   | 'applySubagentStreamChunk' | 'applySubagentStreamState' | 'requestSubagentStreamState'
-  | 'sealSubagentStream' | 'markSubagentStreamDegraded' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'
+  | 'sealSubagentStream' | 'resyncSubagentStream' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'
   | 'applySubagentEntries' | 'appendUser'
   | 'applyMessageEvent' | 'finalizeSession'
   | 'sealStreamingAssistants'

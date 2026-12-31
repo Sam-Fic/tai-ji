@@ -86,6 +86,7 @@
     "packages/renderer/src/__tests__/session-subagents-fallback.test.ts",
     "packages/renderer/src/__tests__/stores/workflow-next-partition-reactivity.test.ts",
     "packages/renderer/src/components/panel/__tests__/SubagentTab.bundle.test.ts",
+    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-modules-bundle.test.ts",
     "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/scheduler-pane.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts",

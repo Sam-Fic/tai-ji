@@ -1266,6 +1266,27 @@ else
 fi
 
 # ============================================================================
+# 对话域一次性入场动画登记门禁（chat-enter 标记，透明帧滞留防再发）
+#     from/0% 帧 opacity:0 的一次性入场动画被暂停源（.app-hidden / .turn-offscreen）
+#     或 Chromium 动画启动跳过按在透明帧时内容不可见（d0a54b997 实证）。结构性防御 =
+#     chat-enter 标记类：登记点 = packages/renderer/src/style.css（.app-hidden .chat-enter
+#     = running），回合级对侧 = packages/ui/src/features/chat/process-aggregate/
+#     aggregate-motion.css（.turn-offscreen .chat-enter = none）。判定唯一源 =
+#     .githooks/check_chat_entrance_registry.mjs（候选解析 / 范围清单同文件），
+#     单测 scripts/__tests__/check-chat-entrance-registry.test.mjs 进 CI scripts guards。
+#     触发面 = 审计范围两目录树 + 两处登记文件 + tailwind 动画映射 + 检查器本体。
+#     按 R1 惯例不设独立 SKIP 开关，走 SKIP_ALL_CHECKS。
+# ============================================================================
+CHAT_ENTER_STAGED=$(echo "$STAGED_FILES" | grep -E "^packages/ui/src/features/chat/|^packages/renderer/src/components/panel/|^packages/renderer/src/style\.css$|^packages/renderer/tailwind\.config\.ts$|^\.githooks/check_chat_entrance_registry\.mjs$" || true)
+if [ -n "$CHAT_ENTER_STAGED" ]; then
+    echo -e "${BLUE}[INFO] 运行 chat-enter 入场动画登记对账检查...${NC}"
+    if ! node .githooks/check_chat_entrance_registry.mjs; then
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+fi
+
+# ============================================================================
 # 视口字号自动档禁令检查（font-scale-mq / 字号 @media 不复发）
 # ============================================================================
 

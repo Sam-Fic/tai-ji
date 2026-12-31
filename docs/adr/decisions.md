@@ -1778,3 +1778,7 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **包名退役 ≠ 契约退役**：customType 字面量 / 槽键 / 工具名 / 斜杠命令全部冻结（merge-parity 测试族锁定）；旧 npm 包名经别名表归一到新包键，无迁移脚本。合包后消亡的装配缝：`GOAL_INIT_SLOT_KEY` 跨扩展 slot（→ 同包直调）、structured-output 交付门禁的跨包任务表槽（→ 包内直 import `task-store`）；跨扩展反向调用统一收敛到 Host Bridge 协议（`@zhushanwen/extension-protocol/host-bridge`）。
 
 **依据**：包边界造成的假依赖面（跨包 slot / 跨包直 import / 依赖声明清单维护）随合并消除；独立 pi 用户的安装粒度损失（如「只装 todo 不装 goal」）被 mandatory 全装形态抵消，taiji 内置用户无感知。组织原则与机器登记（别名表 / manifest / role 校验 / extension-dependencies.json）即代码单源，本 ADR 记裁决与归宿表。
+
+### ADR-0224 subagent live 流空洞经客户端补读收敛，sticky degraded 退役（2026-12-30 用户裁决，subagent-live-stream-resync）
+
+**裁决**：raw mirror seq 空洞（写侧去队列上限后余量仍存的零星丢帧）不再进入生命周期级 sticky degraded——runtime 检测空洞后 tee 复位并跳到下一个 assistant `message_start` 边界继续 live（翻译层对 user/toolResult 的 start 产 noop，该边界无猜测），发一次 `session.subagentStreamResync` 帧由前端清 chunk 中间态并重拉历史（按 message id 去重合并，已到达的 live entry 不丢）——空洞经客户端补读收敛（ADR-0122 ③ 落地）。首次重拉早于空洞后 assistant entry 落盘（pi 在 message_end 才写 JSONL），故 tee 退出 resync 的 `message_start` 边界再发一条同区间 resync 帧（前端 trailing 去重合并为在途一轮 + 一次补跑），落盘后的 entry 由第二次重拉补齐。`degraded` 收窄为 tee 放弃态（连续翻译失败）这一真失败态；同子代理后续 run 不再因历史空洞永久无 live。配套：pi-subagent-cli fd3 writer 去 1 MiB 队列上限（帧只在通道真死两态丢弃，消除空洞最大来源）。放弃态（tee abandoned）不做 UI 呈现：仅 runtime warn 与状态快照 degraded 字段，前端无横幅（2026-12-30 用户裁决）。
