@@ -213,16 +213,11 @@ interface InnerDispatchTarget { // oe-exempt:20261230:framework:workflow-dag 解
 
 /** agent/effect 直呼派发目标收集（缺名字实参记 nameExpr undefined，模板不可静态确定）。 */
 function directDispatchTarget(n: AcornNode, params: ReadonlyMap<string, AcornNode>): InnerDispatchTarget | undefined {
-  if (isGlobalCall(n, "agent")) {
-    const first = (n.arguments as AcornNode[])[0];
-    const nameNode = first != null && first.type === "ObjectExpression" ? objectPropValue(first, ["name"]) : undefined;
-    return { kind: "agent", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) };
-  }
-  if (isGlobalCall(n, "effect")) {
-    const nameNode = (n.arguments as AcornNode[])[0];
-    return { kind: "effect", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) };
-  }
-  return undefined;
+  const kind = isGlobalCall(n, "agent") ? "agent" : isGlobalCall(n, "effect") ? "effect" : undefined;
+  if (kind === undefined) return undefined;
+  const first = (n.arguments as AcornNode[])[0];
+  const nameNode = kind === "effect" ? first : first != null && first.type === "ObjectExpression" ? objectPropValue(first, ["name"]) : undefined;
+  return { kind, ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) };
 }
 
 /**
@@ -243,8 +238,7 @@ function expandDelegatedCall(
   const innerParams = paramSubstitutions(innerFn, call);
   const composed = new Map<string, AcornNode>();
   for (const [param, argExpr] of innerParams) composed.set(param, substituteParamRefs(argExpr, params));
-  const nextVisited = new Set(visited);
-  nextVisited.add(calleeName);
+  const nextVisited = new Set(visited).add(calleeName);
   out.push(...collectInnerDispatchTargets(innerFn, composed, dispatchHelpers, nextVisited));
 }
 
@@ -260,11 +254,8 @@ function collectInnerDispatchTargets(
   const walk = (n: AcornNode): void => {
     if (isAnyFunction(n)) return;
     const direct = directDispatchTarget(n, params);
-    if (direct !== undefined) {
-      out.push(direct);
-    } else if (n.type === "CallExpression") {
-      expandDelegatedCall(n, params, dispatchHelpers, visited, out);
-    }
+    if (direct !== undefined) out.push(direct);
+    else if (n.type === "CallExpression") expandDelegatedCall(n, params, dispatchHelpers, visited, out);
     for (const child of childNodes(n)) walk(child);
   };
   walk(body);
@@ -274,15 +265,13 @@ function collectInnerDispatchTargets(
 /** 调用点实参 → helper 形参名映射（Identifier 形参取实参，AssignmentPattern 缺省取默认表达式）。 */
 function paramSubstitutions(fnNode: AcornNode, callNode: AcornNode): Map<string, AcornNode> {
   const map = new Map<string, AcornNode>();
-  const params = fnNode.params as AcornNode[];
-  const args = callNode.arguments as AcornNode[];
+  const params = fnNode.params as AcornNode[], args = callNode.arguments as AcornNode[];
   params.forEach((param, i) => {
     const arg = args[i];
     if (param.type === "Identifier" && typeof param.name === "string" && arg !== undefined) {
       map.set(param.name, arg);
     } else if (param.type === "AssignmentPattern") {
-      const left = param.left as AcornNode;
-      const right = param.right as AcornNode;
+      const left = param.left as AcornNode, right = param.right as AcornNode;
       if (left.type === "Identifier" && typeof left.name === "string") map.set(left.name, arg ?? right);
     }
   });

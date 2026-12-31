@@ -201,7 +201,7 @@ export class ReleaseChecker {
     return fetchReleaseByTagFromSource(source, tag)
   }
 
-    /**
+  /**
    * 单源完整判定（fetch + 三重防御 + 版本比较 + manifest 填充，§4.2③④）：
    * - 退避窗口内 → backoff（零请求，分派归调用方循环）
    * - fetch 抛 ReleaseFetchError → failed（rate-limited 额外记 per-source 退避）
