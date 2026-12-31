@@ -18,24 +18,49 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, un
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { UpdateErrorInfo } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateErrorInfo } from '@taiji/shared'
 import { atomicWriteJsonFile } from '../download/atomic-write-json.js'
+import { resolvePlatformAssetKey, type PlatformAssetKey } from '../download/pick-platform-asset.js'
 import { writePreloadedUpdate } from '../preloaded/preloaded-update.js'
 import { createUpdateState } from '../state/update-state.js'
 import { readPendingRelease, readUpdateResult } from '../state/disk-facts.js'
 
 const BYTES = Buffer.alloc(2048, 0xcd)
 const SHA = createHash('sha256').update(BYTES).digest('hex')
-const ASSET_NAME = 'TaiJi-0.11.0-mac-arm64.dmg'
+/**
+ * 当前平台 asset 槽位（与实现 resolvePlatformAssetKey 同源派生，不硬编码 darwin）。
+ * 平台不受支持时模块加载即失败，避免夹具静默落到无平台 asset 的推导分支。
+ */
+function currentPlatformAssetKey(): PlatformAssetKey {
+  const key = resolvePlatformAssetKey()
+  if (!key) throw new Error(`unsupported platform for fixture: ${process.platform}/${process.arch}`)
+  return key
+}
+
+const ASSET_KEY = currentPlatformAssetKey()
+
+/** 按 electron-builder artifactName 与 ASSET_PATTERNS 同源的平台资产文件名。 */
+function assetNameFor(version: string): string {
+  switch (ASSET_KEY) {
+    case 'macArm64Dmg': return `TaiJi-${version}-mac-arm64.dmg`
+    case 'macX64Dmg': return `TaiJi-${version}-mac-x64.dmg`
+    case 'winX64Exe': return `TaiJi-${version}-setup-x64.exe`
+    case 'linuxX64AppImage': return `TaiJi-${version}-x86_64.AppImage`
+  }
+}
+
+const ASSET_NAME = assetNameFor('0.11.0')
 
 function makeRelease(version: string, assetName = ASSET_NAME) {
+  const assets: LatestReleaseInfo['assets'] = {}
+  assets[ASSET_KEY] = { name: assetName, downloadUrl: 'https://fixture.invalid/x', size: BYTES.length, sha256: SHA }
   return {
     version,
     tagName: `v${version}`,
     releaseNotes: 'fixture release notes',
     publishedAt: '2026-12-28T00:00:00.000Z',
     htmlUrl: 'https://fixture.invalid/releases/v' + version,
-    assets: { macArm64Dmg: { name: assetName, downloadUrl: 'https://fixture.invalid/x', size: BYTES.length, sha256: SHA } },
+    assets,
   }
 }
 

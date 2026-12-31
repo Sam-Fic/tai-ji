@@ -331,10 +331,12 @@ describe('W2-handler-error-log appendUpdateError 落盘', () => {
     expect(src).toContain("source: 'install'")
   })
 
-  // 区分力：preloadUpdateSilently catch 必须调用 appendUpdateError
-  it('W2-handler-error-log preloadUpdateSilently catch 调用 appendUpdateError', () => {
-    const src = readSource('apps/electron/main/gateway/update-handlers.ts')
-    expect(src).toContain("source: 'preload'")
+  // 区分力：静默预下载失败必须被 catch 留痕（原 main preloadUpdateSilently 已迁 runtime autocheck）
+  it('W2-handler-error-log 静默预下载失败 catch 留痕（runtime autocheck）', () => {
+    const src = readSource('packages/runtime/src/services/update/state/autocheck.ts')
+    const fnMatch = src.match(/async function maybeSilentDownload[\s\S]*?\n  }/)
+    expect(fnMatch).not.toBeNull()
+    expect(fnMatch![0]).toMatch(/try[\s\S]*await silentDownload\(release\)[\s\S]*catch[\s\S]*console\.warn/)
   })
 })
 

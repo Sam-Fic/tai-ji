@@ -13,8 +13,10 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LatestReleaseInfo } from '@taiji/shared'
+import { resolvePlatformAssetKey, type PlatformAssetKey } from '../download/pick-platform-asset.js'
 import {
   clearPreloadedUpdate,
   readPreloadedUpdate,
@@ -29,16 +31,41 @@ function sha256(bytes: Buffer): string {
 
 const BYTES = Buffer.alloc(4096, 0xab)
 const SHA = sha256(BYTES)
-const ASSET_NAME = 'TaiJi-0.11.0-mac-arm64.dmg'
+/**
+ * 当前平台 asset 槽位（与实现 resolvePlatformAssetKey 同源派生，不硬编码 darwin）。
+ * 平台不受支持时模块加载即失败，避免夹具静默跳过落盘路径。
+ */
+function currentPlatformAssetKey(): PlatformAssetKey {
+  const key = resolvePlatformAssetKey()
+  if (!key) throw new Error(`unsupported platform for fixture: ${process.platform}/${process.arch}`)
+  return key
+}
+
+const ASSET_KEY = currentPlatformAssetKey()
+
+/** 按 electron-builder artifactName 与 ASSET_PATTERNS 同源的平台资产文件名。 */
+function assetNameFor(version: string): string {
+  switch (ASSET_KEY) {
+    case 'macArm64Dmg': return `TaiJi-${version}-mac-arm64.dmg`
+    case 'macX64Dmg': return `TaiJi-${version}-mac-x64.dmg`
+    case 'winX64Exe': return `TaiJi-${version}-setup-x64.exe`
+    case 'linuxX64AppImage': return `TaiJi-${version}-x86_64.AppImage`
+  }
+}
+
+const ASSET_NAME = assetNameFor('0.11.0')
+const ASSET_EXT = extname(ASSET_NAME)
 
 function makeRelease(version: string, assetName = ASSET_NAME) {
+  const assets: LatestReleaseInfo['assets'] = {}
+  assets[ASSET_KEY] = { name: assetName, downloadUrl: 'https://fixture.invalid/x', size: BYTES.length, sha256: SHA }
   return {
     version,
     tagName: `v${version}`,
     releaseNotes: 'fixture release notes',
     publishedAt: '2026-12-28T00:00:00.000Z',
     htmlUrl: 'https://fixture.invalid/releases/v' + version,
-    assets: { macArm64Dmg: { name: assetName, downloadUrl: 'https://fixture.invalid/x', size: BYTES.length, sha256: SHA } },
+    assets,
   }
 }
 
@@ -72,18 +99,18 @@ describe('preloaded-update', () => {
   it('版本封顶清扫：第 4 份登记后目录安装包计数 ≤3 且最旧被清', () => {
     // 预置 3 个旧版本安装包（命名命中安装包正则，版本号可比）
     for (const v of ['0.9.0', '0.9.1', '0.9.2']) {
-      writeFileSync(join(updateDir, `TaiJi-${v}-mac-arm64.dmg`), Buffer.alloc(10, v.charCodeAt(0)))
+      writeFileSync(join(updateDir, assetNameFor(v)), Buffer.alloc(10, v.charCodeAt(0)))
     }
     const filePath = join(updateDir, ASSET_NAME)
     writeFileSync(filePath, BYTES)
-    expect(readdirSync(updateDir).filter((n) => n.endsWith('.dmg'))).toHaveLength(4)
+    expect(readdirSync(updateDir).filter((n) => n.endsWith(ASSET_EXT))).toHaveLength(4)
 
     writePreloadedUpdate(makeRelease('0.11.0'), filePath, updateDir)
 
-    const remaining = readdirSync(updateDir).filter((n) => n.endsWith('.dmg')).sort()
+    const remaining = readdirSync(updateDir).filter((n) => n.endsWith(ASSET_EXT)).sort()
     expect(remaining.length).toBeLessThanOrEqual(3)
     expect(remaining).toContain(ASSET_NAME)
-    expect(remaining).not.toContain('TaiJi-0.9.0-mac-arm64.dmg')
+    expect(remaining).not.toContain(assetNameFor('0.9.0'))
   })
 
   it('readPreloadedUpdate：版本与 assetName 匹配 + 完整性通过 → 返回产物路径', async () => {
@@ -196,7 +223,7 @@ describe('preloaded-update 失效分支补充（读侧清除策略 + 写侧 best
 
   it('readPreloadedUpdate：assetName 与平台 asset 不匹配（同版本 asset 变更）→ null 且登记清除', async () => {
     seedFixture()
-    const renamed = makeRelease('0.11.0', 'TaiJi-0.11.0-mac-arm64-renamed.dmg')
+    const renamed = makeRelease('0.11.0', ASSET_NAME.replace(/(\.[^.]+)$/, '-renamed$1'))
     await expect(readPreloadedUpdate(renamed, updateDir)).resolves.toBeNull()
     expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
   })

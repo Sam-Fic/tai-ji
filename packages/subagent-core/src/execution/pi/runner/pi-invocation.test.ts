@@ -15,6 +15,14 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { getPiInvocation } from './pi-invocation.ts'
 
+// 发行二进制名与 getPiInvocation 的 platformPiBinaryName 同源派生（win32 形态
+// 带 .exe、平台段为 windows）：硬编码单一平台名会在其它 CI 平台选不中。
+const PLAT_ARCH = process.arch === 'x64' ? 'x64' : 'arm64'
+const PLAT_BIN =
+  process.platform === 'win32'
+    ? `pi-windows-${PLAT_ARCH}.exe`
+    : `pi-${process.platform === 'linux' ? 'linux' : 'darwin'}-${PLAT_ARCH}`
+
 let tmpDir: string
 
 beforeEach(() => {
@@ -89,9 +97,10 @@ describe('getPiInvocation 分支 1：本进程从 pi 入口启动', () => {
 
 describe('getPiInvocation 分支 2：execPath 自身即 pi 二进制', () => {
   it('execPath 为 standalone 发行形态（pi-<plat>-<arch>）→ 直接执行', () => {
-    withProcess({ argv1: undefined, execPath: '/opt/pi/pi-darwin-arm64' }, () => {
+    const target = `/opt/pi/${PLAT_BIN}`
+    withProcess({ argv1: undefined, execPath: target }, () => {
       expect(getPiInvocation(['--mode', 'rpc'])).toEqual({
-        command: '/opt/pi/pi-darwin-arm64',
+        command: target,
         args: ['--mode', 'rpc'],
       })
     })
@@ -109,7 +118,7 @@ describe('getPiInvocation 分支 3：事实探测选可执行文件', () => {
     // execPath mock 到受控 tmpDir 内的假 node（basename 须为 node 才命中通用运行时），
     // 同目录放发行形态二进制 → 同目录候选命中
     const exec = realExecutable('node')
-    const released = realExecutable('pi-darwin-arm64')
+    const released = realExecutable(PLAT_BIN)
     withProcess({ argv1: undefined, execPath: exec, path: tmpDir }, () => {
       expect(getPiInvocation(['--mode', 'rpc'])).toEqual({
         command: released,
@@ -118,9 +127,9 @@ describe('getPiInvocation 分支 3：事实探测选可执行文件', () => {
     })
   })
 
-  it('PATH 只有 pi-darwin-arm64 无 pi → 选中发行二进制（打包 pi 目录形态）', () => {
+  it('PATH 只有发行二进制（pi-<plat>-<arch>）无 pi → 选中发行二进制（打包 pi 目录形态）', () => {
     const pathDir = mkdtempSync(join(tmpdir(), 'pi-invocation-path-'))
-    const released = join(pathDir, 'pi-darwin-arm64')
+    const released = join(pathDir, PLAT_BIN)
     writeFileSync(released, '')
     chmodSync(released, 0o755)
     // execPath 同目录（tmpDir）无发行二进制 → 探测落到 PATH 扫描
@@ -138,7 +147,7 @@ describe('getPiInvocation 分支 3：事实探测选可执行文件', () => {
 
   it('发行形态优先于 "pi"（PATH 同时有两者时选 pi-<plat>-<arch>）', () => {
     realExecutable('pi')
-    const released = realExecutable('pi-darwin-arm64')
+    const released = realExecutable(PLAT_BIN)
     withProcess({ argv1: undefined, execPath: join(tmpDir, 'node'), path: tmpDir }, () => {
       expect(getPiInvocation(['run'])).toEqual({ command: released, args: ['run'] })
     })
@@ -159,7 +168,7 @@ describe('getPiInvocation 分支 3：事实探测选可执行文件', () => {
   it('同目录候选存在但不可执行（X_OK 不过）→ 跳过继续探测', () => {
     // execPath 同目录放非可执行发行名文件 → 不选中，全 miss → 保底
     const exec = realFile('node')
-    realFile('pi-darwin-arm64') // 无 chmod，X_OK 探测失败
+    realFile(PLAT_BIN) // 无 chmod，X_OK 探测失败
     withProcess({ argv1: undefined, execPath: exec, path: tmpDir }, () => {
       expect(getPiInvocation(['run'])).toEqual({ command: 'pi', args: ['run'] })
     })

@@ -273,6 +273,15 @@ const OK_HEADERS = 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: "
 const FETCH_URL = 'https://example.com/manifest.json'
 const PROXY = 'http://1.2.3.4:8080'
 
+/**
+ * 与 upgrade-fetch.curlExecutable 同源派生：darwin 固定系统绝对路径 /usr/bin/curl
+ * （系统自带 + Apple 签名），win/linux 走 PATH 解析（'curl'）。断言按当前平台取
+ * 同一形态，macOS / Linux / Windows 测试口径一致。
+ */
+function expectedCurlExecutable(): string {
+  return process.platform === 'darwin' ? '/usr/bin/curl' : 'curl'
+}
+
 describe('classifyUndiciFailure（D4 降级触发矩阵纯函数）', () => {
   beforeEach(() => resetEnginePreferenceForTest())
 
@@ -364,7 +373,7 @@ describe('upgradeFetch（D4 降级编排 + D5 引擎记忆 + D6/D8 curl 规格�
       expect(appendUpdateErrorMock).toHaveBeenCalledTimes(1)
       expect(appendUpdateErrorMock.mock.calls[0][0]).toMatchObject({ source: 'engine-fallback', engine: 'undici', stage: 'downloading' })
       expect(calls[0].args).toContain('-x')
-      expect(calls[0].cmd).toBe('/usr/bin/curl')
+      expect(calls[0].cmd).toBe(expectedCurlExecutable())
 
       const fetchMustNotRun = vi.fn(() => { throw new Error('undici should be skipped after flag set') })
       vi.stubGlobal('fetch', fetchMustNotRun)
@@ -1330,7 +1339,7 @@ describe('downloadViaCurl（curl-download）', () => {
   const dlTemp = () => join(updateDir, 'curl-direct.dmg.downloading')
   const dlAsset = () => makeAsset({ name: 'curl-direct.dmg' })
 
-  it('成功：close 0 → {tempPath}；参数含 -f/-L/-C -/-o/-w 且 URL 收尾、mac 走 /usr/bin/curl', async () => {
+  it('成功：close 0 → {tempPath}；参数含 -f/-L/-C -/-o/-w 且 URL 收尾、命令指向当前平台 curl 可执行', async () => {
     curlControl.scripts.push({ exitCode: 0, stdout: '200' })
 
     const result = await downloadViaCurl(dlAsset(), { tempPath: dlTemp() })
@@ -1338,7 +1347,7 @@ describe('downloadViaCurl（curl-download）', () => {
     expect(result).toEqual({ tempPath: dlTemp() })
     expect(curlControl.calls).toHaveLength(1)
     const { command, args } = curlControl.calls[0]
-    if (process.platform === 'darwin') expect(command).toBe('/usr/bin/curl')
+    expect(command).toBe(expectedCurlExecutable())
     expect(args[0]).toBe('-f')
     expect(args).toContain('-L')
     const cIdx = args.indexOf('-C')

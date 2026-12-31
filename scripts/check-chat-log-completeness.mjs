@@ -434,6 +434,11 @@ const SINGLE_SINK_ROSTER = new Map([
   ['packages/runtime/src/services/auth/auth-storage.ts', 'auth 存储'],
   ['packages/runtime/src/services/worktree/worktree-service.ts', 'worktree git 配置'],
   ['packages/runtime/src/services/canvas/canvas-service.ts', 'canvas 事件 JSONL（canvas 域）'],
+  // update 域（升级下载/元信息/错误日志/pi 平台包缓存，均为运维与安装产物，非会话事实）
+  ['packages/runtime/src/services/update/download/atomic-write-json.ts', '升级元信息原子写工具（tmp + rename，落盘内容 = 调用方传入的配置/状态 JSON）'],
+  ['packages/runtime/src/services/update/download/download-asset.ts', '安装包二进制下载落盘（.downloading / 断点续传临时文件，非会话事实）'],
+  ['packages/runtime/src/services/update/download/error-log.ts', '升级错误日志 JSONL（运维诊断）'],
+  ['packages/runtime/src/services/update/pi/pi-runtime-cache.ts', 'pi 平台包下载缓存（安装产物，非会话事实）'],
   // design 域产物与评论存储（artifact / comment 波次；内容均非 entry / 消息正文）
   ['packages/runtime/src/services/artifact/providers/file-artifact-provider.ts', 'design 产物源 artifacts 树写点（artifact 文件 + manifest 元数据，tmp+rename）'],
   ['packages/runtime/src/services/comment/adapters/design/store.ts', 'design 评论私有存储 comments.json（评论线程数据，tmp+rename，0600）'],

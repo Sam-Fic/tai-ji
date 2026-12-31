@@ -37,8 +37,11 @@ import {
 import { createUpgradeProgress, ensurePiVersion, ensureReleasePi, piPercent, PiPrefetchError, reportPiPercent } from '../pi-prefetch.js'
 import { probeRegularFile, readRegularFileText } from '../read-regular-file.js'
 
-const PKG = piPackageName('darwin', 'arm64')
-const BINARY = piBinaryName('darwin', 'arm64')
+// 平台包名 / 可执行名与实现 resolvePiHostTarget 同源派生（宿主 platform/arch，
+// 不硬编码 darwin/arm64——linux CI 上 ensurePiRuntime 按宿主拼 linux 包名）。
+const HOST_TARGET = resolvePiHostTarget()
+const PKG = piPackageName(HOST_TARGET.platform, HOST_TARGET.arch)
+const BINARY = piBinaryName(HOST_TARGET.platform, HOST_TARGET.arch)
 const REGISTRY_BASE = 'https://registry.npmjs.org'
 
 const tmpRoots: string[] = []
@@ -165,7 +168,7 @@ describe('resolveInstalledPiVersion（pi-only 分流基准 = runtime-cache 实�
 describe('fetchPiRegistryMetadata（registry 版本端点双形状解析）', () => {
   const TARGET = '2.0.0'
   const VALID_INTEGRITY = `sha512-${createHash('sha512').update('x').digest('base64')}`
-  const TARBALL = `https://registry.npmjs.org/${PKG}/-/pi-binary-darwin-arm64-${TARGET}.tgz`
+  const TARBALL = `https://registry.npmjs.org/${PKG}/-/${PKG.replace('@zhushanwen/', '')}-${TARGET}.tgz`
   const dist = { integrity: VALID_INTEGRITY, tarball: TARBALL }
 
   /** 纯 mock fetch：固定响应体与状态码；proxyUrl 显式传 '' 走无代理路径。 */
