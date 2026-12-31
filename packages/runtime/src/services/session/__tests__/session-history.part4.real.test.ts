@@ -8356,12 +8356,20 @@ describe('plan-state 派生视图（D1③④）', () => {
     const filePath = join(dir, 'huge-session.jsonl')
     try {
       writeFileSync(filePath, '{\"type\":\"session\",\"id\":\"s-big\"}\n')
+      const padLine = JSON.stringify({ type: 'custom', customType: 'pad', id: 'pad', data: { blob: 'x'.repeat(1024 * 1024) } })
+      appendFileSync(filePath, Array.from({ length: 33 }, () => padLine).join('\n') + '\n' + JSON.stringify(planStateEntry(fullPlanData('awaiting'), 'plan-1')) + '\n')
+      expect(statSync(filePath).size).toBeGreaterThan(32 * 1024 * 1024)
       const { records } = makeRecords({
-        sessionStore: { scanSessions: vi.fn(() => [{ id: 's-big', filePath, cwd: '/tmp/big' }]) } as unknown as ISessionStore,
+        sessionStore: { scanSessions: vi.fn(() => [{ id: 's-big-plan', filePath, cwd: '/tmp/big' }]) } as unknown as ISessionStore,
       })
       streamScanMock.mockClear()
-      await records.getPlanState('s-big')
-      expect(streamScanMock).toHaveBeenCalled() // 未走 oversize 早退降级，进入流式扫描投影链
+      const view = await records.getPlanState('s-big-plan')
+      expect(view).toMatchObject({
+        isActive: true,
+        state: 'reviewing',
+        planFilePath: '/tmp/taiji-plan/auth/plan.md',
+      })
+      expect(streamScanMock).toHaveBeenCalledWith(filePath)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
