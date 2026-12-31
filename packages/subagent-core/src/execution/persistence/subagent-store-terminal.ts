@@ -192,16 +192,17 @@ export function markResumedImpl(record: SubagentState, wasClosed: boolean, ctx: 
     );
   }
   // 异进程占用探针（cold-lookup 候选定位统一检查之外的本处复检，放在 try 域外
-  // 保持「占用拒绝 ≠ acquire 失败」的错误语义分离）。
-  if (sessionFile === undefined) {
-    const foreign = findForeignLiveInstance(leaseBase);
-    if (foreign) {
-      throw new ReopenDeniedError(
-        `another process (pid ${foreign.pid}) is writing this session (${leaseBase}, ` +
-          `startedAt=${new Date(foreign.startedAt).toISOString()}); ` +
-          `close it or wait for it to exit, then retry.`,
-      );
-    }
+  // 保持「占用拒绝 ≠ acquire 失败」的错误语义分离）。无条件执行：锚缺失已在上方
+  // leaseBase 检查抛错，此处不再按 sessionFile 缺席分流（历史包裹层是死分支——
+  // 能走到这里 sessionFile 必非 undefined，探针永不进入，ReopenDeniedError 兜底
+  // 失效）。
+  const foreign = findForeignLiveInstance(leaseBase);
+  if (foreign) {
+    throw new ReopenDeniedError(
+      `another process (pid ${foreign.pid}) is writing this session (${leaseBase}, ` +
+        `startedAt=${new Date(foreign.startedAt).toISOString()}); ` +
+        `close it or wait for it to exit, then retry.`,
+    );
   }
   // [U7 / §3.2.7] 统计基线水合（纯读 + 内存赋值，无副作用——折叠缺失/无落定时
   // 静默保持归零基线）：[② 读侧换源] 读源 = 事件流折叠（ctx.foldOf），原 binding

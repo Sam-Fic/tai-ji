@@ -13,6 +13,7 @@ import {
 import type { ActiveChildRegistry } from "../active-children.ts";
 import { makeFakeChild, writtenFrames, type FakeChild } from "./fake-child.ts";
 import { extractPiStateSnapshot, modelRefOfSnapshot } from "../get-state-snapshot.ts";
+import { getSubagentModelStamp, setSubagentModelStamp } from "../raw-stdout-relay.ts";
 
 const fakeChild = (): FakeChild => makeFakeChild({ pid: 501 });
 
@@ -191,6 +192,38 @@ describe("setModelOnActiveChild", () => {
   it("dispatchControlResponse：id 缺席 / 未登记 id 自弃（不炸）", () => {
     expect(() => dispatchControlResponse(undefined, true, {}, undefined)).not.toThrow();
     expect(() => dispatchControlResponse("unknown-id", true, {}, undefined)).not.toThrow();
+  });
+
+  it("生效模型 stamp 只认 switched 回读：switched 回写生效模型，readback-failed / 失败结局保留 last-known 不虚构", async () => {
+    const subId = "sa-1"; // setModelOnActiveChild 按 runId（= subagentId）写 stamp；registryWith 忽略 key
+    setSubagentModelStamp(subId, "prov/initial-verified");
+
+    // 覆盖未生效（readback-failed 快照缺 thinkingLevel）→ 不覆盖 last-known
+    const failedChild = fakeChild();
+    const failed = startSetModelAndAckOk(failedChild);
+    await drainMicrotasks();
+    dispatchControlResponse(lastFrameId(failedChild), true, { model: { provider: "prov", id: "intent-only" } }, undefined);
+    await failed.promise;
+    expect(getSubagentModelStamp(subId)).toBe("prov/initial-verified");
+
+    // set_model 本身拒绝（model-not-in-snapshot）→ 保持 last-known
+    const missChild = fakeChild();
+    const miss = startSetModel(missChild);
+    dispatchControlResponse(lastFrameId(missChild), false, {}, "Model not found: prov/m2");
+    await miss;
+    expect(getSubagentModelStamp(subId)).toBe("prov/initial-verified");
+
+    // switched（get_state 回读生效值 ≠ 请求意图 m2）→ 写回读生效值
+    const okChild = fakeChild();
+    const ok = startSetModelAndAckOk(okChild);
+    await drainMicrotasks();
+    dispatchControlResponse(lastFrameId(okChild), true, {
+      model: { provider: "prov", id: "readback-actual" },
+      thinkingLevel: "medium",
+    }, undefined);
+    const outcome = await ok.promise;
+    expect(outcome.kind).toBe("switched");
+    expect(getSubagentModelStamp(subId)).toBe("prov/readback-actual");
   });
 });
 

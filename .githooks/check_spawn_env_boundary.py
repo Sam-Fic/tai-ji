@@ -33,6 +33,13 @@ utilityProcess.fork），要求每个调用点的实参区窗口内出现出站�
    .spawn()、node:worker_threads 的 new Worker()、electron 的 utilityProcess.fork），
    外加显式 port 注入形态 deps.spawn()/deps.execFile()——规避 `ctx.xxx.spawn(...)`
    这类业务方法调用的误报；
+   import 别名形态：`import { spawn as nodeSpawn }` 按被导入 API 名激活 spawn 模式，
+   同时把本地别名注册为等价调用点模式（`nodeSpawn(` 逐字面匹配，label 沿用基础
+   API 名）——别名不改运行时语义，只认字面 `spawn(` 会让别名调用点整体逃检
+   （subagent-core process/spawn.ts 实例）；
+   函数声明守卫：`function <api>(` 形态是定义点不是调用点（同名包装函数导出，
+   process/spawn.ts 的 `export function spawn(opts`），匹配列前缀以 function 关键
+   字结尾的命中不记调用点；
    promisify 产物名追踪：`const execFileAsync = promisify(execFile)` 的产物调用
    写作 execFileAsync(，不命中裸 API 名正则（形态逃逸，process-probe.ts 实例）。
    对非注释行上的 promisify 绑定提取「产物名 → 被包裹 API」，被包裹 API 确已
@@ -72,13 +79,15 @@ EXCLUDED_FILE_SUFFIXES = (".test.ts", ".spec.ts", ".d.ts")
 
 # 构建器符号（判定对象）：调用点窗口内出现以下任一符号的 import 或调用形态即视为
 # 已武装。裸子串匹配（`b in source`）会让仅注释提及构建器的行静默放行，故必须用
-# 形态化正则：import {...} 花括号内出现符号名，或紧跟 ( 的调用形态。
+# 形态化正则：import {...} 花括号内出现符号名（值导入；import type 不算——纯类型
+# import 无运行时行为，把它当武装证据会让真实 spawn 点借类型导入搭便车，
+# subagent-core process/spawn.ts 实例），或紧跟 ( 的调用形态。
 CONTRACT_BUILDER_SYMBOLS = (
     "buildOutboundChildEnv",
     "composeChildEnvBase",
 )
 CONTRACT_BUILDER_USAGE_RE = re.compile(
-    r"(?:import\s+(?:type\s+)?\{[^}]*\b(?:%s)\b[^}]*\}|\b(?:%s)\s*\()"
+    r"(?:import\s+\{[^}]*\b(?:%s)\b[^}]*\}|\b(?:%s)\s*\()"
     % ("|".join(CONTRACT_BUILDER_SYMBOLS), "|".join(CONTRACT_BUILDER_SYMBOLS))
 )
 
@@ -142,6 +151,9 @@ DEPS_PATTERNS = [
     ("deps.spawn", re.compile(r"deps\.spawn\s*\(")),
     ("deps.execFile", re.compile(r"deps\.execFile\s*\(")),
 ]
+# 函数声明守卫：匹配列以 function 关键字结尾 = 定义点不是调用点（同名包装函数导出形态，
+# subagent-core process/spawn.ts 的 `export function spawn(opts` 实例）。
+CALLSITE_DECL_GUARD_RE = re.compile(r"\bfunction\s+$")
 # promisify 绑定形态：捕获（产物名, 被包裹符号）。仅追踪赋值绑定形态
 # （`const execFileAsync = promisify(execFile)`），内联 `promisify(execFile)(...)`
 # 本身即含裸 API 名、天然命中既有模式，无需追踪。
@@ -250,6 +262,17 @@ EXEMPT_CALLSITES = [
         "（RT-8#9 检查逐调用点化登记 2026-09-20）",
     ),
     # --- packages/subagent-core/src（以下均为永久类豁免） ---
+    (
+        "execution/pi/process/spawn.ts",
+        "nodeSpawn(",
+        "task pi 唯一 spawn 包装层的 nodeSpawn 别名调用（import { spawn as nodeSpawn }）："
+        "env 由调用方组装——唯一组装链是 runner/child-env.ts buildChildEnv（经 "
+        "process/env.ts buildOutboundChildEnv 出站构建器，缺省白名单前缀 + deny 终态），"
+        "本层只透传 opts.env 并硬编码 spawn 契约选项（detached:false / windowsHide:true / "
+        "子 stdin 自有 pipe，forbidden keys 直接抛错拒收）——间接组装形态，非裸继承；"
+        "同文件 import type { buildOutboundChildEnv } 仅取 PiChildEnv 形状，不构成武装 "
+        "（import type 已从构建器判定正则剔除，RT-8 追补）",
+    ),
     (
         "shared/file-lock.ts",
         'spawnSync("ps"',
@@ -376,17 +399,42 @@ def _extract_brace_names(group):
     return names
 
 
+def _extract_child_process_aliases(group):
+    """import {...} 花括号内 `api as local` 别名对提取（被导入 API 名 ∈
+    CHILD_PROCESS_APIS 才有效；内联 type 修饰跳过）。别名不改运行时语义，
+    本地别名须注册为等价调用点模式，否则别名调用点整体逃检（subagent-core
+    process/spawn.ts 的 import { spawn as nodeSpawn } 实例）。"""
+    pairs = []
+    for item in group.split(","):
+        item = item.strip()
+        if not item or item.startswith("type "):
+            continue
+        m = re.fullmatch(r"(\w+)\s+as\s+(\w+)", item)
+        if m and m.group(1) in CHILD_PROCESS_APIS:
+            pairs.append((m.group(1), m.group(2)))
+    return pairs
+
+
 def active_call_patterns(source):
     """根据本文件的 import 提取启用的调用点检测器列表 [(label, compiled_re)]。
     只有真 import 了对应符号才激活对应模式，天然排除注释提及与方法式误报
     （ctx.terminalService.spawn 等）；deps.* 兕底模式无条件启用。"""
     patterns = []
     imported_apis = set()
+    alias_pairs = []
     for m in IMPORT_CHILD_PROCESS_RE.finditer(source):
         imported_apis |= _extract_brace_names(m.group(1))
+        alias_pairs.extend(_extract_child_process_aliases(m.group(1)))
     for api in CHILD_PROCESS_APIS:
         if api in imported_apis:
             patterns.append((api, CALL_PATTERNS[api]))
+    # import 别名：本地别名注册为等价调用点模式（label 沿用基础 API 名）——
+    # 别名不改运行时语义，只认字面 spawn( 会让别名调用点整体逃检。
+    for api, local in alias_pairs:
+        if local != api:
+            patterns.append(
+                (api, re.compile(r"(?<![\w.$])%s\s*\(" % re.escape(local)))
+            )
     # promisify 产物名追踪：绑定提取跳过注释行（防注释示例激活），且仅当被包裹
     # API 确已 import 才注册——与阶段 A「真 import 才激活」同哲学。
     for line in source.splitlines():
@@ -485,6 +533,9 @@ def main():
             for label, pat in patterns:
                 m = pat.search(line)
                 if m:
+                    # 函数声明守卫：定义点不记调用点（见 CALLSITE_DECL_GUARD_RE 注释）
+                    if CALLSITE_DECL_GUARD_RE.search(line[: m.start()]):
+                        continue
                     # 一行多模式命中只记首个（label 仅用于违规展示）
                     call_sites.append((idx, label, line, m.start()))
                     break

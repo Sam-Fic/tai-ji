@@ -71,9 +71,6 @@ export class RunActor implements RegisteredRunActor {
   /** 当前代 call 到达序（成功形成 step / 匹配历史步时递增；即下一 call 的 stepIndex）。 */
   callOrdinal = 0;
 
-  // 跨 attempt 复用逻辑 stepIndex 的 run 级映射，重放时随新 worker 的调用帧逐步重建。
-  readonly callIdToStepIndex = new Map<number, number>();
-
   private worker: WorkflowWorkerHost | undefined;
   private closedFlag = false;
   private settlingFlag = false;

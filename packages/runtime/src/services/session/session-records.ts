@@ -1379,11 +1379,10 @@ export class SessionRecords {
   }
 
   /**
-   * 子代理 canonical model 同步查询（内存投影，供 subagent-stream tee 逐帧求值；纯内存零 IO）。
-   * 优先取事件 fold 的 modelOverride.ref（`${provider}/${modelId}`）或 record 已增强的
-   * modelOverride.model，否则取投影初始 record.model；投影未拉或记录缺失返回 undefined，
-   * 消费侧（quota-call-monitor）对 undefined 自然跳过。实时值随事件 fold 即时更新，
-   * 完整终态视图仍由 session.subagents/reload 拉齐。
+   * 子代理 model 投影查询（仅作 subagent-stream tee 的兜底 fallback；纯内存零 IO）。
+   * 主供数源 = subagent.raw_stdout `payload.model`（发送侧 get_state / set_model switched
+   * 回读确认的生效模型 stamp，tee 优先采用）。此处返回的 fold modelOverride 属覆盖记录，
+   * 仅在 verified stamp 尚未到达时兜底，不作 quota 生效模型的首选事实源；缺失返回 undefined。
    */
   getSubagentModel(sessionId: string, subagentId: string): string | undefined {
     const cache = this.recordEntriesCaches.get(sessionId)

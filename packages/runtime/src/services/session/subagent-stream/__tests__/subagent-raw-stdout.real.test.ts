@@ -1,4 +1,4 @@
-/** @real-impl src/infra/host-bridge/wiring.ts, src/services/session/subagent-stream/subagent-tee.ts, src/infra/pi/raw-stdout-payload.ts, src/infra/logger.ts, src/infra/pi/pi-protocol.ts */
+/** @real-impl src/infra/host-bridge/wiring.ts, src/infra/pi/subagent-tee.ts, src/infra/pi/raw-stdout-payload.ts, src/infra/logger.ts, src/infra/pi/pi-protocol.ts */
 /** 集成真测：host-bridge subagent.raw_stdout 路由 → SubagentStreamHub 翻译 →
  * WS 帧序列（session.subagentEntriesAppended / stream_chunk / stream_delta）。全链真实实现，
  * 免真实 LLM 与真实进程；TAIJI_TEST_INTEGRATION 门控（集成组按改动范围触发）。 */
@@ -9,7 +9,7 @@ import type { ServerMessage } from '@taiji/shared'
 import type { BridgeCallContext } from '@zhushanwen/extension-protocol/host-bridge'
 import { MethodRouter } from '../../../../infra/host-bridge/method-router.js'
 import { registerSubagentRawStdoutBridgeMethod } from '../../../../infra/host-bridge/wiring.js'
-import { SubagentStreamHub } from '../subagent-tee.js'
+import { SubagentStreamHub } from '../../../../infra/pi/subagent-tee.js'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../../../test-guard/integration-gate.ts'
 
 const MAIN_SID = 's-rawstdout-real-main'
@@ -66,7 +66,7 @@ async function sendInBlocks(
 ): Promise<void> {
   const BLOCK = 4
   for (let i = 0; i < lines.length; i += BLOCK) {
-    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId, lines: lines.slice(i, i + BLOCK) }, bridgeCtx(sessionId))
+    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId, mainSessionId: sessionId, lines: lines.slice(i, i + BLOCK) }, bridgeCtx(sessionId))
     if (!outcome.ok) throw new Error(`bridge raw stdout rejected: ${outcome.error.code}`)
   }
 }
@@ -152,12 +152,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
     const badLines: string[] = []
     for (let i = 0; i < 50; i++) badLines.push(`not json ${i}`)
-    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: RECORD_ID, lines: badLines }, bridgeCtx(MAIN_SID))
+    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: RECORD_ID, mainSessionId: MAIN_SID, lines: badLines }, bridgeCtx(MAIN_SID))
     expect(outcome.ok).toBe(true)
     const state = hub.getStreamStateByRecord(MAIN_SID, RECORD_ID)
     expect(state).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true })
-    hub.feed(MAIN_SID, { subagentId: RECORD_ID, lines: [JSON.stringify({ type: 'message_start' })] })
+    hub.feed(MAIN_SID, { subagentId: RECORD_ID, lines: [JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [], timestamp: 2 } })] })
     expect(hub.getStreamStateByRecord(MAIN_SID, RECORD_ID)).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true })
+    // RPC 真实序列无 session 头行：下一 assistant message_start 恢复
+    hub.feed(MAIN_SID, { subagentId: RECORD_ID, lines: [JSON.stringify({ type: 'message_start', message: { role: 'assistant', content: [], timestamp: 3 } })] })
+    expect(hub.getStreamStateByRecord(MAIN_SID, RECORD_ID)).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: -1, lines: [''] })
     hub.disposeAll()
   })
   },

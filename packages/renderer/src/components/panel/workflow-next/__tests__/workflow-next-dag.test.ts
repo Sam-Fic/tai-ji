@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { __clearSessionCleanupRegistryForTest } from '@taiji/core/foundation/use-session-scoped-state'
-import { WorkflowRunView, WorkflowStaticDag, WorkflowStepView, WorkflowDagNode } from '@taiji/shared/workflow-next'
+import { WorkflowInstanceAttribution, WorkflowRunView, WorkflowStaticDag, WorkflowStepView, WorkflowDagNode, type RunStatus } from '@taiji/shared/workflow-next'
 import { ProviderInfo } from '@taiji/shared'
 import { effectiveRunModel, formatModelWithThinking, formatThinkingText, modelRefText, thinkingDisplayOf } from '../workflow-model-display'
 import { DAG_NODE_H, DAG_NODE_W, computeFitTransform, instanceZoneHeight, layoutDag, ZOOM_MIN } from '../dag/layout'
@@ -18,7 +18,7 @@ import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { makeRunView } from './workflow-next-fixtures'
 import { buildBusSegments } from '../dag/layout-shapes'
 import { parseWorkflowDag } from '../../../../../../subagent-core/src/workflow/dag/workflow-dag-parser.ts'
-import { deriveDisplayDag, matchInstancesToNodes } from '../dag/instance-model'
+import { attributeInstances } from '../../../../../../subagent-core/src/workflow/application/instance-attribution.ts'
 
 /**
  * WorkflowNextDag（D-1 画布）与 RunDetail 段控组件测试：mock 型逻辑（纯 props 进 /
@@ -127,10 +127,23 @@ afterEach(() => {
   __clearSessionCleanupRegistryForTest()
 })
 
+/** mount props 形态：具名必需 props 对齐 WorkflowNextDag defineProps（mount 泛型按组件 props 校验，Record<string, unknown> 会因缺 dag/steps/runStatus 判红）；索引签名承载 extra 覆盖（selectedKey / runStatus）。 */
+type DagMountProps = {
+  dag: WorkflowStaticDag
+  steps: WorkflowStepView[]
+  runStatus: RunStatus
+  instanceAttribution: WorkflowInstanceAttribution
+} & Record<string, unknown>
+
+/** 组件 props 基线：实例归属 = runtime view-ready wire 字段（S-1-3 后 renderer 不自算匹配，与 deriveRunView 同源同函数产出）。 */
+function dagProps(dag: WorkflowStaticDag, steps: WorkflowStepView[], extra: Record<string, unknown> = {}): DagMountProps {
+  return { dag, steps, runStatus: 'completed', instanceAttribution: attributeInstances(dag, steps), ...extra }
+}
+
 describe('WorkflowNextDag：静态骨架 × 实例挂接渲染', () => {
   function mountDag(steps: WorkflowStepView[] = forkJoinSteps(), dag: WorkflowStaticDag = forkJoinDag()): VueWrapper {
     return mount(WorkflowNextDag, {
-      props: { dag, steps, runStatus: 'completed' },
+      props: dagProps(dag, steps),
     })
   }
 
@@ -214,7 +227,7 @@ describe('WorkflowNextDag：静态骨架 × 实例挂接渲染', () => {
 
   it('selectedKey 指向实例 → 节点 data-selected + 上下游闭包边 data-highlighted（含总线族全部段）', () => {
     const wrapper = mount(WorkflowNextDag, {
-      props: { dag: forkJoinDag(), steps: forkJoinSteps(), runStatus: 'completed', selectedKey: '1:1' },
+      props: dagProps(forkJoinDag(), forkJoinSteps(), { selectedKey: '1:1' }),
     })
     // charlie 的闭包传递到扇入/扇出对端：分叉族（start→charlie+delta 1→2 总线）与
     // 汇合族（charlie+delta→effect 2→1 总线）全部段高亮——不只是主 path：目标支段、
@@ -236,7 +249,7 @@ describe('WorkflowNextDag：静态骨架 × 实例挂接渲染', () => {
 
   it('汇流总线渲染拆分：目标支段单独组带 marker-end 箭头 + data-to-target；主干与中性段不带箭头', () => {
     const wrapper = mount(WorkflowNextDag, {
-      props: { dag: forkJoinDag(), steps: forkJoinSteps(), runStatus: 'completed' },
+      props: dagProps(forkJoinDag(), forkJoinSteps()),
     })
     const targetSegs = wrapper.findAll('[data-testid^="wf-next-dag-bus-target-"]')
     const neutralSegs = wrapper.findAll('[data-testid^="wf-next-dag-bus-neutral-"]')
@@ -262,7 +275,7 @@ describe('WorkflowNextDag：静态骨架 × 实例挂接渲染', () => {
 
   it('无选中时总线段与主边均不高亮（高亮随选中闭包，不是常驻）', () => {
     const wrapper = mount(WorkflowNextDag, {
-      props: { dag: forkJoinDag(), steps: forkJoinSteps(), runStatus: 'completed', selectedKey: null },
+      props: dagProps(forkJoinDag(), forkJoinSteps(), { selectedKey: null }),
     })
     expect(wrapper.findAll('[data-highlighted="true"]')).toHaveLength(0)
     wrapper.unmount()
@@ -272,7 +285,7 @@ describe('WorkflowNextDag：静态骨架 × 实例挂接渲染', () => {
     const wrapper = mountDag([])
     // data-state 挂在节点卡片内层 g（主体淡化 skipped）
     expect(wrapper.find('[data-testid="wf-next-dag-node-agent-L1-C1"] g[data-state]').attributes('data-state')).toBe('skipped')
-    const running = mount(WorkflowNextDag, { props: { dag: forkJoinDag(), steps: [], runStatus: 'running' } })
+    const running = mount(WorkflowNextDag, { props: dagProps(forkJoinDag(), [], { runStatus: 'running' }) })
     expect(running.find('[data-testid="wf-next-dag-node-agent-L1-C1"] g[data-state]').attributes('data-state')).toBe('pending')
     running.unmount()
     wrapper.unmount()
@@ -280,7 +293,7 @@ describe('WorkflowNextDag：静态骨架 × 实例挂接渲染', () => {
 
   it('零调用点蓝图显示空态摘要（不渲染分区）', () => {
     const wrapper = mount(WorkflowNextDag, {
-      props: { dag: { nodes: [], edges: [], phases: [], parallelGroups: [] }, steps: [], runStatus: 'completed' },
+      props: dagProps({ nodes: [], edges: [], phases: [], parallelGroups: [] }, []),
     })
     expect(testEl(wrapper, 'wf-next-dag-empty').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid^="wf-next-dag-cluster-"]').length).toBe(0)
@@ -326,7 +339,7 @@ describe('WorkflowNextDag：初始 fit 序列（过渡态小尺寸 → RO 稳定
     stubSvgRect(300, 150) // 过渡态：overlay rect 未推送，svg 保持固有尺寸窄视口
 
     const wrapper = mount(WorkflowNextDag, {
-      props: { dag: forkJoinDag(), steps: forkJoinSteps(), runStatus: 'completed' },
+      props: dagProps(forkJoinDag(), forkJoinSteps()),
     })
     await flushPromises()
     // 过渡态 fit-width：内容宽 652 → (300-40)/652 ≈ 0.40（真机缺陷形态：过渡态小 rect 被写进缩放）
@@ -345,7 +358,7 @@ describe('WorkflowNextDag：初始 fit 序列（过渡态小尺寸 → RO 稳定
     vi.stubGlobal('ResizeObserver', ManualResizeObserver)
     stubSvgRect(1200, 520)
     const wrapper = mount(WorkflowNextDag, {
-      props: { dag: forkJoinDag(), steps: forkJoinSteps(), runStatus: 'completed' },
+      props: dagProps(forkJoinDag(), forkJoinSteps()),
     })
     await flushPromises()
     expect(Number.parseInt(testEl(wrapper, 'wf-next-dag-zoom-value').text(), 10)).toBeGreaterThanOrEqual(75)
@@ -438,6 +451,65 @@ describe('WorkflowNextRunDetail：段控与默认视图（无蓝图 run 隐藏�
     expect(testEl(wrapper, 'wf-next-step-0').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  // ── MF 列表行交互：无蓝图 / 手动列表态下 agent 行可点开半屏对话流（effect 行只读）──
+
+  it('无蓝图 run 列表：点 agent 行打开半屏对话 pane，再点同一行 toggle 关闭；行携带 role=button + tabindex', async () => {
+    const legacy = makeRunView({
+      runId: 'run-list-agent',
+      steps: [step(0, { name: 'reviewer' }), step(1, { kind: 'effect', name: 'gate.check' })],
+    })
+    await seed(SID, [legacy])
+    const wrapper = await mountDetail('run-list-agent')
+    expect(testEl(wrapper, 'wf-next-dag').exists()).toBe(false)
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
+
+    const agentRow = testEl(wrapper, 'wf-next-step-0')
+    expect(agentRow.attributes('role')).toBe('button')
+    expect(agentRow.attributes('tabindex')).toBe('0')
+    await agentRow.trigger('click')
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(true)
+    expect(testEl(wrapper, 'wf-next-conv-name').text()).toBe('reviewer')
+
+    // 再点同一行 = toggle 取消选中（与 DAG 选中语义一致）
+    await testEl(wrapper, 'wf-next-step-0').trigger('click')
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
+
+    // 键盘激活与点击同链路（enter / space）
+    await testEl(wrapper, 'wf-next-step-0').trigger('keydown', { key: 'Enter' })
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(true)
+    await testEl(wrapper, 'wf-next-step-0').trigger('keydown', { key: ' ' })
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('无蓝图 run 列表：点 effect 行不开对话 pane（只读行，无 role/tabindex）', async () => {
+    const legacy = makeRunView({
+      runId: 'run-list-effect',
+      steps: [step(0, { kind: 'effect', name: 'gate.check' }), step(1, { name: 'reviewer' })],
+    })
+    await seed(SID, [legacy])
+    const wrapper = await mountDetail('run-list-effect')
+    const effectRow = testEl(wrapper, 'wf-next-step-0')
+    expect(effectRow.attributes('role')).toBeUndefined()
+    expect(effectRow.attributes('tabindex')).toBeUndefined()
+    await effectRow.trigger('click')
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('有蓝图 run 手动切列表：agent 行同样可点开半屏对话 pane', async () => {
+    const dag = forkJoinDag()
+    await seed(SID, [makeRunView({ runId: 'run-dag-list', dag, steps: forkJoinSteps() })])
+    const wrapper = await mountDetail('run-dag-list')
+    await testEl(wrapper, 'wf-next-detail-view-list').trigger('click')
+    expect(testEl(wrapper, 'wf-next-dag').exists()).toBe(false)
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
+    await testEl(wrapper, 'wf-next-step-1').trigger('click')
+    expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(true)
+    expect(testEl(wrapper, 'wf-next-conv-name').text()).toBe('charlie')
+    wrapper.unmount()
+  })
 })
 
 describe('WorkflowNextDag · P2-4/P3 视口与副本交互一致性', () => {
@@ -456,7 +528,7 @@ describe('WorkflowNextDag · P2-4/P3 视口与副本交互一致性', () => {
       } as DOMRect)
     }
     stubRect(1200, 520)
-    const wrapper = mount(WorkflowNextDag, { props: { dag: forkJoinDag(), steps: forkJoinSteps(), runStatus: 'completed' } })
+    const wrapper = mount(WorkflowNextDag, { props: dagProps(forkJoinDag(), forkJoinSteps()) })
     await flushPromises()
     expect(testEl(wrapper, 'wf-next-dag-back-to-fit').exists()).toBe(false)
 
@@ -488,7 +560,7 @@ describe('WorkflowNextDag · P2-4/P3 视口与副本交互一致性', () => {
       phases: [],
       parallelGroups: [],
     }
-    const wrapper = mount(WorkflowNextDag, { props: { dag, steps: [], runStatus: 'completed' } })
+    const wrapper = mount(WorkflowNextDag, { props: dagProps(dag, []) })
     const title = testEl(wrapper, 'wf-next-dag-cluster-title-default')
     expect(title.exists()).toBe(true)
     expect(title.text()).toContain('默认阶段')
@@ -508,7 +580,7 @@ describe('WorkflowNextDag · P2-4/P3 视口与副本交互一致性', () => {
       step(0, { name: 'in-p1', phase: 'P1', dispatchChain: [{ line: 2, column: 10 }] }),
       step(1, { name: 'in-p2', phase: 'P2', dispatchChain: [{ line: 2, column: 10 }] }),
     ]
-    const wrapper = mount(WorkflowNextDag, { props: { dag, steps, runStatus: 'completed' } })
+    const wrapper = mount(WorkflowNextDag, { props: dagProps(dag, steps) })
     const replicas = wrapper.findAll('[data-wf-dag-node="agent-L2-C10"]')
     expect(replicas).toHaveLength(2)
     const second = replicas.find((r) => r.attributes('data-wf-dag-phase') === 'P2')
@@ -1227,20 +1299,6 @@ describe('computeFitTransform · 视口 fit（下限 0.35）', () => {
 })
 
 
-function stepView(stepIndex: number, overrides: Partial<WorkflowStepView> = {}): WorkflowStepView {
-  return {
-    stepIndex,
-    kind: 'agent',
-    attempt: 1,
-    name: `step-${stepIndex}`,
-    inputHash: `h-${stepIndex}`,
-    status: 'done',
-    startedAt: 1000 + stepIndex,
-    model: { provider: 'p', modelId: 'm' },
-    ...overrides,
-  }
-}
-
 /** 断言每组坐标轴对齐、无零长连续段、不穿任何卡体障碍盒（开区间语义下端口贴边不算穿）。 */
 function expectPointsClean(points: Array<{ x: number; y: number }>, layout: ReturnType<typeof layoutDag>): void {
   for (let i = 1; i < points.length; i++) {
@@ -1255,104 +1313,6 @@ function expectPointsClean(points: Array<{ x: number; y: number }>, layout: Retu
     }
   }
 }
-
-describe('instance-model · P2-3 实例永不丢弃不变量与 P2-5 legacy 空模板跳过', () => {
-  it('multi 节点含 phase=undefined 实例：所有挂接实例在 instancesByNode 中恰出现一次（零丢失零重复）', () => {
-    const node: WorkflowDagNode = {
-      id: 'agent-L2-C10', kind: 'agent', templateName: 'w', matchPattern: '^w$', phase: 'default',
-      line: 2, col: 10, phaseCertainty: 'multi', possiblePhases: ['P1', 'P2'],
-    }
-    const dag: WorkflowStaticDag = {
-      nodes: [node], edges: [], phases: [{ name: 'P1', order: 0 }, { name: 'P2', order: 1 }], parallelGroups: [],
-    }
-    const steps = [
-      stepView(0, { phase: 'P1', dispatchChain: [{ line: 2, column: 10 }] }),
-      stepView(1, { phase: undefined, dispatchChain: [{ line: 2, column: 10 }] }),
-      stepView(2, { phase: 'P2', dispatchChain: [{ line: 2, column: 10 }] }),
-    ]
-    const match = matchInstancesToNodes(dag, steps)
-    const display = deriveDisplayDag(dag, match)
-    const shown = [...display.instancesByNode.values()].flat()
-    expect(shown).toHaveLength(3)
-    expect(new Set(shown.map((s) => s.stepIndex)).size).toBe(3)
-    expect(shown.map((s) => s.stepIndex).sort()).toEqual([0, 1, 2])
-  })
-
-  it('runtime 派生节点混合 undefined 与已知 phase：无副本丢失、无重复计数（穷举多组 phase 组合）', () => {
-    const combos: Array<Array<string | undefined>> = [
-      [undefined], ['A'], [undefined, 'A'], ['A', undefined, 'A'], ['A', 'B', undefined], [undefined, undefined],
-    ]
-    for (const phases of combos) {
-      const steps = phases.map((ph, i) => stepView(i, {
-        phase: ph, dispatchChain: [{ line: 50, column: 7 }],
-      }))
-      const dag: WorkflowStaticDag = { nodes: [], edges: [], phases: [], parallelGroups: [] }
-      const match = matchInstancesToNodes(dag, steps)
-      const display = deriveDisplayDag(dag, match)
-      const shown = [...display.instancesByNode.values()].flat()
-      expect(shown.length, `phases=${JSON.stringify(phases)} 总数守恒`).toBe(steps.length)
-      expect(new Set(shown.map((s) => s.stepIndex)).size).toBe(steps.length)
-    }
-  })
-
-  it('single 节点实例 phase 偏离静态 phase 时同样不丢实例', () => {
-    const dag: WorkflowStaticDag = {
-      nodes: [node('agent-L1-C1', 'P1', 'x')], edges: [], phases: [{ name: 'P1', order: 0 }], parallelGroups: [],
-    }
-    const steps = [stepView(0, { phase: 'Other', dispatchChain: [{ line: 1, column: 1 }] })]
-    const match = matchInstancesToNodes(dag, steps)
-    const display = deriveDisplayDag(dag, match)
-    expect([...display.instancesByNode.values()].flat()).toHaveLength(1)
-  })
-
-  it('matchPattern 空串节点在 legacy 匹配中跳过（不匹配一切），非空模板正常命中', () => {
-    const emptyNode: WorkflowDagNode = { ...node('agent-L1-C1', 'P', 'any'), matchPattern: '', templateName: '*' }
-    const realNode: WorkflowDagNode = node('agent-L2-C1', 'P', 'real')
-    const dag = { nodes: [emptyNode, realNode] }
-    const m = matchInstancesToNodes(dag, [stepView(0, { name: 'real', phase: 'P' }), stepView(1, { name: 'unrelated', phase: 'P' })])
-    expect(m.byNode.get(realNode.id)?.map((s) => s.stepIndex)).toEqual([0])
-    expect(m.byNode.get(emptyNode.id)).toBeUndefined()
-  })
-})
-
-describe('P2-5 helper matchPattern → renderer legacy 匹配全链路（无 dispatchChain 模拟 Bun 宿主）', () => {
-  it('runReview("auth module") 内层固定 name="reviewer"：实例 legacy 落到 helper 调用点节点而非 rt-legacy-*', () => {
-    const script = `phase("Review")
-async function runReview(topic) {
-  return await agent({ name: "reviewer", prompt: topic })
-}
-const a = await runReview("auth module")
-return a
-`
-    const parsed = parseWorkflowDag(script)
-    expect(parsed.ok).toBe(true)
-    if (!parsed.ok) return
-    const steps = [stepView(0, { name: 'reviewer', phase: 'Review' })]
-    const match = matchInstancesToNodes(parsed.dag, steps)
-    const helperNode = parsed.dag.nodes[0]
-    expect(match.byNode.get(helperNode.id)?.map((s) => s.stepIndex)).toEqual([0])
-    expect(match.derivedNodes).toHaveLength(0)
-    expect(match.unmatched).toHaveLength(0)
-  })
-
-  it('helper 内层 name 带形参拼接且实参非字面量：变量段 matchPattern 命中运行时 step.name', () => {
-    const script = `phase("Review")
-async function runOne(topic) {
-  return await agent({ name: "worker-" + topic, prompt: topic })
-}
-const t = $ARGS.topic
-const a = await runOne(t)
-return a
-`
-    const parsed = parseWorkflowDag(script)
-    expect(parsed.ok).toBe(true)
-    if (!parsed.ok) return
-    const steps = [stepView(0, { name: 'worker-auth', phase: 'Review' })]
-    const match = matchInstancesToNodes(parsed.dag, steps)
-    expect(match.byNode.get(parsed.dag.nodes[0].id)?.map((s) => s.name)).toEqual(['worker-auth'])
-    expect(match.derivedNodes).toHaveLength(0)
-  })
-})
 
 describe('P2-6 无 phase() 脚本默认列布局与 P1-4 同列右细道溢出', () => {
   it('无 phase 脚本 parser → layoutDag → layoutEdges：全部节点与边落同一默认列、坐标有限非 NaN', () => {

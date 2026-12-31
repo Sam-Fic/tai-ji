@@ -4851,6 +4851,22 @@ describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', (
     expect(lastTurn).toEqual({ turns: 1 })
     expect(Object.keys(lastTurn!)).toEqual(['turns'])
   })
+
+  it('legacy 推断停因 completed/failed 被过滤不混进 wire（仅引擎三态 stop/error/aborted 透传）', () => {
+    for (const legacy of ['completed', 'failed'] as const) {
+      const lastTurn = resolveSubagentLastTurn({
+        type: 'subagent-turn-ended',
+        seq: 2,
+        ts: 2000,
+        turn: 1,
+        stopReason: legacy,
+        turns: 1,
+        totalTokens: 0,
+      })
+      expect(lastTurn).toEqual({ turns: 1 })
+      expect(lastTurn).not.toHaveProperty('stopReason')
+    }
+  })
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）

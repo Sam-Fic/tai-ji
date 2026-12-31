@@ -201,11 +201,12 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
  * 帧 `entries` 中 `type==='message' && message.role==='assistant'` 的条数，每条 = 一次
  * provider 调用（与主路径「一条 assistant message_end = 一次调用」同口径）。
  *
- * 归属 = 帧 `model` 字段（孙进程自报生效模型 canonical "provider/id"，由引擎侧
- * 每子代理 stamp 经 raw-mirror 帧 `m` → runtime mirror → tee 透传）——**不**是主 agent
- * 当前模型（裁决③：孙进程生效模型在 spawn 时冻结，用户事后切主 agent 即错配）。
- * `model` 缺席（stamp 未播种 / 旧形态帧）或形态非法（无 `/` 段）→ 整帧跳过：少计方向
- * 安全，10 分钟定时兜底。
+ * 归属 = 帧 `model` 字段（子代理生效模型 canonical "provider/id"，由发送侧每子代理
+ * 已验证 stamp 随 subagent.raw_stdout `payload.model` → tee 透传：get_state
+ * 回执回读播种（先于 assistant entry 定稿）+ set_model switched 回读更新）——**不**是主 agent 当前模型（裁决③：孙进程
+ * 生效模型不取主会话模型，用户事后切主 agent 即错配）。
+ * `model` 缺席（stamp 未播种 / 旧形态帧）或形态非法（无 `/` 段）→ 整帧跳过（不猜 provider，
+ * 少计方向安全）。
  *
  * 无需去重：该帧是 state-no-key topic（不入 ring、无回放，A4 已核实）。
  *

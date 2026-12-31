@@ -93,9 +93,9 @@ describe("probeScriptFrameOffset · wrapper 偏移启动探针（双宿主）", 
 });
 
 describe("prelude 接线（生成源码文本断言）", () => {
-  it("causal prelude 注入捕获函数原文（字符串单源）+ 探针 + 行数常量", async () => {
-    const { buildCausalPrelude } = await import("../../sandbox/causal-context.ts");
-    const prelude = buildCausalPrelude(42);
+  it("prelude 注入捕获函数原文（字符串单源）+ 探针 + 行数常量", async () => {
+    const { buildDispatchFramePrelude } = await import("../../sandbox/causal-context.ts");
+    const prelude = buildDispatchFramePrelude(42);
     // 字符串单源注入：宿主侧与 worker 侧同一份判定源码（禁止手抄第二份）
     expect(prelude).toContain("function probeScriptFrameOffset");
     expect(prelude).toContain("function selectScriptDispatchFrames");
@@ -112,7 +112,8 @@ describe("prelude 接线（生成源码文本断言）", () => {
     });
     expect(source).toContain('const __chain = __captureDispatchChain()');
     expect(source).toContain("frame.dispatchChain = dispatchChain");
-    // settle 门控：失败回包不覆写上游事实（失败步不是任何后继的因）
-    expect(source).toContain("envelope.ok === true) __causalSettleCall(entry.store, callId)");
+    // causal 写侧退役：ALS 因果 store / causedByCallIds 发射不再进生成源码
+    expect(source).not.toContain("__causal");
+    expect(source).not.toContain("causedByCallIds");
   });
 });

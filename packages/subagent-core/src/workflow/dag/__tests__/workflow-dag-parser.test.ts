@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseWorkflowDag } from "../workflow-dag-parser.ts";
 import { parseStaticDag } from "../parse-static-dag.ts";
+import { attributeInstances } from "../../application/instance-attribution.ts";
+import type { WorkflowDagNode, WorkflowStaticDag, WorkflowStepView } from "@zhushanwen/extension-protocol/workflow-contract";
 
 /** 行号定位辅助：脚本内找到标记所在 1-based 行。 */
 function lineOf(source: string, marker: string): number {
@@ -737,5 +739,306 @@ const after = await agent({ prompt: 'q', name: 'after' })
     const s2 = dag.nodes.find((n) => n.label === "s2")?.id;
     const seq = dag.edges.filter((e) => e.from === s1 && e.to === s2 && e.kind === "sequence");
     expect(seq).toHaveLength(1);
+  });
+});
+
+// ── 实例归属投影（attributeInstances；自 renderer instance-model 迁入的匹配语义回归 + view-ready wire 形态锁定）──
+
+describe("attributeInstances · 实例归属投影（view-ready wire 形态）", () => {
+  function stepView(stepIndex: number, overrides: Partial<WorkflowStepView> = {}): WorkflowStepView {
+    return {
+      stepIndex,
+      kind: "agent",
+      attempt: 1,
+      name: `step-${stepIndex}`,
+      inputHash: `h-${stepIndex}`,
+      status: "done",
+      startedAt: 1000 + stepIndex,
+      model: { provider: "p", modelId: "m" },
+      ...overrides,
+    };
+  }
+
+  it("multi 节点含 phase=undefined 实例：挂接键恰覆盖全部实例（零丢失零重复；wire 键 = stepIndex:attempt）", () => {
+    const node: WorkflowDagNode = {
+      id: "agent-L2-C10", kind: "agent", templateName: "w", matchPattern: "^w$", phase: "default",
+      line: 2, col: 10, phaseCertainty: "multi", possiblePhases: ["P1", "P2"],
+    };
+    const dag: WorkflowStaticDag = {
+      nodes: [node], edges: [], phases: [{ name: "P1", order: 0 }, { name: "P2", order: 1 }], parallelGroups: [],
+    };
+    const steps = [
+      stepView(0, { phase: "P1", dispatchChain: [{ line: 2, column: 10 }] }),
+      stepView(1, { phase: undefined, dispatchChain: [{ line: 2, column: 10 }] }),
+      stepView(2, { phase: "P2", dispatchChain: [{ line: 2, column: 10 }] }),
+    ];
+    const attr = attributeInstances(dag, steps);
+    const attached = Object.entries(attr.byNode).flatMap(([, keys]) => keys).sort();
+    expect(attached).toEqual(["0:1", "1:1", "2:1"]);
+  });
+
+  it("runtime 派生节点混合 undefined 与已知 phase：派生节点入库、无实例丢失（穷举多组 phase 组合）", () => {
+    const combos: Array<Array<string | undefined>> = [
+      [undefined], ["A"], [undefined, "A"], ["A", undefined, "A"], ["A", "B", undefined], [undefined, undefined],
+    ];
+    for (const phases of combos) {
+      const steps = phases.map((ph, i) => stepView(i, {
+        phase: ph, dispatchChain: [{ line: 50, column: 7 }],
+      }));
+      const dag: WorkflowStaticDag = { nodes: [], edges: [], phases: [], parallelGroups: [] };
+      const attr = attributeInstances(dag, steps);
+      const attached = Object.values(attr.byNode).flat();
+      expect(attached.length, `phases=${JSON.stringify(phases)} 总数守恒`).toBe(steps.length);
+      expect(new Set(attached).size).toBe(steps.length);
+      expect(attr.derivedNodes.map((n) => n.id)).toEqual(["rt-L50-C7"]);
+    }
+  });
+
+  it("matchPattern 空串节点在 legacy 匹配中跳过（不匹配一切），非空模板正常命中；unmatched 键引用步骤", () => {
+    const emptyNode: WorkflowDagNode = { id: "agent-L1-C1", kind: "agent", templateName: "*", matchPattern: "", phase: "P", line: 1, col: 1 };
+    const realNode: WorkflowDagNode = { id: "agent-L2-C1", kind: "agent", templateName: "real", matchPattern: "^real$", phase: "P", line: 2, col: 1 };
+    const dag: WorkflowStaticDag = { nodes: [emptyNode, realNode], edges: [], phases: [], parallelGroups: [] };
+    const attr = attributeInstances(dag, [
+      stepView(0, { name: "real", phase: "P" }),
+      stepView(1, { name: "unrelated", phase: "P" }),
+    ]);
+    expect(attr.byNode[realNode.id]).toEqual(["0:1"]);
+    expect(attr.byNode[emptyNode.id]).toBeUndefined();
+    expect(attr.unmatched.map((u) => u.stepKey)).toEqual(["1:1"]);
+    expect(attr.unmatched[0]?.hitCount).toBe(0);
+  });
+
+  it("helper 内层固定 name：legacy 匹配落到 helper 调用点节点而非派生桶（无 dispatchChain 模拟 Bun 宿主）", () => {
+    const source = `phase("Review")
+async function runReview(topic) {
+  return await agent({ name: "reviewer", prompt: topic })
+}
+const a = await runReview("auth module")
+return a
+`;
+    const parsed = parseWorkflowDag(source);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const attr = attributeInstances(parsed.dag, [stepView(0, { name: "reviewer", phase: "Review" })]);
+    const helperNode = parsed.dag.nodes[0];
+    expect(attr.byNode[helperNode.id]).toEqual(["0:1"]);
+    expect(attr.derivedNodes).toHaveLength(0);
+    expect(attr.unmatched).toHaveLength(0);
+  });
+
+  it("helper 内层 name 带形参拼接且实参非字面量：变量段 matchPattern 命中运行时 step.name", () => {
+    const source = `phase("Review")
+async function runOne(topic) {
+  return await agent({ name: "worker-" + topic, prompt: topic })
+}
+const t = $ARGS.topic
+const a = await runOne(t)
+return a
+`;
+    const parsed = parseWorkflowDag(source);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const attr = attributeInstances(parsed.dag, [stepView(0, { name: "worker-auth", phase: "Review" })]);
+    expect(attr.byNode[parsed.dag.nodes[0]?.id ?? ""]).toEqual(["0:1"]);
+    expect(attr.derivedNodes).toHaveLength(0);
+  });
+});
+
+// ── MF 嵌套委托 helper（不动点传递闭包）与 effect helper kind 策略 ──
+
+describe("parseWorkflowDag · 嵌套委托 helper（不动点传递闭包）", () => {
+  it("外层 helper（委托内层 helper）顶层调用点成节点：体内对内层 helper 的调用不成节点，模板沿委托链代入", () => {
+    const source = `phase("Review")
+async function base(topic) {
+  return await agent({ name: "worker-" + topic, prompt: topic })
+}
+async function outerA(t) {
+  return await base("a-" + t)
+}
+async function outerB(t) {
+  return await base("b-" + t)
+}
+const r1 = await outerA("x")
+const r2 = await outerB("y")
+return [r1, r2]
+`;
+    const dag = okDag(source);
+    // 两个顶层 helper 调用点各成一节点；base 在 outerA/outerB 体内的调用点（实现点）不成节点
+    expect(dag.nodes).toHaveLength(2);
+    expect(dag.nodes.map((n) => n.line)).toEqual([
+      lineOf(source, "await outerA(\"x\")"),
+      lineOf(source, "await outerB(\"y\")"),
+    ]);
+    // 名字模板 = 沿委托链逐层代入后的内层 agent 名（worker-a-x / worker-b-y）
+    const byTemplate = new Map(dag.nodes.map((n) => [n.templateName, n] as const));
+    expect(byTemplate.get("worker-a-x")?.matchPattern).toBe("^worker-a-x$");
+    expect(byTemplate.get("worker-b-y")?.matchPattern).toBe("^worker-b-y$");
+    // 顶层顺序链：outerA 调用点 → outerB 调用点
+    const seq = dag.edges.filter(
+      (e) => e.kind === "sequence" && e.from === byTemplate.get("worker-a-x")?.id && e.to === byTemplate.get("worker-b-y")?.id,
+    );
+    expect(seq).toHaveLength(1);
+  });
+
+  it("外层 helper 调用点 Promise.all fan-out：成员进 parallelGroups，成员间无 sequence，前驱扇出汇聚保持", () => {
+    const source = `async function base(topic) {
+  return await agent({ name: "w-" + topic, prompt: topic })
+}
+async function outerA(t) {
+  return await base("a-" + t)
+}
+async function outerB(t) {
+  return await base("b-" + t)
+}
+phase("P")
+const pre = await agent({ name: "pre", prompt: "0" })
+const [x, y] = await Promise.all([outerA("1"), outerB("2")])
+const post = await agent({ name: "post", prompt: x.value + y.value })
+return [pre, x, y, post]
+`;
+    const dag = okDag(source);
+    const labels = dag.nodes.map((n) => n.label ?? "");
+    // 顶层可见节点：pre / outerA / outerB / post；outerA、outerB 体内的 base 调用不成节点
+    expect(labels).toEqual(["pre", "w-a-1", "w-b-2", "post"]);
+    const outerIds = dag.nodes.filter((n) => (n.label ?? "").startsWith("w-")).map((n) => n.id);
+    // 并行组登记 + 成员间零顺序边
+    expect(dag.parallelGroups).toHaveLength(1);
+    expect([...dag.parallelGroups[0]].sort()).toEqual([...outerIds].sort());
+    const memberSeq = dag.edges.filter(
+      (e) => e.kind === "sequence" && outerIds.includes(e.from) && outerIds.includes(e.to),
+    );
+    expect(memberSeq).toHaveLength(0);
+    // pre → 两成员扇出、两成员 → post 汇聚
+    const preId = dag.nodes.find((n) => n.label === "pre")?.id;
+    const postId = dag.nodes.find((n) => n.label === "post")?.id;
+    for (const id of outerIds) {
+      expect(dag.edges.some((e) => e.from === preId && e.to === id)).toBe(true);
+      expect(dag.edges.some((e) => e.from === id && e.to === postId)).toBe(true);
+    }
+  });
+
+  it("自递归/互递归（仅互调、无 agent/effect 直呼）不判 helper：不产节点不挂栈（闭包天然收敛）", () => {
+    const source = `function ping(n) { return n <= 0 ? 0 : pong(n - 1) }
+function pong(n) { return ping(n) }
+const a = await agent({ name: "solo", prompt: "p" })
+return [a, ping(3)]
+`;
+    const dag = okDag(source);
+    expect(dag.nodes.map((n) => n.label)).toEqual(["solo"]);
+  });
+});
+
+describe("parseWorkflowDag · effect helper kind 与 matchPattern（内层目标 kind 策略）", () => {
+  it("纯 effect helper：节点 kind 'effect'、id effect 前缀、matchPattern 取 effect 第一实参模板", () => {
+    const source = `phase("收尾")
+async function runCheck(cmd) {
+  return await effect("git." + cmd, {})
+}
+const a = await runCheck("status")
+const b = await runCheck("diff")
+return [a, b]
+`;
+    const dag = okDag(source);
+    expect(dag.nodes).toHaveLength(2);
+    const byLabel = new Map(dag.nodes.map((n) => [n.label, n] as const));
+    expect(byLabel.get("git.status")?.kind).toBe("effect");
+    expect(byLabel.get("git.status")?.id.startsWith("effect-L")).toBe(true);
+    expect(byLabel.get("git.status")?.matchPattern).toBe("^git\\.status$");
+    expect(byLabel.get("git.diff")?.kind).toBe("effect");
+    expect(byLabel.get("git.diff")?.matchPattern).toBe("^git\\.diff$");
+    // 两个调用点间顺序链保持
+    expect(dag.edges.some((e) => e.kind === "sequence")).toBe(true);
+  });
+
+  it("纯 effect helper legacy 匹配：无 dispatchChain 的 effect 实例按名称模板挂到 kind 'effect' 节点", () => {
+    const source = `async function runCheck(cmd) {
+  return await effect("git." + cmd, {})
+}
+phase("收尾")
+const a = await runCheck("status")
+return a
+`;
+    const dag = okDag(source);
+    const helperNode = dag.nodes[0];
+    expect(helperNode?.kind).toBe("effect");
+    const attr = attributeInstances(dag, [{
+      stepIndex: 0,
+      kind: "effect",
+      attempt: 1,
+      name: "git.status",
+      inputHash: "h",
+      status: "done",
+      startedAt: 1,
+      model: { provider: "p", modelId: "m" },
+      phase: "收尾",
+    }]);
+    expect(attr.byNode[helperNode?.id ?? ""]).toEqual(["0:1"]);
+    expect(attr.derivedNodes).toHaveLength(0);
+  });
+
+  it("effect helper 实参非字面量：变量段模板正则命中运行时 step.name（Bun legacy 主路径）", () => {
+    const source = `async function runCheck(cmd) {
+  return await effect("git." + cmd, {})
+}
+phase("收尾")
+const c = $ARGS.cmd
+const a = await runCheck(c)
+return a
+`;
+    const dag = okDag(source);
+    const n = dag.nodes[0];
+    expect(n?.kind).toBe("effect");
+    expect(n?.templateName).toBe("git.${…}");
+    expect(n?.matchPattern).toBe("^git\\..*$");
+    const attr = attributeInstances(dag, [{
+      stepIndex: 0,
+      kind: "effect",
+      attempt: 1,
+      name: "git.status",
+      inputHash: "h",
+      status: "done",
+      startedAt: 1,
+      model: { provider: "p", modelId: "m" },
+      phase: "收尾",
+    }]);
+    expect(attr.byNode[n?.id ?? ""]).toEqual(["0:1"]);
+    expect(attr.derivedNodes).toHaveLength(0);
+  });
+
+  it("混合 agent/effect 内层 helper：确定性策略 kind 'agent'，模板取 agent 族（不产半错图不 fail-fast）", () => {
+    const source = `async function runBoth(topic) {
+  const r = await agent({ name: "review-" + topic, prompt: topic })
+  await effect("audit.log", {})
+  return r
+}
+phase("P")
+const a = await runBoth("auth")
+return a
+`;
+    const dag = okDag(source);
+    expect(dag.nodes).toHaveLength(1);
+    const n = dag.nodes[0];
+    expect(n?.kind).toBe("agent");
+    expect(n?.templateName).toBe("review-auth");
+    expect(n?.matchPattern).toBe("^review-auth$");
+  });
+
+  it("两层委托后 effect 直呼（outer→inner→effect）：kind 'effect' 沿链上推到最外层调用点", () => {
+    const source = `async function inner(cmd) {
+  return await effect("deploy." + cmd, {})
+}
+async function outer(cmd) {
+  return await inner("canary-" + cmd)
+}
+phase("D")
+const a = await outer("web")
+return a
+`;
+    const dag = okDag(source);
+    expect(dag.nodes).toHaveLength(1);
+    const n = dag.nodes[0];
+    expect(n?.kind).toBe("effect");
+    expect(n?.id.startsWith("effect-L")).toBe(true);
+    expect(n?.templateName).toBe("deploy.canary-web");
   });
 });

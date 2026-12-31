@@ -18,7 +18,8 @@ pi1-disposition-chat-flow 设计 D5「pi 词汇合法持有点清单 + 泄漏并
   声明的口径 = 词汇止点声明覆盖的全部层，验收形态 u3-check.sh / V9① 需要确定性
   全仓语义）】
   扫描范围 = packages/runtime/src + packages/pi-rpc/src
-  + packages/shared/src + packages/core/src + packages/renderer/src；文件类型 = .ts
+  + packages/shared/src + packages/core/src + packages/renderer/src
+  + packages/subagent-core/src/execution/pi（全目录进白名单，仅作覆盖声明面一致登记）；文件类型 = .ts
   + .vue（renderer 主体源码是 .vue，不纳入则「覆盖前端层」落空）。测试排除 = 沿用
   *.test.ts 与 __tests__/（测试非运行时载荷、无协议穿透通道——__tests__ 内测试标题
   字符串会命中事件名项，不排除则首跑即违规）。
@@ -39,6 +40,8 @@ pi1-disposition-chat-flow 设计 D5「pi 词汇合法持有点清单 + 泄漏并
     - packages/runtime/src/infra/pi/**（infra 门面层）
     - packages/runtime/src/services/session/session-delivery-registry.ts（文件头封闭声明）
     - packages/pi-rpc/**（RPC 消息契约镜像）
+    - packages/subagent-core/src/execution/pi/**（内嵌 pi runner 协议层：pi stdout/RPC
+      事件词表与 spawn 泵/翻译原语；拒绝文案项仍唯一放行 runtime infra/pi）
   第 4 项文案的白名单仅 infra/pi/ 前缀。与类型项存量 ALLOWLIST（下方，2026-08-22
   过渡基线）互不取代、不合并维护——两套白名单分管两类词汇。
 
@@ -105,10 +108,6 @@ TYPE_SCAN_DIRS = [
 
 # 存量待治理清单（2026-08-22 基线；治理完成后删除即全量拦截）
 ALLOWLIST_FILES = {
-    # services/session/subagent-stream/subagent-tee.ts——消费 @taiji/shared 的
-    # PiEntry/PiMessageEntry/PiToolCallEntryForm（taiji 共享持久化 entry 契约，
-    # 非 pi 私有词汇；与下方 25 个存量文件同形态，待 Pi* 改名专项治理同批移除）
-    "services/session/subagent-stream/subagent-tee.ts",
     "services/handoff-service.ts",
     "services/migration/legacy-provider-migration.ts",
     "services/migration/parsers/codex-parser.ts",
@@ -154,12 +153,14 @@ FULL_SCAN_DIRS = [
     PROJECT_ROOT / "packages/shared/src",
     PROJECT_ROOT / "packages/core/src",
     PROJECT_ROOT / "packages/renderer/src",
+    PROJECT_ROOT / "packages/subagent-core/src/execution/pi",
 ]
 
 # 合法持有点清单（前缀按 PROJECT_ROOT 相对 posix 路径判定 + 单文件集合）
 WHITELIST_PREFIXES = (
     "packages/runtime/src/infra/pi/",
     "packages/pi-rpc/src/",
+    "packages/subagent-core/src/execution/pi/",
 )
 WHITELIST_FILES = {
     "packages/runtime/src/services/session/session-delivery-registry.ts",
@@ -323,7 +324,7 @@ def main() -> int:
 
                 # 第 2 项 import
                 if PI_IMPORT_RE.search(stripped):
-                    violations.append(f"{rel}: import '@earendil-works/*'（pi 系包 import 只许合法持有点：infra/pi、pi-rpc）")
+                    violations.append(f"{rel}: import '@earendil-works/*'（pi 系包 import 只许合法持有点：infra/pi、pi-rpc、subagent-core/execution/pi）")
 
                 # 第 3 项事件名（字符串字面量整串相等 ∈ 词表；每文件报首个即可）
                 for m in PI_EVENT_NAME_RE.finditer(stripped):
@@ -341,7 +342,7 @@ def main() -> int:
                 # 第 5 项方法名（词边界）
                 m = PI_METHOD_RE.search(stripped)
                 if m:
-                    violations.append(f"{rel}: pi 方法名 `{m.group(0)}`（只许合法持有点：infra/pi、pi-rpc）")
+                    violations.append(f"{rel}: pi 方法名 `{m.group(0)}`（只许合法持有点：infra/pi、pi-rpc、subagent-core/execution/pi）")
 
     # 摘要行（无论违规与否恒输出——词表基数核对通道，头注「事件名词表派生规则」）
     print(

@@ -254,6 +254,29 @@ export type WorkflowResumability =
   | { resumable: true }
   | { resumable: false; code: WorkflowOpErrorCode; reason?: WorkflowOpErrorReason }
 
+/**
+ * 步骤键单源：`${stepIndex}:${attempt}`（resume 重派 attempt 变化即 key 变化）。
+ * 实例归属视图（WorkflowInstanceAttribution）与 renderer 选中态共用同一键形态——
+ * 键格式在契约单源，两侧禁自拼第二份。
+ */
+export function workflowStepKeyOf(step: Pick<WorkflowStepView, 'stepIndex' | 'attempt'>): string {
+  return `${step.stepIndex}:${step.attempt}`
+}
+
+/**
+ * 实例归属视图（runtime view-ready 投影：静态蓝图 × 运行实例的匹配只算一次，随
+ * WorkflowRunView.instanceAttribution 下发，renderer 只消费不重算）。纯 JSON 可序列化
+ * （wire 形态：Map 降为 Record/数组，步骤以 workflowStepKeyOf 键引用 view.steps）。
+ */
+export interface WorkflowInstanceAttribution { // oe-exempt:20261230:framework:跨层契约类型（实例归属 view-ready 投影，subagent-core instance-attribution 为定义源）
+  /** nodeId → 挂接步骤键数组（workflowStepKeyOf 形态；stepIndex 升序——trace 步序）。 */
+  byNode: Record<string, string[]>
+  /** tier 0 未命中的运行时派生节点 + legacy 未匹配 phase 派生桶（首现序）。 */
+  derivedNodes: WorkflowDagNode[]
+  /** legacy 未匹配实例（事件流序；仅无 dispatchChain 的老 run 产生；hitCount/ambiguous 派生桶诊断面）。 */
+  unmatched: Array<{ stepKey: string; hitCount: number; ambiguous: boolean }>
+}
+
 /** run 派生视图（runtime 只读投影 / 命令回执 / renderer 消费的统一形状）。 */
 export interface WorkflowRunView { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）
   runId: string
@@ -290,6 +313,12 @@ export interface WorkflowRunView { // oe-exempt:20261221:framework:B1 跨层契�
   usageTotal: TokenCounters
   /** scriptSource 静态蓝图（解析失败/零节点/无 scriptSource 时缺席——视图回落列表的判据）。 */
   dag?: WorkflowStaticDag
+  /**
+   * 实例归属视图（view-ready 投影；dag 在场时恒携带，与 dag 同生命周期）。匹配语义
+   * SSOT = subagent-core instance-attribution（tier0 dispatchChain 帧坐标精确挂接 +
+   * legacy 两级名称匹配）；renderer 只消费本字段，禁止重算第二套匹配。
+   */
+  instanceAttribution?: WorkflowInstanceAttribution
 }
 
 // ── 领域事件 DTO（8 类；信封无格式版本字段 v，seq 从 1 严格 +1） ──────────────

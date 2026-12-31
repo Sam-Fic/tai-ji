@@ -85,6 +85,7 @@ const OBS_STEPS = new Set([
   "execution", "gates", "branch-review", "review", "aggregate", "fix", "round",
   "preflight", "static-gate", "pr-meta", "pr-submit", "constraints",
   "gate-suite", "cr-fix", "simplify", "final-gates",
+  "prepare", "local-verify", "orphan-sweep",
   "init", "squash-check", "premerge", "prune-devlink", "pr-merge",
   "post-merge-ci", "version-check", "e2e-select", "bump-release", "npm-detect",
   "notes", "verify", "gitcode-sync", "cleanup",

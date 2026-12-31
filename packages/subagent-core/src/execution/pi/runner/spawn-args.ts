@@ -1,15 +1,14 @@
 // src/spawn-args.ts
 //
-// pi spawn 参数组装纯函数（W7 迁 pi 包，自 core engines/pi/session-runner.ts 的
-// buildSpawnArgs / applySchemaEnvToChildEnv / buildEnvBlock 提取——行为逐字等价，
-// 类型范围改包内形态）。
+// pi spawn 参数组装纯函数（buildSpawnArgs / applySchemaEnvToChildEnv / buildEnvBlock
+// 与 SdkEvent 翻译纯函数，本包自持实现）。
 //
 // [U1 归并] buildSpawnArgs / parseSpawnModelRef
 // 的实现本体已上移 @zhushanwen/pi-rpc spawn-args 模块（主/从两侧模板单源，设计
 // subagent-permanent-session-model §3.3.2）——本文件按「先并存后切换」完成切换：
 // re-export 保持既有导入范围（index.ts / spawn-runner / __tests__ 零改动），包内
 // 不再保留同型私有实现（S7 grep 无双轨）。本地保留的是非同型面：schema env
-// 注入桥（pi-subagent-cli 特有，[D1] 输入源 = wire task.schema 的派生值）、
+// 注入桥（本包特有，[D1] 输入源 = wire task.schema 的派生值）、
 // 环境信息块、SdkEvent 翻译纯函数。
 
 import { execFile } from "node:child_process";
@@ -149,7 +148,7 @@ export async function buildEnvBlock(cwd: string): Promise<string> {
   return lines.join("\n");
 }
 
-// ── SdkEvent 翻译纯函数（自 core session-runner 提取，行为逐字等价） ──
+// ── SdkEvent 翻译纯函数 ──
 
 /**
  * 把 pi assistantMessageEvent 分流为 text_delta / thinking_delta AgentEvent。

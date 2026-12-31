@@ -86,11 +86,9 @@ export function toContractFileName(customType: string): string {
   return customType.split('/').map((segment) => segment.replace(/[^A-Za-z0-9._-]/g, '__')).join('/') + '.ts'
 }
 
-import { ExtensionLogPiSpawnContract as ContractPiSpawn } from "./pi/spawn__log"
 export const CONTRACTS = {
   'agents-assembly:log': { ...Contract1, id: 'agents-assembly:log' },
   'ask-user:log': { ...Contract3, id: 'ask-user:log' },
-  'pi/spawn:log': { ...ContractPiSpawn, id: 'pi/spawn:log' },
   'background-bash': { ...Contract4, id: 'background-bash' },
   'base-tool-enhance:log': { ...Contract5, id: 'base-tool-enhance:log' },
   'cache-probe': { ...Contract6, id: 'cache-probe' },

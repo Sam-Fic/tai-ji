@@ -7,7 +7,8 @@
  * 命运结算已整体退役，规则如下：
  *
  * - 节点 = 分析器 dispatchSites 逐一映射：direct → 'agent'、effect-direct → 'effect'、
- *   dispatch-helper-call → 'agent'（helper 调用点派发的是 agent 实例）。id 内嵌调用点
+ *   dispatch-helper-call → 内层目标 kind 策略（全 effect → 'effect'，含 agent → 'agent'，
+ *   模板同族取内层真实名字——见 resolveHelperName）。id 内嵌调用点
  *   坐标 `agent-L<行>-C<列>` / `effect-L<行>-C<列>`（列 1-based，与 worker 栈帧
  *   dispatchChain 同基——运行时挂接的对拍锚）。'runtime' 为闭集兼容保留值，解析器不产
  *  （tier0 未命中实例由渲染层派生）。label/templateName 取实例名字段：agent 直呼取
@@ -198,14 +199,49 @@ function nameTextOf(source: string, expr: AcornNode | undefined): string {
   return literalStringOf(expr) ?? source.slice(expr.start, expr.end);
 }
 
-/** 函数体自身层（跳过嵌套函数子树）的 agent 直呼节点——helper 内层名字模板提取用。 */
-function collectInnerAgentCalls(fnNode: AcornNode): AcornNode[] {
-  const out: AcornNode[] = [];
+/**
+ * helper 内层派发目标收集（agent/effect 直呼；委托调用沿已判定 helper 集递归展开——嵌套
+ * 委托的派发事实归并到最外层调用点，环防御 = 已展开 helper 名集一次性展开）。名字表达式
+ * 逐层代入形参实参；agent 直呼缺 opts.name / effect 直呼缺第一实参记 nameExpr undefined
+ * （模板不可静态确定的显式形态，由调用方降级）。
+ */
+interface InnerDispatchTarget { // oe-exempt:20261230:framework:workflow-dag 解析器中间记录（helper 内层派发目标，纯数据形状）
+  kind: "agent" | "effect";
+  /** 名字表达式（形参已代入）；undefined = 名字缺失（模板不可静态确定）。 */
+  nameExpr?: AcornNode;
+}
+
+function collectInnerDispatchTargets(
+  fnNode: AcornNode,
+  params: ReadonlyMap<string, AcornNode>,
+  dispatchHelpers: ReadonlyMap<string, AcornNode>,
+  visited: ReadonlySet<string>,
+): InnerDispatchTarget[] {
+  const out: InnerDispatchTarget[] = [];
   const body = fnNode.body as AcornNode | undefined;
   if (body == null) return out;
   const walk = (n: AcornNode): void => {
     if (isAnyFunction(n)) return;
-    if (isGlobalCall(n, "agent")) out.push(n);
+    if (isGlobalCall(n, "agent")) {
+      const first = (n.arguments as AcornNode[])[0];
+      const nameNode = first != null && first.type === "ObjectExpression" ? objectPropValue(first, ["name"]) : undefined;
+      out.push({ kind: "agent", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) });
+    } else if (isGlobalCall(n, "effect")) {
+      const nameNode = (n.arguments as AcornNode[])[0];
+      out.push({ kind: "effect", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) });
+    } else if (n.type === "CallExpression") {
+      const callee = n.callee as AcornNode;
+      const calleeName = callee.type === "Identifier" && typeof callee.name === "string" ? callee.name : undefined;
+      if (calleeName != null && dispatchHelpers.has(calleeName) && !visited.has(calleeName)) {
+        const innerFn = dispatchHelpers.get(calleeName) as AcornNode;
+        const innerParams = paramSubstitutions(innerFn, n);
+        const composed = new Map<string, AcornNode>();
+        for (const [param, argExpr] of innerParams) composed.set(param, substituteParamRefs(argExpr, params));
+        const nextVisited = new Set(visited);
+        nextVisited.add(calleeName);
+        out.push(...collectInnerDispatchTargets(innerFn, composed, dispatchHelpers, nextVisited));
+      }
+    }
     for (const child of childNodes(n)) walk(child);
   };
   walk(body);
@@ -249,51 +285,61 @@ function substituteParamRefs(expr: AcornNode, params: ReadonlyMap<string, AcornN
 }
 
 /**
- * dispatch-helper-call 名字解析：运行时 step.name = helper 内层 agent 的 opts.name，不是 helper
- * 调用点第一实参——故 matchPattern 必须与内层 name 模板同源（Bun 无 dispatchChain 时 legacy
- * 匹配唯一依据）。内层 name 缺失或分支间模板不一致时 matchPattern 置空串：legacy 匹配器对
- * 空串跳过名称匹配（绝不 `new RegExp("")` 匹配一切），实例落运行时/legacy 派生桶如实呈现。
+ * dispatch-helper-call 名字与 kind 解析：运行时 step.name = helper 内层派发目标的名字
+ * （agent = opts.name / effect = 第一实参，各与运行时同源），不是 helper 调用点第一实参
+ * ——故 matchPattern 必须与内层名字模板同源（Bun 无 dispatchChain 时 legacy 匹配唯一
+ * 依据）。kind 策略（混合 agent/effect 内层的确定性裁决，不 fail-fast 不产半错图）：
+ * 内层全 effect → 'effect'（节点与实例 kind 同族，legacy 名称匹配可用）；含 agent →
+ * 'agent'，模板取 agent 族（effect 实例 legacy 落派生桶如实呈现；tier0 dispatchChain
+ * 按帧坐标挂接不受 kind 影响）。名字缺失 / 模板不一致时 matchPattern 置空串：legacy
+ * 匹配器对空串跳过名称匹配（绝不 `new RegExp("")` 匹配一切），实例落运行时/legacy 派生
+ * 桶如实呈现——kind 仍按内层目标如实标注。
  */
+interface SiteNameResolution { // oe-exempt:20261230:framework:workflow-dag 解析器中间记录（派发点名字解析产物，纯数据形状）
+  label: string;
+  templateName: string;
+  matchPattern: string;
+  /** 节点 kind（direct 由调用点形态决定；helper 调用点由内层目标 kind 策略决定）。 */
+  kind: "agent" | "effect";
+}
+
 function resolveHelperName(
   source: string,
   site: DispatchSite,
   dispatchHelpers: ReadonlyMap<string, AcornNode>,
-): { label: string; templateName: string; matchPattern: string } {
+): SiteNameResolution {
   const callee = site.callNode.callee as AcornNode;
   const calleeName = callee.type === "Identifier" && typeof callee.name === "string" ? callee.name : "";
   const fallbackLabel = calleeName || "*";
+  const undetermined = (kind: "agent" | "effect"): SiteNameResolution => ({ label: fallbackLabel, templateName: "*", matchPattern: "", kind });
   const fn = calleeName !== "" ? dispatchHelpers.get(calleeName) : undefined;
-  if (fn === undefined) return { label: fallbackLabel, templateName: "*", matchPattern: "" };
+  if (fn === undefined) return undetermined("agent");
   const params = paramSubstitutions(fn, site.callNode);
-  const innerNames: AcornNode[] = [];
-  for (const call of collectInnerAgentCalls(fn)) {
-    const first = (call.arguments as AcornNode[])[0];
-    const nameNode = first != null && first.type === "ObjectExpression" ? objectPropValue(first, ["name"]) : undefined;
-    if (nameNode === undefined) return { label: fallbackLabel, templateName: "*", matchPattern: "" };
-    innerNames.push(substituteParamRefs(nameNode, params));
-  }
-  if (innerNames.length === 0) return { label: fallbackLabel, templateName: "*", matchPattern: "" };
-  const compiled = innerNames.map((expr) => extractNameTemplate(source, expr));
+  const targets = collectInnerDispatchTargets(fn, params, dispatchHelpers, new Set([calleeName]));
+  if (targets.length === 0) return undetermined("agent");
+  const kind: "agent" | "effect" = targets.every((t) => t.kind === "effect") ? "effect" : "agent";
+  const family = kind === "effect" ? targets : targets.filter((t) => t.kind === "agent");
+  if (family.some((t) => t.nameExpr === undefined)) return undetermined(kind);
+  const compiled = family.map((t) => extractNameTemplate(source, t.nameExpr as AcornNode));
   const firstCompiled = compiled[0] as { template: string; pattern: string };
-  if (!compiled.every((c) => c.pattern === firstCompiled.pattern)) {
-    return { label: fallbackLabel, templateName: "*", matchPattern: "" };
-  }
+  if (!compiled.every((c) => c.pattern === firstCompiled.pattern)) return undetermined(kind);
   const label = firstCompiled.template !== "*" ? firstCompiled.template : fallbackLabel;
-  return { label, templateName: firstCompiled.template, matchPattern: firstCompiled.pattern };
+  return { label, templateName: firstCompiled.template, matchPattern: firstCompiled.pattern, kind };
 }
 
 /**
- * 派发点名字解析（label + legacy 模板）。
- * - direct（agent）：opts.name / description / label 属性表达式；
- * - effect-direct：第一实参（名字字面量，运行时 String(name) 同源）；
- * - dispatch-helper-call：内层 agent opts.name 模板（与运行时 step.name 同源）。
+ * 派发点名字解析（label + legacy 模板 + kind）。
+ * - direct（agent）：opts.name / description / label 属性表达式，kind 'agent'；
+ * - effect-direct：第一实参（名字字面量，运行时 String(name) 同源），kind 'effect'；
+ * - dispatch-helper-call：内层派发目标名字模板 + 内层 kind 策略（见 resolveHelperName）。
  */
 function resolveSiteName(
   source: string,
   site: DispatchSite,
   dispatchHelpers: ReadonlyMap<string, AcornNode>,
-): { label: string; templateName: string; matchPattern: string } {
+): SiteNameResolution {
   if (site.kind === "dispatch-helper-call") return resolveHelperName(source, site, dispatchHelpers);
+  const kind: "agent" | "effect" = site.kind === "effect-direct" ? "effect" : "agent";
   const args = site.callNode.arguments as AcornNode[];
   const first = args[0];
   const second = args[1];
@@ -305,21 +351,15 @@ function resolveSiteName(
   } else if (second != null && second.type === "ObjectExpression") {
     nameExpr = objectPropValue(second, NAME_PROP_KEYS);
   }
-  if (nameExpr === undefined) return { label: "*", templateName: "*", matchPattern: "^.*$" };
+  if (nameExpr === undefined) return { label: "*", templateName: "*", matchPattern: "^.*$", kind };
   const text = nameTextOf(source, nameExpr);
   const compiled = extractNameTemplate(source, nameExpr);
-  return { label: text, templateName: compiled.template, matchPattern: compiled.pattern };
+  return { label: text, templateName: compiled.template, matchPattern: compiled.pattern, kind };
 }
 
-/** 派发点 kind 映射（分析器三态 → 协议闭集；'runtime' 解析器不产）。 */
-function nodeKindOf(site: DispatchSite): WorkflowDagNode["kind"] {
-  if (site.kind === "effect-direct") return "effect";
-  return "agent";
-}
-
-/** 节点 id（调用点坐标内嵌——agent 与 effect 前缀分键空间，帧坐标二元组唯一索引）。 */
-function nodeIdOf(site: DispatchSite): string {
-  const prefix = site.kind === "effect-direct" ? "effect" : "agent";
+/** 节点 id（调用点坐标内嵌——agent 与 effect 前缀分键空间，帧坐标二元组唯一索引；前缀随派发目标 kind：helper 调用点 = 内层目标 kind 策略）。 */
+function nodeIdOf(site: DispatchSite, kind: "agent" | "effect"): string {
+  const prefix = kind === "effect" ? "effect" : "agent";
   return `${prefix}-L${site.line}-C${site.column}`;
 }
 
@@ -454,8 +494,8 @@ function registerDispatchNodes(
     const sortedPhases = [...facts.phases].sort((a, b) => phaseRank(a) - phaseRank(b));
     const certainty = phaseCertaintyOf(sortedPhases, facts.dynamic, facts.multi);
     const node: WorkflowDagNode = {
-      id: nodeIdOf(site),
-      kind: nodeKindOf(site),
+      id: nodeIdOf(site, name.kind),
+      kind: name.kind,
       templateName: name.templateName,
       matchPattern: name.matchPattern,
       phase: legacyPhaseBucket(sortedPhases, certainty),

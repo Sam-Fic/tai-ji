@@ -12,7 +12,7 @@ import type { GuiRenderResult } from "@zhushanwen/extension-protocol";
 import type { ModelInfo } from "./model-resolver.ts";
 
 // [§2.4/D2] 领域词汇与聚合的权威路径 = execution/domain/（本文件不再 re-export）
-import type { SubagentStatus, SubagentOrigin, SubagentClosedReason, TurnOutcome, SubagentProjectedOutcome, SubagentStopReason } from "../domain/subagent-types.ts";
+import type { SubagentStatus, SubagentOrigin, SubagentClosedReason, TurnOutcome, SubagentProjectedOutcome, SubagentStopReason, TURN_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
 // [subagent-model-switch §6.2] SubagentView.modelOverride 的载荷类型（与
 // SubagentState.modelOverride 同源——领域词汇权威在 domain/subagent-model.ts）。
 import type { ModelOverride, SubagentModelSource } from "../domain/subagent-model.ts";
@@ -372,9 +372,8 @@ export interface SubagentListItem {
  * 侧（renderer lastTurn 展示通道）暂不承载，出现透传需求时 shared 同批加字段。
  */
 export interface SubagentLastTurnView {
-  
-  stopReason?: string;
-  
+  /** 回合停因引擎原值（值域 = TURN_TERMINAL_STOP_REASONS；legacy completed/failed 不经本通道）。 */
+  stopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
   failure?: FailureCause;
   /** pi 接管三态（handled = 被接管——引擎未执行）。undefined = 无 disposition 事实。 */
   promptDisposition?: "started" | "queued" | "handled";

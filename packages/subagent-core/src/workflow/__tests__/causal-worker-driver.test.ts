@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
@@ -34,14 +33,6 @@ type VmWorkerHandle = {
   readonly done: Promise<unknown>;
   send(message: WorkerInbound): void;
 };
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
 
 function startVmWorker(
   scriptSource: string,
@@ -86,7 +77,6 @@ function startVmWorker(
   };
   const requireModule = (id: string): unknown => {
     if (id === "node:worker_threads") return { parentPort: port, workerData: { args: {}, ctx: payload.ctx } };
-    if (id === "node:async_hooks") return { AsyncLocalStorage };
     if (id === "node:fs" || id === "node:os") return {};
     if (id === "node:path") return { posix: {}, win32: {} };
     throw new Error(`unexpected worker require: ${id}`);
@@ -108,8 +98,8 @@ function okCallResult(callId: number): WorkerInbound {
   };
 }
 
-describe("worker 因果采集（生成源码 + 真 AsyncLocalStorage，内存沙箱）", () => {
-  it("顺序 await 链：根调用携带空数组，后续调用读到已结算的前驱 callId", async () => {
+describe("worker 出站帧（生成源码 + 真 worker 源，内存沙箱）", () => {
+  it("causal 写侧退役：call 帧不再携带 causedByCallIds，派发链路照常完成", async () => {
     const worker = startVmWorker(
       [
         'const a = await agent({ prompt: "root", name: "root-step" });',
@@ -125,37 +115,9 @@ describe("worker 因果采集（生成源码 + 真 AsyncLocalStorage，内存沙
 
     await expect(worker.done).resolves.toBe("finished");
     expect(worker.calls.map((call) => call.callId)).toEqual([1, 2, 3]);
-    expect(worker.calls.map((call) => call.causedByCallIds)).toEqual([[], [1], [2]]);
-  });
-
-  it("Promise.all fan-in：并发兄弟不虚报彼此为上游，汇合后只带单值 store 的最后结算者", async () => {
-    const firstTwo = deferred<void>();
-    const thirdCall = deferred<CallOutbound>();
-    let observedCalls = 0;
-    const worker = startVmWorker(
-      [
-        "const results = await Promise.all([agent({ prompt: 'left' }), agent({ prompt: 'right' })]);",
-        "await effect('join', { count: results.length });",
-        "return results.length;",
-      ].join("\n"),
-      (call) => {
-        observedCalls += 1;
-        if (observedCalls === 2) firstTwo.resolve();
-        if (observedCalls === 3) thirdCall.resolve(call);
-      },
-    );
-
-    await firstTwo.promise;
-    expect(worker.calls.map((call) => call.causedByCallIds)).toEqual([[], []]);
-
-    // 先结算 callId=2，再结算 callId=1：单值 store 的最后覆盖者应为 1。
-    worker.send(okCallResult(2));
-    worker.send(okCallResult(1));
-
-    const joinCall = await thirdCall.promise;
-    expect(joinCall.causedByCallIds).toEqual([1]);
-    worker.send(okCallResult(joinCall.callId));
-    await expect(worker.done).resolves.toBe(2);
+    for (const call of worker.calls) {
+      expect(Object.hasOwn(call, "causedByCallIds")).toBe(false);
+    }
   });
 });
 
@@ -307,58 +269,33 @@ function startEvents(events: readonly WorkflowRunEvent[]): StartedEvent[] {
   return events.filter((event): event is StartedEvent => event.type === "step.started");
 }
 
-describe("run-driver 因果翻译与落事件（内存 actor / repo / fake worker）", () => {
-  it("把 causedByCallIds 翻译成升序去重的上游 stepIndex：根为 []，自指/未知项过滤并告警，未采集帧省略字段", async () => {
+describe("run-driver step.started（内存 actor / repo / fake worker）", () => {
+  it("causal 写侧退役：新 run 的 step.started 不写 causedBy，翻译告警不再出现", async () => {
     const actor = createRunActor([createdEvent()]);
     const { host, ports } = startRunDriver(actor);
 
     const call1Done = host.nextResult(10);
-    host.emit({
-      type: "call",
-      callId: 10,
-      kind: "agent",
-      opts: { prompt: "seven", name: "same-agent" },
-      causedByCallIds: [],
-    });
+    host.emit({ type: "call", callId: 10, kind: "agent", opts: { prompt: "seven", name: "same-agent" } });
     await call1Done;
 
     const call2Done = host.nextResult(20);
-    host.emit({
-      type: "call",
-      callId: 20,
-      kind: "agent",
-      opts: { prompt: "seven", name: "same-agent" },
-      causedByCallIds: [10, 10],
-    });
+    host.emit({ type: "call", callId: 20, kind: "agent", opts: { prompt: "seven", name: "same-agent" } });
     await call2Done;
 
-    const call3Done = host.nextResult(30);
-    host.emit({
-      type: "call",
-      callId: 30,
-      kind: "agent",
-      opts: { prompt: "nine", name: "other-agent" },
-      causedByCallIds: [20, 10, 20, 30, 999],
-    });
-    await call3Done;
-
-    const uncollectedDone = host.nextResult(40);
-    host.emit({ type: "call", callId: 40, kind: "agent", opts: { prompt: "eleven", name: "plain" } });
-    await uncollectedDone;
-
     const started = startEvents(actor.events);
-    expect(started).toHaveLength(4);
-    expect(started.map((event) => event.causedBy)).toEqual([[], [0], [0, 1], undefined]);
-    expect(Object.hasOwn(started[0] ?? {}, "causedBy")).toBe(true);
-    expect(Object.hasOwn(started[3] ?? {}, "causedBy")).toBe(false);
+    expect(started).toHaveLength(2);
+    for (const event of started) {
+      expect(Object.hasOwn(event, "causedBy")).toBe(false);
+    }
 
     const expectedHash = agentInputHash({ prompt: "seven", name: "same-agent" });
     expect(started[0]?.inputHash).toBe(expectedHash);
     expect(started[1]?.inputHash).toBe(expectedHash);
-    expect(ports.logs.some((entry) => entry.message === "workflow causal predecessor callIds skipped")).toBe(true);
+    // 旧写侧的 callIds 翻译告警不再产生
+    expect(ports.logs.some((entry) => entry.message.includes("causedBy"))).toBe(false);
   });
 
-  it("resume 回放旧 run 无 causedBy 事件流：旧 Step 为 undefined，历史重放重建映射且 attempt 复用逻辑 stepIndex", async () => {
+  it("resume：旧 run 无 causedBy 事件流照常重放（旧日志兼容），新 run 步骤不再写 causedBy", async () => {
     const hash0 = agentInputHash({ prompt: "root", name: "first" });
     const hash1 = agentInputHash({ prompt: "next", name: "second" });
     const legacyPending: PendingRunLogEvent[] = [
@@ -412,33 +349,15 @@ describe("run-driver 因果翻译与落事件（内存 actor / repo / fake worke
     const { host } = startRunDriver(actor);
 
     const replayDone = host.nextResult(101);
-    host.emit({
-      type: "call",
-      callId: 101,
-      kind: "agent",
-      opts: { prompt: "root", name: "first" },
-      causedByCallIds: [],
-    });
+    host.emit({ type: "call", callId: 101, kind: "agent", opts: { prompt: "root", name: "first" } });
     await replayDone;
 
     const retryDone = host.nextResult(102);
-    host.emit({
-      type: "call",
-      callId: 102,
-      kind: "agent",
-      opts: { prompt: "next", name: "second" },
-      causedByCallIds: [101],
-    });
+    host.emit({ type: "call", callId: 102, kind: "agent", opts: { prompt: "next", name: "second" } });
     await retryDone;
 
     const nextDone = host.nextResult(103);
-    host.emit({
-      type: "call",
-      callId: 103,
-      kind: "agent",
-      opts: { prompt: "after", name: "third" },
-      causedByCallIds: [102],
-    });
+    host.emit({ type: "call", callId: 103, kind: "agent", opts: { prompt: "after", name: "third" } });
     await nextDone;
 
     const allStarted = startEvents(actor.events);
@@ -448,11 +367,11 @@ describe("run-driver 因果翻译与落事件（内存 actor / repo / fake worke
     expect(attemptTwo).toHaveLength(1);
     expect(attemptTwo[0]?.stepIndex).toBe(1);
     expect(attemptTwo[0]?.inputHash).toBe(hash1);
-    expect(attemptTwo[0]?.causedBy).toEqual([0]);
+    expect(Object.hasOwn(attemptTwo[0] ?? {}, "causedBy")).toBe(false);
 
     const downstream = allStarted.filter((event) => event.stepIndex === 2);
     expect(downstream).toHaveLength(1);
-    expect(downstream[0]?.causedBy).toEqual([1]);
-    expect(actor.run.steps.map((step) => step.causedBy)).toEqual([undefined, [0], [1]]);
+    expect(Object.hasOwn(downstream[0] ?? {}, "causedBy")).toBe(false);
+    expect(actor.run.steps.map((step) => step.causedBy)).toEqual([undefined, undefined, undefined]);
   });
 });

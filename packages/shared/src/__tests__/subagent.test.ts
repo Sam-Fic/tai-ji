@@ -49,6 +49,7 @@ describe('Subagent.lastTurn wire 契约（u-foundation F4——字段存在性 +
     // 类型层验证：lastTurn?: SubagentLastTurn 在 Subagent 上（编译期承载，
     // 运行时构造一次完整载荷证明形状可满足）。
     const lastTurn: SubagentLastTurn = {
+      stopReason: 'stop',
       failure: {
         class: 'provider',
         kind: 'rate_limited',

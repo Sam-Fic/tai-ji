@@ -16,8 +16,8 @@ import { createTurnLimiter, type TurnBudgetExhaustion } from "./turn-limiter.ts"
  * [U-A6] 工具执行期活性信号载体（`tool_execution_update` → onEvent 通道，不产数据）。
  *
  * 第一类 `activity` 变体已落地（F2 登记项标记完成）：协议封闭联合的专用纯活性信号——双侧
- * reducer no-op、不进任何持久化（引擎运行日志已退役），语义见 SDK
- * contract-types AgentEvent 注释。历史借用形态（usage/error 双缺省的零写入
+ * reducer no-op、不进任何持久化（引擎运行日志已退役），语义见
+ * ../types.ts AgentEvent 注释。历史借用形态（usage/error 双缺省的零写入
  * message_end）见 git 历史。
  */
 const TOOL_ACTIVITY_EVENT: AgentEvent = { type: "activity" };
@@ -76,7 +76,7 @@ export interface SettledRoundSnapshot {
 /**
  * [codemode u5 / D4] 嵌套工具调用判定（live ≡ reload 对齐，非 codemode 专属逻辑）。
  *
- * 判据来源（pi 1.0.0 dist 实证）：工具经 ctx.executeTool() 发起的嵌套调用，其
+ * 判据来源（pi 1.8.0 dist 实证）：工具经 ctx.executeTool() 发起的嵌套调用，其
  * tool_execution_start / tool_execution_update / tool_execution_end 事件一律携带
  * parentToolCallId（dist/core/nested-tool-calls.js 三处 emit 点），且嵌套调用不落
  * transcript（dist/core/extensions/types.d.ts executeTool 契约「It does not appear in
@@ -220,7 +220,7 @@ function handleToolExecutionUpdate(agentEvent: AgentEventSink): void {
  *                      rawStopReason 当前零读取方、未上协议（设计未给其映射词表，
  *                      不猜）；
  *   queueNonEmpty — [§3.3.1 P3] follow-up/steer 队列事实（pi queue_update 事件逐帧
- *                   刷新）：true = agent_end 后 run 将继续（_runAgentPrompt 循环
+ *                   刷新）：true = agent_end 后 run 将继续（_startRun 循环
  *                   agent.continue()），当前 agent_end 是中间边沿非轮终边沿。
  */
 interface ClosingEdgeState {
@@ -284,16 +284,18 @@ function handleAgentEnd(
   // 判活 + no-progress timer + notifier steer 唤醒）未随迁移——本执行器口径是
   // 每 run 一进程，后台后代保活编排登记为协议化偏差。
   if (raw.willRetry === true) return;
-  // [subagent-observability §3.3.1 P3 队列事实] pi 1.0.0 _runAgentPrompt 循环
-  // （agent-session.js:1354-1368）：follow-up/steer 队列非空时 agent_end 后 run 继续
-  //（agent.continue()）——此刻的 agent_end 是中间边沿，不是轮终边沿。队列事实取自
-  // pi queue_update 事件（_emitQueueUpdate 在入队/出队两侧逐帧刷新，agent_end 时刻
-  // 的队列状态即在流上）。中间边沿不判终（onAgentEnd/onErroredEnd 都不发——终局
-  // 判定留给队列排空后的末边沿，以最新停因事实裁决；失败尝试已经 message_end 的
-  // error 事件入事件流，不静默）。已知退化边界：注册 agent_before_settle handler
-  // 时 pi 可凭 result.continue 于队列为空时强制 continue（agent-session.js
-  // :1416-1439，:1428）——queueNonEmpty=false 的中间 agent_end 被误判轮终，登记与
-  // 退役条件见 spawn-runner.ts resolveTerminalErrorFact 头注（当前零触发面）。
+  // [subagent-observability §3.3.1 P3 队列事实] pi 1.8.0 _startRun 循环
+  // （agent-session.js:1509-1559，续跑循环 :1536-1548；willRetry 盖戳 :829）：
+  // follow-up/steer 队列非空时 agent_end 后 run 继续（_handlePostAgentRun :1617 读
+  // hasQueuedMessages → agent.continue()）——此刻的 agent_end 是中间边沿，不是轮终
+  // 边沿。队列事实取自 pi queue_update 事件（_emitQueueUpdate 在入队/出队两侧逐帧
+  // 刷新，agent_end 时刻的队列状态即在流上）。中间边沿不判终（onAgentEnd/onErroredEnd
+  // 都不发——终局判定留给队列排空后的末边沿，以最新停因事实裁决；失败尝试已经
+  // message_end 的 error 事件入事件流，不静默）。已知退化边界：注册
+  // agent_before_settle handler 时 pi 可凭 result.continue 于队列为空时强制 continue
+  // （_runBeforeSettleBoundary agent-session.js:1652-1674，:1664）——queueNonEmpty=false
+  // 的中间 agent_end 被误判轮终，登记与退役条件见 spawn-runner.ts
+  // resolveTerminalErrorFact 头注（当前零触发面）。【锚点已核对 pi@1.8.0 实装 dist】
   if (edge.queueNonEmpty) return;
   // [subagent-observability §3.3.1] 停因事实优先：错误停因（error/aborted）或存在
   // 未消费的引擎 error 事实 → onErroredEnd（失败收口），settled 门控在 spawn-runner
@@ -342,8 +344,8 @@ function handleAgentSettled(
   limiter: ReturnType<typeof createTurnLimiter>,
   opts: SdkTranslatorOpts,
 ): void {
-  // 真空闲边界（agent_end 之后、post-run 完成后才 emit——pi agent-session
-  // _runAgentPrompt finally 块）= run 的 resolve 与收割点：turn 计数与 limiter
+  // 真空闲边界（agent_end 之后、post-run 完成后才 emit——pi 1.8.0 agent-session
+  // _startRun finally 块 agent-session.js:1550-1558）= run 的 resolve 与收割点：turn 计数与 limiter
   // 标志按轮重置（SP-9 对齐：续聊轮独立预算，maxTurns 不跨轮累计）。
   // 轮数快照必须先于清零传出（opts.onAgentSettled 内部 settle exitPromise），
   // 否则收集侧读到的成功 run 轮数恒为 0。
@@ -528,8 +530,8 @@ export function createSdkEventTranslator(
         return;
       case "queue_update":
         // [§3.3.1 P3 队列事实] pi queue_update（steer/followUp 入队与出队逐帧刷新）
-        // ——agent_end 的「中间边沿 vs 轮终边沿」判据事实源（pi 1.0.0 实装：
-        // agent-session.js _emitQueueUpdate 事件形状 {steering, followUp}）。
+        // ——agent_end 的「中间边沿 vs 轮终边沿」判据事实源（pi 1.8.0 实装：
+        // agent-session.js _emitQueueUpdate :726 事件形状 {steering, followUp}）。
         // 本地事实位，不翻译上协议（协议无 steer 通道，队列簿记不属 AgentEvent 词表）。
         edge.queueNonEmpty = queueUpdateHasItems(raw);
         return;

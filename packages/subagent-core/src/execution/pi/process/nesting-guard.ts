@@ -1,7 +1,7 @@
 // src/nesting-guard.ts
 //
-// 嵌套 spawn env 构造原语（自 core execution/engine/common/nesting-guard.ts 迁入
-// @zhushanwen/subagent-engine-sdk，实现体逐字等价）。
+// 嵌套 spawn env 构造原语（统一 TAIJI_AGENT_SUBAGENT 标记注入 + 引擎原生嵌套标记
+// 剥离 + 进程内执行嵌套上下文，机制见下）。
 //
 // 机制：统一 TAIJI_AGENT_SUBAGENT=1 标记（所有引擎 spawn 都注入，供 isSubagentProcess
 // 判定与下游观测识别子代理进程）+ 剥离各引擎原生标记（CC 的 CLAUDECODE / zsub 的

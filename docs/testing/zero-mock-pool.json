@@ -46,7 +46,6 @@
       "src/execution/__tests__/workflow-dispatch-helpers.test.ts",
       "src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts",
       "src/execution/__tests__/workflow-dispatch-tiers.test.ts",
-      "src/execution/__tests__/workflow-window-release.test.ts",
       "src/execution/domain/__tests__/subagent-types.test.ts",
       "src/execution/persistence/__tests__/subagent-legacy-keys.test.ts",
       "src/execution/pi/process/__tests__/env.test.ts",

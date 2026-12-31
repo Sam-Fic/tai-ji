@@ -6,7 +6,7 @@ import { applyEntry, createInitialChatViewState } from '../../../../../core/src/
 import { EventAdapter, translate, type PiEventClient } from '../event-adapter.js';
 import { MethodRouter } from '../../host-bridge/method-router.js';
 import { registerSubagentRawStdoutBridgeMethod } from '../../host-bridge/wiring.js';
-import { SubagentStreamHub } from '../../../services/session/subagent-stream/subagent-tee.js';
+import { SubagentStreamHub } from '../subagent-tee.js';
 import type { BridgeCallContext } from '@zhushanwen/extension-protocol/host-bridge';
 import { rebuildHistoryFromEntries } from '../entry-tree-builder.js';
 import { stripAnsi } from '../normalize-tool-result.js';
@@ -3488,7 +3488,7 @@ describe('subagent raw stdout × host-bridge 直喂 tee（替代 EventAdapter cu
     registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
 
     const batch = assistantBatch()
-    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, lines: batch.lines }, bridgeCtx())
+    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, mainSessionId: MAIN_SID, lines: batch.lines }, bridgeCtx())
     expect(outcome).toEqual({ ok: true, value: { ok: true } })
 
     const chunks = published.filter((p) => p.msg.type === 'subagent.stream_chunk')
@@ -3513,7 +3513,7 @@ describe('subagent raw stdout × host-bridge 直喂 tee（替代 EventAdapter cu
     registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
 
     const batch = assistantBatch()
-    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, lines: batch.lines }, bridgeCtx())
+    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, mainSessionId: MAIN_SID, lines: batch.lines }, bridgeCtx())
     expect(outcome.ok).toBe(true)
 
     const appendedMsg = published.find((p) => p.msg.type === 'session.subagentEntriesAppended')?.msg
@@ -3564,7 +3564,10 @@ describe('subagent raw stdout × host-bridge 直喂 tee（替代 EventAdapter cu
     }
     expect(hub.recordCount).toBe(0)
 
-    const empty = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, lines: [] }, bridgeCtx())
+    const missingMain = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, lines: [] }, bridgeCtx())
+    expect(missingMain.ok).toBe(false)
+    if (!missingMain.ok) expect(missingMain.error.code).toBe('not_authorized')
+    const empty = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, mainSessionId: MAIN_SID, lines: [] }, bridgeCtx())
     expect(empty).toEqual({ ok: true, value: { ok: true } })
     expect(hub.recordCount).toBe(0)
     expect(published).toHaveLength(0)

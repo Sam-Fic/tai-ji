@@ -6,13 +6,20 @@
 //
 // 独立模块的原因：events-projection.ts 体量已被行数上限护栏顶满（max-lines 520），
 // 本函数内联即破线；独立成模块不挤占投影主文件行数预算。只映射事实字段：
-// engineStopReason 取帧的引擎原值（旧帧只有迁移期展示位 stopReason——不把推断词
-// 改写成事实字段，诚实缺省，渲染侧 legacy 回落判据由 record.stopReason 通道承载）；
+// stopReason 只透传引擎原值三态（TURN_TERMINAL_STOP_REASONS：stop/error/aborted）——
+// 旧引擎回落写入帧的 completed/failed 派生展示词在此过滤（诚实缺省，不把推断词
+// 混进事实字段；渲染侧 legacy 回落判据由 record.stopReason 通道承载）；
 // swept 附注不进 wire（失联标注经 record.stopReason 宿主中断族值呈现，§3.3.3⑥）。
 // undefined = 无轮终回执帧（从未收尾 / 存量旧流）。
 
 import type { Subagent } from '@taiji/shared'
-import type { SubagentEventFoldState } from '@zhushanwen/subagent-core'
+import { TURN_TERMINAL_STOP_REASONS, type SubagentEventFoldState } from '@zhushanwen/subagent-core'
+
+type TurnTerminalStopReason = NonNullable<NonNullable<Subagent['lastTurn']>['stopReason']>
+
+function isTurnTerminalStopReason(v: string | undefined): v is TurnTerminalStopReason {
+  return v !== undefined && TURN_TERMINAL_STOP_REASONS.some((reason) => reason === v)
+}
 
 export function resolveSubagentLastTurn(
   turnReceipt: SubagentEventFoldState['turnReceipt'],
@@ -20,7 +27,7 @@ export function resolveSubagentLastTurn(
   if (turnReceipt === undefined) return undefined
   const { stopReason, failure, promptDisposition, resultSummary, turns, usage, retryAttempts, observations } = turnReceipt
   return {
-    ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(isTurnTerminalStopReason(stopReason) ? { stopReason } : {}),
     ...(failure !== undefined ? { failure } : {}),
     ...(promptDisposition !== undefined ? { promptDisposition } : {}),
     ...(resultSummary !== undefined ? { result: resultSummary } : {}),

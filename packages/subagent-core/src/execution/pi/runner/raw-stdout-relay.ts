@@ -13,6 +13,7 @@ import {
   type SubagentRawStdoutPayload,
 } from "@zhushanwen/extension-protocol/host-bridge";
 import { getLogger } from "../../../core/logger.ts";
+import { GLOBAL_SLOT_KEYS } from "../../../shared/global-slots.ts";
 
 const logger = getLogger("session-runner");
 
@@ -68,10 +69,50 @@ const DROP_WARN_STRIDE = 100;
 /** 单轮 pump 内降级标记帧的有界顺序重试次数（失败后立即重试不 sleep，用尽即退出泵留 sticky 位）。 */
 const MAX_MARKER_ATTEMPTS_PER_PUMP = 3;
 
+/**
+ * 进程级 per-subagent 已验证生效模型 stamp 注册表（跨 run 保留，setModel switched 回读更新）。
+ * 用 Symbol.for 槽防 jiti 双模块实例分裂（spawn-runner 写点与 bridge sender 读点必须同一 Map）。
+ * 只存 get_state / set_model switched 回读确认的生效值，绝不写未回执的请求模型意图。
+ */
+const MODEL_STAMP_SLOT = Symbol.for(GLOBAL_SLOT_KEYS.effectiveModelStamps);
+
+function modelStampMap(): Map<string, string> {
+  const globalRecord = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+  let map = globalRecord[MODEL_STAMP_SLOT];
+  if (map === undefined) {
+    map = new Map();
+    globalRecord[MODEL_STAMP_SLOT] = map;
+  }
+  return map;
+}
+
+export function setSubagentModelStamp(subagentId: string, model: string): void {
+  if (model !== "") modelStampMap().set(subagentId, model);
+}
+
+export function getSubagentModelStamp(subagentId: string): string | undefined {
+  return modelStampMap().get(subagentId);
+}
+
+/** host-bridge 实时流供数可用判据（widget 抑制与 sender 创建共用的同一事实源）。 */
+export function isHostBridgeRawStdoutAvailable(): boolean {
+  const channel = getHostBridgeChannel();
+  return channel !== undefined && channel.state === "ready" && channel.features().includes("commands");
+}
+
 export function createBridgeRawStdoutSender(
   subagentId: string,
-  opts?: { onDegrade?: () => void },
+  opts?: { onDegrade?: () => void; mainSessionId?: string; getModel?: () => string | undefined },
 ): BridgeRawStdoutSender {
+  const modelOf = opts?.getModel ?? (() => getSubagentModelStamp(subagentId));
+  const withEnvelope = (base: SubagentRawStdoutPayload): SubagentRawStdoutPayload => {
+    const model = modelOf();
+    return {
+      ...base,
+      ...(opts?.mainSessionId !== undefined ? { mainSessionId: opts.mainSessionId } : {}),
+      ...(model !== undefined ? { model } : {}),
+    };
+  };
   const pending: string[][] = [];
   let droppedBatches = 0;
   let lastDropWarnAt = 0;
@@ -146,7 +187,7 @@ export function createBridgeRawStdoutSender(
             markerAttempts += 1;
             degradedMarkerPending = false;
             try {
-              const marker: SubagentRawStdoutPayload = { subagentId, lines: [], degraded: true };
+              const marker: SubagentRawStdoutPayload = withEnvelope({ subagentId, lines: [], degraded: true });
               await channel.call("subagent.raw_stdout", marker);
             } catch {
               degradedMarkerPending = true;
@@ -156,7 +197,7 @@ export function createBridgeRawStdoutSender(
           const batch = pending.shift();
           if (batch === undefined) break;
           try {
-            const payload: SubagentRawStdoutPayload = { subagentId, lines: batch };
+            const payload: SubagentRawStdoutPayload = withEnvelope({ subagentId, lines: batch });
             await channel.call("subagent.raw_stdout", payload);
           } catch (err) {
             // call 失败 = 本批丢失：置降级（teach tee 侧终态 reload），后续批继续发
@@ -193,7 +234,7 @@ export function createBridgeRawStdoutSender(
   };
 
   send.degraded = (): boolean => degradedState;
-  send.drain = (): Promise<void> => {
+  const drainBatches = (): Promise<void> => {
     // 泵未跑且仍有 sticky 标记且桥已恢复：主动唤醒一次泵补发标记（终态无新 send 也能送达）。
     // 桥未 ready 时不挂等待（无连接恢复订阅源，等下去会悬挂），由下次 send/bridge 恢复后调用方 drain。
     if (pumping) {
@@ -206,6 +247,30 @@ export function createBridgeRawStdoutSender(
       }
     }
     return Promise.resolve();
+  };
+
+  // drain 串行链：先把本 sender 全部已入队数据批（含已尝试的降级标记）按序泵完，
+  // 再在同一串行序尾部发显式 end 结束帧——runtime hub 收 end 精确释放 tee 与镜像 log。
+  // 桥未 ready / end 发送失败只记日志不 reject drain（桥断连清理由 hub producer 索引兜底）。
+  let drainChain: Promise<void> = Promise.resolve();
+  send.drain = (): Promise<void> => {
+    const next = drainChain.then(async () => {
+      await drainBatches();
+      const channel = getHostBridgeChannel();
+      if (channel === undefined || channel.state !== "ready" || !channel.features().includes("commands")) {
+        return;
+      }
+      try {
+        await channel.call("subagent.raw_stdout", withEnvelope({ subagentId, lines: [], end: true }));
+      } catch (err) {
+        logger.debug(
+          `[raw-stdout] stream end marker delivery failed subagentId=${subagentId}: ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    });
+    drainChain = next.catch(() => {});
+    return next;
   };
   return send as BridgeRawStdoutSender;
 }

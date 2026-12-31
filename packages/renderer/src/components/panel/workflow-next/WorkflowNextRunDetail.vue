@@ -6,7 +6,7 @@
   已用时长）→ 事实行（ownerAlive 三态含 unknown 显式标注、interruptedReason）→ 操作条
   （stop / discard / resume，WorkflowNextActionBar；setModel 入口在头部模型控件）→ 步骤区
   （DAG / 列表切换；有静态蓝图默认 DAG，无蓝图（scriptSource 缺席/解析失败/零调用点）
-  段控整体隐藏恒列表）+ agent 步骤半屏对话流（WorkflowStepConversationPane）→ 终局
+  段控整体隐藏恒列表；列表分支 agent 行可点开半屏对话流，effect 行只读）+ agent 步骤半屏对话流（WorkflowStepConversationPane）→ 终局
   信息（error / 结果 / 结果溢出指针）。
 
   DAG = 静态蓝图画布（view.dag，dag/ 布局：左→右 phase 列、静态调用点卡 + 实例小卡、
@@ -94,6 +94,7 @@
               :steps="view.steps"
               :run-status="view.status"
               :selected-key="selectedKey"
+              :instance-attribution="view.instanceAttribution"
               @select="onSelectStep"
             />
           </div>
@@ -103,6 +104,11 @@
               :key="`${step.stepIndex}-${step.attempt}`"
               class="flex flex-col gap-1 border-b border-hairline px-2 py-2 text-[length:var(--text-xs)]"
               :data-testid="`wf-next-step-${step.stepIndex}`"
+              v-bind="step.kind === 'agent' ? listRowInteractiveAttrs : {}"
+              :class="step.kind === 'agent' ? 'cursor-pointer' : undefined"
+              @click="step.kind === 'agent' ? onSelectStep(step) : undefined"
+              @keydown.enter.prevent="step.kind === 'agent' ? onSelectStep(step) : undefined"
+              @keydown.space.prevent="step.kind === 'agent' ? onSelectStep(step) : undefined"
             >
               <div class="flex items-center gap-2">
                 <StatusDot :tone="workflowNextStatusTone(stepStatusTone(step.status))" size="sm" />
@@ -261,6 +267,9 @@ function viewModeOptionAttrs(option: SegmentedOption): Record<string, string> {
 function defaultViewMode(): 'dag' | 'list' {
   return hasDagTopology.value ? 'dag' : 'list'
 }
+
+/** 列表分支 agent 行的交互属性（role/tabindex——点行/键盘激活与 DAG 同一选中逻辑；effect 行只读不绑）。 */
+const listRowInteractiveAttrs = { role: 'button', tabindex: 0 } as const
 
 function onViewModeUpdate(value: string): void {
   if (value !== 'dag' && value !== 'list') return

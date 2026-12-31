@@ -6,7 +6,7 @@ import {
   type HostBridgeChannel,
 } from "@zhushanwen/extension-protocol/host-bridge";
 import { configureCore, resetCoreForTests } from "../../../core/host-services.ts";
-import { createBridgeRawStdoutSender, createRawStdoutRelay, type RawStdoutSender } from "./raw-stdout-relay.ts";
+import { createBridgeRawStdoutSender, createRawStdoutRelay, getSubagentModelStamp, setSubagentModelStamp, type RawStdoutSender } from "./raw-stdout-relay.ts";
 
 const SLOT_KEY = Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY);
 
@@ -263,10 +263,11 @@ describe("send 链积压上界（P2-1：丢旧保新，批数上界非时间窗�
 
     send(["live-0"]);
     await send.drain?.();
-    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenCalledTimes(4);
     expect(call).toHaveBeenNthCalledWith(1, "subagent.raw_stdout", { subagentId: "sa-marker-retry", lines: ["live-0"] });
     expect(call).toHaveBeenNthCalledWith(2, "subagent.raw_stdout", { subagentId: "sa-marker-retry", lines: [], degraded: true });
     expect(call).toHaveBeenNthCalledWith(3, "subagent.raw_stdout", { subagentId: "sa-marker-retry", lines: [], degraded: true });
+    expect(call).toHaveBeenNthCalledWith(4, "subagent.raw_stdout", { subagentId: "sa-marker-retry", lines: [], end: true });
   });
 
   it("降级标记连续失败：单轮 pump 最多 3 次有界重试后退出不空转，sticky 保留待下轮 drain/send 再试", async () => {
@@ -349,7 +350,47 @@ describe("send 链积压上界（P2-1：丢旧保新，批数上界非时间窗�
     expect(call).toHaveBeenNthCalledWith(1, "subagent.raw_stdout", { subagentId: "sa-marker-only", lines: [], degraded: true });
     expect(call).toHaveBeenNthCalledWith(2, "subagent.raw_stdout", { subagentId: "sa-marker-only", lines: ["after-recovery"] });
   });
+
+  it("envelope：逐帧携带 mainSessionId 与进程内已验证 model stamp（stamp 更新即时生效），drain 尾帧发 end 且排在数据批之后", async () => {
+    const sent: SubagentRawStdoutPayloadShape[] = [];
+    const call = vi.fn(async (_method: string, params?: unknown) => {
+      sent.push(params as SubagentRawStdoutPayloadShape);
+      return {};
+    });
+    installChannel(makeChannel({ call }));
+    const subId = "sa-envelope-stamp";
+    setSubagentModelStamp(subId, "prov-a/m1");
+    expect(getSubagentModelStamp(subId)).toBe("prov-a/m1");
+    const send = createBridgeRawStdoutSender(subId, { mainSessionId: "root-sess-1" });
+
+    send(["l1", "l2"]);
+    setSubagentModelStamp(subId, "prov-b/m2");
+    send(["l3"]);
+    await send.drain();
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toEqual({ subagentId: subId, mainSessionId: "root-sess-1", model: "prov-a/m1", lines: ["l1", "l2"] });
+    expect(sent[1]).toEqual({ subagentId: subId, mainSessionId: "root-sess-1", model: "prov-b/m2", lines: ["l3"] });
+    expect(sent[2]).toEqual({ subagentId: subId, mainSessionId: "root-sess-1", model: "prov-b/m2", lines: [], end: true });
+  });
+
+  it("stamp 暂缺时不丢批不丢帧（不带 model 字段照发数据批）", async () => {
+    const sent: SubagentRawStdoutPayloadShape[] = [];
+    const call = vi.fn(async (_method: string, params?: unknown) => {
+      sent.push(params as SubagentRawStdoutPayloadShape);
+      return {};
+    });
+    installChannel(makeChannel({ call }));
+    const subId = "sa-unseeded-stamp";
+    const send = createBridgeRawStdoutSender(subId, { mainSessionId: "root-sess-2" });
+    send(["early-batch"]);
+    await send.drain();
+    expect(sent[0]).toEqual({ subagentId: subId, mainSessionId: "root-sess-2", lines: ["early-batch"] });
+    expect(sent.at(-1)).toMatchObject({ subagentId: subId, end: true });
+  });
 });
+
+type SubagentRawStdoutPayloadShape = { subagentId: string; mainSessionId?: string; model?: string; lines: string[]; end?: boolean };
 
 describe("relay 降级信号（P2-1②③：queued:false / 同步 throw / 异步 call 失败）", () => {
   afterEach(() => {

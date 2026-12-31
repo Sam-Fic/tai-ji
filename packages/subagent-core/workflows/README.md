@@ -21,7 +21,7 @@
 
 | 脚本（`scripts/workflows/`） | 用途 | 参数约束 |
 |------------------------------|------|----------|
-| `merge.js` | merge skill 九阶段合并发布单流程（6 个粗 step 串行，终态 `released` / `failed` / `needs-squash-approval` / `needs-human`） | `worktree` 必填（feature worktree 绝对路径，不得为 `main`）；`prNumber` / `squashMode` / `maxRescueRounds` / `skipSteps` 等可选 |
+| `merge.js` | merge skill 九阶段合并发布单流程（15 细 step 串行，step id 词表以脚本 `STEP_IDS` 为准，终态 `released` / `failed` / `needs-squash-approval` / `needs-human`；failed 处置后默认不带 skipSteps 全链幂等重发） | `worktree` 必填（feature worktree 绝对路径，不得为 `main`）；`prNumber` / `squashMode` / `maxRescueRounds` / `skipSteps` 等可选 |
 | `pr-lifecycle.js` | PR 生命周期（静态门禁 / PR 元数据 / 提交 / 约束 / gate-suite / cr-fix / simplify / final-gates） | `base` 强制非空 ref 名；`worktree`（可选，绝对路径）、`reviewers` / `simplifyMode` / `skipSteps` 等可选 |
 
 参数失败语义：

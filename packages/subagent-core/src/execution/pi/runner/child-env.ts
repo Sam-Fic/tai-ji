@@ -121,7 +121,7 @@ export function applyIdentityEnvToChildEnv(
   if (worktree) childEnv[SUBAGENT_IDENTITY_ENV.worktree] = "true";
 }
 
-/** 子进程 env 组装（deny 剥除 + PI_WORKFLOW_SCHEMA 派生注入 + 身份 env 写回 + no-ask 快照写回）。
+/** 子进程 env 组装（全量继承 + deny 剥除 + PI_WORKFLOW_SCHEMA 派生注入 + 身份 env 写回 + no-ask 快照写回）。
  *
  * `parentEnv` 缺省 = 进程自身 env（生产路径）；显式传入供 P-15 env 矩阵形状测试
  * 做纯函数断言（不触碰 process.env，避免测试误建 fd3 镜像写入器）。
@@ -145,7 +145,10 @@ export function buildChildEnv(
   // schema（run-spawn-once 集成测试「无 schema run 不注入」用例红）。
   const baseEnv: NodeJS.ProcessEnv = { ...parentEnv };
   delete baseEnv[SCHEMA_ENV_VAR];
-  const childEnv = buildOutboundChildEnv({ parentEnv: baseEnv, extras });
+  // task pi 运行环境需继承用户 shell 的 provider API key / HTTP(S)_PROXY / 运行时变量，
+  // 显式 pass-all（['']）保留原全量继承契约；敏感令牌仍由 ENGINE_ENV_DENY_LIST 剥除。
+  // 白名单缺省仅作用于 buildOutboundChildEnv 直接调用方（如 git 子进程）。
+  const childEnv = buildOutboundChildEnv({ parentEnv: baseEnv, extras, prefixes: [''] });
   applyIdentityEnvToChildEnv(childEnv, params, parentEnv);
   // [no-ask] 全托管快照写回（deny 终态之后——同身份 env 先例形态，防将来 deny
   // 扩展剥掉本键）。先剥引擎 env 可能继承的同名 ambient 值（宿主快照是唯一

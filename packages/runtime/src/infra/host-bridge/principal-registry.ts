@@ -153,6 +153,35 @@ export class PrincipalRegistry {
     return this.bindings.get(processInstanceId)
   }
 
+  /**
+   * subagent.raw_stdout 子桥目标归属判定（嵌套子代理生产者拓扑）：
+   * - 允许：目标为调用者自身 subagentId、调用者桥子树内后代的 subagentId，或尚未有任何
+   *   在册桥绑定的新子代理（新子 task pi 桥 bootstrap 未完成前先开 raw 流，不可误杀；
+   *   record id 为不可猜测 UUID，且子桥断连后尾批仍在父桥通道上继续到达）。
+   * - 拒绝：目标 subagentId 在册于同 root 会话下另一分支的桥主体（伪造兄弟 subagentId）。
+   */
+  isRawStdoutTargetAllowed(
+    caller: { processInstanceId: string; rootSessionId: string; subagentId: string },
+    targetSubagentId: string,
+  ): boolean {
+    if (targetSubagentId === caller.subagentId) return true
+    let foundElsewhere = false
+    for (const candidate of this.bindings.values()) {
+      if (
+        candidate.kind !== 'subagent' ||
+        candidate.rootSessionId !== caller.rootSessionId ||
+        candidate.subagentId !== targetSubagentId
+      ) continue
+      let cur: Binding | undefined = candidate
+      while (cur !== undefined && cur.kind === 'subagent') {
+        if (cur.parentProcessInstanceId === caller.processInstanceId) return true
+        cur = this.bindings.get(cur.parentProcessInstanceId)
+      }
+      foundElsewhere = true
+    }
+    return !foundElsewhere
+  }
+
   /** 主体 → 认证 principal（不含 session 解析；上下文推导在 server 侧按请求受理时求值）。 */
   principalOf(binding: Binding): BridgePrincipal {
     if (binding.kind === 'main') {

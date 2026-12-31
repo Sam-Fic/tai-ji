@@ -34,7 +34,7 @@ export type HostBridgeRuntimeDeps = {
   /** 动态会话 id 解析（rekey / switch_session 后自动反映） */
   resolveSessionIdOf: (target: BootstrapTarget) => string | undefined
   onLog?: (msg: string, detail?: Record<string, unknown>) => void
-  onSubagentRawStdout: (sessionId: string, payload: SubagentRawStdoutPayload) => void
+  onSubagentRawStdout: (sessionId: string, payload: SubagentRawStdoutPayload, producerProcessInstanceId?: string) => void
 }
 
 export type HostBridgeRuntime = {
@@ -63,24 +63,43 @@ export type HostBridgeRuntime = {
 
 export function registerSubagentRawStdoutBridgeMethod(
   router: MethodRouter,
-  onRawStdout: (sessionId: string, payload: SubagentRawStdoutPayload) => void,
+  onRawStdout: (sessionId: string, payload: SubagentRawStdoutPayload, producerProcessInstanceId?: string) => void,
+  options?: { registry?: PrincipalRegistry },
 ): void {
   router.register('subagent.raw_stdout', {
+    // policy.allow 与 HOST_BRIDGE_METHOD_POLICIES 闭集声明保持一致（契约一致性测试对拍）。
     policy: { allow: 'any', feature: 'commands' },
     handle: (params, ctx) => {
       const payload = parseSubagentRawStdoutPayload(params)
       if (payload === undefined) {
-        throw Object.assign(new Error('subagent.raw_stdout requires { subagentId: non-empty string, lines: string[] }'), {
+        throw Object.assign(new Error('subagent.raw_stdout requires subagentId ([A-Za-z0-9_-]+) and lines (string[])'), {
           code: 'invalid_params',
         })
       }
-      // 子代理桥连接归属 root 主会话；主桥连接取连接绑定的当前 sessionId
+      // 根会话身份取自认证 principal（主桥当前绑定会话 / 子桥 rootSessionId），payload.mainSessionId
+      // 必须与它一致——路由按核对后的 sessionId，绝不按 payload 单方面声明跨会话路由。
       const sessionId = ctx.principal.kind === 'subagent' ? ctx.principal.rootSessionId : ctx.ownerSessionId
       if (sessionId === '') {
         throw Object.assign(new Error('subagent.raw_stdout session is not bound yet'), { code: 'not_authorized' })
       }
-      // 数据帧（有行）与降级标记帧（degraded:true，恒空行）都投递 hub；纯空行数据帧仍过滤。
-      if (payload.lines.length > 0 || payload.degraded === true) onRawStdout(sessionId, payload)
+      if (payload.mainSessionId === undefined || payload.mainSessionId !== sessionId) {
+        throw Object.assign(new Error('subagent.raw_stdout mainSessionId missing or mismatches caller root session'), {
+          code: 'not_authorized',
+        })
+      }
+      if (
+        ctx.principal.kind === 'subagent' &&
+        options?.registry !== undefined &&
+        !options.registry.isRawStdoutTargetAllowed(ctx.principal, payload.subagentId)
+      ) {
+        throw Object.assign(new Error('subagent.raw_stdout subagentId is outside caller authorized subtree'), {
+          code: 'not_authorized',
+        })
+      }
+      // 数据帧（有行）与标记帧（degraded:true / end:true）都投递 hub；纯空行数据帧仍过滤。
+      if (payload.lines.length > 0 || payload.degraded === true || payload.end === true) {
+        onRawStdout(sessionId, payload, ctx.processInstanceId)
+      }
       return { ok: true }
     },
   })
@@ -156,7 +175,7 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
     },
   })
 
-  registerSubagentRawStdoutBridgeMethod(router, deps.onSubagentRawStdout)
+  registerSubagentRawStdoutBridgeMethod(router, deps.onSubagentRawStdout, { registry })
 
   async function attachMain(target: BootstrapTarget): Promise<string> {
     const existing = mainOfTarget.get(target)

@@ -352,14 +352,21 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     }
   })
 
-  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见；subagentId 过滤', async () => {
-    // done record：无接入拉取（避免拉取响应 found:false 把降级位覆盖回 false——拉取快照是权威源）
+  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见并触发拉快照+历史重拉；subagentId 过滤', async () => {
+    // done record：无接入拉取；降级帧到来后 applyDegradedFrame 主动触发 getSubagentStreamState
+    // + fetchAndInject 历史重拉。tee 仍处降级态时 getSubagentStreamState 快照 degraded:true
+    // （真实 tee enterDegraded 后快照即 degraded:true），提示条保持可见。
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
+    vi.mocked(sessionApi.getSubagentStreamState).mockResolvedValue({
+      found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true,
+    })
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     try {
       await settle(wrapper)
+      vi.mocked(sessionApi.getSubagentStreamState).mockClear()
+      vi.mocked(sessionApi.getSubagentHistory).mockClear()
 
       // 生产路由按 payload.sessionId = 主 sid 走主键订阅；双键共用同一 handler 函数对象——
       // 断言主键注册点与虚拟分区键是同一函数（接线不漂移），经 handler 直接驱动。
@@ -375,12 +382,13 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       await settle(wrapper)
       expect(bar().exists()).toBe(false)
 
-      // 命中本子代理：一次性信号直写降级位 → 提示条可见（无任何 chunk/拉取参与）。
-      // 本文件用真实 i18n（非 key 回显桩）——断言 zh-CN 实文（i18n key 锚见 SubagentTab.degraded.test.ts）
+      // 命中本子代理：直写降级位 + 主动拉快照 + 历史重拉 → 提示条可见
       handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: SUB_ID } })
       await settle(wrapper)
       expect(bar().exists()).toBe(true)
       expect(bar().text()).toContain('实时流已降级')
+      expect(sessionApi.getSubagentStreamState).toHaveBeenCalledWith(MAIN_SID, SUB_ID)
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledWith(MAIN_SID, SUB_ID)
     } finally {
       wrapper.unmount()
     }

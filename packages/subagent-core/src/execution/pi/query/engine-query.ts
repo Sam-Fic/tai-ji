@@ -55,11 +55,9 @@ export interface PiModelEntry { // oe-exempt:20260927:framework:pi 数据目录�
 
 /**
  * 解析 pi agent 目录（对齐 pi 上游 getAgentDir 惯例）：env `PI_CODING_AGENT_DIR`
- * 优先（taiji 派发链两形态均由宿主注入托管目录——runtime 派发 = core 发现管线
- * EngineClient 的 identityEnv L0 注入（engine-inspect-package
- * piHostedAgentDirIdentityEnv）；pi 会话内 extension 派发 = pi 主进程 env 继承
- * （主会话 spawn 侧 pi-rpc buildPiOutboundEnv 终态写入）。引擎 CLI 与孙 pi 进程
- * 全量继承同值，判定输入恒一致），缺省 = 系统独立 pi 的 `~/.pi/agent`
+ * 优先（taiji 派发链由宿主注入托管目录——主会话 spawn 侧 pi-rpc buildPiOutboundEnv
+ * 终态写入；subagent/task pi 与嵌套链经出站白名单 PI_ 前缀继承同值，引擎 CLI 与孙
+ * pi 进程判定输入恒一致），缺省 = 系统独立 pi 的 `~/.pi/agent`
  * （os.homedir() 动态推导，禁硬编码绝对路径——独立 pi CLI 直跑不经 taiji 派发链，
  * 走本回落分支不受托管注入影响）。
  */

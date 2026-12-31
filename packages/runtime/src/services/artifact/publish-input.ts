@@ -9,11 +9,12 @@ import {
 } from '@zhushanwen/extension-protocol'
 
 
+/** 发布装配入参（纯 entry / manifest 装配契约）：不含 content——本函数只做装配与校验，
+ * 文件内容由调用方直传发布端口（装配失败时无需内容，传进来只会诱导误用）。 */
 export type ArtifactPublishRequest = {
   namespace: 'plan' | 'canvas'
   subDir?: string
   fileName: string
-  content: string
   kind: string
   format?: string
   target?: string

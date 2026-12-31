@@ -32,6 +32,7 @@ export const GLOBAL_SLOT_KEYS = {
   fileLockProcessState: "@zhushanwen/subagent-core.fileLockProcessState",
   
   workflowLiveRunActors: "@zhushanwen/subagent-core.workflowLiveRunActors",
+  effectiveModelStamps: "@zhushanwen/subagent-core.effectiveModelStamps",
 } as const;
 
 

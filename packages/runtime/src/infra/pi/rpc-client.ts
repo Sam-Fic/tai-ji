@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { defineStateMachine } from '@zhushanwen/state-machine'
+// 宿主 × 平台执行器矩阵的 env 键单源（ext-kit node-executor；本文件生产、ext-kit 判定消费）
+import { NODE_EXEC_ENV, NODE_EXEC_RUN_AS_NODE_ENV } from '@zhushanwen/pi-ext-kit/node-executor'
 import { getPiAgentDir } from './pi-paths.js'
 import { getSessionLogsDir } from '@taiji/shared/paths'
 import { redactArgv } from './argv-redact.js'
@@ -57,10 +59,10 @@ export { attachLfOnlyLineReader } from '@zhushanwen/pi-rpc'
  * 留在 infra/pi 内部（check_pi_type_leak / runtime-layering 边界规则），
  * 对上导出的翻译类型用内部命名（pi-events 翻译范式）。
  */
-// 键名镜像 ext-kit node-executor.ts NODE_EXEC_ENV / NODE_EXEC_RUN_AS_NODE_ENV
-// （runtime 不反向依赖扩展共享包）。
-export const NODE_EXEC_ENV_KEY = 'TAIJI_AGENT_NODE_EXEC'
-export const NODE_EXEC_RUN_AS_NODE_KEY = 'TAIJI_AGENT_NODE_EXEC_RUN_AS_NODE'
+// 键名单源 = @zhushanwen/pi-ext-kit node-executor（宿主 × 平台执行器矩阵的同一对键：
+// 生产者（本文件注入）/消费者（ext-kit 判定）跨包共享同一常量，无镜像漂移面）。
+// NODE_EXEC_ENV_KEY / NODE_EXEC_RUN_AS_NODE_KEY 为既有引用方兼容别名导出。
+export { NODE_EXEC_ENV as NODE_EXEC_ENV_KEY, NODE_EXEC_RUN_AS_NODE_ENV as NODE_EXEC_RUN_AS_NODE_KEY }
 /**
  * pi 宿主内扩展（如 quota-watch）自身需要 node 执行器跑 JS CLI，而 pi 宿主进程是编译二进制。
  * runtime 自身的 execPath 恒是真 node 执行器：执行器形态经私有标记键传给 ext-kit 判定，
@@ -74,10 +76,10 @@ export function applyNodeExecSpawnEnv(
   opts: { isElectronRuntime?: boolean; execPath?: string } = {},
 ): NodeJS.ProcessEnv {
   const env = { ...baseEnv }
-  env[NODE_EXEC_ENV_KEY] = opts.execPath ?? process.execPath
+  env[NODE_EXEC_ENV] = opts.execPath ?? process.execPath
   const isElectronRuntime = opts.isElectronRuntime ?? process.versions.electron !== undefined
-  if (isElectronRuntime) env[NODE_EXEC_RUN_AS_NODE_KEY] = '1'
-  else delete env[NODE_EXEC_RUN_AS_NODE_KEY]
+  if (isElectronRuntime) env[NODE_EXEC_RUN_AS_NODE_ENV] = '1'
+  else delete env[NODE_EXEC_RUN_AS_NODE_ENV]
   delete env.ELECTRON_RUN_AS_NODE
   return env
 }

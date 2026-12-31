@@ -8,6 +8,7 @@
  * deriveOps 裁决一致。
  */
 import type { WorkflowRunOps, WorkflowRunView, WorkflowStaticDag, WorkflowStepView } from '@taiji/shared/workflow-next'
+import { attributeInstances } from '../../../../../../subagent-core/src/workflow/application/instance-attribution.ts'
 
 /** interrupted 场景 ops（§10：interrupted 不允许 stop，ops 不暴露）。 */
 export const OPS_INTERRUPTED: WorkflowRunOps = {
@@ -92,12 +93,12 @@ export function makeDagSteps(): WorkflowStepView[] {
   ]
 }
 
-/** 构造一个完整 WorkflowRunView（全字段基线 + 场景覆写）。 */
+/** 构造一个完整 WorkflowRunView（全字段基线 + 场景覆写）。dag 在场时 instanceAttribution 与生产 deriveRunView 同函数派生（覆写优先）。 */
 export function makeRunView(overrides: Partial<WorkflowRunView> = {}): WorkflowRunView {
   seqCounter += 1
   const status = overrides.status ?? 'interrupted'
   const runId = overrides.runId ?? `wf-00000000-0000-4000-8000-${seqCounter.toString().padStart(12, '0')}`
-  return {
+  const base: WorkflowRunView = {
     runId,
     mainSessionId: 'main-session',
     workflowName: overrides.workflowName ?? 'review-fix-loop',
@@ -144,4 +145,9 @@ export function makeRunView(overrides: Partial<WorkflowRunView> = {}): WorkflowR
     usageTotal: { input: 10, output: 5 },
     ...overrides,
   }
+  // dag 在场 → 实例归属 view-ready 投影与 runtime deriveRunView 同源同函数（覆写显式携带时优先）
+  if (base.dag !== undefined && overrides.instanceAttribution === undefined) {
+    base.instanceAttribution = attributeInstances(base.dag, base.steps)
+  }
+  return base
 }

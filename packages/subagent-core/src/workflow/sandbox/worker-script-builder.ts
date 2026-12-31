@@ -1,6 +1,6 @@
 
 
-import { buildCausalPrelude } from "./causal-context.ts";
+import { buildDispatchFramePrelude } from "./causal-context.ts";
 import { WORKFLOW_FACADE_NAMES } from "./static-check.ts";
 import type { WorkerScriptContext } from "./worker-protocol.ts";
 
@@ -101,7 +101,7 @@ export function buildWorkerScript(payload: WorkerPayload): string {
   const __AsyncFunction = (async () => {}).constructor;
   const __FACADE_NAMES = ${facadeNamesJson};
   const __scriptSource = ${scriptSourceJson};
-${buildCausalPrelude(countScriptLines(payload.scriptSource))}
+${buildDispatchFramePrelude(countScriptLines(payload.scriptSource))}
   const __errorMessage = (err) => {
     if (err !== null && typeof err === "object" && typeof err.message === "string") return err.message;
     return String(err);
@@ -262,13 +262,12 @@ ${buildCausalPrelude(countScriptLines(payload.scriptSource))}
       return;
     }
     const callId = __nextCallId++;
-    const causal = __causalBeginCall();
-    const frame = { type: "call", callId: callId, kind: kind, causedByCallIds: causal.causedByCallIds };
+    const frame = { type: "call", callId: callId, kind: kind };
     if (dispatchChain !== undefined) frame.dispatchChain = dispatchChain;
     if (kind === "agent") frame.opts = request.opts;
     else { frame.name = request.name; frame.input = request.input; }
     if (__currentPhase !== undefined) frame.phase = __currentPhase;
-    __pending.set(callId, { resolve: resolve, store: causal.store });
+    __pending.set(callId, { resolve: resolve });
     try {
       __parentPort.postMessage(frame);
     } catch (err) {
@@ -280,9 +279,6 @@ ${buildCausalPrelude(countScriptLines(payload.scriptSource))}
     const entry = __pending.get(callId);
     if (entry === undefined) return;
     __pending.delete(callId);
-    // 只在派发成功（ok 信封）时推进 cause：失败回包不覆写上游事实——失败步不是任何
-    // 后继的因，后继读到的最近真实上游应保持为失败点之前的 step。
-    if (envelope !== null && typeof envelope === "object" && envelope.ok === true) __causalSettleCall(entry.store, callId);
     entry.resolve(envelope);
   };
   // 派发点栈帧在 facade 入口捕获（同步、abort 检查之前——捕获纯读栈零副作用）；
@@ -320,9 +316,8 @@ ${facadeEntries}
 
   const __body = '"use strict";\\n' + __scriptSource;
   const __script = new __AsyncFunction(...__FACADE_NAMES, __body);
-  // await 挂起时会固定 ALS 上下文，结算时改同一 store 引用才能让后续 await 链读到最新前驱。
   Promise.resolve()
-    .then(() => __causalAls.run({ cause: 0 }, () => __script(...__argumentValues)))
+    .then(() => __script(...__argumentValues))
     .then((value) => {
       try {
         __parentPort.postMessage({ type: "return", value: value });

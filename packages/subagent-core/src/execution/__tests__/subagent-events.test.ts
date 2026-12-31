@@ -1417,4 +1417,15 @@ describe("lastRoundFromFold：resultSummary 空串保真与旧事件缺席", () 
     expect(lastTurn).toBeDefined();
     expect(lastTurn).not.toHaveProperty("result");
   });
+
+  it("落定事件 stopReason 为 legacy completed/failed → lastTurn 不带 stopReason（三态过滤）", () => {
+    for (const legacy of ["completed", "failed"] as const) {
+      const fold = foldSubagentEvents([{ ...idleBase, seq: 1, stopReason: legacy }]);
+      const lastTurn = lastTurnFromFold(fold);
+      expect(lastTurn).toBeDefined();
+      expect(lastTurn).not.toHaveProperty("stopReason");
+    }
+    const stopFold = foldSubagentEvents([{ ...idleBase, seq: 1, stopReason: "stop" }]);
+    expect(lastTurnFromFold(stopFold)).toHaveProperty("stopReason", "stop");
+  });
 });

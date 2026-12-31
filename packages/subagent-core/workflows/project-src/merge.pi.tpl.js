@@ -23,7 +23,7 @@ parameters:
       description: 单阶段 rescue 兜底修复轮次上限（0-5，0 = 不派 rescue agent），默认 2
     skipSteps:
       type: string
-      description: 跳过的 step id，逗号分隔（人工接管逃生舱；合法值 preflight/init/squash-check/premerge/prune-devlink/pr-merge/post-merge-ci/version-check/e2e-select/bump-release/npm-detect/notes/verify/gitcode-sync/cleanup；squash-check 之外被跳过的 step 会触发清理门禁 needs-human）
+      description: 跳过的 step id，逗号分隔（人工接管逃生舱；合法值 preflight/init/squash-check/premerge/prune-devlink/pr-merge/post-merge-ci/version-check/e2e-select/bump-release/npm-detect/notes/verify/gitcode-sync/cleanup；任意被跳过的 step 都会触发阶段 7 清理门禁 needs-human——恢复默认不传 skipSteps 全链幂等重发，squashMode="skip" 不占 skipSteps）
     taskId:
       type: string
       description: 阶段观测任务 id（可选；与 executionId 同时给出才启用观测，缺省零行为差异）
@@ -40,9 +40,9 @@ usage: |
   - worktree 必传且不得为 main；gh 已认证；main worktree 存在（<workspace>/main）
   - 终态 return：status=released（含 prUrl/tag/releaseUrl/stages/npmHandoff/rescues/nextAction）
     或 failed / needs-squash-approval / needs-human（含 failedStep/error/recovery）
-  - 范围语义：0.5 需整理时停回出计划（主 agent 人工段整理后重新发起 + skipSteps 含 squash-check）；
+  - 范围语义：0.5 需整理时停回出计划（主 agent 人工段整理后传 squashMode="skip" 重新发起，勿用 skipSteps）；
     4N 检测到 extensions 改动时主链继续、移交主 agent 人工段；3.7 真机 e2e 默认只圈不跑
-  - 恢复：failed 处置后重新发起 + skipSteps 跳过已完成 step（squash-check 之外被跳过会触发清理门禁）
+  - 恢复：failed 处置后默认【不带 skipSteps】全链幂等重发（init/premerge/pr-merge 幂等且 premerge 有同 HEAD 门收据、bump-release 远端目标 tag 幂等预检、notes 定稿幂等预检、gitcode 断点续传）；被 skipSteps 跳过的环节会触发阶段 7 清理门禁 needs-human（保留现场交人工清理）
 */
 // 构建产物注记：本文件由 packages/subagent-core/scripts/build-workflows.mjs 生成
 //（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），

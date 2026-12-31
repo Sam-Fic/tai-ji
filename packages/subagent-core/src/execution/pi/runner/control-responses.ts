@@ -17,8 +17,9 @@
 // buildSetModelCommandFrame）+ active-children 活跃子进程记账表。
 //
 // [quota-call-refresh §G3] 附带职责 = 生效模型 stamp 的热切更新：switched 结局（get_state
-// 回读到手 = 生效值已知）经 raw-mirror 的每子代理 stamp 注册表回写（runId = subagentId
-// 同键），使 raw-mirror 帧 `m` 携带热切后的生效模型；非 switched 结局保持 last-known。
+// 回读到手 = 生效值已知）经 raw-stdout-relay 的进程内每子代理 stamp 注册表回写（runId =
+// subagentId 同键），使后续 subagent.raw_stdout 帧 `model` 携带热切后的生效模型；
+// 非 switched 结局保持 last-known，不写未回执的覆盖意图。
 //
 // 竞态窗口语义（设计 §7.3）：命令与回读全程带存活检查，四个窗口（定位时 / 命令写入 /
 // 读应答 / 回读）内发现子进程退出 → 「无活进程」结局（宿主按记账型应答）；进程存活
@@ -32,6 +33,7 @@ import type { ModelRef, SteerResult } from "../types.ts";
 import type { ActiveChildRegistry } from "./active-children.ts";
 import { toErrorMessage } from "../../../core/error-message.ts";
 import { extractPiStateSnapshot, type PiStateSnapshot } from "./get-state-snapshot.ts";
+import { setSubagentModelStamp } from "./raw-stdout-relay.ts";
 import { sendGetStateCommand, sendPromptCommand, sendSetModelCommand } from "./stdin-writer.ts";
 
 // ============================================================
@@ -268,10 +270,9 @@ export async function setModelOnActiveChild(
   if (!ack.success) return classifySetModelFailure(ack.error);
 
   const outcome = await readbackEffectiveState(child);
-  
-  
-  
-  
+  if (outcome.kind === "switched") {
+    setSubagentModelStamp(runId, `${outcome.effectiveModel.provider}/${outcome.effectiveModel.modelId}`);
+  }
   return outcome;
 }
 

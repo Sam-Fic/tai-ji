@@ -21,8 +21,11 @@ export type { SetModelForwardOutcome };
 
 export function createPiRunnerPort(): PiRunnerPort {
   const registry = createActiveChildRegistry();
+  let disposePromise: Promise<void> | undefined;
   return {
     run(params: SpawnRunParams, callbacks: SpawnRunCallbacks): Promise<SpawnRunResult> {
+      // 新 run 开始即开启新一轮生命周期：port 跨 initSession 复用时再次 dispose 仍需收割新子进程。
+      disposePromise = undefined;
       return runSpawnOnce(params, callbacks, registry);
     },
 
@@ -30,6 +33,10 @@ export function createPiRunnerPort(): PiRunnerPort {
       const child = registry.get(subagentId);
       if (child === undefined) return;
       await killPiProcess(child);
+    },
+
+    async cancelRun(parentRunId: string): Promise<void> {
+      await registry.killByParentRun?.(parentRunId);
     },
 
     async setModel(subagentId: string, model: ModelRef): Promise<SetModelForwardOutcome> {
@@ -52,8 +59,10 @@ export function createPiRunnerPort(): PiRunnerPort {
       return validatePiModel(modelRef, resolvePiAgentDir());
     },
 
-    async dispose(): Promise<void> {
-      await registry.killAll();
+    dispose(): Promise<void> {
+      // 幂等：本 port 实例只收割一次账本；并发/重复 dispose 共享同一 promise。
+      disposePromise ??= registry.killAll().then(() => undefined);
+      return disposePromise;
     },
   };
 }

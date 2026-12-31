@@ -256,7 +256,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ZoomIn, ZoomOut } from '@lucide/vue'
-import type { RunStatus, WorkflowDagEdgeKind, WorkflowDagNode, WorkflowStaticDag, WorkflowStepView } from '@taiji/shared/workflow-next'
+import type { RunStatus, WorkflowDagEdgeKind, WorkflowDagNode, WorkflowInstanceAttribution, WorkflowStaticDag, WorkflowStepView } from '@taiji/shared/workflow-next'
 import { WORKFLOW_DAG_DEFAULT_PHASE } from '@taiji/shared/workflow-next'
 import { Button } from '@/components/ui/button'
 import {
@@ -265,7 +265,7 @@ import {
 } from './dag/layout'
 import { layoutEdges, type DagLayoutEdge } from './dag/layout-edges'
 import { busNeutralSegments, busTargetSegments } from './dag/bus-segment-view'
-import { deriveDisplayDag, matchInstancesToNodes } from './dag/instance-model'
+import { deriveDisplayDag, materializeAttribution } from './dag/instance-model'
 import { useDagViewport, ZOOM_MAX } from './dag/use-dag-viewport'
 import WorkflowDagNodeCard from './dag/WorkflowDagNodeCard.vue'
 
@@ -278,6 +278,11 @@ const props = defineProps<{
   runStatus: RunStatus
   /** 选中实例键（`${stepIndex}:${attempt}`；null = 无选中）。 */
   selectedKey?: string | null
+  /**
+   * runtime view-ready 实例归属（view.instanceAttribution；S-1-3：匹配只在 runtime 算，
+   * 此处只消费。缺席 = 视图未携带（旧视图形状），按零挂接渲染不猜匹配）。
+   */
+  instanceAttribution?: WorkflowInstanceAttribution | null
 }>()
 
 const emit = defineEmits<{
@@ -317,9 +322,9 @@ const PERCENT_SCALE = 100
 /** 分区展示序号补零位数（「执行段 01」两位序）。 */
 const STAGE_ORDER_PAD = 2
 
-// ── 静态蓝图 × 运行实例 → 展示派生（单处派生链：match → displayDag → layout → edges）──
+// ── 静态蓝图 × 运行实例 → 展示派生（单处派生链：wire 归属消费 → displayDag → layout → edges）──
 
-const matchResult = computed(() => matchInstancesToNodes(props.dag, props.steps))
+const matchResult = computed(() => materializeAttribution(props.instanceAttribution, props.steps))
 const display = computed(() => deriveDisplayDag(props.dag, matchResult.value))
 
 /** 节点实例卡区高度表（展示键 → zoneH；复制节点按分区副本各自实例数增高）。 */

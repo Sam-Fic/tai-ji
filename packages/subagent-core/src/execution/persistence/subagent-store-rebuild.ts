@@ -574,7 +574,9 @@ export function projectFoldToLight(
 /**
  * [subagent-observability §3.3.6] 回合落定事件 → lastTurn 读模型（fold 重建路径与
  * fold 直查通道共用的纯派生单点）。result 取落定事件 resultSummary 摘要锚（空串 =
- * 无文本输出——§3.3.3 空正文语义）；turns 取事件累计回合数快照；事实字段（failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
+ * 无文本输出——§3.3.3 空正文语义）；turns 取事件累计回合数快照；stopReason 经
+ * TURN_TERMINAL_STOP_REASONS 过滤（legacy completed/failed 回落值不进读模型）；
+ * 其余事实字段（failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
  * undefined = fold 缺席或无回合落定（从未收尾 / 存量旧事件）。
  */
 export function lastTurnFromFold(
@@ -583,7 +585,7 @@ export function lastTurnFromFold(
   const receipt = fold?.turnReceipt;
   if (receipt === undefined) return undefined;
   return {
-    ...(receipt.stopReason !== undefined ? { stopReason: receipt.stopReason } : {}),
+    ...(isTurnTerminalStopReason(receipt.stopReason) ? { stopReason: receipt.stopReason } : {}),
     ...(receipt.failure !== undefined ? { failure: receipt.failure } : {}),
     ...(receipt.promptDisposition !== undefined ? { promptDisposition: receipt.promptDisposition } : {}),
     ...(receipt.resultSummary !== undefined ? { result: receipt.resultSummary } : {}),

@@ -439,7 +439,7 @@ export class RunOrchestration {
       const reason = err instanceof Error ? err.message : String(err);
       throw new Error(`${tierTrail}\n${reason}`);
     }
-    const recordOpts: ExecuteOptions = this.stampModelSourceOnRecordOpts(opts);
+    const recordOpts: ExecuteOptions = this.stampModelSourceOnRecordOpts(opts, preIdentity.agentConfig);
     
     
     
@@ -538,9 +538,17 @@ export class RunOrchestration {
   
 
   
-  private stampModelSourceOnRecordOpts(opts: ExecuteOptions): ExecuteOptions {
+  private stampModelSourceOnRecordOpts(opts: ExecuteOptions, agentConfig: AgentConfig | undefined): ExecuteOptions {
     if (opts.modelSource !== undefined) return opts;
-    return { ...opts, modelSource: (opts.model !== undefined ? "explicit" : "default") as SubagentModelSource };
+    // 判据与 workflow 域 resolveWorkflowModelSource 同构（explicit > frontmatter > default）：
+    // agentConfig.model 在场时 resolveModel 三层解析把 frontmatter 模型写进 record.model，
+    // 来源标注不得降级为 default（否则 chat 直派 frontmatter agent 详情页丢失来源）。
+    return {
+      ...opts,
+      modelSource: (
+        opts.model !== undefined ? "explicit" : agentConfig?.model !== undefined ? "frontmatter" : "default"
+      ) as SubagentModelSource,
+    };
   }
 
   /**

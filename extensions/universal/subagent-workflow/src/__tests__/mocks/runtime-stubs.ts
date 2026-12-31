@@ -44,5 +44,8 @@ export const typeboxStub = {
     Unknown: () => ({ type: "unknown" }),
     Union: (members: unknown[]) => ({ type: "union", members }),
     Literal: (value: unknown) => ({ type: "literal", value }),
+    // 模板字面量 builder（FailureCause engine kind `engine_${string}` 值域锁用）——
+    // 形态只需可被下游消费（opaque schema 节点），不追真实包的 pattern 编译。
+    TemplateLiteral: (parts: unknown[]) => ({ type: "template-literal", parts }),
   },
 };

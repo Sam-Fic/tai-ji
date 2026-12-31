@@ -181,35 +181,27 @@ function asWorkerOutbound(raw: unknown, log: WorkflowWorkerHostDeps["log"]): Wor
   }
 }
 
-/** 帧可选字段（phase / causedByCallIds / dispatchChain）——畸形整字段丢弃并补 warn。 */
+/** 帧可选字段（phase / dispatchChain）——畸形整字段丢弃并补 warn。 */
 type CallFrameExtras = {
   phase?: string;
-  causedByCallIds?: number[];
   dispatchChain?: WorkflowDispatchFrame[];
 };
 
 function resolveCallFrameExtras(record: Record<string, unknown>, log: WorkflowWorkerHostDeps["log"]): CallFrameExtras {
   const phase = typeof record.phase === "string" ? record.phase : undefined;
-  const causedByCallIds = asCausalCallIds(record.causedByCallIds);
-  if (record.causedByCallIds !== undefined && causedByCallIds === undefined) {
-    log?.("warn", "workflow worker frame causedByCallIds malformed — field dropped", {
-      callId: record.callId,
-    });
-  }
   const dispatchChain = asDispatchChain(record.dispatchChain);
   if (record.dispatchChain !== undefined && dispatchChain === undefined) {
     log?.("warn", "workflow worker frame dispatchChain malformed — field dropped", {
       callId: record.callId,
     });
   }
-  return { phase, causedByCallIds, dispatchChain };
+  return { phase, dispatchChain };
 }
 
 /** extras → 条件展开的帧可选字段（undefined 不产键）。 */
 function callFrameOptionalFields(extras: CallFrameExtras): CallFrameExtras {
   return {
     ...(extras.phase !== undefined ? { phase: extras.phase } : {}),
-    ...(extras.causedByCallIds !== undefined ? { causedByCallIds: extras.causedByCallIds } : {}),
     ...(extras.dispatchChain !== undefined ? { dispatchChain: extras.dispatchChain } : {}),
   };
 }
@@ -238,12 +230,6 @@ function asCallFrame(record: Record<string, unknown>, log: WorkflowWorkerHostDep
     };
   }
   return undefined;
-}
-
-function asCausalCallIds(value: unknown): number[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  if (!value.every((id) => typeof id === "number" && Number.isInteger(id) && id >= 0)) return undefined;
-  return [...value];
 }
 
 /**

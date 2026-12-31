@@ -193,7 +193,7 @@ subagent 运行状态的内存单源（`packages/subagent-core/src/execution/per
 
 收敛分工：chunk 推送是性能提示；接入（订阅建立/晚订阅/刷新）与失步（跳号）触发拉取；定稿由清除消息 + entry 权威链（`session.subagentEntriesAppended`）收敛——拉为主、推补充（[ADR-0097](adr/decisions.md)）。
 
-**代码映射**: 协议类型 `packages/shared/src/protocol.ts`（ServerMessageMapBase 的 `subagent.stream_chunk` / `session.getSubagentStreamState` 条目）；产生端 `packages/runtime/src/services/session/subagent-stream/subagent-tee.ts`（数据源 = core pi runner 进程内 raw stdout relay）；消费端状态机 `packages/core/src/domain/chat/streaming-state-machine.ts`。
+**代码映射**: 协议类型 `packages/shared/src/protocol.ts`（ServerMessageMapBase 的 `subagent.stream_chunk` / `session.getSubagentStreamState` 条目）；产生端 `packages/runtime/src/infra/pi/subagent-tee.ts`（数据源 = core pi runner 进程内 raw stdout relay）；消费端状态机 `packages/core/src/domain/chat/streaming-state-machine.ts`。
 
 ### prompt 送达回执（prompt delivery receipt）
 

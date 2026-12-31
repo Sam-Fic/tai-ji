@@ -117,6 +117,12 @@ import { ModelConfigService } from "../assembly/model-config-service.ts";
 
 import { SubagentService } from "../subagent-service.ts";
 import { createBackgroundStream } from "../assembly/stream-sink.ts";
+import {
+  HOST_BRIDGE_CLIENT_SLOT_KEY,
+  HOST_BRIDGE_CLIENT_SLOT_VERSION,
+  setHostBridgeChannel,
+  type HostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
 import type { ExtensionMode } from "../assembly/host-mode.ts";
 import { CTX_MODEL as ctxModel, emptyRegistry } from "./helpers/model-registry-mock.ts";
 import { makePi } from "./helpers/pi-mock.ts";
@@ -182,39 +188,78 @@ async function executeBackground(service: SubagentService): Promise<void> {
 
 // ── 判定层：createBackgroundStream 真实函数（vi.importActual 绕过文件级 mock）──
 
-describe("退役步骤 2 判定层：createBackgroundStream", () => {
+describe("退役步骤 2 判定层：createBackgroundStream（widget 抑制绑定 bridge 实时流可用事实）", () => {
   const sink = { setWidget: vi.fn() };
 
-  it("gui（mode=rpc）+ control 激活 → 不创建（tee 供数，widget 私货停发）", async () => {
+  it("gui（mode=rpc）+ bridge raw stdout 可用 → 不创建（tee 供数，widget 私货停发）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    expect(actual.createBackgroundStream("rec-1", sink, "rpc")).toBeUndefined();
+    expect(actual.createBackgroundStream("rec-1", sink, "rpc", true)).toBeUndefined();
   });
 
-  it("tui（mode=tui）+ control 激活 → 原样创建（TUI widget 行是终端用户的实时预览）", async () => {
+  it("非托管 / 无 bridge 通道的 rpc 仍创建流（bridge 不可用时 widget 兜底，双通道不再全失）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    const stream = actual.createBackgroundStream("rec-1", sink, "tui");
+    const stream = actual.createBackgroundStream("rec-nonmanaged-rpc", sink, "rpc", false);
+    expect(stream).toBeInstanceOf(actual.SubagentStream);
+    stream?.dispose();
+  });
+
+  it("tui（mode=tui）+ bridge 可用 → 原样创建（TUI widget 行是终端用户的实时预览）", async () => {
+    const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
+    const stream = actual.createBackgroundStream("rec-1", sink, "tui", true);
     expect(stream).toBeInstanceOf(actual.SubagentStream);
     stream?.dispose();
     expect(sink.setWidget).toHaveBeenCalledWith(`subagent-stream-rec-1`, undefined);
   });
 
-  it("gui 宿主 → 不创建（widget 抑制判据 = host mode 单源，走 actual 实现）", async () => {
+  it("headless（mode 未穿透）→ 原样创建（抑制条件精确等于 gui + bridge 可用）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    const stream = actual.createBackgroundStream("sa-gui-nohost", sink, "rpc");
-    expect(stream).toBeUndefined();
-  });
-
-  it("headless（mode 未穿透）+ control 激活 → 原样创建（抑制条件精确等于 gui，不扩大面）", async () => {
-    const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    const stream = actual.createBackgroundStream("rec-1", sink, undefined);
+    const stream = actual.createBackgroundStream("rec-1", sink, undefined, true);
     expect(stream).toBeInstanceOf(actual.SubagentStream);
     stream?.dispose();
   });
 
   it("sink=null 恒不创建（session_start 未注入降级，与退役判定正交）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    expect(actual.createBackgroundStream("rec-1", null, "tui")).toBeUndefined();
-    expect(actual.createBackgroundStream("rec-1", null, "rpc")).toBeUndefined();
+    expect(actual.createBackgroundStream("rec-1", null, "tui", true)).toBeUndefined();
+    expect(actual.createBackgroundStream("rec-1", null, "rpc", true)).toBeUndefined();
+  });
+});
+
+describe("sendRawStdoutLinesFor 与 bridge 可用性同事实（无 bridge 不建不缓存死 sender）", () => {
+  const SLOT_KEY = Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY);
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, SLOT_KEY);
+  });
+
+  it("无 bridge → undefined 且不缓存；bridge 就绪后 → 返回可用 sender 并逐帧带 mainSessionId；bridge 再断 → 不再返回缓存 sender", () => {
+    const service = setupService("rpc", "rawstdout-avail-it");
+    const lookup = service as unknown as { sendRawStdoutLinesFor(id: string): unknown };
+
+    Reflect.deleteProperty(globalThis, SLOT_KEY);
+    expect(lookup.sendRawStdoutLinesFor("sa-live-1")).toBeUndefined();
+
+    const calls: Array<{ method: string; params: unknown }> = [];
+    let chState: HostBridgeChannel["state"] = "ready";
+    const channel: HostBridgeChannel = {
+      state: "ready",
+      features: () => ["commands"],
+      call: async (method, params) => { calls.push({ method, params }); return {}; },
+      on: () => () => {},
+      registerMethod: () => () => {},
+    };
+    Object.defineProperty(channel, "state", { get: () => chState });
+    setHostBridgeChannel({ version: HOST_BRIDGE_CLIENT_SLOT_VERSION, channel });
+
+    const sender = lookup.sendRawStdoutLinesFor("sa-live-1") as ((lines: string[]) => unknown) | undefined;
+    expect(typeof sender).toBe("function");
+    sender!(["line-a"]);
+
+    chState = "degraded";
+    expect(lookup.sendRawStdoutLinesFor("sa-live-1")).toBeUndefined();
+    expect(calls).toEqual([
+      { method: "subagent.raw_stdout", params: expect.objectContaining({ subagentId: "sa-live-1", mainSessionId: "rawstdout-avail-it", lines: ["line-a"] }) },
+    ]);
   });
 });
 

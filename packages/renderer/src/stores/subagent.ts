@@ -106,13 +106,16 @@ export function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void
 }
 
 /** session.subagentStreamDegraded 帧（DC-8）：runtime markDegraded 的一次性推送——按
- *  subagentId 过滤后写 per-(virtualId, subagentId) 降级位（chunkOps.markDegraded → core 状态机
- *  与拉取响应 degraded 字段同一位）。chunkOps 未接线时忽略（与 chunk 帧同款兼容形态）。 */
+ *  subagentId 过滤后写 per-(virtualId, subagentId) 降级位，并主动触发 getSubagentStreamState
+ *  拉取（chunkOps.requestState）与历史重拉（chunkOps.reloadHistory）——不被动等下一条 chunk
+ *  或仅存在的 session 头行恢复。chunkOps 未接线时忽略（与 chunk 帧同款兼容形态）。 */
 export function applyDegradedFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
   if (ctx.chunkOps === undefined) return
   const payload = msg.payload as { subagentId?: string }
   if (payload.subagentId !== ctx.subagentId) return
   ctx.chunkOps.markDegraded(ctx.virtualId, ctx.subagentId)
+  ctx.chunkOps.requestState?.(ctx.virtualId, ctx.subagentId)
+  ctx.chunkOps.reloadHistory?.(ctx.virtualId, ctx.subagentId)
 }
 
 /** 构造 stream 帧处理函数（chunk / stream_delta / degraded 三通道分派；双键订阅共用同一处理函数，
@@ -149,6 +152,8 @@ interface SubagentStreamChunkOps {
   requestState: (virtualId: string, subagentId: string) => void
   /** session.subagentStreamDegraded 帧（DC-8）→ chat.markSubagentStreamDegraded（与拉取响应 degraded 同一位） */
   markDegraded: (virtualId: string, subagentId: string) => void
+  /** 降级帧触发的历史重拉（fetchAndInject 落盘历史恢复；可选兼容纯分派测试桩）。 */
+  reloadHistory?: (virtualId: string, subagentId: string) => void
 }
 
 export const useSubagentStore = defineStore('subagent', () => {
@@ -433,7 +438,8 @@ export const useSubagentStore = defineStore('subagent', () => {
    *   全量替换原样（W 产生端不动，行为零变化）。
    * - `session.subagentStreamDegraded`（DC-8，一次性降级信号，payload.sessionId = 主 sid
    *   经主键订阅命中）→ chunkOps.markDegraded 写 per-(virtualId, subagentId) 降级位（与拉取
-   *   响应 degraded 字段同一位，core 状态机单点）。chunkOps 缺省时忽略（同 chunk 帧兼容形态）。
+   *   响应 degraded 字段同一位，core 状态机单点）+ requestState 拉取快照 + reloadHistory
+   *   重拉落盘历史。chunkOps 缺省时忽略（同 chunk 帧兼容形态）。
    *
    * W4 契约保持：内容 mutation 全部经注入的 chat store 回调，store 不直接碰 chat 分区。
    *

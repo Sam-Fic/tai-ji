@@ -87,7 +87,6 @@ import type { NotifyHost } from "../notify/notify-host.ts";
 import type { ResolvedIdentity } from "./subagent-access.ts";
 import { createBackgroundStream, type StreamSink } from "../assembly/stream-sink.ts";
 import type { UiRequestObservability } from "../ui/ui-request-observability.ts";
-import { DEFAULT_AGENT_NAME } from "../domain/subagent-model.ts";
 import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 import { type AgentEvent, type ExecuteOptions } from "../assembly/types.ts";
 // [R6/D-R4-4] 跨两聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
@@ -95,6 +94,35 @@ import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 
 const logger = getLogger("subagents");
+
+/**
+ * 合流外部 run signal 与 record.controller.signal：任一 abort 都 abort 合并信号。
+ * 纯事件转发（addEventListener once），cleanup 在 run 终态 finally 摘除监听，零定时器。
+ */
+function mergeAbortSignals(signals: ReadonlyArray<AbortSignal | undefined>): { signal: AbortSignal; cleanup: () => void } {
+  const present = signals.filter((s): s is AbortSignal => s !== undefined);
+  const first = present[0];
+  if (present.length === 0 || (present.length === 1 && first !== undefined)) {
+    return { signal: first ?? new AbortController().signal, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const onAbort = (): void => {
+    if (!controller.signal.aborted) controller.abort();
+  };
+  for (const s of present) {
+    if (s.aborted) {
+      controller.abort();
+      break;
+    }
+    s.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      for (const s of present) s.removeEventListener("abort", onAbort);
+    },
+  };
+}
 
 /**
  * [U4 pi-workflow-run-resource-model 决策 7] 成员 revive 通道的三分结果（命中路径
@@ -333,8 +361,9 @@ export class WorkflowDispatch {
       return mapToWorkflowAgentResult(await this.deps.finalizeAborted(record), record.id);
     }
 
-    const effectiveSignal = signal ?? record.controller?.signal;
-    return this.runWorkflowEngineTask(record, opts, identity, effectiveSignal, onEvent, stream);
+    // 外部 signal 与 record.controller.signal 在 runWorkflowEngineTask 内合流（两者任一
+    // abort 都终止子进程），不再用 signal ?? controller 让外部 signal 旁路 controller。
+    return this.runWorkflowEngineTask(record, opts, identity, signal, onEvent, stream);
   }
 
   /**
@@ -605,18 +634,21 @@ export class WorkflowDispatch {
     // acquire 失败早退时 stream 尚未 onDelta，无 widget/timer 副作用可泄漏）。
     const effectiveStream =
       stream ?? createBackgroundStream(record.id, this.deps.getStreamSink(), this.deps.getUiObservability().getMode());
+    // 外部 signal 与 record.controller.signal 合流：外部 signal 在场时不再旁路
+    // record.controller（dispose 的 abortRunningControllers / cancel 经 controller 生效）。
+    const mergedRunSignal = mergeAbortSignals([signal, record.controller?.signal]);
+    const runSignalSignal = mergedRunSignal.signal;
     const pooled = true; 
     let acquired = false;
     if (pooled) {
-      const acquireFailure = await this.deps.acquirePoolOrFinalize(record, signal, PRIORITY_BACKGROUND);
+      const acquireFailure = await this.deps.acquirePoolOrFinalize(record, runSignalSignal, PRIORITY_BACKGROUND);
       // [conformance MF-6] 失败早退路径同样透传子代理 id（本调用子代理已创建在册）。
-      if (acquireFailure !== undefined) return mapToWorkflowAgentResult(acquireFailure, record.id);
+      if (acquireFailure !== undefined) {
+        mergedRunSignal.cleanup();
+        return mapToWorkflowAgentResult(acquireFailure, record.id);
+      }
       acquired = true;
     }
-
-    // run 级 signal 直通（原 mergeRunSignals 的 timeoutMs 墙钟合流已随 run 域墙钟
-    // 机制删除——外部 signal 是唯一 abort 源；缺省恒新 controller 零信号）。
-    const runSignalSignal = signal ?? new AbortController().signal;
     // [R3 写点 CAS] 派发期捕获回合期望元组（与结算透传同一元组）。
     const turnExpectation = {
       reopenGeneration: record.reopenGeneration ?? 0,
@@ -646,16 +678,20 @@ export class WorkflowDispatch {
         resume,
       );
       const taskSpec = this.buildTaskSpec(opts, record, effectiveResolved);
+      const spawnParams = buildSpawnRunParams(taskSpec, runCtx);
       const outcome = toAgentOutcome(
         await this.deps.getRunnerPort().run(
-          buildSpawnRunParams(taskSpec, runCtx),
+          {
+            ...spawnParams,
+            ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
+          },
           buildSpawnRunCallbacks(runCtx),
         ),
       );
       const result = this.deps.outcomeToAgentResult(record, outcome);
-      // D7 收尾（origin 分支在 settleOneShotTurn 函数顶部；aborted 判外部 signal）。
+      // D7 收尾（aborted 判合并后 signal——外部 signal 或 controller 任一 abort 均为真）。
       // [R3 A10] 透传期望元组与引擎回报的本次回合 pending ids。
-      await this.deps.settleOneShotTurn(record, result, signal?.aborted === true, turnExpectation, outcome.bashPendingTaskIds);
+      await this.deps.settleOneShotTurn(record, result, runSignalSignal.aborted === true, turnExpectation, outcome.bashPendingTaskIds);
       // [conformance MF-6] 子代理 id 随结果透传（运行日志 step 事件 memberSubagentId 的数据源）。
       const wfResult = outcomeToWorkflowResult(outcome, record.id);
       return wfResult;
@@ -670,6 +706,7 @@ export class WorkflowDispatch {
       // [conformance MF-6] 失败路径同样透传子代理 id（GUI 对失败成员的详情入口同链）。
       return mapToWorkflowAgentResult(failed, record.id);
     } finally {
+      mergedRunSignal.cleanup();
       // 归还池槽（SAR 同序）。内构 stream 的 widget 清除（dispose）同经
       // releaseTurnResources 回收。
       this.deps.releaseTurnResources(record, pooled && acquired, effectiveStream);

@@ -19,6 +19,8 @@ export interface PiRunnerPort { // oe-exempt:20261229:framework:单实现常态�
   run(params: SpawnRunParams, callbacks: SpawnRunCallbacks): Promise<SpawnRunResult>;
   
   cancel(subagentId: string): Promise<void>;
+  /** 按 workflow parentRunId 终止本 port 实例内该 run 的残留 task pi（镜像移除留待 close unregister）。 */
+  cancelRun?(parentRunId: string): Promise<void>;
   
   setModel(subagentId: string, model: ModelRef): Promise<SetModelForwardOutcome>;
   

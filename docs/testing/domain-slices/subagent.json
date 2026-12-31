@@ -33,6 +33,7 @@
       "packages/runtime/src/infra/workflow-next/**",
       "packages/runtime/src/services/ports/workflow-next-action-reply-io.ts",
       "packages/runtime/src/services/ports/workflow-next-projection-io.ts",
+      "packages/runtime/src/services/ports/subagent-stream.ts",
       "packages/runtime/src/transport/subagent-message-handler.ts",
       "packages/runtime/src/services/session/subagent-extractor.ts",
       "packages/runtime/src/services/session/subagent-stream/**",

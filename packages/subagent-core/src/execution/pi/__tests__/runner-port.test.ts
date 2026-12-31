@@ -115,6 +115,37 @@ describe("createPiRunnerPort（装配点委托面）", () => {
     expect(mocks.validatePiModel).toHaveBeenCalledWith("prov/m1", "/agent");
   });
 
+  it("cancelRun：只杀本 port 内 parentRunId 匹配的存活 task pi，镜像留待 unregister 清除", async () => {
+    const port = createPiRunnerPort();
+    const registry = portRegistryOf(port);
+    const runAChild = fakeChild(910);
+    const runBChild = fakeChild(911);
+    registry.register("sa-runA", runAChild as never, "wf-run-A");
+    registry.register("sa-runB", runBChild as never, "wf-run-B");
+    mocks.killPiProcess.mockResolvedValue({ status: "signal-delivered" });
+
+    await port.cancelRun!("wf-run-A");
+    expect(mocks.killPiProcess).toHaveBeenCalledTimes(1);
+    expect(mocks.killPiProcess).toHaveBeenCalledWith(runAChild);
+    // 真实 close/unregister 前账本与镜像不提前移除
+    expect(registry.get("sa-runA")).toBe(runAChild);
+    registry.unregister("sa-runA", runAChild as never);
+    expect(registry.get("sa-runA")).toBeUndefined();
+    expect(registry.get("sa-runB")).toBe(runBChild);
+  });
+
+  it("dispose 幂等：重复 dispose 不重复杀同一批子进程", async () => {
+    const port = createPiRunnerPort();
+    const registry = portRegistryOf(port);
+    const alive = fakeChild(912);
+    registry.register("sa-once", alive as never);
+    mocks.killPiProcess.mockResolvedValue({ status: "signal-delivered" });
+
+    await Promise.all([port.dispose(), port.dispose()]);
+    await port.dispose();
+    expect(mocks.killPiProcess).toHaveBeenCalledTimes(1);
+  });
+
   it("dispose → 实例账本 killAll：已退出的仅注销；存活的走 killPiProcess", async () => {
     const port = createPiRunnerPort();
     const registry = portRegistryOf(port);

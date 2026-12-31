@@ -222,7 +222,7 @@ import { migrateProviderEnabledToWhitelist } from './services/migration/legacy-p
 import { TaijiProviderStore } from './services/provider-extras-store.js'
 import { ProviderInstancesStore, guardCredentialWriter } from './services/provider-instances-store.js'
 import { getProviderInstancesPath } from '@taiji/shared/provider-store-paths'
-import { SubagentStreamHub } from './services/session/subagent-stream/subagent-tee.js'
+import { SubagentStreamHub } from './infra/pi/subagent-tee.js'
 import { createHostBridgeRuntime } from './infra/host-bridge/wiring.js'
 import { setHostBridgeRuntime } from './infra/host-bridge/dispatch.js'
 import { toErrorMessage } from './utils/errors.js'
@@ -540,16 +540,16 @@ async function main(): Promise<void> {
     resolveSessionIdOf: (target) => pm.getSessionIdByClient(target as RpcClient),
     onLog: (msg, detail) => console.warn(`[host-bridge] ${msg}`, detail ?? ''),
     // 惰性闭包：bridge 在 subagentStreamHub 声明前创建，但 handler 仅在实际收到帧时触发
-    onSubagentRawStdout: (sid, payload) => subagentStreamHub.feed(sid, payload),
+    onSubagentRawStdout: (sid, payload, producerPid) => subagentStreamHub.feed(sid, payload, producerPid),
   })
   setHostBridgeRuntime(hostBridge)
   // MF-5：桥接断连收尸——连接断开/撤销时取消该来源的对话框（current 经 onCurrentCancelled
-  // 摘挂起表 + respond(null) + 失效帧；queued 直接 reject）。
-  hostBridge.setConnectionClosedHandler((processInstanceId, _kind, binding) => {
+  // 摘挂起表 + respond(null) + 失效帧；queued 直接 reject）。流记录回收按 hub 维护的
+  // producer→keys 索引释放该 processInstanceId 桥实际喂入的键集合（不按 binding.subagentId
+  // 猜测销毁——子桥断连不误杀主桥喂入的同名/父级流；正常终态由 sender end 帧精确回收）。
+  hostBridge.setConnectionClosedHandler((processInstanceId) => {
     server.cancelBridgeDialogsByOrigin(processInstanceId)
-    if (binding?.kind === 'subagent') {
-      subagentStreamHub.disposeRecord(binding.rootSessionId, binding.subagentId)
-    }
+    subagentStreamHub.disposeProducer(processInstanceId)
   })
 
   // Transport layer

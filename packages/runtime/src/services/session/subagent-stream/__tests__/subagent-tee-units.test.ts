@@ -11,7 +11,7 @@ import { configureRouteInbound } from '../../../../../../core/src/coordination/r
 import { createHostBridgeRuntime } from '../../../../infra/host-bridge/wiring.js'
 import type { BridgeConnection } from '../../../../infra/host-bridge/server.js'
 import type { SubagentBinding } from '../../../../infra/host-bridge/principal-registry.js'
-import { SubagentStreamHub, TEE_MAX_CONSECUTIVE_FAILURES } from '../subagent-tee.js'
+import { SubagentStreamHub, TEE_MAX_CONSECUTIVE_FAILURES } from '../../../../infra/pi/subagent-tee.js'
 
 function headerLine(sessionId: string): string {
   return JSON.stringify({ type: 'session', version: 3, id: sessionId, timestamp: new Date(1000).toISOString(), cwd: '/tmp' })
@@ -31,18 +31,19 @@ function entryMessages(published: Array<{ sid: string; msg: ServerMessage }>) {
   return published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')
 }
 
-describe('SubagentStreamHub degraded 通知与新 run 复位', () => {
-  it('上游 degraded 标记幂等发布一次 session.subagentStreamDegraded（主会话 sid + 精确 payload），旧 run 残帧不污染，新 run header 复位后恢复产 entries 与 model', () => {
+describe('SubagentStreamHub degraded 通知与 run 内 message_start 恢复', () => {
+  it('上游 degraded 标记幂等发布一次 session.subagentStreamDegraded、清 inFlight 快照 found:false；无 session 头行时在下一个 assistant message_start 恢复（msgSeq 连续）', () => {
     const published: Array<{ sid: string; msg: ServerMessage }> = []
     const hub = new SubagentStreamHub({
       publish: (sid, msg) => published.push({ sid, msg }),
-      resolveModel: () => 'prov/new-model',
+      resolveModel: () => 'prov/fallback-model',
       createLog: () => ({ write: () => {}, end: () => {} }),
     })
 
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [startLine] })
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [], degraded: true })
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [], degraded: true })
+    hub.feed('main-1', { subagentId: 'sa-1', mainSessionId: 'main-1', lines: [startLine, deltaLine('partial')], model: 'prov/verified-m' })
+    expect(hub.getStreamStateByRecord('main-1', 'sa-1')).toMatchObject({ found: true, msgSeq: 1 })
+    hub.feed('main-1', { subagentId: 'sa-1', mainSessionId: 'main-1', lines: [], degraded: true })
+    hub.feed('main-1', { subagentId: 'sa-1', mainSessionId: 'main-1', lines: [], degraded: true })
 
     expect(degradedMessages(published)).toHaveLength(1)
     expect(degradedMessages(published)[0]).toEqual({
@@ -52,26 +53,38 @@ describe('SubagentStreamHub degraded 通知与新 run 复位', () => {
         payload: { sessionId: 'main-1', subagentId: 'sa-1' },
       },
     })
+    expect(hub.getStreamStateByRecord('main-1', 'sa-1')).toEqual({
+      found: false,
+      msgSeq: 0,
+      lastDeltaSeq: 0,
+      lines: [],
+      degraded: true,
+    })
 
-    // 标记后同 run 残帧不再产生 entries
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [endLine('stale-old-run')] })
+    hub.feed('main-1', { subagentId: 'sa-1', mainSessionId: 'main-1', lines: [deltaLine('stale-delta'), endLine('stale-old-run')] })
     expect(entryMessages(published)).toHaveLength(0)
     expect(hub.getStreamStateByRecord('main-1', 'sa-1')?.degraded).toBe(true)
 
-    // 新 run 进程边界 header：复位 degraded，后续 message_end 正常产 entries 且带 model
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [headerLine('pi-sess-run-2')] })
-    expect(hub.getStreamStateByRecord('main-1', 'sa-1')?.degraded).not.toBe(true)
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [endLine('run-2-answer')] })
+    hub.feed('main-1', { subagentId: 'sa-1', mainSessionId: 'main-1', lines: [startLine, deltaLine('run-2-answer'), endLine('run-2-answer')] })
+    expect(hub.getStreamStateByRecord('main-1', 'sa-1')?.degraded).toBeUndefined()
     expect(entryMessages(published)).toHaveLength(1)
     expect(entryMessages(published)[0]?.msg).toMatchObject({
       type: 'session.subagentEntriesAppended',
-      payload: { sessionId: 'main-1', subagentId: 'sa-1', model: 'prov/new-model' },
+      payload: { sessionId: 'main-1', subagentId: 'sa-1', model: 'prov/verified-m' },
     })
+    const newChunks = published
+      .map((p) => p.msg)
+      .filter((m) => m.type === 'subagent.stream_chunk')
+      .map((m) => m.payload as { msgSeq: number; deltaSeq: number; delta: string })
+    expect(newChunks).toEqual([
+      { sessionId: subagentVirtualId('main-1', 'sa-1'), subagentId: 'sa-1', msgSeq: 1, deltaSeq: 0, delta: 'partial' },
+      { sessionId: subagentVirtualId('main-1', 'sa-1'), subagentId: 'sa-1', msgSeq: 2, deltaSeq: 1, delta: 'run-2-answer' },
+    ])
     expect(degradedMessages(published)).toHaveLength(1)
     hub.disposeAll()
   })
 
-  it('本地连续解析失败达 TEE_MAX_CONSECUTIVE_FAILURES 触发 abandoned 时也发布一次降级通知，新 run header 后可恢复', () => {
+  it('本地连续解析失败达 TEE_MAX_CONSECUTIVE_FAILURES 触发 abandoned 时也发布一次降级通知，无 session 头行在 message_start 恢复', () => {
     const published: Array<{ sid: string; msg: ServerMessage }> = []
     const hub = new SubagentStreamHub({
       publish: (sid, msg) => published.push({ sid, msg }),
@@ -83,13 +96,13 @@ describe('SubagentStreamHub degraded 通知与新 run 复位', () => {
     expect(degradedMessages(published)).toHaveLength(1)
     expect(degradedMessages(published)[0]?.msg.payload).toEqual({ sessionId: 'main-2', subagentId: 'sa-bad' })
 
-    hub.feed('main-2', { subagentId: 'sa-bad', lines: [headerLine('pi-sess-reborn'), endLine('reborn-ok')] })
+    hub.feed('main-2', { subagentId: 'sa-bad', lines: [endLine('stale-before-boundary'), startLine, endLine('reborn-ok')] })
     expect(entryMessages(published)).toHaveLength(1)
     expect(degradedMessages(published)).toHaveLength(1)
     hub.disposeAll()
   })
 
-  it('前端闭环：degraded 通知置位流状态机 degraded → 新 run header + 首 delta 触发 getSubagentStreamState 拉取（degraded=false）→ 前端降级清除', async () => {
+  it('前端闭环：degraded 通知置位流状态机 degraded → 无 session 头行 message_start 恢复受控缺口触发 getSubagentStreamState 拉取（degraded=false）→ 前端降级清除', async () => {
     const published: Array<{ sid: string; msg: ServerMessage }> = []
     const mainSid = 'main-fe-loop'
     const subId = 'sa-fe-loop'
@@ -124,23 +137,23 @@ describe('SubagentStreamHub degraded 通知与新 run 复位', () => {
       }
     }
 
-    // 订阅打开并跑过一轮 → 上游降级通知到达
     hub.feed(mainSid, { subagentId: subId, lines: [startLine, deltaLine('old-0')] })
     hub.feed(mainSid, { subagentId: subId, lines: [], degraded: true })
     for (const item of published.splice(0)) dispatchToFrontend(item.msg)
     expect(sm.isSubagentStreamDegraded(virtualId, subId)).toBe(true)
 
-    // 新 run 开始：header 复位 tee，新 message_start + 首 delta 触发前端水位缺口拉取
-    hub.feed(mainSid, {
-      subagentId: subId,
-      lines: [headerLine('pi-sess-fe-2'), startLine, deltaLine('fresh-run-text')],
-    })
+    hub.feed(mainSid, { subagentId: subId, lines: [startLine, deltaLine('fresh-run-text')] })
     for (const item of published.splice(0)) dispatchToFrontend(item.msg)
 
     await vi.waitFor(() => {
       expect(sm.isSubagentStreamDegraded(virtualId, subId)).toBe(false)
     }, { interval: 1 })
     expect(pullCalls).toBeGreaterThanOrEqual(1)
+
+    // 兼容 json 模式：session 头行仍可作 run 边界复位
+    hub.feed('main-2', { subagentId: 'sa-hdr', lines: [startLine, deltaLine('x'), endLine('x')] })
+    hub.feed('main-2', { subagentId: 'sa-hdr', lines: [headerLine('pi-sess-hdr'), endLine('after-hdr')] })
+    expect(entryMessages(published)).toHaveLength(2)
     hub.disposeAll()
   })
 })
@@ -183,7 +196,7 @@ describe('SubagentStreamHub 事件驱动回收', () => {
     hub.disposeAll()
   })
 
-  it('bridge 子连接断开 → 精确回收对应 (rootSessionId, subagentId) 并关闭 writer 一次；同 key 新 run 帧到达自动重建新 writer 且不丢旧 msgSeq 水位', () => {
+  it('子桥先关尾批后到 + 显式 end 帧回收：按 producer 索引精确释放不误杀主桥流，end 驱动 disposeRecord + log.end 且不建孤儿 record', () => {
     const logSpy = makeLogSpy()
     const published: Array<{ sid: string; msg: ServerMessage }> = []
     const hub = new SubagentStreamHub({ publish: (sid, msg) => published.push({ sid, msg }), createLog: logSpy.createLog })
@@ -191,17 +204,16 @@ describe('SubagentStreamHub 事件驱动回收', () => {
     const bridge = createHostBridgeRuntime({
       dataDir: '/tmp/hub-lifecycle-mock-bridge',
       resolveSessionIdOf: () => 'main-1',
-      onSubagentRawStdout: (sid, payload) => hub.feed(sid, payload),
+      onSubagentRawStdout: (sid, payload, producerPid) => hub.feed(sid, payload, producerPid),
     })
 
-    // 与 index.ts 装配相同的回调形态：子代理 bridge 连接关闭按 binding 精确 disposeRecord。
-    bridge.setConnectionClosedHandler((_processInstanceId, _kind, binding) => {
-      if (binding?.kind === 'subagent') hub.disposeRecord(binding.rootSessionId, binding.subagentId)
+    bridge.setConnectionClosedHandler((processInstanceId) => {
+      hub.disposeProducer(processInstanceId)
     })
 
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [startLine, deltaLine('turn1')] })
-    hub.feed('main-1', { subagentId: 'sa-2', lines: [startLine, deltaLine('other')] })
-    expect(logSpy.created.get('sa-1')).toBe(1)
+    hub.feed('main-1', { subagentId: 'sa-parent', mainSessionId: 'main-1', lines: [startLine, deltaLine('parent-live')] }, 'main-proc-1')
+    hub.feed('main-1', { subagentId: 'sa-grandchild', mainSessionId: 'main-1', lines: [startLine, deltaLine('grand')] }, 'child-pi-1')
+    expect(hub.recordCount).toBe(2)
 
     const binding: SubagentBinding = {
       kind: 'subagent',
@@ -211,8 +223,8 @@ describe('SubagentStreamHub 事件驱动回收', () => {
       rootProcessInstanceId: 'main-proc-1',
       parentProcessInstanceId: 'main-proc-1',
       rootSessionId: 'main-1',
-      subagentId: 'sa-1',
-      runId: 'sa-1',
+      subagentId: 'sa-parent',
+      runId: 'sa-parent',
       depth: 1,
       callerSessionId: 'main-1',
     }
@@ -236,29 +248,35 @@ describe('SubagentStreamHub 事件驱动回收', () => {
     }).dropConnection.bind(bridge.server)
 
     dropConnection(conn, 'transport_closed', 'simulated child bridge close')
-    expect(logSpy.ends.get('sa-1')).toBe(1)
-    expect(logSpy.ends.get('sa-2')).toBeUndefined()
+    expect(logSpy.ends.get('sa-parent')).toBeUndefined()
+    expect(hub.getStreamStateByRecord('main-1', 'sa-parent')).toMatchObject({ found: true, lines: ['parent-live'] })
+    expect(logSpy.ends.get('sa-grandchild')).toBe(1)
+    expect(hub.getStreamStateByRecord('main-1', 'sa-grandchild')).toBeUndefined()
     expect(hub.recordCount).toBe(1)
-    expect(hub.getStreamStateByRecord('main-1', 'sa-1')).toBeUndefined()
 
-    // 同 key 后续新帧：自动新建 writer，tee 状态不串旧流
-    hub.feed('main-1', { subagentId: 'sa-1', lines: [startLine, deltaLine('turn2-fresh')] })
-    expect(logSpy.created.get('sa-1')).toBe(2)
-    expect(hub.recordCount).toBe(2)
+    hub.feed('main-1', { subagentId: 'sa-grandchild', mainSessionId: 'main-1', lines: [startLine, deltaLine('grand-tail')] }, 'main-proc-1')
+    expect(logSpy.created.get('sa-grandchild')).toBe(2)
     const chunks = published
       .map((p) => p.msg)
       .filter((m) => m.type === 'subagent.stream_chunk')
       .map((m) => m.payload as { msgSeq: number; delta: string })
     expect(chunks.at(-1)?.msgSeq).toBeGreaterThan(1)
-    expect(chunks.at(-1)?.delta).toBe('turn2-fresh')
+    expect(chunks.at(-1)?.delta).toBe('grand-tail')
+
+    hub.feed('main-1', { subagentId: 'sa-parent', mainSessionId: 'main-1', lines: [], end: true }, 'main-proc-1')
+    hub.feed('main-1', { subagentId: 'sa-grandchild', mainSessionId: 'main-1', lines: [], end: true }, 'main-proc-1')
+    hub.feed('main-1', { subagentId: 'sa-parent', mainSessionId: 'main-1', lines: [], end: true }, 'main-proc-1')
+    expect(logSpy.ends.get('sa-parent')).toBe(1)
+    expect(logSpy.ends.get('sa-grandchild')).toBe(2)
+    expect(hub.recordCount).toBe(0)
+
+    hub.feed('main-1', { subagentId: 'sa-orphan', mainSessionId: 'main-1', lines: [], end: true }, 'main-proc-1')
+    expect(logSpy.created.get('sa-orphan')).toBeUndefined()
+    expect(hub.recordCount).toBe(0)
 
     dropConnection(conn, 'transport_closed', 'duplicate close ignored by conn.closed')
-    expect(logSpy.ends.get('sa-1')).toBe(1)
-
-    hub.disposeAll()
-    expect(logSpy.ends.get('sa-1')).toBe(2)
-    expect(logSpy.ends.get('sa-2')).toBe(1)
     expect(hub.recordCount).toBe(0)
+    hub.disposeAll()
   })
 })
 

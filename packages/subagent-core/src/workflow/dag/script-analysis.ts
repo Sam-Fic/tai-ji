@@ -4,8 +4,10 @@
  * 自 24aa44a52~1 的 shared/script-analysis.ts 恢复并适配 workflow2 方言：
  * - 派发点三类：agent 直呼 / effect 直呼 / 派发 helper 调用点（workflow2 无
  *   parallel()/pipeline()/.ask——并发用 Promise.all 表达，由 parser 直接收集）；
- * - helper 判定 = 具名函数（含 const 箭头）自身体内含非构造点直呼 agent/effect；
- *   helper 体内的直呼 = 实现点，由 helper 调用点承载（与 parser 边判定同一收口）；
+ * - helper 判定 = 具名函数（含 const 箭头）自身体内含非构造点直呼 agent/effect，或自身体内
+ *   调用已判定 helper（不动点传递闭包——委托链上的外层 helper 调用点同样承载派发）；
+ *   helper 体内的直呼与内层 helper 调用 = 实现点，由最外层 helper 调用点承载（与 parser
+ *   边判定同一收口）；
  * - phase 字面量首现序登记（R-B 放行的字面量）。
  *
  * 判定口径：名字级、不模拟执行。R-F（禁 shadow）使名字级分析精确到作用域。
@@ -110,6 +112,18 @@ function isDispatchHelper(fnNode: AcornNode): boolean {
   let has = false;
   forEachOwnNode(fnNode, (n) => {
     if (isCallOf(n, "agent") || isCallOf(n, "effect")) has = true;
+  });
+  return has;
+}
+
+/** 自身函数体（不含嵌套函数）内是否调用了当前已判定的派发 helper（委托链一步判定）。 */
+function callsKnownDispatchHelper(fnNode: AcornNode, helpers: ReadonlyMap<string, AcornNode>): boolean {
+  let has = false;
+  forEachOwnNode(fnNode, (n) => {
+    if (has || n.type !== "CallExpression") return;
+    const callee = n.callee as AcornNode;
+    const name = callee.type === "Identifier" && typeof callee.name === "string" ? callee.name : undefined;
+    if (name != null && helpers.has(name)) has = true;
   });
   return has;
 }
@@ -269,15 +283,29 @@ export function analyzeWorkflowScript(source: string): WorkflowScriptAnalysisRes
     helperFnNodes: new Set<AcornNode>(),
   };
 
-  // 预收集：派发 helper（具名 + 自身体含直呼 agent/effect）。嵌套函数各自独立判定。
-  const collectHelpers = (node: AcornNode): void => {
+  // 预收集：派发 helper 不动点传递闭包。种子 = 具名 + 自身体（不含嵌套函数）含直呼
+  // agent/effect；迭代扩张 = 自身体内调用已判定 helper 的具名函数（委托 helper 的调用点
+  // 同样承载派发——实现点归并语义沿委托链上移到最外层调用点，见 MF 嵌套委托修正）。
+  // 集合只增且有界（全脚本具名函数总量），自递归/互递归（仅互调、无直呼）不增长即停，
+  // 天然收敛无死循环。嵌套函数各自独立判定。
+  const namedFunctions = new Map<string, AcornNode>();
+  const collectNamed = (node: AcornNode): void => {
     const named = namedFunctionOf(node);
-    if (named != null && !ctx.dispatchHelpers.has(named.name) && isDispatchHelper(named.fn)) {
-      ctx.dispatchHelpers.set(named.name, named.fn);
-    }
-    for (const child of childNodes(node)) collectHelpers(child);
+    if (named != null && !namedFunctions.has(named.name)) namedFunctions.set(named.name, named.fn);
+    for (const child of childNodes(node)) collectNamed(child);
   };
-  collectHelpers(program);
+  collectNamed(program);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [name, fn] of namedFunctions) {
+      if (ctx.dispatchHelpers.has(name)) continue;
+      if (isDispatchHelper(fn) || callsKnownDispatchHelper(fn, ctx.dispatchHelpers)) {
+        ctx.dispatchHelpers.set(name, fn);
+        grew = true;
+      }
+    }
+  }
   for (const fn of ctx.dispatchHelpers.values()) ctx.helperFnNodes.add(fn);
 
   // 主遍历：派发点 / phase 字面量

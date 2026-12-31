@@ -255,6 +255,11 @@ async function switchChatModel(
     case "not-active":
       return recordChatOverride(deps, record, override, RACE_EXIT_NOTICE);
     case "model-not-in-snapshot":
+      // 处置表行 3（快照型，ACCOUNTED_SET_MODEL_ERROR_CODES 登记的写侧分型）：模型
+      // 本身有效（步骤①已过目录校验），下一轮 spawn 现取目录即可用——命令已送达、
+      // 意图已表达，写覆盖记账后回错误应答（「错误应答 = 记账已写」契约，显示面
+      // 依据 = shared SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES 的 badge 亮灯前提）。
+      writeChatOverride(deps, record, override);
       return {
         scope: "chat",
         reply: { kind: "error", errorCode: "engine_model_not_in_snapshot", message: outcome.detail },

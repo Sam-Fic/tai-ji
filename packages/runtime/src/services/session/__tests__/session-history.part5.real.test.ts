@@ -786,7 +786,7 @@ function registerSession(records: SessionRecords): (sessionId: string) => void {
   return (sessionId: string) => { for (const h of handlers) h(sessionId) }
 }
 
-// ── readPiSessionLatestModelChange（派生函数直测）────────────────
+// ── extractLatestModelChangeFromJsonl（派生函数直测）────────────────
 
 describe('extractLatestModelChangeFromJsonl — model_change 尾条目派生', () => {
   it('文件不存在（pi 首次 flush 前延迟写入）→ undefined（按无值处理）', () => {

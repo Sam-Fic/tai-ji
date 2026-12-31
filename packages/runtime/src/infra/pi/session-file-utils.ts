@@ -717,8 +717,8 @@ export function extractLatestModelFromJsonl(filePath: string): { modelId: string
 
 // model_change 显式热切尾读提取器（extractLatestModelChangeFromJsonl）已拆出至
 // './session-model-tail-read.ts'（dmg-r1-5 下沉 infra 同批，max-lines 预算 + 一文件
-// 一概念，先例同 residue-cleanup 族）；消费方 = services 层 subagent-engine-history
-// 薄委托（readPiSessionLatestModelChange），读者归类 census §6 N16。
+// 一概念，先例同 residue-cleanup 族）；消费方 = services 层 session-records.ts
+// recordRecentEffectiveModel（薄调用），读者归类 census §6 N16。
 
 // ── 文件操作 ─────────────────────────────────────────────────
 

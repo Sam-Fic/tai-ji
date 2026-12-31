@@ -1,13 +1,8 @@
 // src/kill-chain.ts
 //
-// 杀链与 abort 兜底（引擎侧原语，自 core execution/engine/common/kill-chain.ts
-// 迁入 @zhushanwen/subagent-engine-sdk，实现体逐字等价）。迁移处置（impl-plan §2.1
-// kill-chain 行，逐项落地）：
-//   - 契约类型随 SDK 下沉：AgentCallOpts（引擎侧子集）/ AgentOutcome 改自
-//     src/protocol/contract-types.ts（结构等价，零 core import）；
-//   - logger 走 SDK facade（src/logger.ts）；
-//   - STDOUT_TAIL_ECHO_CHARS 自持（src/protocol/error-codes.ts）；toErrorMessage
-//     改用 SDK 单源 src/error-message.ts（round1-reuse R11 收编原内联副本）。
+// 杀链与 abort 兜底（引擎侧原语：SIGTERM+SIGKILL 背靠背杀链、run 级单 pid 杀链、
+// abort 编排兜底）。logger / toErrorMessage 走包内 core facade（core/logger.ts /
+// core/error-message.ts）。
 //
 // [时间机制删除] 原「SIGTERM → grace 窗 → SIGKILL 升级」的两级等待链收敛为
 // SIGTERM+SIGKILL 背靠背（无等待窗）；原宿主超时合成面（HOST_TIMEOUT_ABORT_REASON /
@@ -62,8 +57,8 @@ export function killChain(
 
 /**
  * 发信号兜底包裹：进程恰在退出态检查与 kill 之间自退时，ChildProcess.kill 可能抛
- *（zsub 实测经验）——幂等吞掉并 debug 留痕，不阻断杀链语义（对已退进程信号本就是
- * no-op）。收敛自 zcode launcher 的内联实现（对齐点②：单一权威）。
+ * ——幂等吞掉并 debug 留痕，不阻断杀链语义（对已退进程信号本就是
+ * no-op）。
  */
 export function safeKill(child: KillableChild, signal: NodeJS.Signals): void {
   try {

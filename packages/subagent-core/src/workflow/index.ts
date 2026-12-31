@@ -169,6 +169,7 @@ export {
 export type { ScriptStaticRuleId, ScriptStaticViolation } from "./sandbox/static-check.ts";
 export { deriveRunView } from "./application/run-view.ts";
 export type { ModelPricingLookup, RunViewInput } from "./application/run-view.ts";
+export { attributeInstances } from "./application/instance-attribution.ts";
 export { parseStaticDag } from "./dag/parse-static-dag.ts";
 export { parseWorkflowDag } from "./dag/workflow-dag-parser.ts";
 export type { WorkflowDagParseResult } from "./dag/workflow-dag-parser.ts";

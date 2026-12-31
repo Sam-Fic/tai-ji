@@ -49,7 +49,7 @@ import {
   type CollectResultArgs,
 } from "./output-collector.ts";
 import { createPromptAckTracker, type PromptAckDiagnostics, type PromptAckResult, type PromptAckTracker } from "./prompt-ack.ts";
-import { createRawStdoutRelay, type RawStdoutRelay, type RawStdoutSender } from "./raw-stdout-relay.ts";
+import { createRawStdoutRelay, setSubagentModelStamp, type RawStdoutRelay, type RawStdoutSender } from "./raw-stdout-relay.ts";
 import { toErrorMessage } from "../../../core/error-message.ts";
 import {
   buildEnvBlock,
@@ -72,6 +72,7 @@ import {
   type SessionIdentityTracker,
 } from "./spawn-run-pump.ts";
 import { performGetStateHandshake } from "./get-state-handshake.ts";
+import { modelRefOfSnapshot } from "./get-state-snapshot.ts";
 import { bootstrapChildHostBridge } from "./host-bridge-bootstrap.ts";
 import { sendPromptCommand } from "./stdin-writer.ts";
 import { cleanupTempPrompt, writePromptToTempFile } from "./temp-prompt.ts";
@@ -192,6 +193,8 @@ export interface SpawnRunParams {
   hostBridgeRequired?: boolean;
   /** resume 目标 session 文件（冷续写：--session 续写原文件；优先于 fresh sessionFile）。 */
   resumeSessionFile?: string;
+  /** workflow run id（workflow 成员派发关联键；run 级残留子进程收割按此归组）。 */
+  parentRunId?: string;
 }
 
 /** runSpawnOnce 的产物。 */
@@ -661,9 +664,9 @@ function resolveTerminalErrorFact(runEnd: RunEndState, params: SpawnRunParams): 
  * 成功公式与错误文案优先序（collectRunResult 判定段单点）。
  *
  * [subagent-observability §3.3.1 P4 静默空成功防伪] 退出 0 不再单独构成成功证据
- *（pi 1.0.0 实装：stdin EOF → rpc-mode shutdown → 无条件 exit(0)——dist/modes/rpc/
- * rpc-mode.js :579（shutdown 缺省 exitCode=0，函数体无 settled 检查）/:595（process
- * .exit）/:640-642（onInputEnd → void shutdown()），无 settled 的 0 退出可达）。
+ *（pi 1.8.0 实装：stdin EOF → rpc-mode shutdown → 无条件 exit(0)——dist/modes/rpc/
+ * rpc-mode.js :587-603（shutdown 缺省 exitCode=0，函数体无 settled 检查，:601 process
+ * .exit）/:658-661（onInputEnd → void shutdown()），无 settled 的 0 退出可达）。
  * 成功公式 = 退出 0 ∧ 无送达失败 ∧ 无错误停因事实（含取消竞窗补落）
  * ∧ 非未解释空回合——未解释空回合 = 无 agent_settled 快照、无被接管标记
  *（promptHandledNoRun——被接管回合的空是「有解释的空」，见 p6 落定设计）、零回合：按
@@ -972,7 +975,20 @@ export async function runSpawnOnce(
     
     
     const explicitSessionFile = params.resumeSessionFile ?? params.sessionFile;
-    const identity = createSessionIdentityTracker(params.sessionDir, undefined, explicitSessionFile);
+    // 生效模型 stamp 只由 get_state 回读应答写入（不播种未回执的 model 请求意图）；
+    // 写点挂 applyGetStateFields 单点，握手 .then 与 stdout 同步分发路径共用。
+    const identity = createSessionIdentityTracker(
+      params.sessionDir,
+      (fields) => {
+        const ref = modelRefOfSnapshot(fields);
+        if (ref !== undefined) setSubagentModelStamp(params.subagentId, ref);
+      },
+      explicitSessionFile,
+    );
+    // 注：get_state 命令先于 prompt 写入 stdin（见下方步骤 7 顺序），stamp 在 get_state
+    // 应答到达时同步落表；不做「等 get_state 应答才发 prompt」的硬屏障——stdin 已坏或
+    // get_state 无应答时 prompt 的 fail-fast / 杀链必须照常推进。任何 assistant entry
+    // 定稿（message_end）产生前 get_state 回执早已到达，且 sender 在泵出每批时现读 stamp。
     
     
     
@@ -1002,7 +1018,7 @@ export async function runSpawnOnce(
     const stderrTee = attachStderrTee(child);
 
     
-    registry?.register(params.subagentId, child);
+    registry?.register(params.subagentId, child, params.parentRunId);
     reportChildSpawned(child, params.subagentId, callbacks);
 
     // [D3 协议版 P6] 武装回执上报：武装断言（本函数上方）通过 + 孙进程 spawn 成功
@@ -1042,10 +1058,8 @@ export async function runSpawnOnce(
     //    身份回填主体在 identity 的响应行同步路径（见 spawn-run-pump.ts 头注），此处
     //    仅兜底超时重试回合拿到的新值（同值去重）。
     void performGetStateHandshake(child, identity.addStateListener).then((r) => {
-      // [quota-call-refresh §G2] stamp 播种的握手腿：applyGetStateFields 内含 stamp 写点
-      // （createSessionIdentityTracker 的 onStateAnswer 单点）——握手 `.then` 与 stdout
-      // 响应行的同步路径共用同一写点，取先生效者；同步路径不依赖 sessionFile 在手，故
-      // 应答缺 sessionFile（握手 promise 不 settle）时 stamp 也已播种。
+      // stamp 播种的握手腿：applyGetStateFields 内含 stamp 写点（createSessionIdentityTracker
+      // 的 onStateAnswer 单点）——握手 `.then` 与 stdout 响应行同步路径共用同一写点。
       identity.applyGetStateFields(r);
     });
 

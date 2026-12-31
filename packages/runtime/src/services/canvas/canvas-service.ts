@@ -69,6 +69,7 @@ import {
   COMMENT_ID_SEPARATOR,
 } from './canvas-domain.js'
 import { renderPlanningDoc, renderRequirementCard } from './canvas-export.js'
+import { buildPublishInput } from '../artifact/publish-input.js'
 
 /** 快照间隔（每 N 条事件后写一次加速快照；设计初值 50，纯落盘策略参数，非功能预算）。 */
 export const CANVAS_SNAPSHOT_INTERVAL = 50
@@ -195,18 +196,27 @@ async function publishExportArtifact(
 ): Promise<{ ok: true; artifact: ArtifactRef; summarySuffix: string } | { ok: false; error: ReturnType<typeof canvasError> }> {
   const target = request.params.target
   const fileName = target.target === 'planning-doc' ? 'planning-doc.md' : `requirement-card-${target.leafId}.md`
-  const entry = `canvas/${canvasId}/${fileName}`
   const content = target.target === 'planning-doc'
     ? renderPlanningDoc(state, at)
     : renderRequirementCard(state, target.leafId, at)
-  const manifest: ArtifactManifest = {
-    schemaVersion: 1,
+  // entry / manifest 装配走 publish-input 下沉单源（与 publish 通道同一套装配规则，
+  // 不再维护本文件内联副本）；确定性入参下失败腿不可达，仍折叠为结构化失败保类型完备。
+  const built = buildPublishInput({
+    namespace: 'canvas',
+    subDir: canvasId,
+    fileName,
     kind: 'markdown',
     format: 'markdown',
-    entry,
-    origin: { kind: 'canvas', refId: canvasId },
     supportingFiles: [],
+  })
+  if (!built.ok) {
+    return {
+      ok: false,
+      error: canvasError('artifact_publish_failed', `导出产物装配失败 [${built.error.code}]：${built.error.message}（${built.error.recover}）`),
+    }
   }
+  const entry = built.entry
+  const manifest: ArtifactManifest = built.manifest
   if (publishArtifact === undefined) {
     return {
       ok: false,

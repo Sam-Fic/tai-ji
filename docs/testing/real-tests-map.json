@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-31T02:10:46.648Z",
+  "generatedAt": "2026-12-31T10:34:43.861Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -1688,14 +1688,14 @@
         "packages/runtime/src/infra/logger.ts",
         "packages/runtime/src/infra/pi/pi-protocol.ts",
         "packages/runtime/src/infra/pi/raw-stdout-payload.ts",
-        "packages/runtime/src/services/session/subagent-stream/subagent-tee.ts"
+        "packages/runtime/src/infra/pi/subagent-tee.ts"
       ]
     },
     {
       "testFile": "packages/runtime/src/services/session/subagent-stream/__tests__/subagent-tee.test.ts",
       "impl": [
         "packages/runtime/src/infra/pi/session-store.ts",
-        "packages/runtime/src/services/session/subagent-stream/subagent-tee.ts"
+        "packages/runtime/src/infra/pi/subagent-tee.ts"
       ]
     },
     {

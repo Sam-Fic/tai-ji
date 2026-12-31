@@ -2,6 +2,8 @@
 // 纯类型文件：事件词表与载荷 + AgentOutcome + ResumeAnchor。
 // EngineCapabilities / ProbeReport / SessionView 协议面 / AgentCallOpts 引擎子集不迁（随协议删除）。
 
+import type { FailureCauseContract } from "@zhushanwen/extension-protocol/contracts";
+
 export type AssertMutuallyAssignable<A, B> = [A] extends [B]
   ? [B] extends [A]
     ? true
@@ -127,24 +129,11 @@ export type FailureCauseClass = "provider" | "harness" | "agent" | "engine" | "u
 export type FailureRetryability = true | false | "conditional";
 
 
-interface FailureCauseFields {
-  retryable: FailureRetryability;
-  retryAfterMs?: number;
-  raw: string;
-}
-
-
-export type FailureCause =
-  | (FailureCauseFields & { class: "provider"; kind: "rate_limited" | "protocol_unsupported" })
-  | (FailureCauseFields & {
-      class: "harness";
-      kind: "turn_budget_exhausted" | "timeout";
-      
-      budget?: { used: number; limit: number };
-    })
-  | (FailureCauseFields & { class: "agent"; kind: "no_deliverable" })
-  | (FailureCauseFields & { class: "user"; kind: "cancelled" })
-  | (FailureCauseFields & { class: "engine"; kind: `engine_${string}` });
+// [S-1-4] FailureCause 单源 = extension-protocol subagent-bg-notify 的 TypeBox schema
+// Static（FailureCauseContract）：wire 校验值域与 TS 类型同一出处（engine kind =
+// `engine_${string}` 模板面，schema 侧以 ^engine_.*$ 模板字面量对齐，消除 minLength:8
+// 与模板的值域劈叉）。本文件别名 re-export，不再手写副本。
+export type FailureCause = FailureCauseContract;
 
 
 export const FAILURE_CAUSE_CLOSED_KINDS = [

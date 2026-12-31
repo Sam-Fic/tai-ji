@@ -24,7 +24,7 @@
 
 import { execFile } from "node:child_process";
 
-import { buildOutboundChildEnv } from "../pi/process/env.ts";
+import { buildOutboundChildEnv, DEFAULT_OUTBOUND_ENV_PREFIXES } from "../pi/process/env.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -659,7 +659,13 @@ export class WorktreeManager {
             
             
             
-            env: buildOutboundChildEnv({ parentEnv: stripGitRepoEnv(process.env) }),
+            env: buildOutboundChildEnv({
+              parentEnv: stripGitRepoEnv(process.env),
+              // git 子进程显式扩白名单：GIT_AUTHOR_/GIT_COMMITTER_ 是 git 的合法消费键
+              //（提交身份），deny-by-default 缺省表不含——出站构建器契约的显式覆盖点
+              //（见 pi/process/env.ts 头注释「显式传 prefixes 仍可覆盖」）。
+              prefixes: [...DEFAULT_OUTBOUND_ENV_PREFIXES, "GIT_AUTHOR_", "GIT_COMMITTER_"],
+            }),
           },
           (err, stdout, stderr) => {
             if (err) {

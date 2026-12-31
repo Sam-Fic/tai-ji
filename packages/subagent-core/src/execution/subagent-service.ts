@@ -11,12 +11,15 @@ import type { ExecutionNestingContext } from "./pi/process/nesting-guard.ts";
 
 import { awaitChildBridgeReady, getHostBridgeChannel } from "@zhushanwen/extension-protocol/host-bridge";
 
-import { createBridgeRawStdoutSender, type BridgeRawStdoutSender, type RawStdoutSender } from "./pi/runner/raw-stdout-relay.ts";
+import {
+  createBridgeRawStdoutSender,
+  isHostBridgeRawStdoutAvailable,
+  type BridgeRawStdoutSender,
+  type RawStdoutSender,
+} from "./pi/runner/raw-stdout-relay.ts";
 import { createPiRunnerPort } from "./pi/runner-port.ts";
 import type { PiRunnerPort } from "./pi/port.ts";
 import type { ChildBridgeBootstrapCallbacks } from "./pi/runner/host-bridge-bootstrap.ts";
-
-import { markAllSpawnedChildrenDead } from "./pi/process/spawned-children.ts";
 
 import { ManifestStore } from "./persistence/manifest-store.ts";
 import { type ModelConfigService } from "./assembly/model-config-service.ts";
@@ -582,13 +585,17 @@ export class SubagentService {
   private readonly rawStdoutSenders = new Map<string, BridgeRawStdoutSender>();
 
   private sendRawStdoutLinesFor(subagentId: string): RawStdoutSender | undefined {
-    // live 流降级接线（P2-1）：bridge sender 自报降级——首次丢批后经同通道发 degraded
-    // 标记帧（sticky 补发），runtime hub 收帧置 tee degraded（drawer 回落 reload）。
-    // 跨进程信号不经本进程回调；SpawnRunCallbacks.onRawStdoutDegrade 仅留给非桥
-    // sender 形态的宿主侧扩展点。
+    // widget 抑制与 raw stdout 供数绑定同一事实：bridge 通道不可用（未 ready / 无 commands
+    // 特性）或服务已 dispose 时返回 undefined——不创建必丢批 sender、不缓存死 sender，
+    // createBackgroundStream 同步保留 SubagentStream widget 兜底。逐帧携带 mainSessionId
+    // 与模型 stamp（由 sender 从进程级 stamp 表读取）。
+    if (this._disposed || !isHostBridgeRawStdoutAvailable()) return undefined;
     const existing = this.rawStdoutSenders.get(subagentId);
     if (existing !== undefined) return existing;
-    const created = createBridgeRawStdoutSender(subagentId);
+    const mainSessionId = this.mainSessionId ?? this.sessionId;
+    const created = createBridgeRawStdoutSender(subagentId, {
+      ...(mainSessionId !== null ? { mainSessionId } : {}),
+    });
     this.rawStdoutSenders.set(subagentId, created);
     return created;
   }
@@ -994,8 +1001,11 @@ export class SubagentService {
   }
 
   
-  releaseWorkflowRunEngines(_runId: string, _reason: string): void {
-    
+  releaseWorkflowRunEngines(runId: string, _reason: string): void {
+    // run 级残留子进程收割（unregisterPending 边沿）：按 runner 账本 parentRunId 关联
+    // 终止本 run 的活跃 task pi（含 record 已非 running 但进程仍驻留的形态）。不调
+    // runnerPort.dispose——那会把本服务其它并发 run 的 task pi 一并杀掉。
+    void this.runnerPort.cancelRun?.(runId);
   }
 
   /**
@@ -1053,7 +1063,11 @@ export class SubagentService {
     // 方法 disposeSessionUi()——字段所有权在聚合（时序契约注释随迁）。
     this.baselines.disposeSessionUi();
     this.store.abortRunningControllers();
-    markAllSpawnedChildrenDead();
+    // C-ext-17 真实收割本实例 task pi：实例私有 activeChildren 账本逐个 killPiProcess，
+    // 幂等（本方法 _disposed 守卫 + runnerPort.dispose 内部幂等 promise）。不再先调
+    // markAllSpawnedChildrenDead 清镜像——镜像移除交给子进程 close 时的 unregisterChild，
+    // 防止真实进程仍活而 hasLiveProcessHandle 提前误报 false。
+    void this.runnerPort.dispose();
     // [H1 U2/U6] Continuation 实例全量清理（路由注销侧已随 interact 面退役）——
     // dispose 后容器不应再收 message。
     // [R4 / C-4 兑现 / 2026-09-13 接线] 原直调 this.continuations.clear() 的跨聚合写边
@@ -1069,7 +1083,16 @@ export class SubagentService {
     // flush 待发通知（session_shutdown 尽力投递一次）。
     this.notifyHost.flushPendingNotifications();
 
-    this.rawStdoutSenders.clear();
+    // 先对各 sender 触发 drain（尾批与 end 帧在各自串行链上泵完），drain 全部落定后再
+    // 清缓存表；_disposed 守卫已让 sendRawStdoutLinesFor 提前返回 undefined，窗口内无新 sender。
+    const closingSenders = [...this.rawStdoutSenders.entries()];
+    if (closingSenders.length > 0) {
+      void Promise.allSettled(closingSenders.map(([, sender]) => sender.drain())).then(() => {
+        for (const [id, sender] of closingSenders) {
+          if (this.rawStdoutSenders.get(id) === sender) this.rawStdoutSenders.delete(id);
+        }
+      });
+    }
     this.store.dispose();
     // [§1.4 (a)] dispose 收尾显式作废 pi 句柄绑定（flush/persist 链之后的最后一步——
     // 排在其前的关停投递链保留对旧句柄的最后一次尽力写；此后 late-bound 读侧统一

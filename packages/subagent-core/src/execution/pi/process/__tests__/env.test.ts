@@ -2,7 +2,8 @@
 
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 
-import { buildOutboundChildEnv, ENGINE_ENV_DENY_LIST } from "../env.ts";
+import { buildOutboundChildEnv, DEFAULT_OUTBOUND_ENV_PREFIXES, ENGINE_ENV_DENY_LIST } from "../env.ts";
+import { ENV_WHITELIST_PREFIXES, SPAWN_ENV_OUTBOUND_DENY_LIST } from "@taiji/shared";
 import {
   getEngineDataDir,
   resetDataDirWarnForTests,
@@ -16,9 +17,16 @@ import {
 } from "../nesting-guard.ts";
 
 describe("buildOutboundChildEnv", () => {
-  it("parentEnv 值透传；undefined 值丢弃", () => {
-    const out = buildOutboundChildEnv({ parentEnv: { A: "1", B: undefined, C: "3" } });
+  it("parentEnv 值透传（显式 prefixes 下）；undefined 值丢弃", () => {
+    const out = buildOutboundChildEnv({ parentEnv: { A: "1", B: undefined, C: "3" }, prefixes: ["A", "C"] });
     expect(out).toEqual({ A: "1", C: "3" });
+  });
+
+  it("缺省 prefixes = 出站白名单镜像：非白名单键不继承（deny-by-default，非全量拷贝）", () => {
+    const out = buildOutboundChildEnv({
+      parentEnv: { PATH: "/usr/bin", TAIJI_X: "keep", A: "drop", ELECTRON_RUN_AS_NODE: "1" },
+    });
+    expect(out).toEqual({ PATH: "/usr/bin", TAIJI_X: "keep" });
   });
 
   it("prefixes 过滤（大小写不敏感）：命中前缀才继承", () => {
@@ -37,19 +45,33 @@ describe("buildOutboundChildEnv", () => {
     expect(out).toEqual({ A: "override", C: "new" });
   });
 
-  it("deny 清单剥离（防外泄）", () => {
+  it("deny 清单剥离（防外泄；deny 是白名单之上的第二层，白名单放行的 deny 键仍被剥）", () => {
     const parentEnv: Record<string, string> = {};
     for (const key of ENGINE_ENV_DENY_LIST) parentEnv[key] = "secret";
-    parentEnv["SAFE"] = "ok";
+    parentEnv["TAIJI_SAFE"] = "ok";
     const out = buildOutboundChildEnv({ parentEnv, extras: { TAIJI_RUNTIME_TOKEN: "from-extras" } });
-    expect(out).toEqual({ SAFE: "ok" });
+    expect(out).toEqual({ TAIJI_SAFE: "ok" });
   });
 
   it("deny 剥离大小写不敏感", () => {
     const out = buildOutboundChildEnv({
-      parentEnv: { taiji_runtime_token: "leak", TAIJI_AGENT_PACKAGED: "1", OK: "y" },
+      parentEnv: { taiji_runtime_token: "leak", TAIJI_AGENT_PACKAGED: "1", TAIJI_OK: "y" },
     });
-    expect(out).toEqual({ OK: "y" });
+    expect(out).toEqual({ TAIJI_OK: "y" });
+  });
+});
+
+describe("出站契约对账（subagent-core 本地构建器 ↔ @taiji/shared SSOT）", () => {
+  // F9 自包含约束下本地持同形实现（npm 独立发布不可依赖 private 的 @taiji/shared），
+  // 本组断言锁定「缺省前缀集合一致 + 本地 deny ⊇ shared deny」两契约，漂移即红。
+  it("DEFAULT_OUTBOUND_ENV_PREFIXES 逐项一致于 shared ENV_WHITELIST_PREFIXES", () => {
+    expect([...DEFAULT_OUTBOUND_ENV_PREFIXES]).toEqual([...ENV_WHITELIST_PREFIXES]);
+  });
+
+  it("ENGINE_ENV_DENY_LIST ⊇ shared SPAWN_ENV_OUTBOUND_DENY_LIST", () => {
+    for (const denied of SPAWN_ENV_OUTBOUND_DENY_LIST) {
+      expect(ENGINE_ENV_DENY_LIST).toContain(denied);
+    }
   });
 });
 

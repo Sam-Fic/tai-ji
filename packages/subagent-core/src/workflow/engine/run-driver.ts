@@ -28,7 +28,6 @@ import type { WorkerExitInfo, WorkflowWorkerHostDeps } from "../sandbox/worker-h
 import type { WorkflowWorkerHost } from "../sandbox/worker-host.ts";
 import type { WorkerOutbound } from "../sandbox/worker-protocol.ts";
 import type { WorkerPayload } from "../sandbox/worker-script-builder.ts";
-import { translateCausedBy } from "./causal-translate.ts";
 import { resolveStepModelWithPorts } from "./engine-support.ts";
 import type { WorkflowPorts } from "./ports.ts";
 import type { RunActor } from "./run-actor.ts";
@@ -307,7 +306,6 @@ export class RunDriver {
         return;
       }
       actor.callOrdinal += 1;
-      actor.callIdToStepIndex.set(callId, stepIndex);
       replay.callIds.set(stepIndex, callId);
       const released = releaseReplayPrefix(replay.releaseState, stepIndex);
       replay.releaseState = released.next;
@@ -340,7 +338,6 @@ export class RunDriver {
       return;
     }
     const attempt = history.attempt + 1;
-    const causedBy = this.resolveCausedBy(actor, stepIndex, frame.causedByCallIds);
     ctx.stage({
       type: "step.started",
       stepIndex,
@@ -350,12 +347,10 @@ export class RunDriver {
       ...(phase !== undefined ? { phase } : {}),
       inputHash: preparation.hash,
       model: model.model,
-      ...(causedBy !== undefined ? { causedBy } : {}),
       ...(frame.dispatchChain !== undefined ? { dispatchChain: frame.dispatchChain } : {}),
     });
     ctx.commit();
     actor.callOrdinal += 1;
-    actor.callIdToStepIndex.set(callId, stepIndex);
     state.allocation = { type: "dispatch", stepIndex, attempt, model: model.model };
   }
 
@@ -375,7 +370,6 @@ export class RunDriver {
       state.allocation = { type: "run_interrupted", message: model.message };
       return;
     }
-    const causedBy = this.resolveCausedBy(actor, stepIndex, frame.causedByCallIds);
     ctx.stage({
       type: "step.started",
       stepIndex,
@@ -385,35 +379,11 @@ export class RunDriver {
       ...(frame.phase !== undefined ? { phase: frame.phase } : {}),
       inputHash: preparation.hash,
       model: model.model,
-      ...(causedBy !== undefined ? { causedBy } : {}),
       ...(frame.dispatchChain !== undefined ? { dispatchChain: frame.dispatchChain } : {}),
     });
     ctx.commit();
     actor.callOrdinal += 1;
-    actor.callIdToStepIndex.set(frame.callId, stepIndex);
     state.allocation = { type: "dispatch", stepIndex, attempt: 1, model: model.model };
-  }
-
-  private resolveCausedBy(
-    actor: RunActor,
-    currentStepIndex: number,
-    causedByCallIds: readonly number[] | undefined,
-  ): number[] | undefined {
-    if (causedByCallIds === undefined) return undefined;
-    const resolveCallId = (callId: number): number | undefined => {
-      const mapped = actor.callIdToStepIndex.get(callId);
-      return mapped !== undefined && mapped < currentStepIndex ? mapped : undefined;
-    };
-    const causedBy = translateCausedBy(causedByCallIds, resolveCallId) ?? [];
-    if (causedByCallIds.some((callId) => resolveCallId(callId) === undefined)) {
-      this.ports.log?.("warn", "workflow causal predecessor callIds skipped", {
-        runId: actor.runId,
-        stepIndex: currentStepIndex,
-        receivedCount: causedByCallIds.length,
-        resolvedCount: causedBy.length,
-      });
-    }
-    return causedBy;
   }
 
   private replayMismatchReason(history: Step, preparation: CallPreparation): string | undefined {

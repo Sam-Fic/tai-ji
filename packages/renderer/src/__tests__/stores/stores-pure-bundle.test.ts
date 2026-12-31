@@ -1374,10 +1374,17 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
     expect(ctx.chatFinalizeStream).toHaveBeenCalledWith('v-1')
   })
 
-  it('degraded 帧旧键 subagentId → markDegraded（DC-8 一次性降级信号可读）', () => {
+  it('degraded 帧旧键 subagentId → markDegraded + 主动 requestState 拉快照 + reloadHistory 历史重拉', () => {
     const { ctx, chunkOps } = makeCtx()
-    applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'sa-1' } }, ctx as Ctx)
+    const reloadHistory = vi.fn()
+    const ctxWithReload = { ...ctx, chunkOps: { ...chunkOps, reloadHistory } }
+    applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'sa-1' } }, ctxWithReload as Ctx)
     expect(chunkOps.markDegraded).toHaveBeenCalledWith('v-1', 'sa-1')
+    expect(chunkOps.requestState).toHaveBeenCalledWith('v-1', 'sa-1')
+    expect(reloadHistory).toHaveBeenCalledWith('v-1', 'sa-1')
+    // 非本 subagent 的降级帧不触发拉取
+    applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'other' } }, ctxWithReload as Ctx)
+    expect(chunkOps.requestState).toHaveBeenCalledTimes(1)
   })
 
   it('两键均不匹配 → 忽略（归属过滤不变）', () => {

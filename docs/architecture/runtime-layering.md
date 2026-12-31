@@ -107,7 +107,7 @@ ports 是 services 定义「我需要什么能力」、infra 实现的契约。*
 
 **与 interfaces.ts 的分工**：`interfaces.ts` 是 service 对 transport 暴露的契约（ISessionService 等）；ports 是反方向的——service 对 infra 要求的能力契约。两者并存不冲突。
 
-**内部事件类型**：service 只见翻译后的内部事件（`PiTranslatedEvent` 等），由 infra/pi/event-adapter 从 pi 原始事件翻译而来——这是「断开 PiXxx 泄漏」的关键。
+**内部事件类型**：service 只见翻译后的内部事件（`PiTranslatedEvent` 等），由 infra/pi/event-adapter 从 pi 原始事件翻译而来——这是「断开 PiXxx 泄漏」的关键。子代理原始 stdout 的 tee 与流枢纽（SubagentTee / SubagentStreamHub）同属 pi 行解析与 event-adapter 消费，居 `infra/pi/subagent-tee.ts`（不属 services 白名单）；快照契约 `SubagentTeeStreamState` 定义在 `services/ports/subagent-stream.ts` 纯类型文件，供 `SessionService` type-only 消费并由组合根（`index.ts`）注入 hub 查询闭包。
 
 ---
 

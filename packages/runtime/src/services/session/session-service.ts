@@ -33,7 +33,7 @@ import { getDataDir } from '@taiji/shared/paths'
 import { countRunningWorkflowRuns, hasRunningWorkflowRun } from './workflow-run-facts.js'
 import type {
   SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, Subagent, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, SessionSurface } from '@taiji/shared'
-import type { SubagentTeeStreamState } from './subagent-stream/subagent-tee.js'
+import type { SubagentTeeStreamState } from '../ports/subagent-stream.js'
 import type {
   ISessionService, IMessageBroker, SessionCreateOptions,
   IEventAdapter, IExtensionService, IConfigService,

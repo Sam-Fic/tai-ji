@@ -1,8 +1,8 @@
-/** @real-impl src/services/session/subagent-stream/subagent-tee.ts, src/infra/pi/session-store.ts */
+/** @real-impl src/infra/pi/subagent-tee.ts, src/infra/pi/session-store.ts */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { extractMainSessionId, isSubagentVirtualId, subagentVirtualId } from '@taiji/shared'
 import type { ServerMessage } from '@taiji/shared'
-import { SubagentStreamHub, SubagentTee, TEE_MAX_CONSECUTIVE_FAILURES } from '../subagent-tee.js'
+import { SubagentStreamHub, SubagentTee, TEE_MAX_CONSECUTIVE_FAILURES } from '../../../../infra/pi/subagent-tee.js'
 import { parseSubagentRawStdoutPayload } from '../../../../infra/pi/raw-stdout-payload.js'
 import { PiSessionStore } from '../../../../infra/pi/session-store.js'
 import { replayEntries } from '../../../../../../core/src/domain/chat/apply-entry.js'
@@ -201,7 +201,7 @@ describe('subagent-tee', () => {
       expect(tee.abandoned).toBe(false)
     })
 
-    it(`连续 ${TEE_MAX_CONSECUTIVE_FAILURES} 失败 → 放弃 tee 分支 + degraded 置位（后续 feed no-op）`, () => {
+    it(`连续 ${TEE_MAX_CONSECUTIVE_FAILURES} 失败 → 放弃 tee 分支 + degraded 置位（无边界残帧忽略，assistant message_start 恢复）`, () => {
       const { tee, published } = createTee()
       for (let i = 0; i < TEE_MAX_CONSECUTIVE_FAILURES; i++) {
         tee.feed(payloadOf([`bad line ${i}`]))
@@ -213,6 +213,14 @@ describe('subagent-tee', () => {
         { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'after' }] } },
       ])
       expect(entryFrames(published)).toHaveLength(0)
+      expect(tee.degraded).toBe(true)
+      feedLines(tee, [
+        { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 10 } },
+        { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'after' }] } },
+      ])
+      expect(tee.abandoned).toBe(false)
+      expect(tee.degraded).toBe(false)
+      expect(entryFrames(published)).toHaveLength(1)
     })
 
     it('失败计数是连续语义：好坏交替永不放弃', () => {
@@ -352,17 +360,35 @@ describe('SubagentStreamHub', () => {
 
 
 describe('parseSubagentRawStdoutPayload', () => {
-  it('合法载荷解析', () => {
+  it('合法载荷解析（含 mainSessionId / model / degraded / end 透传）', () => {
     expect(parseSubagentRawStdoutPayload({ subagentId: 'rec-1', lines: ['a', 'b'] })).toEqual({ subagentId: 'rec-1', lines: ['a', 'b'] })
+    expect(parseSubagentRawStdoutPayload({ subagentId: 'sa-1', mainSessionId: 'm-1', lines: [], model: 'prov/m', degraded: true })).toEqual({
+      subagentId: 'sa-1',
+      mainSessionId: 'm-1',
+      lines: [],
+      model: 'prov/m',
+      degraded: true,
+    })
+    expect(parseSubagentRawStdoutPayload({ subagentId: 'sa-1', mainSessionId: 'm-1', lines: [], end: true })).toEqual({
+      subagentId: 'sa-1',
+      mainSessionId: 'm-1',
+      lines: [],
+      end: true,
+    })
   })
 
-  it('畸形载荷 → undefined（subagentId 缺失 / lines 非字符串数组 / details 非对象）', () => {
+  it('畸形载荷 → undefined（subagentId 缺失/非法字符集 / lines 非字符串数组 / 可选字段非串）', () => {
     expect(parseSubagentRawStdoutPayload(undefined)).toBeUndefined()
     expect(parseSubagentRawStdoutPayload('str')).toBeUndefined()
     expect(parseSubagentRawStdoutPayload({ lines: [] })).toBeUndefined()
     expect(parseSubagentRawStdoutPayload({ subagentId: '', lines: [] })).toBeUndefined()
+    expect(parseSubagentRawStdoutPayload({ subagentId: '../evil', lines: [] })).toBeUndefined()
+    expect(parseSubagentRawStdoutPayload({ subagentId: 'a/b', lines: [] })).toBeUndefined()
+    expect(parseSubagentRawStdoutPayload({ subagentId: 'a b', lines: [] })).toBeUndefined()
     expect(parseSubagentRawStdoutPayload({ subagentId: 'r', lines: 'x' })).toBeUndefined()
     expect(parseSubagentRawStdoutPayload({ subagentId: 'r', lines: [1, 2] })).toBeUndefined()
+    expect(parseSubagentRawStdoutPayload({ subagentId: 'r', mainSessionId: '', lines: [] })).toBeUndefined()
+    expect(parseSubagentRawStdoutPayload({ subagentId: 'r', model: '', lines: [] })).toBeUndefined()
   })
 })
 

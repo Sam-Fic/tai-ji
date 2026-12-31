@@ -138,13 +138,10 @@ describe("项目内置 workflow 产物", () => {
     }
   });
 
-  it("粗粒度 step 契约：pr-lifecycle 9 step、merge 15 step，且 STEP_IDS 与 beginStep/step 字面调用集合全等", async () => {
+  it("粗粒度 step 契约：STEP_IDS 与 beginStep/step 字面调用集合匹配", async () => {
     const { pi } = await loadBuiltProducts();
     const expected: Record<string, string[]> = {
-      "pr-lifecycle": [
-        "preflight", "static-gate", "pr-meta", "pr-submit",
-        "constraints", "gate-suite", "cr-fix", "simplify", "final-gates",
-      ],
+      "pr-lifecycle": ["prepare", "local-verify", "pr-submit"],
       merge: [
         "preflight", "init", "squash-check", "premerge", "prune-devlink", "pr-merge",
         "post-merge-ci", "version-check", "e2e-select", "bump-release", "npm-detect",

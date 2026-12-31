@@ -17,6 +17,7 @@ import {
   sumSettledUsage,
   type ModelPricing,
 } from "../domain/derive.ts";
+import { attributeInstances } from "./instance-attribution.ts";
 import type { WorkflowRunEvent } from "../domain/events.ts";
 import { deriveOps } from "../domain/ops.ts";
 import { toOwnerAlive } from "../engine/ownership.ts";
@@ -86,6 +87,7 @@ export function deriveRunView(input: RunViewInput): WorkflowRunView {
     resumability: input.resumability,
   });
   const createdAt = createdAtOf(events);
+  const stepViews = run.steps.map((step) => deriveStepView(step, input.pricing));
   return {
     runId: run.runId,
     mainSessionId: run.mainSessionId,
@@ -102,7 +104,7 @@ export function deriveRunView(input: RunViewInput): WorkflowRunView {
     ownerAlive,
     ...(run.modelOverride !== undefined ? { modelOverride: run.modelOverride } : {}),
     ...(run.interruptedReason !== undefined ? { interruptedReason: run.interruptedReason } : {}),
-    steps: run.steps.map((step) => deriveStepView(step, input.pricing)),
+    steps: stepViews,
     ...(run.result !== undefined ? { result: run.result } : {}),
     ...(run.resultSpill !== undefined ? { resultSpill: run.resultSpill } : {}),
     ...(run.error !== undefined ? { error: run.error } : {}),
@@ -114,6 +116,12 @@ export function deriveRunView(input: RunViewInput): WorkflowRunView {
     resumable: input.resumability,
     ops,
     usageTotal: sumSettledUsage(events),
-    ...(input.dag !== undefined ? { dag: input.dag } : {}),
+    ...(input.dag !== undefined
+      ? {
+        dag: input.dag,
+        // 实例归属 view-ready 投影（S-1-3）：匹配在视图派生单点算一次，renderer 只消费。
+        instanceAttribution: attributeInstances(input.dag, stepViews),
+      }
+      : {}),
   };
 }

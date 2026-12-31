@@ -118,8 +118,14 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
         seal: (id, recId, msgSeq) => chatStore.sealSubagentStream(id, recId, msgSeq),
         requestState: (id, recId) => chatStore.requestSubagentStreamState(id, recId),
         // DC-8：session.subagentStreamDegraded 广播经本订阅 handler 分派到此——与拉取响应
-        // degraded 字段写同一 per-(virtualId, subagentId) 位（core 状态机单点）。
+        // degraded 字段写同一 per-(virtualId, subagentId) 位（core 状态机单点）；另由
+        // applyDegradedFrame 触发 requestState 与下方历史重拉，主动对齐落盘内容。
         markDegraded: (id, recId) => chatStore.markSubagentStreamDegraded(id, recId),
+        reloadHistory: (_vid, recId) => {
+          void subagentStore
+            .fetchAndInject(mainSessionId, recId, (vid, msgs) => chatStore.seedSubagentHistory(vid, msgs))
+            .catch((e) => { loadError.value = toErrorMessage(e) })
+        },
       },
     )
   }

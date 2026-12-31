@@ -1,3 +1,5 @@
+import type { FailureCauseContract } from '@zhushanwen/extension-protocol/contracts'
+
 /**
  * Subagent 数据模型 —— 从主 session JSONL 的 subagent toolCall/toolResult 提取。
  *
@@ -62,6 +64,14 @@ export type FailureCause =
   | (FailureCauseFields & { class: 'agent'; kind: 'no_deliverable' })
   | (FailureCauseFields & { class: 'user'; kind: 'cancelled' })
   | (FailureCauseFields & { class: 'engine'; kind: `engine_${string}` })
+
+/** [S-1-4] 跨包类型锁：本文件手写 FailureCause 与 wire 校验权威（extension-protocol
+ * subagent-bg-notify 的 TypeBox schema Static = FailureCauseContract；subagent-core
+ * execution/pi/types.ts 亦别名对齐到该权威）双向可赋值——任一侧 class/kind 词表、
+ * engine 前缀面（`engine_${string}` ↔ schema ^engine_.*$ 模板字面量）或可选字段
+ * 形态漂移即编译红。
+ */
+export const FAILURE_CAUSE_CONTRACT_LOCK: AssertMutuallyAssignable<FailureCause, FailureCauseContract> = true
 
 /**
  * subagent 状态（[two-state-convergence U6/D5/G4] 契约收窄终态：占用两态，终态概念
@@ -355,10 +365,16 @@ export interface Subagent {
  * 回合落定事实快照（{@link Subagent.lastTurn} 的载荷形状）。
  *
  * 事实维度与回合落定（subagent-turn-ended 帧）同源——本接口只承载事实不承载推断：
- * 停因是引擎/宿主原值（completed/failed 是派生展示词，不经本通道）；
+ * 停因只收引擎原值三态（stop/error/aborted = TURN_TERMINAL_STOP_REASONS；completed/failed
+ * 是派生展示词，产出侧过滤不经本通道，展示词归 Subagent.stopReason / turnOutcome）；
  * 失败分类是收尾边沿一次产出的 {@link FailureCause}（下游只读不可替换）。
  */
 export interface SubagentLastTurn {
+  /**
+   * 回合停因引擎原值（值域 = TURN_TERMINAL_STOP_REASONS 三态）。
+   * undefined = 引擎未上报停因（迁移期 completed/failed 回落值已过滤）或被接管回合。
+   */
+  stopReason?: 'stop' | 'error' | 'aborted'
   /**
    * 失败分类（收尾边沿一次产出，写入后不可替换——§3.3.2 三硬规则）。
    * undefined = 无失败发生（成功回合 / 被接管回合不写 FailureCause——无 provider/harness/

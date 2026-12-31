@@ -30,6 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSessionIdentityTracker, wireChildStdoutPump, type RunEndState, type StdoutPumpDeps, createPromptRunCounters, type PromptRunCounters, type SessionIdentityTracker } from './spawn-run-pump.ts'
 import { createActiveChildRegistry, type ActiveChildRegistry } from './active-children.ts'
 import { type SpawnRunCallbacks, runSpawnOnce, type SpawnRunParams, type SpawnRunResult } from './spawn-runner.ts'
+import { getSubagentModelStamp } from './raw-stdout-relay.ts'
 
 // PiRunnerPort 实例私有账本的单测镜像：每个用例的 run 都挂到同一个 registry 上，
 // onChildSpawned 回调经它取子进程 stdin，afterEach killAll 充当防御性收割
@@ -358,7 +359,8 @@ rl.on("line", (line) => {
   if (msg.type === "get_state") {
     if (mode === "silent") return; // S7：对一切命令完全零输出
     send({ type: "response", command: "get_state", success: true, id: msg.id,
-      data: { sessionFile: "/tmp/fake-ack/20260910T010101_" + SESSION_ID + ".jsonl", sessionId: SESSION_ID } });
+      data: { sessionFile: "/tmp/fake-ack/20260910T010101_" + SESSION_ID + ".jsonl", sessionId: SESSION_ID,
+        model: { provider: "prov-stamp", id: "effective-from-state" } } });
 
     return;
 
@@ -496,6 +498,21 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
         restoreHarness(h);
       }
     });
+  });
+
+  it("生效模型 stamp 只取 get_state 回读生效值而非 params.model 意图（onStateAnswer 写点接线）", async () => {
+    const h = makeHarness("echo-task-env");
+    try {
+      const result: SpawnRunResult = await runSpawnOnce(
+        baseParams(h, { subagentId: "sa-stamp-seed-it", model: "prov/requested-intent" }),
+        callbacksOf(h),
+        activeRegistry,
+      );
+      expect(result.success).toBe(true);
+      expect(getSubagentModelStamp("sa-stamp-seed-it")).toBe("prov-stamp/effective-from-state");
+    } finally {
+      restoreHarness(h);
+    }
   });
 
   //（原 S8b 有应答但 prompt response 延迟 → 活性取消计时器零误杀」
@@ -1947,9 +1964,11 @@ describe("ActiveChildRegistry 实例隔离（dispose 只杀本实例账本）", 
 
     const tally = await registryA.killAll();
 
-    // A 的 child 被发了终止信号并从 A 账本注销
+    // A 的 child 被发了终止信号；真实 close/unregister 前仍留在账本与镜像中（不提前报假死），注销后移除
     expect(tally.killed).toContain("sa-a");
     expect(childA.killCalls.length).toBeGreaterThan(0);
+    expect(registryA.get("sa-a")).toBe(childA);
+    registryA.unregister("sa-a", childA as unknown as ChildProcess);
     expect(registryA.get("sa-a")).toBeUndefined();
     // B 的 child 不受牵连：仍在 B 账本，kill 零调用
     expect(registryB.get("sa-b")).toBe(childB);

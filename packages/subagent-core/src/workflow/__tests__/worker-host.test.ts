@@ -196,7 +196,6 @@ describe("worker-host：协议帧（phase / log / call / call-result / return）
       kind: "agent",
       opts: { prompt: "a", name: "n" },
       phase: "collect",
-      causedByCallIds: [],
     });
     expect(calls[0]?.dispatchChain?.length ?? 0).toBeGreaterThan(0);
     expect(calls[1]).toMatchObject({
@@ -206,7 +205,6 @@ describe("worker-host：协议帧（phase / log / call / call-result / return）
       name: "write-file",
       input: { path: "x" },
       phase: "finish",
-      causedByCallIds: [1],
     });
     expect(calls[1]?.dispatchChain?.length ?? 0).toBeGreaterThan(0);
 
@@ -372,8 +370,8 @@ describe("worker-host：dispose 契约", () => {
   });
 });
 
-describe("worker-host：畸形帧字段守卫（causedByCallIds / dispatchChain 丢弃 + warn）", () => {
-  it("畸形 causedByCallIds / dispatchChain 整字段丢弃并补 warn 日志；合法 dispatchChain 原值透传", async () => {
+describe("worker-host：畸形帧字段守卫（dispatchChain 丢弃 + warn）", () => {
+  it("畸形 dispatchChain 整字段丢弃并补 warn 日志；合法 dispatchChain 原值透传；未知字段不透传", async () => {
     const warns: Array<{ level: string; message: string }> = [];
     const harness = createHarness(payloadOf("return 1;"), {
       buildSource: (payload) => `
@@ -384,7 +382,7 @@ describe("worker-host：畸形帧字段守卫（causedByCallIds / dispatchChain 
           callId: 1,
           kind: "agent",
           opts: { prompt: "p", name: "n" },
-          causedByCallIds: "not-an-array",
+          legacyCausedBy: "not-an-array",
           dispatchChain: [{ line: 0, column: "x" }],
         });
         parentPort.postMessage({
@@ -406,16 +404,15 @@ describe("worker-host：畸形帧字段守卫（causedByCallIds / dispatchChain 
     expect(exit.exitCode).toBe(0);
     const calls = harness.framesOf("call");
     expect(calls).toHaveLength(2);
-    // 畸形字段整字段丢弃（不半放行错位坐标）
-    expect(calls[0]).not.toHaveProperty("causedByCallIds");
+    // 畸形字段整字段丢弃（不半放行错位坐标）；未知字段不透传（协议外字面不进帧）
+    expect(calls[0]).not.toHaveProperty("legacyCausedBy");
     expect(calls[0]).not.toHaveProperty("dispatchChain");
     // 合法链原值透传（内→外）
     expect(calls[1]?.dispatchChain).toEqual([
       { line: 3, column: 17 },
       { line: 12, column: 5 },
     ]);
-    // 静默丢弃补 warn（两字段各一条）
-    expect(warns.filter((w) => w.message.includes("causedByCallIds malformed"))).toHaveLength(1);
+    // 静默丢弃补 warn
     expect(warns.filter((w) => w.message.includes("dispatchChain malformed"))).toHaveLength(1);
   });
 });

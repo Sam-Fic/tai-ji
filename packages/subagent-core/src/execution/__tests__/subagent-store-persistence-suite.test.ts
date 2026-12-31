@@ -2503,10 +2503,10 @@ describe("model-switch", () => {
       live.value = true;
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
       expect(reply).toMatchObject({ scope: "chat", reply: { kind: "error", errorCode: "engine_model_not_in_snapshot" } });
-      expect(h.record.modelOverride).toBeUndefined();
-      
+      expect(h.record.modelOverride?.ref).toEqual(TARGET_MODEL); // 已写（模型本身有效，下一轮 spawn 现取目录即可用）
+      expect(h.service.getModelOverride(h.record.id)?.ref).toEqual(TARGET_MODEL);
       const events = await createSubagentEventStream(() => h.recordsDir).scan(h.record.id);
-      expect(events.filter((e) => e.type === "subagent-model-override")).toHaveLength(0);
+      expect(events.filter((e) => e.type === "subagent-model-override")).toHaveLength(1);
     });
 
     it("写入返回值门（dmg-r1-10）：子代理非内存实例（写入 false）→ 内存记录表同步跳过（无双介质劈叉），应答形态不变", async () => {
