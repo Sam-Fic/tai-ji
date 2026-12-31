@@ -31,6 +31,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getQuotaCachePath as sharedGetQuotaCachePath } from "@zhushanwen/extension-protocol/provider-store-paths";
 import { isAggregationQuotaDataFresh, type AggregationQuotaFreshnessProbe } from "@zhushanwen/extension-protocol/aggregation";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 
 import type { RouteQuotaSnapshot } from "./router.ts";
 
@@ -43,10 +44,6 @@ const MS_PER_SEC = 1000;
  * 公式本体 = shared provider-store-paths 纯模块，与 runtime 写侧同源）。 */
 export function getQuotaCachePath(): string {
 	return sharedGetQuotaCachePath(dirname(getAgentDir()))
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-	return typeof v === "object" && v !== null && !Array.isArray(v)
 }
 
 /** stat 门单次探测结果（形态与 config-store probeFileMtime 同款）。 */
@@ -81,7 +78,7 @@ interface QuotaWindowProjection { // oe-exempt:20261106:framework:schema 数据�
  * 直投保持「UI 与扩展同源同语义」。非有限数值（null = 无限/未订阅、缺字段、NaN）返回
  * undefined = 未知（不猜数值，fail-open）。 */
 function quotaPercentOf(entry: unknown): number | undefined {
-	if (!isPlainObject(entry)) return undefined
+	if (!isRecord(entry)) return undefined
 	const wins = (entry.data as { wins?: unknown } | undefined)?.wins
 	if (!Array.isArray(wins) || wins.length === 0) return undefined
 	const pct = (wins[0] as QuotaWindowProjection).pct
@@ -92,7 +89,7 @@ function quotaPercentOf(entry: unknown): number | undefined {
 function quotaResetSecsOf(entry: unknown): AggregationQuotaFreshnessProbe["resetSecs"] {
 	const wins = (entry as { data?: { wins?: unknown } } | undefined)?.data?.wins
 	if (!Array.isArray(wins)) return []
-	return wins.map(w => (isPlainObject(w) ? (w as QuotaWindowProjection).resetSec : undefined))
+	return wins.map(w => (isRecord(w) ? (w as QuotaWindowProjection).resetSec : undefined))
 }
 
 /**
@@ -103,7 +100,7 @@ function quotaResetSecsOf(entry: unknown): AggregationQuotaFreshnessProbe["reset
 function quotaResetProjectionOf(entry: unknown): { resetSec: number | null, resetAtMs: number | null } {
 	const wins = (entry as { data?: { wins?: unknown } } | undefined)?.data?.wins
 	const first = Array.isArray(wins) ? wins[0] : undefined
-	const resetSec = isPlainObject(first) && typeof (first as QuotaWindowProjection).resetSec === "number"
+	const resetSec = isRecord(first) && typeof (first as QuotaWindowProjection).resetSec === "number"
 		&& Number.isFinite((first as QuotaWindowProjection).resetSec)
 		? (first as QuotaWindowProjection).resetSec as number
 		: null
@@ -190,8 +187,8 @@ export class QuotaCacheReader {
 			logger.warn("quota cache is not valid JSON — quota snapshots treated as unknown")
 			return {}
 		}
-		const providers = isPlainObject(parsed) ? parsed.providers : undefined
-		if (!isPlainObject(providers)) {
+		const providers = isRecord(parsed) ? parsed.providers : undefined
+		if (!isRecord(providers)) {
 			logger.warn("quota cache is missing the providers object — quota snapshots treated as unknown")
 			return {}
 		}

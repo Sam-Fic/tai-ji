@@ -21,6 +21,7 @@ import { join } from 'node:path'
 import type { QuotaPreset } from '@taiji/shared/quota-presets'
 import { resolveQuotaFetcherId } from '@taiji/shared/quota-refresh-targets'
 import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
+import { isRecord } from '@zhushanwen/pi-ext-kit/guards'
 
 import { probeReadableFile } from './fs-read-guard.ts'
 import { configFileReadFailureDetail, quotaConfigFileReadFaultText, type QuotaConfigFileReadFault, type ProviderQuotaConfig } from './provider-quota-config.ts'
@@ -97,13 +98,9 @@ export function modelsJsonPath(agentDir: string): string {
   return join(agentDir, 'models.json')
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-	return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
 /** 单 provider 条目的信息窄面（只取 name/baseUrl 两键；其余不触碰）。 */
 function providerInfoOf(entry: unknown): WatchProviderInfo | undefined {
-	if (!isPlainObject(entry)) return undefined
+	if (!isRecord(entry)) return undefined
 	const info: WatchProviderInfo = {}
 	if (typeof entry['baseUrl'] === 'string') info.baseUrl = entry['baseUrl']
 	if (typeof entry['name'] === 'string') info.name = entry['name']
@@ -152,8 +149,8 @@ export function readProviderInfoTable(agentDir: string): ProviderInfoTableRead {
     logger.warn(`models.json read failed (${quotaConfigFileReadFaultText(fault)}) — provider info treated as absent`)
     return { table: {}, fault }
   }
-  const providers = isPlainObject(parsed) ? parsed['providers'] : undefined
-  if (!isPlainObject(providers)) return { table: {}, fault: null }
+  const providers = isRecord(parsed) ? parsed['providers'] : undefined
+  if (!isRecord(providers)) return { table: {}, fault: null }
   const table: Record<string, WatchProviderInfo> = {}
   for (const [id, entry] of Object.entries(providers)) {
     const info = providerInfoOf(entry)

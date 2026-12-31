@@ -61,18 +61,7 @@ export interface ResolvedExtension {
   features: ExtensionFeatureInfo[]
 }
 
-/**
- * 从单个扩展目录推导判定信息。一次读盘。
- *
- * source 决定：
- *   - disabled key 命名空间（discovery 源用 'discovery:' 前缀，其余源用 'npm:' 前缀，
- *     隔离避免跨源串扰——同名 discovery 扩展与 packages[] 安装的扩展互不影响）
- *   - mandatory 判定（对除 discovery 外的所有源生效——mandatory 是 boot 自动安装机制：
- *     packages[] 安装的 mandatory 包走 'settings' 源、打包内置走 'npm' 源，都当 mandatory；
- *     discovery 目录里的扩展即使 name 命中 mandatory SSOT 也不当 mandatory，避免误判）
- *
- * S8 修复：对 package.json 畸形 name（非 string）用 typeof 检查，fallback 到 basename。
- */
+/** 与 disabled 无关的基础判定（name / source 的推导规则见 resolveExtension 文档）。 */
 interface ResolvedBase {
   path: string
   name: string
@@ -101,12 +90,12 @@ function readResolvedBase(dir: string, source: ExtensionSource): ResolvedBase {
   // #4：builtin（原 mandatory）判定排除 discovery 源（discovery 目录扩展即使 name 命中 builtin SSOT 也不当 builtin）。
   // packages[] 安装的 builtin 包（source='settings'）与打包内置（source='npm'）仍当 builtin。
   const isMandatory = source !== 'discovery' && isMandatoryExtension(name)
-  const tier = !isMandatory ? undefined : isInfrastructureExtension(name) ? 'infrastructure' : 'feature'
   // infrastructure builtin 强加载（被依赖的基础包，不可禁）；feature builtin 和 user 看 disabled
   const isInfraBuiltin = isMandatory && isInfrastructureExtension(name)
+  const tier = !isMandatory ? undefined : isInfraBuiltin ? 'infrastructure' : 'feature'
   // presetOverridable：只有 builtin 的 infrastructure 包不可覆盖（discovery 源扩展即使 name
   // 命中 infrastructure 也可覆盖——它不当 builtin）
-  const presetOverridable = !(isMandatory && isInfrastructureExtension(name))
+  const presetOverridable = !isInfraBuiltin
   return { path: dir, name, source, tier, isInfraBuiltin, presetOverridable }
 }
 

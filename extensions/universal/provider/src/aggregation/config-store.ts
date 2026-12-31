@@ -29,6 +29,7 @@ import { readFileSync, statSync } from "node:fs";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getProviderExtrasPath as sharedGetProviderExtrasPath } from "@zhushanwen/extension-protocol/provider-store-paths";
 import { parseAggregationRoutesSection, type AggregationRoutesFile } from "@zhushanwen/extension-protocol/aggregation";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 
 /** providers.json 绝对路径（延迟调用 getAgentDir——模块加载期 pi 环境未必就绪）。
  * 公式本体 = shared provider-store-paths 纯模块（与 runtime 写侧同源）。 */
@@ -47,10 +48,6 @@ export type RoutesSectionRead =
 
 /** 门已触发的一次真实读取（readIfChanged changed=true / readLatest 的返回——skipped 不出现）。 */
 export type ConsumedRoutesSectionRead = Exclude<RoutesSectionRead, { status: "skipped" }>
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-	return typeof v === "object" && v !== null && !Array.isArray(v)
-}
 
 /** stat 门单次探测结果：absent 仅限 ENOENT（确定不存在）；failed = 其余 stat 故障（存在但状态未知）。 */
 type StatProbe =
@@ -87,7 +84,7 @@ function readRoutesSection(path: string): ConsumedRoutesSectionRead {
 	} catch {
 		return { status: "corrupt", reason: "providers.json is not valid JSON" }
 	}
-	if (!isPlainObject(parsed)) return { status: "corrupt", reason: "providers.json is not an object" }
+	if (!isRecord(parsed)) return { status: "corrupt", reason: "providers.json is not an object" }
 	const result = parseAggregationRoutesSection(parsed.routes)
 	return result.ok ? { status: "ok", file: result.file } : { status: "corrupt", reason: result.reason }
 }

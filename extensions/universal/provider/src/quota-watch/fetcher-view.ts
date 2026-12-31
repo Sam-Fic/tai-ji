@@ -16,10 +16,7 @@
  */
 
 import { isQuotaPreset, QUOTA_PRESETS, type QuotaPreset } from '@taiji/shared/quota-presets'
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
+import { isRecord } from '@zhushanwen/pi-ext-kit/guards'
 
 // ── preset 视图（B-route：fetcher 未配置时的 preset 自动匹配数据源） ──────────
 
@@ -32,7 +29,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
  * 被误读进 data.presets——域 guard 不拒未知键，删分支后恒按数据段读顶层 presets）。
  */
 export function overlayPresetsOf(section: unknown): readonly QuotaPreset[] | null {
-  if (!isPlainObject(section)) return null
+  if (!isRecord(section)) return null
   if (section['version'] !== 1) return null
   const presets = section['presets']
   if (presets === undefined) return null

@@ -26,6 +26,7 @@
  */
 
 import { loadConfig } from "@zhushanwen/pi-ext-kit/config";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 
 import type { RetryableErrorRule, RetryRuleMatch, RetryRuleSource, RetryRuleVerdict } from "./rules.js";
 
@@ -64,10 +65,6 @@ export const HTTP_STATUS_CLASS_MAX = 599;
 
 /** 校验结果信封：ok 或面向用户的错误清单（每条含修复动作，逐项收集不短路）。 */
 export type RetryRulesValidationResult = { ok: true } | { ok: false; errors: string[] };
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-	return typeof v === "object" && v !== null && !Array.isArray(v);
-}
 
 function strWithin(v: unknown, max: number): v is string {
 	return typeof v === "string" && v.length > 0 && v.length <= max;

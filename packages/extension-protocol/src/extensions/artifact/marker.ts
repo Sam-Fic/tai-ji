@@ -74,21 +74,27 @@ function isKeyInput(v: unknown): v is ArtifactMarkerKeyInput {
   return true
 }
 
+/** artifact 描述的共用形状守卫（register 与 publish 同一段）：kind 必填 + format / target /
+ *  title 选填字符串 + supportingFiles 选填字符串数组。kind / format / target 的取值合法性归
+ *  manifest 校验（manifest_invalid），形状守卫只查类型。 */
+function hasValidArtifactShape(params: Record<string, unknown>): boolean {
+  if (typeof params.kind !== 'string' || params.kind.trim() === '') return false
+  if (params.format !== undefined && typeof params.format !== 'string') return false
+  if (params.target !== undefined && typeof params.target !== 'string') return false
+  if (params.title !== undefined && typeof params.title !== 'string') return false
+  if (params.supportingFiles !== undefined) {
+    if (!Array.isArray(params.supportingFiles)) return false
+    if (!params.supportingFiles.every((f) => typeof f === 'string')) return false
+  }
+  return true
+}
+
 function guardParams(action: string, params: unknown): boolean {
   if (!isRecord(params)) return false
   switch (action) {
     case 'register': {
       if (typeof params.path !== 'string' || params.path.trim() === '') return false
-      // kind / format / target 的取值合法性归 manifest 校验（manifest_invalid），形状守卫只查类型
-      if (typeof params.kind !== 'string' || params.kind.trim() === '') return false
-      if (params.format !== undefined && typeof params.format !== 'string') return false
-      if (params.target !== undefined && typeof params.target !== 'string') return false
-      if (params.title !== undefined && typeof params.title !== 'string') return false
-      if (params.supportingFiles !== undefined) {
-        if (!Array.isArray(params.supportingFiles)) return false
-        if (!params.supportingFiles.every((f) => typeof f === 'string')) return false
-      }
-      return true
+      return hasValidArtifactShape(params)
     }
     case 'present':
       return isKeyInput(params.key)
@@ -105,14 +111,7 @@ function guardParams(action: string, params: unknown): boolean {
       if (params.subDir !== undefined && (typeof params.subDir !== 'string' || params.subDir.trim() === '')) return false
       if (typeof params.fileName !== 'string' || params.fileName.trim() === '') return false
       if (typeof params.content !== 'string') return false
-      if (typeof params.kind !== 'string' || params.kind.trim() === '') return false
-      if (params.format !== undefined && typeof params.format !== 'string') return false
-      if (params.target !== undefined && typeof params.target !== 'string') return false
-      if (params.title !== undefined && typeof params.title !== 'string') return false
-      if (params.supportingFiles !== undefined) {
-        if (!Array.isArray(params.supportingFiles)) return false
-        if (!params.supportingFiles.every((f) => typeof f === 'string')) return false
-      }
+      if (!hasValidArtifactShape(params)) return false
       if (params.present !== undefined && typeof params.present !== 'boolean') return false
       return true
     }

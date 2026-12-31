@@ -332,6 +332,32 @@ interface IMultiPartOutcome { // oe-exempt:20261228:framework:迁移域数据形
 }
 
 /**
+ * undici 失败 → 降级 curl 引擎（两处失败编排共用）：non-fallback（HTTP / 磁盘 /
+ * 超时类）原样上抛；其余（连接建立失败 / 瞬时类 / 流中断）置位引擎偏好后转 curl 链。
+ *
+ * downloadedBytes = curl 续传起点字节数（多段路径传 0——进多段的前提就是无续传状态）。
+ */
+async function fallbackToCurlChain(
+  asset: ReleaseAsset,
+  ctx: IEngineOrchestrationContext,
+  err: unknown,
+  downloadedBytes: number,
+): Promise<void> {
+  if (classifyUndiciFailure(err) === 'non-fallback') {
+    throw err
+  }
+  // 置位判定收敛在 upgrade-fetch（D5）：仅连接建立失败档实际置 flag，
+  // 瞬时类/流中断只本次降级不记忆（下次调用重探 undici 多段）。
+  markEnginePreferenceFromUndiciFailure(err)
+  await runCurlDownloadChain(asset, {
+    updateDir: ctx.updateDir,
+    tempPath: ctx.tempPath, finalPath: ctx.finalPath, downloadedBytes,
+    onProgress: ctx.onProgress, proxyUrl: ctx.proxyUrl, undiciError: err,
+  })
+  logUndiciEngineFallback(err, ctx.proxyUrl)
+}
+
+/**
  * 多段下载执行 + 失败分类编排（仅 probe supported 后进入）。
  *
  * [RM3] 服务器/代理不遵守 Range（任一段非 206 或段长不符）→ 整批放弃多段：
@@ -350,18 +376,7 @@ async function attemptMultiPartDownload(
   } catch (err) {
     // C：多段失败编排。RangeNotRespectedError 已在 downloadMultiPart 内部消化为
     // degradedToSingle（降级单段语义保持），到这里的是网络/磁盘/HTTP 分类错误。
-    if (classifyUndiciFailure(err) === 'non-fallback') {
-      throw err
-    }
-    // 置位判定收敛在 upgrade-fetch（D5）：仅连接建立失败档实际置 flag，
-    // 瞬时类/流中断只本次降级不记忆（下次调用重探 undici 多段）。
-    markEnginePreferenceFromUndiciFailure(err)
-    await runCurlDownloadChain(asset, {
-      updateDir: ctx.updateDir,
-      tempPath: ctx.tempPath, finalPath: ctx.finalPath, downloadedBytes: 0,
-      onProgress: ctx.onProgress, proxyUrl: ctx.proxyUrl, undiciError: err,
-    })
-    logUndiciEngineFallback(err, ctx.proxyUrl)
+    await fallbackToCurlChain(asset, ctx, err, 0)
     return { handledByCurl: true, useMultiPart: false }
   }
 }
@@ -385,16 +400,7 @@ async function downloadSingleStreamWithFallback(asset: ReleaseAsset, ctx: IEngin
       proxyConfig: ctx.proxyConfig,
     })
   } catch (err) {
-    if (classifyUndiciFailure(err) === 'non-fallback') {
-      throw err
-    }
-    markEnginePreferenceFromUndiciFailure(err)
-    await runCurlDownloadChain(asset, {
-      updateDir: ctx.updateDir,
-      tempPath: ctx.tempPath, finalPath: ctx.finalPath, downloadedBytes: ctx.downloadedBytes,
-      onProgress: ctx.onProgress, proxyUrl: ctx.proxyUrl, undiciError: err,
-    })
-    logUndiciEngineFallback(err, ctx.proxyUrl)
+    await fallbackToCurlChain(asset, ctx, err, ctx.downloadedBytes)
   }
 }
 

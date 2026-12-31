@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 
 import { getProviderExtrasPath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
+import { isRecord } from '@zhushanwen/pi-ext-kit/guards'
 
 import { probeReadableFile } from './fs-read-guard.ts'
 
@@ -83,10 +84,6 @@ export interface ProviderQuotaTableRead {
   fault: QuotaConfigFileReadFault | null
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
 /**
  * quota.enabled 严格判定（card-05-6 fail-closed）：仅布尔 true 为启用；布尔 false 按
  * 停用；缺省按启用（写侧 required、读侧对缺省宽容的既有取舍——语义 = 从未关闭过）；
@@ -103,9 +100,9 @@ function strictEnabledOf(quota: Record<string, unknown>): { enabled: boolean; en
 }
 
 function readQuotaConfigOf(parsed: unknown, providerId: string): ProviderQuotaConfig | null {
-  if (!isPlainObject(parsed) || !isPlainObject(parsed['providers'])) return null
+  if (!isRecord(parsed) || !isRecord(parsed['providers'])) return null
   const entry = parsed['providers'][providerId]
-  if (!isPlainObject(entry) || !isPlainObject(entry['quota'])) return null
+  if (!isRecord(entry) || !isRecord(entry['quota'])) return null
   const quota = entry['quota']
   const strictEnabled = strictEnabledOf(quota)
   return {
@@ -115,7 +112,7 @@ function readQuotaConfigOf(parsed: unknown, providerId: string): ProviderQuotaCo
     ...(quota['apiKeySet'] !== undefined ? { apiKeySet: quota['apiKeySet'] === true } : {}),
     ...(quota['credentialSource'] === 'provider' || quota['credentialSource'] === 'exclusive'
       ? { credentialSource: quota['credentialSource'] } : {}),
-    ...(isPlainObject(quota['params']) ? { params: quota['params'] as Record<string, string> } : {}),
+    ...(isRecord(quota['params']) ? { params: quota['params'] as Record<string, string> } : {}),
     ...(typeof quota['workspace'] === 'string' ? { workspace: quota['workspace'] } : {}),
     ...(strictEnabled.enabledWarning !== undefined ? { enabledWarning: strictEnabled.enabledWarning } : {}),
   }
@@ -189,7 +186,7 @@ export function readProviderQuotaTable(agentDir: string): ProviderQuotaTableRead
     logger.warn(`providers.json read failed (${quotaConfigFileReadFaultText(read.fault)}) — quota config table treated as absent`)
     return { table: {}, fault: read.fault }
   }
-  if (!isPlainObject(read.parsed) || !isPlainObject(read.parsed['providers'])) return { table: {}, fault: null }
+  if (!isRecord(read.parsed) || !isRecord(read.parsed['providers'])) return { table: {}, fault: null }
   const table: Record<string, ProviderQuotaConfig> = {}
   for (const providerId of Object.keys(read.parsed['providers'])) {
     const quota = readQuotaConfigOf(read.parsed, providerId)

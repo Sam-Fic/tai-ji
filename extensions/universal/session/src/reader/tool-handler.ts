@@ -79,6 +79,7 @@ import {
   supportsAction,
   unsupportedCapabilityError,
   type HarnessKind,
+  type SessionHarnessPort,
   type SessionPortError,
   type SessionPortResult,
   type SessionReadAction as PortSessionReadAction,
@@ -1478,9 +1479,8 @@ function resolvedFromRef(ref: PortSessionRef, action: SessionReadAction): OkReso
   }
 }
 
-/** 能力门断言（不通过即抛结构化 unsupported_capability 文案）。 */
-function assertHarnessSupports(resolved: OkResolve, action: SessionReadAction): void {
-  const ref = sessionRefOf(resolved)
+/** 能力门断言（不通过即抛结构化 unsupported_capability 文案），通过时返回该 harness 端口。 */
+function assertHarnessSupports(ref: PortSessionRef, action: SessionReadAction): SessionHarnessPort {
   const port = getHarnessPort(ref.harness)
   if (port === undefined) {
     throw err(
@@ -1495,6 +1495,7 @@ function assertHarnessSupports(resolved: OkResolve, action: SessionReadAction): 
   if (!supportsAction(port.capabilities(), action)) {
     throw err(formatPortError(unsupportedCapabilityError(ref.harness, action, UNSUPPORTED_ACTION_RECOVER)))
   }
+  return port
 }
 
 /** 端口结构化错误 → 工具层异常：unsupported_capability 走结构化文案；其余保留原始
@@ -1540,20 +1541,7 @@ async function dispatchPortAction(
   )
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
   const ref = sessionRefOf(resolved)
-  const port = getHarnessPort(ref.harness)
-  if (port === undefined) {
-    throw err(
-      formatPortError({
-        code: 'unsupported_capability',
-        harness: ref.harness,
-        action,
-        message: `unknown harness "${ref.harness}"`,
-      }),
-    )
-  }
-  if (!supportsAction(port.capabilities(), action)) {
-    throw err(formatPortError(unsupportedCapabilityError(ref.harness, action, UNSUPPORTED_ACTION_RECOVER)))
-  }
+  const port = assertHarnessSupports(ref, action)
   const outcome = await port.read(params, ref, {
     agentDir: signals.agentDir,
     liveSessionDir: signals.liveSessionDir,
@@ -1582,7 +1570,7 @@ async function doResultBatch(
         signals.liveSessionDir,
       )
       if (resolved.kind === 'ok') {
-        assertHarnessSupports(resolved, action)
+        assertHarnessSupports(sessionRefOf(resolved), action)
         if (resolved.zcodeAnchor !== undefined) zcodeByFile.set(resolved.fileName, resolved.zcodeAnchor)
       }
       return resolved

@@ -34,6 +34,7 @@ import {
   type QuotaFetchersRemoteConfig,
 } from '@taiji/quota-fetchers'
 import { getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { isRecord } from '@zhushanwen/pi-ext-kit/guards'
 
 import { FRAME_OVERLAY_FINGERPRINT_CHARS } from './protocol.ts'
 import { probeReadableFile } from './fs-read-guard.ts'
@@ -103,10 +104,6 @@ function overlayFingerprintOf(section: unknown): string {
 const OVERLAY_ABSENT_SENTINEL_SOURCE = 'no-overlay'
 const OVERLAY_ABSENT_FINGERPRINT = createHash('sha256').update(OVERLAY_ABSENT_SENTINEL_SOURCE, 'utf8').digest('hex').slice(0, FRAME_OVERLAY_FINGERPRINT_CHARS)
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
 /**
  * 盘上文件解析结果 → 经域 guard 的覆盖段（纯函数，单测覆盖两形态与三畸形）。
  * 返回 null = 覆盖缺席（调用方回退纯基线）：非对象、信封形状不合法、域 guard 拒绝
@@ -119,10 +116,10 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
  * fixture 直写，无 runtime 信封在场）整体当作数据段。
  */
 export function overlaySectionOf(parsed: unknown): QuotaFetchersRemoteConfig | null {
-  if (!isPlainObject(parsed)) return null
+  if (!isRecord(parsed)) return null
   // 信封意图（生产写方 runtime persistCache）：见上——特征键在场即按信封校验
   if ('checkedAt' in parsed || 'data' in parsed) {
-    if (typeof parsed['checkedAt'] !== 'number' || !isPlainObject(parsed['data'])) return null
+    if (typeof parsed['checkedAt'] !== 'number' || !isRecord(parsed['data'])) return null
     return isQuotaFetchersRemoteConfig(parsed['data']) ? parsed['data'] : null
   }
   // 裸表形态（探针 fixture 兼容；生产磁盘不会出现——写方恒为信封）
