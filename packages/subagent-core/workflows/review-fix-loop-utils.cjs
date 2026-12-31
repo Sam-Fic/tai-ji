@@ -17,7 +17,7 @@ const VALID_ARG_KEYS = new Set([
   "targetType", "target", "agents", "batchNames", "reviewPrompt", "fixPrompt",
   "autoCommit", "maxRounds", "stuckThreshold", "skipCleanAgents",
   "recheckAfterFix", "fixAgent", "maxFixAttempts", "convergeNewIssues", "convergeRounds",
-  "fallowScan", "aggregatorModel",
+  "fallowScan", "aggregatorModel", "zeroSuggestions",
 ]);
 
 /**

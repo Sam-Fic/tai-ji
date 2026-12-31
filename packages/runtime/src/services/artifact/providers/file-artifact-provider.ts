@@ -297,6 +297,7 @@ export class FileArtifactProvider implements ArtifactProvider {
       ...(file.title !== undefined ? { title: file.title } : {}),
       ...(file.target !== undefined ? { target: file.target as ArtifactRef['target'] } : {}),
       revision,
+      ...(file.manifest?.origin !== undefined ? { origin: file.manifest.origin } : {}),
     }
     return { value: { ref, file, manifestHash }, statSig: sigAfter !== null && sigAfter === sigBefore ? sigAfter : null }
   }
@@ -404,6 +405,38 @@ export class FileArtifactProvider implements ArtifactProvider {
     const abs = join(root, sidecarPathFor(rel).split('/').join(sep))
     const JSON_INDENT = 2
     await this.fs.writeFileAtomic(abs, JSON.stringify(manifest, null, JSON_INDENT))
+    const scanned = await this.scan(sessionId)
+    return scanned.get(`${sessionId}/${rel}`)?.ref ?? null
+  }
+
+  /**
+   * 写入 entry 内容（发布写口用；tmp+rename 原子写，中间目录自动创建）。逐段 no-follow
+   * lstat 拦符号链接（防写穿树外）；不存在段 ENOENT 即止（后续段由写侧创建）。
+   */
+  async persistEntryContent(sessionId: string, entry: string, content: string): Promise<void> {
+    const rel = validateArtifactRelPath(entry)
+    if (rel === null) throw new Error(`artifact entry 路径非法：${entry}`)
+    const root = this.rootOf(sessionId)
+    const segs = rel.split('/')
+    let cur = root
+    for (const seg of segs) {
+      cur = join(cur, seg)
+      try {
+        if (this.lstatOf(cur).isSymbolicLink()) {
+          throw new Error(`artifact 路径含符号链接（拒绝写穿）：${rel}`)
+        }
+      } catch (e) {
+        if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === 'ENOENT') break
+        throw e
+      }
+    }
+    await this.fs.writeFileAtomic(join(root, rel.split('/').join(sep)), content)
+  }
+
+  /** 读回指定 entry 的当前 ref（发布后读回用；缺失返回 null）。 */
+  async refOf(sessionId: string, entry: string): Promise<ArtifactRef | null> {
+    const rel = validateArtifactRelPath(entry)
+    if (rel === null) return null
     const scanned = await this.scan(sessionId)
     return scanned.get(`${sessionId}/${rel}`)?.ref ?? null
   }

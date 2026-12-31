@@ -1,10 +1,14 @@
-/**
- * toErrorMessage re-export shim——单源在 @zhushanwen/subagent-engine-sdk
- * （round1-reuse R11 微副本收编；core → SDK 边界正向合法）。本文件路径不变，
- * core 内部 8 个消费方 import 不动。
- *
- * [A8 修复]：非 Error 的 object 入参经 SDK 单源输出 JSON 结构化文本（原
- * String(e) = "[object Object]"）；Error 入参输出逐字节不变。core barrel 不导出
- * 该符号（导出范围零变化）。
- */
-export { toErrorMessage } from "@zhushanwen/subagent-engine-sdk";
+// toErrorMessage 本地实现（原为 SDK re-export；runner 迁入 core 后 SDK 实现吸收至此断链）。
+
+
+export function toErrorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "object" && e !== null) {
+    try {
+      return JSON.stringify(e);
+    } catch {
+      return String(e);
+    }
+  }
+  return String(e);
+}

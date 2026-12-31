@@ -1,4 +1,4 @@
-/** @real-impl src/infra/logger.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-protocol.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/process-manager.ts, src/infra/pi/session-store.ts, src/infra/pi/turn-index-scanner.ts, src/interfaces.ts, src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/ports/session.ts, src/services/session-history.ts, src/services/session/event-interpreter.ts, src/services/session/gen-stats-service.ts, src/services/session/gen-stats-store.ts, src/services/session/history-reader.ts, src/services/session/log-report-router.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-file-extraction.ts, src/services/session/session-records.ts, src/services/session/session-service.ts, src/services/session/session-state-projection.ts, src/services/session/skill-injector.ts, src/services/session/subagent-engine-history.ts, src/services/session/subagent-extractor.ts, src/services/session/types.ts, src/transport/session-manager-handler.ts, src/transport/session-message-handler.ts */
+/** @real-impl src/infra/logger.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-protocol.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/process-manager.ts, src/infra/pi/session-store.ts, src/infra/pi/turn-index-scanner.ts, src/interfaces.ts, src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/ports/session.ts, src/services/session-history.ts, src/services/session/event-interpreter.ts, src/services/session/gen-stats-service.ts, src/services/session/gen-stats-store.ts, src/services/session/history-reader.ts, src/services/session/log-report-router.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-file-extraction.ts, src/services/session/session-records.ts, src/services/session/session-service.ts, src/services/session/session-state-projection.ts, src/services/session/skill-injector.ts, src/services/session/subagent-extractor.ts, src/services/session/types.ts, src/transport/session-manager-handler.ts, src/transport/session-message-handler.ts */
 /**
  * session-history.part5.real.test.ts（gated）— P5 落盘产物（机械合入）。
  *
@@ -23,7 +23,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, utimesSync, appendFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { READ_PRECHECK_MAX_BYTES, type ServerMessage, type SubagentModelOverrideStatus, type Subagent, type SegmentsMetadataFile, type AggregationRoute, type GenStatsFrame } from '@taiji/shared'
+import { type ServerMessage, type SubagentModelOverrideStatus, type Subagent, type SegmentsMetadataFile, type AggregationRoute, type GenStatsFrame } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import { SESSION_MANAGER_MARKER, type SubagentRunLogEvent, type SubagentLogReport, type SessionManagerAction } from '@zhushanwen/extension-protocol'
 import { getSubagentRecordsDir, getSubagentMessageResultsDir, SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
@@ -37,8 +37,24 @@ import { routeLogReport } from '../log-report-router.js'
 import { SessionRecords, encodeDirectiveText, type SessionRecordsDeps } from '../session-records.js'
 import type { SessionRegisteredSource } from '../session-state-projection.js'
 import type { SkillInjector, SkillInjectionResult } from '../skill-injector.js'
-import { readPiSessionLatestModelChange, DEFAULT_SUBAGENT_ENGINE, extractRecordEngine } from '../subagent-engine-history.js'
-import { extractSubagentsFromSessionFile, scanSubagentEntries } from '../subagent-extractor.js'
+import { extractLatestModelChangeFromJsonl } from '../../../infra/pi/session-model-tail-read.js'
+import { scanSubagentEntries } from '../subagent-extractor.js'
+// 纯 entry 扫描器入口测试辅助（原生产 extractSubagentsFromSessionFile 预检骨架已随 32MB 阈值退役）：
+// 本 describe 测的是 scanSubagentEntries 对各类历史 entry 形态的解析；>32MB 文件提取行为直接测生产流式扫描函数。
+function extractSubagentsFromSessionFile(filePath: string): { records: ReturnType<typeof scanSubagentEntries>; oversize: boolean } {
+  try {
+    const content = readFileSync(filePath, 'utf-8')
+    const entries: unknown[] = []
+    for (const line of content.split('\n')) {
+      if (!line.trim()) continue
+      try { entries.push(JSON.parse(line)) } catch { /* 测试夹具坏行跳过 */ }
+    }
+    return { records: scanSubagentEntries(entries), oversize: false }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { records: [], oversize: false }
+    throw e
+  }
+}
 import { scanRecordFamilyEntriesFromSessionFile, scanRecordFamilyInSegments, type RecordFamilyScanResult } from '../session-file-extraction.js'
 import { encodeCwd } from '../../../infra/pi/pi-paths.js'
 import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
@@ -108,6 +124,20 @@ vi.mock('@taiji/shared', async (importOriginal) => {
 vi.mock('@taiji/shared/paths', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/shared/paths')>()
   return { ...actual, getDataDir: () => (extra1Mode.value ? '/mock/home/.taiji' : actual.getDataDir()) }
+})
+
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// extra1 段数据目录是 /mock/home 假路径，真写 mkdir 即 ENOENT，被 spawn 失败转译层误报成
+// 「pi 未安装」（同 pi-rpc.part2/.real 修复家族）。快照文件语义有专属覆盖
+// （extension-features-file.test.ts 真实现 + tmp 注入），本文件只锁进程/死亡通知装配面——
+// extra1 模式置 no-op；非 extra1 模式保持真实现（数据目录由 global-setup 落 tmp 白名单）。
+vi.mock('../../../infra/pi/extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/pi/extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      extra1Mode.value ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
 })
 
 vi.mock('node:os', async (importOriginal) => {
@@ -772,11 +802,11 @@ function registerSession(records: SessionRecords): (sessionId: string) => void {
   return (sessionId: string) => { for (const h of handlers) h(sessionId) }
 }
 
-// ── readPiSessionLatestModelChange（派生函数直测）────────────────
+// ── extractLatestModelChangeFromJsonl（派生函数直测）────────────────
 
-describe('readPiSessionLatestModelChange — model_change 尾条目派生', () => {
+describe('extractLatestModelChangeFromJsonl — model_change 尾条目派生', () => {
   it('文件不存在（pi 首次 flush 前延迟写入）→ undefined（按无值处理）', () => {
-    expect(readPiSessionLatestModelChange(join(tmpDir, 'missing.jsonl'))).toBeUndefined()
+    expect(extractLatestModelChangeFromJsonl(join(tmpDir, 'missing.jsonl'))).toBeUndefined()
   })
 
   it('无 model_change 条目（未发生热切）→ undefined', () => {
@@ -788,7 +818,7 @@ describe('readPiSessionLatestModelChange — model_change 尾条目派生', () =
         JSON.stringify({ type: 'message', message: { role: 'assistant', content: [] } }),
       ].join('\n') + '\n',
     )
-    expect(readPiSessionLatestModelChange(file)).toBeUndefined()
+    expect(extractLatestModelChangeFromJsonl(file)).toBeUndefined()
   })
 
   it('多条 model_change → 尾条目胜出（最后生效值）', () => {
@@ -801,7 +831,7 @@ describe('readPiSessionLatestModelChange — model_change 尾条目派生', () =
         modelChangeLine('p-c', 'model-c', '2026-10-06T00:00:03Z'),
       ].join('\n') + '\n',
     )
-    expect(readPiSessionLatestModelChange(file)).toEqual({ provider: 'p-c', modelId: 'model-c' })
+    expect(extractLatestModelChangeFromJsonl(file)).toEqual({ provider: 'p-c', modelId: 'model-c' })
   })
 
   it('尾部畸形行（半写行 / 非 JSON）跳过不炸，命中更早的合法条目', () => {
@@ -810,7 +840,7 @@ describe('readPiSessionLatestModelChange — model_change 尾条目派生', () =
       file,
       [modelChangeLine('p', 'm'), '{"type":"model_change","provider":"tor'].join('\n') + '\n',
     )
-    expect(readPiSessionLatestModelChange(file)).toEqual({ provider: 'p', modelId: 'm' })
+    expect(extractLatestModelChangeFromJsonl(file)).toEqual({ provider: 'p', modelId: 'm' })
   })
 
   it('字段畸形条目（provider 非串 / 空串）按无效处理', () => {
@@ -822,7 +852,7 @@ describe('readPiSessionLatestModelChange — model_change 尾条目派生', () =
         JSON.stringify({ type: 'model_change', provider: '', modelId: 'm' }),
       ].join('\n') + '\n',
     )
-    expect(readPiSessionLatestModelChange(file)).toBeUndefined()
+    expect(extractLatestModelChangeFromJsonl(file)).toBeUndefined()
   })
 })
 
@@ -955,8 +985,6 @@ describe('详情载荷字段侧 — getSubagents 出口', () => {
     const { records: subagents } = await records.getSubagents('main-1')
     const record = subagents.find((s) => s.subagentId === 'sa-z')
     expect(record).toBeDefined()
-    expect(record?.engine).toBe('zcode')
-    // 非 pi 成员覆盖状态照常携带（覆盖记账引擎无关），但最近生效值不派生
     expect(record?.modelOverride).toEqual({ model: 'p/m' })
     expect(record?.recentEffectiveModel).toBeUndefined()
   })
@@ -1467,7 +1495,7 @@ describe('encodeCwd', () => {
   })
 })
 
-describe('extractSubagentsFromSessionFile', () => {
+describe('scanSubagentEntries 文件条目解析', () => {
   let tempDir: string
 
   beforeEach(() => {
@@ -1693,10 +1721,8 @@ describe('extractSubagentsFromSessionFile', () => {
     expect(oversize).toBe(false)
   })
 
-  it('[G3] READ_PRECHECK 预检：>32MB 降级返回空列表 + oversize 标记（不读全文）', () => {
+  it('废弃 32MB 阈值：>32MB 文件流式扫描不降级，完整提取首行合法 v2 注册条目', () => {
     const sessionFile = join(tempDir, 'oversize-session.jsonl')
-    // 首行是合法 v2 注册条目（预检失效被误读时会产出 1 条记录——若本用例断言翻红即
-    // 说明预检未挡住读路径）；其余为 >32MB 单行填充（JSON.parse 失败行，仅撑体积）
     const recordLine = JSON.stringify({
       type: 'custom',
       customType: SUBAGENT_RECORD_CUSTOM_TYPE,
@@ -1716,19 +1742,18 @@ describe('extractSubagentsFromSessionFile', () => {
         startedAt: 1000,
       },
     })
-    // 阈值 + 1B 超限（READ_PRECHECK_MAX_BYTES = 32MB，shared SSOT——导入引用而非写死，
-    // 阈值调整时本用例跟随）
-    const paddingBytes = READ_PRECHECK_MAX_BYTES + 1 - (Buffer.byteLength(recordLine) + 1)
-    writeFileSync(sessionFile, recordLine + '\n' + 'x'.repeat(paddingBytes))
+    // 写一行 33MB 合法 JSON 填充行（带换行符，预过滤不命中）使文件超旧 32MB 阈值
+    const padLine = JSON.stringify({ type: 'message', id: 'pad', message: { role: 'user', content: 'x'.repeat(33 * 1024 * 1024) } })
+    writeFileSync(sessionFile, recordLine + '\n' + padLine + '\n')
 
-    const { records, oversize } = extractSubagentsFromSessionFile(sessionFile)
-
-    // 降级契约：不读全文 → 记录空列表 + oversize 正交标记（侧栏面板据此显示「会话过大」）
-    expect(oversize).toBe(true)
-    expect(records).toEqual([])
+    const scan = scanRecordFamilyEntriesFromSessionFile(sessionFile)
+    expect(scan).not.toBeNull()
+    const records = scanSubagentEntries(scan.entries)
+    expect(records).toHaveLength(1)
+    expect(records[0].subagentId).toBe('sub-oversize-guard')
   })
 
-  it('[G3] 预检阈值内（<32MB）正常提取：oversize=false', () => {
+  it('常规大小文件正常提取子代理', () => {
     const sessionFile = join(tempDir, 'normal-session.jsonl')
     const entries = [
       {
@@ -2448,12 +2473,11 @@ describe('scanSubagentEntries（entry 扫描器：v2 自描述优先 + legacy �
     }
   }
 
-  it('自描述命中：v2 条目对 → Subagent 全字段派生视图（身份 / 终局 / 统计 / 引擎锚）', () => {
-    const engineHandle = { sessionRef: { sessionId: 'z-1', dbPath: '/db/z.sqlite' }, poolKey: 'shared' }
+  it('自描述命中：v2 条目对 → Subagent 全字段派生视图（身份 / 终局 / 统计）', () => {
     const records = scanSubagentEntries([
       { type: 'session', id: 's', cwd: '/proj', timestamp: '2026-08-19T00:00:00Z' },
       registeredEntry({ origin: 'workflow', parentRunId: 'run-1', stepIndex: 2 }),
-      settledEntry({ stopReason: 'completed', error: 'boom', engine: 'zcode', engineHandle }),
+      settledEntry({ stopReason: 'completed', error: 'boom' }),
     ])
 
     // toEqual 忽略显式 undefined 键；v1 专有字段（closedReason 等）
@@ -2479,8 +2503,6 @@ describe('scanSubagentEntries（entry 扫描器：v2 自描述优先 + legacy �
       origin: 'workflow',
       parentRunId: 'run-1',
       stepIndex: 2,
-      engine: 'zcode',
-      engineHandle,
     }])
   })
 
@@ -2831,23 +2853,6 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
     expect(byId('sub-absent')?.origin).toBeUndefined()
   })
 
-  it('engine/engineHandle 透传：终态条目携带则原样派生视图，缺省则键不出现（不填默认值）', () => {
-    const engineHandle = {
-      sessionRef: { sessionId: 'z-1', dbPath: '/db/z.sqlite' },
-      poolKey: 'shared',
-    }
-    const withEngine = scanSubagentEntries([
-      registeredEntry(),
-      settledEntry({ engine: 'zcode', engineHandle }),
-    ])
-    expect(withEngine[0].engine).toBe('zcode')
-    expect(withEngine[0].engineHandle).toEqual(engineHandle)
-
-    const withoutEngine = scanSubagentEntries([registeredEntry(), settledEntry()])
-    expectAbsentKey(withoutEngine[0], 'engine')
-    expectAbsentKey(withoutEngine[0], 'engineHandle')
-  })
-
   it('版本/形态不认识的 entry 跳过并 warn 留证（v1 已删形态 → future-v；v2 无 kind → unknown-kind）', () => {
     const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined)
     try {
@@ -2988,143 +2993,6 @@ describe('legacy 子代理构造检查（buildLegacySubagent：sessionFile 三�
     const records = scanSubagentEntries(entries)
     expect(records).toHaveLength(1)
     expect(find(records, 'sub-dup')).toBeDefined()
-  })
-})
-})
-
-describe('subagent-extractor-engine', () => {
-/**
- * subagent-extractor engine 字段派生视图（v2 条目对：engine/engineHandle 只在终态条目上）。
- *
- * 背景（v1 全量快照条目兼容层已随「项目未上线、无 v1 数据」删除）：scanSubagentEntries
- * 只认 v2 条目对——每个 id = 一条 registered（身份）+ 可选一条 settled（终局）。
- * engine / engineHandle 是终态条目的字段（v2 schema 见 core subagent-entry.ts），派生视图层
- * 逐字透传（不做形状/值检查）。缺省=pi 由读侧 extractRecordEngine 映射，派生视图层不填默认值。
- *
- * 锁定：
- * - 终态条目 engine/engineHandle 逐项映射（sessionRef 键不枚举整体透传）
- * - 仅注册条目（未终态）→ engine/engineHandle 均 undefined，status=running
- * - 派生视图产物喂读侧 extractRecordEngine：缺省/空串 → 'pi'，非空透传（读写两侧对齐）
- *
- * 运行：cd packages/runtime && npx vitest run src/__tests__/subagent-extractor-engine.test.ts
- */
-/** v2 注册条目（身份；engine 系字段不在此条目上——v2 schema 归属终态条目）。 */
-function registeredEntry(id: string, data: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    type: 'custom',
-    customType: 'subagent-record',
-    id: `e-${id}-reg`,
-    parentId: null,
-    timestamp: '2026-08-25T00:00:00Z',
-    data: {
-      v: 2,
-      kind: 'registered',
-      id,
-      agent: 'worker',
-      task: 'Do work',
-      slug: 'work',
-      origin: 'tool',
-      mainSessionId: 'root-1',
-      depth: 0,
-      startedAt: 1000,
-      ...data,
-    },
-  }
-}
-
-/** v2 终态条目（终局 + 摘要 + 引擎绑定；engine/engineHandle 的唯一载体）。 */
-function settledEntry(id: string, data: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    type: 'custom',
-    customType: 'subagent-record',
-    id: `e-${id}-set`,
-    parentId: null,
-    timestamp: '2026-08-25T00:01:00Z',
-    data: {
-      v: 2,
-      kind: 'settled',
-      id,
-      status: 'idle',
-      stopReason: 'completed',
-      endedAt: 2000,
-      turns: 1,
-      totalTokens: 10,
-      model: 'test-model',
-      thinkingLevel: 'low',
-      ...data,
-    },
-  }
-}
-
-describe('scanSubagentEntries · engine/engineHandle 派生视图（v2：终态条目承载）', () => {
-  it('终态条目完整形态 → engine/engineHandle 逐项映射（sessionRef 键不枚举整体透传）', () => {
-    const records = scanSubagentEntries([
-      registeredEntry('sa-1'),
-      settledEntry('sa-1', {
-        engine: 'zcode',
-        engineHandle: {
-          sessionRef: { sessionId: 's-1', dbPath: 'pool/zcode.db' },
-          poolKey: 'p1',
-        },
-      }),
-    ])
-    expect(records).toHaveLength(1)
-    expect(records[0].engine).toBe('zcode')
-    expect(records[0].engineHandle).toEqual({
-      sessionRef: { sessionId: 's-1', dbPath: 'pool/zcode.db' },
-      poolKey: 'p1',
-    })
-  })
-
-  it('终态条目 engineHandle 仅 sessionRef → 映射逐字透传', () => {
-    const records = scanSubagentEntries([
-      registeredEntry('sa-2'),
-      settledEntry('sa-2', {
-        engine: 'zcode',
-        engineHandle: { sessionRef: { sessionId: 's-2' }, poolKey: 'p2' },
-      }),
-    ])
-    expect(records[0].engineHandle).toEqual({ sessionRef: { sessionId: 's-2' }, poolKey: 'p2' })
-  })
-
-  it('仅注册条目（未终态）→ engine/engineHandle 均 undefined（绑定只随终态条目落盘）', () => {
-    const records = scanSubagentEntries([registeredEntry('sa-3')])
-    expect(records).toHaveLength(1)
-    expect(records[0].status).toBe('running')
-    expect(records[0].engine).toBeUndefined()
-    expect(records[0].engineHandle).toBeUndefined()
-  })
-
-  it('终态条目无 engine 系字段 → engine/engineHandle 均 undefined（派生视图层不填默认值）', () => {
-    const records = scanSubagentEntries([registeredEntry('sa-4'), settledEntry('sa-4')])
-    expect(records).toHaveLength(1)
-    expect(records[0].status).toBe('idle')
-    expect(records[0].engine).toBeUndefined()
-    expect(records[0].engineHandle).toBeUndefined()
-  })
-})
-
-describe('派生视图产物 ↔ 读侧 extractRecordEngine 对齐（subagent-engine-history 兼容）', () => {
-  it('无终态条目（无 engine）派生视图 → 读侧缺省映射 pi', () => {
-    const [record] = scanSubagentEntries([registeredEntry('sa-20')])
-    expect(extractRecordEngine(record)).toBe('pi')
-  })
-
-  it('终态条目 engine 空串（派生视图逐字透传）→ 读侧归一 pi（缺省判定在读侧）', () => {
-    const [record] = scanSubagentEntries([
-      registeredEntry('sa-21'),
-      settledEntry('sa-21', { engine: '' }),
-    ])
-    expect(record.engine).toBe('')
-    expect(extractRecordEngine(record)).toBe('pi')
-  })
-
-  it('非空 engine 派生视图 → 读侧透传（zcode 路由可达）', () => {
-    const [record] = scanSubagentEntries([
-      registeredEntry('sa-22'),
-      settledEntry('sa-22', { engine: 'zcode' }),
-    ])
-    expect(extractRecordEngine(record)).toBe('zcode')
   })
 })
 })

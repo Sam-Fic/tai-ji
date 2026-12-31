@@ -375,7 +375,7 @@ describe('检测器漂移 detectorDrift', () => {
 
 // ---------- L3：单写方 + extensions 只读 ----------
 
-const FEED = 'extensions/universal/provider-live-sync/src/bridge.ts'
+const FEED = 'extensions/universal/provider/src/live-sync/bridge.ts'
 const DEFINITION = lines(
   "export const PROVIDER_INSTANCES_FILENAME = 'provider-instances.json'",
   "export function getProviderInstancesPath(dataDir: string): string { return dataDir + '/' + PROVIDER_INSTANCES_FILENAME }",
@@ -615,7 +615,7 @@ function readerWithFiles(addition: string): SourceFileInput[] {
 const REGISTRY_FILES = () => readSourceSet(REPO_ROOT, Object.keys(PATH_ROLE_REGISTRY))
 const SERVICE = 'packages/runtime/src/services/provider-instances-service.ts'
 const HANDLER = 'packages/runtime/src/transport/provider-message-handler.ts'
-const BRIDGE = 'extensions/universal/provider-live-sync/src/instances-bridge.ts'
+const BRIDGE = 'extensions/universal/provider/src/live-sync/instances-bridge.ts'
 const COMPOSITION_ROOT = 'packages/runtime/src/index.ts'
 
 describe('登记表与真实源码', () => {

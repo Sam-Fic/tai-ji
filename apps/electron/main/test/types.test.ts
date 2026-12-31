@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { type LatestReleaseInfo, type ReleaseAsset, UPDATE_STALE_RELEASE } from '@taiji/shared'
+import { type LatestReleaseInfo, type ReleaseAsset } from '@taiji/shared'
 import { validateRelease } from '../update/validate-release'
 import { UpdateError } from '../update/types'
 import { ALLOWED_DOWNLOAD_HOSTS, RELEASE_SOURCE_HOSTS } from '../update/release-sources'
@@ -51,12 +51,8 @@ describe("u5d-contract", () => {
  */
 
   // 动态 import：env + mock 已就绪
-  async function loadOrchestrator() {
-    return await import('../update/orchestrator.js')
-  }
-
   async function loadDownloadAsset() {
-    return await import('../update/download-asset.js')
+    return await import('../../../../packages/runtime/src/services/update/download/download-asset.js')
   }
 
   async function loadPlatformUpdater() {
@@ -113,12 +109,10 @@ describe("u5d-contract", () => {
 
   describe('u5d: 自动升级批次 5 收尾契约', () => {
     let originalPlatform: PropertyDescriptor | undefined
-    let originalArch: PropertyDescriptor | undefined
     let originalFetch: typeof globalThis.fetch
 
     beforeEach(() => {
       originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
-      originalArch = Object.getOwnPropertyDescriptor(process, 'arch')
       originalFetch = globalThis.fetch
       vi.clearAllMocks()
       fsMocks.failRenameWith = undefined
@@ -128,78 +122,14 @@ describe("u5d-contract", () => {
     afterEach(() => {
       fsMocks.failRenameWith = undefined
       if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform)
-      if (originalArch) Object.defineProperty(process, 'arch', originalArch)
       globalThis.fetch = originalFetch
       vi.restoreAllMocks()
       if (existsSync(updateDirPath())) rmSync(updateDirPath(), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     })
 
-    function setArch(arch: string): void {
-      Object.defineProperty(process, 'arch', { value: arch, configurable: true })
-    }
     function setPlatform(platform: string): void {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true })
     }
-
-    // ── #7 放最前：orchestrator 的 resolveByVersion 有 60s 模块级节流，
-    //    本文件内只有这一条用例触发拒绝，先跑可避开被其它用例污染。──────
-    it('#7: UPDATE_STALE_RELEASE 由 shared 导出，且版本过期分支携带该错误码', async () => {
-      // ① shared 侧值导出存在（orchestrator 才能以常量引用替代字面量桥接）
-      expect(UPDATE_STALE_RELEASE).toBe('UPDATE_STALE_RELEASE')
-
-      const { resolveByVersion } = await loadOrchestrator()
-      const checker = {
-        checkForLatestRelease: vi
-          .fn()
-          // 第一次（缓存查询）返回 null → 触发权威 force check
-          .mockResolvedValueOnce(null)
-          // 第二次（force）返回与请求版本不同的 latest → STALE_RELEASE
-          .mockResolvedValueOnce({ ...MAC_RELEASE, version: '9.9.9' }),
-      }
-
-      const err = await resolveByVersion('0.9.0', {
-        currentVersion: '0.8.0',
-        releaseChecker: checker as never,
-      }).catch((e: unknown) => e)
-
-      expect(err).toBeInstanceOf(Error)
-      expect((err as { errorCode?: string }).errorCode).toBe(UPDATE_STALE_RELEASE)
-      expect((err as Error).message).toContain('stale')
-    })
-
-    it('m8: darwin + 非 arm64 → 抛 UpdateUnsupportedError（带 fallbackUrl）且完全不下载', async () => {
-      setPlatform('darwin')
-      setArch('x64')
-      // 若门控失效而下到下载阶段，fetch 会被调用——用「零调用」反证入口拦截生效
-      globalThis.fetch = vi.fn(async () => makeContentResponse(TEST_CONTENT))
-
-      const { downloadUpdate } = await loadOrchestrator()
-      const err = await downloadUpdate(MAC_RELEASE).catch((e: unknown) => e)
-
-      expect(err).toBeInstanceOf(Error)
-      expect((err as Error).name).toBe('UpdateUnsupportedError')
-      expect((err as { fallbackUrl?: string }).fallbackUrl).toBe(MAC_RELEASE.htmlUrl)
-      // 核心断言：一个字节都没下（预下载同样共用本入口，因此也被拦住）
-      expect(globalThis.fetch).not.toHaveBeenCalled()
-    })
-
-    it('m8 反例: darwin + arm64 放行到下载阶段（不被门控拦截）', async () => {
-      setPlatform('darwin')
-      setArch('arm64')
-      // 下载阶段必然失败（拒绝网络），但只要门控放行就会走到 fetch
-      globalThis.fetch = vi.fn(async () => {
-        throw new Error('ECONNREFUSED')
-      })
-
-      const { downloadUpdate } = await loadOrchestrator()
-      const err = await downloadUpdate(MAC_RELEASE).catch((e: unknown) => e)
-
-      expect(err).toBeInstanceOf(Error)
-      // 不是架构不支持，而是网络失败 → 证明已越过门控进入下载
-      expect((err as Error).name).not.toBe('UpdateUnsupportedError')
-      expect((err as { errorCode?: string }).errorCode).toBe('UPDATE_NETWORK_FAILED')
-      expect(globalThis.fetch).toHaveBeenCalled()
-    })
 
     it('m9: rename 落定失败（非权限类）→ UPDATE_FILE_RENAME_FAILED', async () => {
       const { downloadAsset } = await loadDownloadAsset()

@@ -1,7 +1,7 @@
 // src/core/notify-ports.ts
 //
-// 通知域窄端口（D2 计划期细化②）。pi 侧通知的两机制——@zhushanwen/pi-pending-notifications
-// 活跃计数 / @zhushanwen/pi-delivery-port 投递端口槽——经本端口结构化注入；HostServices.notify
+// 通知域窄端口（D2 计划期细化②）。pi 侧通知的两机制——@zhushanwen/pi-notify
+// 活跃计数 / @zhushanwen/pi-notify/delivery-port 投递端口槽——经本端口结构化注入；HostServices.notify
 // 事件推送按演进纪律②（禁止无真实触点的推测性预留）推迟到 P2 zsw 壳首个真实触点
 // （task-notification）再落。
 //

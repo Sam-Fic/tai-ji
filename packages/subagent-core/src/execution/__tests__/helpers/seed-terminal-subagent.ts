@@ -113,7 +113,6 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     ...(input.sessionFile !== undefined
       ? {
           sessionFile: input.sessionFile,
-          engine: "pi",
           engineHandle: { sessionRef: { sessionFile: input.sessionFile } },
         }
       : {}),

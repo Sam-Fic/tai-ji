@@ -125,6 +125,15 @@ OUTPOST_CALLSITES = [
     ),
     # --- 内部命令 / 代理构造模板（豁免注入） ---
     (
+        "infra/host-bridge/wiring.ts",
+        "await target.prompt(`/${HOST_BRIDGE_BOOTSTRAP_COMMAND} ${encodeBootstrapArg(payload)}`)",
+        "exempt",
+        "[Host Bridge C1] 主 pi bootstrap 内部命令（唯一长期保留的 bootstrap 信令）："
+        "命令名 = HOST_BRIDGE_BOOTSTRAP_COMMAND 闭集常量，参数 = base64(JSON(payload)) "
+        "票据（randomUUID + 32 字节随机 ticket，非用户内容），发送前先 getCommands 确认"
+        "命令已注册（防 slash 文本进 LLM）；票据不入日志/错误正文，SkillInjector 注入语义不适用",
+    ),
+    (
         "services/session/session-records.ts",
         "/subagents cancel ${params.subagentId}",
         "exempt",

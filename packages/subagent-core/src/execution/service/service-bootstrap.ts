@@ -16,6 +16,7 @@
 //   - 本文件→聚合：无（现状零依赖）
 
 import type { UiRequestHandler } from "../ui/dialog-queue.ts";
+import type { PiRunnerPort } from "../pi/port.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { StatusFilter } from "../persistence/subagent-store.ts";
 import { SubagentService } from "../subagent-service.ts";
@@ -97,6 +98,8 @@ export interface SubagentServiceInit {
    *  值 = 注入；null = 显式清空（headless 宿主设计内不注入 → 缺失态记 headless）；
    *  undefined = 宿主未接线（缺失态记 unregistered，reverse-router warn + 恢复指引）。 */
   uiRequestHandler?: UiRequestHandler | null;
+  
+  runnerPort?: PiRunnerPort;
 }
 
 // ── 进程单例访问器 ────────────────────────────────────

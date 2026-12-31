@@ -262,7 +262,7 @@ export interface CanvasMarkerRequest { // oe-exempt:20261015:framework:画布域
 /** mutate 统一两态信封（mcp McpMutationResult 先例；广播 canvas.updated 与本信封
  * 的成功腿同源同值——调用方拿本 mutation 的事件回执，全量状态经 canvas.get 拉取）。 */
 export type CanvasMutateReply =
-  | { ok: true; eventId: string; evType: CanvasEventType; summary: string }
+  | { ok: true; eventId: string; evType: CanvasEventType; summary: string; artifact?: import('../artifact/provider').ArtifactRef }
   | { ok: false; error: CanvasError }
 
 /** canvas.list reply。 */

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-28T03:59:13.685Z",
+  "generatedAt": "2026-12-31T14:47:31.510Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -195,11 +195,21 @@
         "packages/runtime/src/infra/pi/pi-paths.ts",
         "packages/runtime/src/infra/pi/pi-provider-store.ts",
         "packages/runtime/src/infra/pi/process-manager.ts",
-        "packages/runtime/src/infra/subagent-control/outbound-queue.ts",
-        "packages/runtime/src/infra/subagent-control/pid-file.ts",
         "packages/runtime/src/interfaces.ts",
         "packages/runtime/src/services/ports/pi-engine.ts",
         "packages/runtime/src/services/session/session-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/host-bridge/server.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/host-bridge/wiring.ts"
       ]
     },
     {
@@ -219,6 +229,25 @@
       "testFile": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts",
       "impl": [
         "packages/runtime/src/infra/installers/npm-installer.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/compiled-bundle-process-manager.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/compiled-bundle.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/compiled-bundle.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/compiled-bundle.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/extension-features-file.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/extension-features-file.ts"
       ]
     },
     {
@@ -461,40 +490,6 @@
       ]
     },
     {
-      "testFile": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts",
-      "impl": [
-        "packages/runtime/src/__tests__/infra/subagent-control/fake-engine.ts",
-        "packages/runtime/src/__tests__/infra/subagent-control/test-helpers.ts",
-        "packages/runtime/src/infra/logger.ts",
-        "packages/runtime/src/infra/pi/session-store.ts",
-        "packages/runtime/src/infra/subagent-control/control-server.ts",
-        "packages/runtime/src/infra/subagent-control/mirror.ts",
-        "packages/runtime/src/infra/subagent-control/paths.ts",
-        "packages/runtime/src/infra/subagent-control/subagent-tee.ts",
-        "packages/runtime/src/services/session-history.ts",
-        "packages/runtime/src/utils/protocol-background-task.ts"
-      ]
-    },
-    {
-      "testFile": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts",
-      "impl": [
-        "packages/runtime/src/__tests__/infra/subagent-control/fake-engine.ts",
-        "packages/runtime/src/__tests__/infra/subagent-control/test-helpers.ts",
-        "packages/runtime/src/infra/logger.ts",
-        "packages/runtime/src/infra/subagent-control/channel-registry.ts",
-        "packages/runtime/src/infra/subagent-control/control-server.ts",
-        "packages/runtime/src/infra/subagent-control/down-queue.ts",
-        "packages/runtime/src/infra/subagent-control/engine-launch-env.ts",
-        "packages/runtime/src/infra/subagent-control/frames.ts",
-        "packages/runtime/src/infra/subagent-control/late-stdout-spill.ts",
-        "packages/runtime/src/infra/subagent-control/mirror.ts",
-        "packages/runtime/src/infra/subagent-control/paths.ts",
-        "packages/runtime/src/infra/subagent-control/subagent-tee.ts",
-        "packages/runtime/src/infra/subagent-control/sweep.ts",
-        "packages/runtime/src/utils/protocol-background-task.ts"
-      ]
-    },
-    {
       "testFile": "packages/runtime/src/infra/system/__tests__/watchers.part2.real.test.ts",
       "impl": [
         "packages/runtime/src/infra/system/git-info-reader.ts",
@@ -515,6 +510,20 @@
         "packages/runtime/src/services/git/repo-observer.ts",
         "packages/runtime/src/services/ports/git-executor.ts",
         "packages/runtime/src/services/ports/git-info.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/extension-features-settings.test.ts",
+      "impl": [
+        "packages/runtime/src/services/extension-filter.ts",
+        "packages/runtime/src/services/extension-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/extension-route-disabled.test.ts",
+      "impl": [
+        "packages/runtime/src/services/extension-filter.ts",
+        "packages/runtime/src/services/extension-service.ts"
       ]
     },
     {
@@ -663,8 +672,6 @@
         "packages/runtime/src/services/provider-instances-store.ts",
         "packages/runtime/src/services/provider-write-proxy.ts",
         "packages/runtime/src/services/quota-service.ts",
-        "packages/runtime/src/services/zcode-provider-sync-wiring.ts",
-        "packages/runtime/src/services/zcode-provider-sync.ts",
         "packages/runtime/src/transport/settings-message-handler.ts"
       ]
     },
@@ -693,8 +700,7 @@
         "packages/runtime/src/services/provider-extras-store.ts",
         "packages/runtime/src/services/quota-cache.ts",
         "packages/runtime/src/services/quota-providers/index.ts",
-        "packages/runtime/src/services/quota-service.ts",
-        "packages/runtime/src/services/usage/usage-zcode-source.ts"
+        "packages/runtime/src/services/quota-service.ts"
       ]
     },
     {
@@ -724,21 +730,6 @@
         "packages/runtime/src/services/usage/usage-ingest-service.ts",
         "packages/runtime/src/services/usage/usage-ledger-store.ts",
         "packages/runtime/src/services/usage/usage-session-extractor.ts"
-      ]
-    },
-    {
-      "testFile": "packages/runtime/src/services/__tests__/services-bundle.real.test.ts",
-      "impl": [
-        "packages/runtime/src/infra/pi/pi-provider-store.ts",
-        "packages/runtime/src/interfaces.ts",
-        "packages/runtime/src/services/artifact/providers/file-artifact-provider.ts",
-        "packages/runtime/src/services/ports/model-connection-tester.ts",
-        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
-        "packages/runtime/src/services/provider-catalog.ts",
-        "packages/runtime/src/services/skill-registry.ts",
-        "packages/runtime/src/services/zcode-provider-sync-wiring.ts",
-        "packages/runtime/src/services/zcode-provider-sync.ts",
-        "packages/runtime/src/transport/server.ts"
       ]
     },
     {
@@ -964,6 +955,15 @@
         "packages/runtime/src/services/session/session-service.ts",
         "packages/runtime/src/services/startup-background-init.ts",
         "packages/runtime/src/utils/file-lock.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/canvas/__tests__/canvas-export-publish-input.test.ts",
+      "impl": [
+        "packages/runtime/src/services/artifact/publish-input.ts",
+        "packages/runtime/src/services/canvas/canvas-service.ts",
+        "packages/runtime/src/utils/fs-utils.ts",
+        "packages/runtime/src/utils/jsonl.ts"
       ]
     },
     {
@@ -1264,7 +1264,6 @@
         "packages/runtime/src/services/session/session-service.ts",
         "packages/runtime/src/services/session/session-state-projection.ts",
         "packages/runtime/src/services/session/skill-injector.ts",
-        "packages/runtime/src/services/session/subagent-engine-history.ts",
         "packages/runtime/src/services/session/subagent-extractor.ts",
         "packages/runtime/src/services/session/types.ts",
         "packages/runtime/src/transport/session-manager-handler.ts",
@@ -1316,7 +1315,6 @@
         "packages/runtime/src/services/session/session-model-control.ts",
         "packages/runtime/src/services/session/session-model-guards.ts",
         "packages/runtime/src/services/session/session-state-projection.ts",
-        "packages/runtime/src/services/session/subagent-engine-history.ts",
         "packages/runtime/src/services/session/turn-index-store.ts",
         "packages/runtime/src/services/session/types.ts",
         "packages/runtime/src/services/workspace/workspace-service.ts",
@@ -1540,7 +1538,6 @@
       "impl": [
         "packages/runtime/src/services/message-bus/message-bus.ts",
         "packages/runtime/src/services/ports/pi-engine.ts",
-        "packages/runtime/src/services/session/engine-roots.ts",
         "packages/runtime/src/services/session/message-dispatcher.ts",
         "packages/runtime/src/services/session/session-internal.ts",
         "packages/runtime/src/services/session/types.ts",
@@ -1557,7 +1554,6 @@
         "packages/runtime/src/interfaces.ts",
         "packages/runtime/src/services/message-bus/message-bus.ts",
         "packages/runtime/src/services/ports/pi-engine.ts",
-        "packages/runtime/src/services/session/engine-roots.ts",
         "packages/runtime/src/services/session/message-dispatcher.ts",
         "packages/runtime/src/services/session/outbox-store.ts",
         "packages/runtime/src/services/session/session-delivery-registry.ts",
@@ -1628,6 +1624,19 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-origin-create.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/session/session-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-origin-facet.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/services/session/__tests__/session-records.real.test.ts",
       "impl": [
         "packages/runtime/src/infra/pi/pi-paths.ts",
@@ -1678,6 +1687,31 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-sidebar-origin.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/session/session-scanner.ts",
+        "packages/runtime/src/services/session/session-summary.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/subagent-stream/__tests__/subagent-raw-stdout.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/host-bridge/wiring.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/pi/raw-stdout-payload.ts",
+        "packages/runtime/src/infra/pi/subagent-tee.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/subagent-stream/__tests__/subagent-tee.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/pi/subagent-tee.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/services/terminal/__tests__/terminal-service.real.test.ts",
       "impl": [
         "packages/runtime/src/services/message-bus/message-bus.ts",
@@ -1685,10 +1719,81 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/update/__tests__/download-asset.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/download/atomic-write-json.ts",
+        "packages/runtime/src/services/update/download/curl-download.ts",
+        "packages/runtime/src/services/update/download/download-asset.ts",
+        "packages/runtime/src/services/update/download/error-log.ts",
+        "packages/runtime/src/services/update/download/hash.ts",
+        "packages/runtime/src/services/update/download/proxy-config.ts",
+        "packages/runtime/src/services/update/download/upgrade-fetch.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/preloaded.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/download/atomic-write-json.ts",
+        "packages/runtime/src/services/update/download/hash.ts",
+        "packages/runtime/src/services/update/preloaded/preloaded-update.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/update-domain-bundle.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/stream-end-await.ts",
+        "packages/runtime/src/services/update/download/atomic-write-json.ts",
+        "packages/runtime/src/services/update/download/curl-download.ts",
+        "packages/runtime/src/services/update/download/download-asset.ts",
+        "packages/runtime/src/services/update/download/error-log.ts",
+        "packages/runtime/src/services/update/download/hash.ts",
+        "packages/runtime/src/services/update/download/proxy-config.ts",
+        "packages/runtime/src/services/update/download/upgrade-fetch.ts",
+        "packages/runtime/src/services/update/net/update-settings.ts",
+        "packages/runtime/src/services/update/pi/pi-runtime-cache.ts",
+        "packages/runtime/src/services/update/pi/read-regular-file.ts",
+        "packages/runtime/src/services/update/preloaded/preloaded-update.ts",
+        "packages/runtime/src/services/update/state/autocheck.ts",
+        "packages/runtime/src/services/update/state/disk-facts.ts",
+        "packages/runtime/src/utils/fs-utils.ts",
+        "packages/runtime/src/utils/stat-or-null.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/update-settings.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/download/error-log.ts",
+        "packages/runtime/src/services/update/net/update-settings.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/__tests__/update-state.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/state/disk-facts.ts",
+        "packages/runtime/src/services/update/state/update-state.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/pi/__tests__/pi-runtime-cache.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/pi/pi-prefetch.ts",
+        "packages/runtime/src/services/update/pi/pi-runtime-cache.ts",
+        "packages/runtime/src/services/update/pi/read-regular-file.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/services/workflow-next/__tests__/workflow-next.real.test.ts",
       "impl": [
         "packages/runtime/src/infra/workflow-next/action-reply-io.ts",
         "packages/runtime/src/infra/workflow-next/projection-io.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/transport/__tests__/extension-toggle-feature.test.ts",
+      "impl": [
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/transport/extension-message-handler.ts"
       ]
     },
     {

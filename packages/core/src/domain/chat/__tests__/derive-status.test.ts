@@ -168,3 +168,16 @@ describe('deriveStatus occupancy 生成档覆盖（E3，T13 双分支：G7「点
     expect(deriveStatus('s1', makeChat([makeMsg()]), true, true, false, 'done', false, 'generating')).toBe('compacting')
   })
 })
+
+describe('retryOmitted 中间失败不作终态 error（auto-retry-aggregate）', () => {
+  it('末条为已省略的 error（退避期重开 / 重试态未恢复、无在飞标记）→ done 而非 error', () => {
+    const omitted = { id: 'a-om', role: 'assistant' as const, content: '', error: 'ECONNRESET', status: 'error' as const, retryOmitted: true, timestamp: 0 }
+    const chat = { getMessages: () => [omitted], isGenerating: () => false }
+    expect(deriveStatus('s1', chat, false)).toBe('done')
+  })
+  it('末条为未被省略的终态 error → 保持 error（规则 3 不回退）', () => {
+    const terminalErr = { id: 'a-err', role: 'assistant' as const, content: '', error: 'fatal', status: 'error' as const, timestamp: 0 }
+    const chat = { getMessages: () => [terminalErr], isGenerating: () => false }
+    expect(deriveStatus('s1', chat, false)).toBe('error')
+  })
+})

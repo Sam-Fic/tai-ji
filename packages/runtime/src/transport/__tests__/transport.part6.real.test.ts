@@ -13,6 +13,7 @@ import { createMobileStaticHandler, resolveMobileStaticPath, resolveMobileStatic
 import { _resetRemoteReadGateForTest, parseRemoteAccessToken, readRemoteAccessToken } from '../../infra/remote-access.js';
 import { unbindCanvasOnSessionDeleted } from '../../services/canvas/canvas-service.js';
 import { ExtensionTimeoutManager } from '../../services/extension-timeout-manager.js';
+import { createHostDialogBundle } from '../../services/host-dialog-queue.js';
 import { MessageBus } from '../../services/message-bus/message-bus.js';
 import type { BusClient } from '../../services/message-bus/types.js';
 import type { IPiEngine, IProcessManager } from '../../services/ports/pi-engine.js';
@@ -1130,6 +1131,7 @@ function makeCtx(client: IPiEngine | undefined): { ctx: ExtensionHandlerContext;
     // 是否命中（respond 路径据 miss 回 unknown_request 错）。publishUiRequestsResolved
     // no-op（responded 终结帧断言归 server-pending-ui-summary-notify.test.ts）
     clearExtensionTimeout: (requestId: string) => mgr.removeRequest(requestId) !== undefined,
+    takePendingUiRequest: (requestId: string) => mgr.removeRequest(requestId),
     publishUiRequestsResolved: vi.fn(),
   } as unknown as ExtensionHandlerContext
   return { ctx, sendError, mgr }
@@ -1639,7 +1641,7 @@ describe('D6a: server.setServices 注册 onSessionDestroyed 汇聚清理', () =>
     const MockSvc = createMockSessionServiceClass()
     const sessionService = new MockSvc() as unknown as ISessionService
     const server = new RuntimeServer(0, '/tmp/test-project')
-    server.setServices(sessionService, {} as never, {} as never)
+    server.setServices(sessionService, {} as never, {} as never, { hostDialog: createHostDialogBundle() })
 
     // 装配时注册了回调（追加式列表槽，PluginService 后续注册共存）
     const registered = vi.mocked(sessionService.setOnSessionDestroyed)

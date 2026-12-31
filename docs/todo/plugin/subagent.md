@@ -16,8 +16,8 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
 ## 0 结论摘要
 
 1. **subagent 是四层全固定的 C 类域，且固定点密度不均：层 3 最重、层 2 最「薄」但最不可替代。**
-   层 1 固定点 6 处（1834 行）、层 2 固定点 5 处（3572 行）、层 3 固定点 12 处（3137 行）、
-   层 4 固定点 6 处（1541 行）。层 3 的 `SubagentTab.vue`（332 行）本身只是编排壳——真正不可替代的
+   层 1 固定点 6 处（1834 行）、层 2 固定点 5 处（3572 行）、层 3 固定点 12 处（3112 行，L3 行数为 2026-12-30 实测）、
+   层 4 固定点 6 处（1541 行）。层 3 的 `SubagentTab.vue`（316 行）本身只是编排壳——真正不可替代的
    是它挂载的 `MessageStream`（对话流全套渲染树），这是 subagent 域**唯一无法用 GuiComponent 替代的资产**。
 
 2. **数据链路已经「半插件化」，但插件侧只推数据、不推 UI；且三套通道语义互不相同。**
@@ -35,10 +35,11 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
    （built-in 五件 `:168-236`，widget 区 `:238-273`），后者零业务代码（只有 head + 递归渲染）。
 
 4. **层 3 与层 4 已在同一个「对话流复用」事实下分裂成两个实现点，用途不同。**
-   drawer 的 `SubagentTab.vue`（`:125`）与 overlay 的 `AgentTabContent.vue`（`:39`）都挂 `MessageStream`，
+   drawer 的 `SubagentTab.vue`（`<MessageStream :key="activeTab" :session-id="activeTab" />`）
+   与 workflow 运行详情的 `WorkflowStepConversationPane.vue` 都挂 `MessageStream`，
    共用 `useSubagentTabData`，但用不同 `streamScope` 隔离订阅
-   （`useSubagentTabData.ts:67 STREAM_SCOPE = 'drawer:subagent'`，overlay 侧传独立 token，
-   见 `AgentTabContent.vue:69-71` 注释）。层 4 的 subagent 呈现（workflow overlay 右侧
+   （`useSubagentTabData.ts` 的 `STREAM_SCOPE = 'drawer:subagent'`，运行详情侧传 `streamScope: 'wf-next:step-conversation'`，
+   见 `WorkflowStepConversationPane.vue` 的 `STREAM_SCOPE` 常量与 `useSubagentTabData` 调用）。层 4 的 subagent 呈现（workflow overlay 右侧
    `AgentStreamDrawer`）**不是** overlay 一级 tab，而是 run 级 drawer——说明「subagent 详情」
    这个能力本身已有两套容器归属，再加一套就是第三套。
 
@@ -191,7 +192,7 @@ packages/renderer/src/lib/subagent-bucket.ts:40
 
 **判定：可行。** 已有一个跑通的同类样板：todo / goal 在协议 widget 区产 `tab-bar + list-tree`，
 宿主 `TrayWidgetPanel` 只做 head + 递归渲染（148 行，零业务语义）。todo 的生产端：
-`extensions/universal/todo/src/model.ts:163 buildGui` → `:177 guiComponent("tab-bar", {tabs, sections})`
+`extensions/universal/goal/src/todo/model.ts:163 buildGui` → `:177 guiComponent("tab-bar", {tabs, sections})`
 → `:189-196 meta{title,status,progress,icon:'list-checks',badge}`；
 推送端 `todo/src/index.ts:54-56 setWidgetDual(ctx, "todo", {gui: buildGui(...)})`。
 
@@ -342,58 +343,54 @@ extensions/universal/subagent-workflow/src/interface/gui/subagent-actions.ts
 
 ### 4.1 现状（锚点）
 
-**tab 位**：`packages/core/src/domain/drawer/types.ts:24`
+**tab 位**：`packages/core/src/domain/drawer/types.ts` 的 `RightDrawerTab`（开放 string）
 `RightDrawerTab = string`（容器统一批次去枚举；内置 8 员 = `RIGHT_DRAWER_TAB_IDS` 已知值 + `isKnownRightDrawerTab` 判别，编译层锁已拆）。
 
-**注册表条目**：`packages/core/src/domain/drawer/registry.ts:97-104 SUBAGENT_ENTRY`
+**注册表条目**：`packages/core/src/domain/drawer/registry.ts` 的 `SUBAGENT_ENTRY`
 ```
 { content:'subagent', text:'subagent（子代理）', icon:'bot',
   labelKey:'panel.sideDrawer.tabSubagent',
   emptyTextKey:'panel.sideDrawer.noSubagent',
   emptyHintKey:'panel.sideDrawer.subagentHint' }
 ```
-数组位置 `:156-165 RIGHT_DRAWER_REGISTRY`（第 4 位，`:160`）。
-图标标识→组件映射：`packages/ui/src/features/drawer/DrawerPanel.vue:181-193 ICON_BY_ID`（`:187 bot: Bot`），
-tab 列表派生 `:201-209`（`RIGHT_DRAWER_REGISTRY.map`），fallback `:196 FALLBACK_ICON`。
+数组位置 = `RIGHT_DRAWER_REGISTRY`（`registry.ts`）第 3 位（`GIT_ENTRY` / `FILES_ENTRY` / `SUBAGENT_ENTRY` / ...）。
+图标标识→组件映射：`packages/ui/src/features/drawer/DrawerPanel.vue` 的 `contributionIconComponent`（按 `icon` 元信息派生 tab 图标）。
 
-**内容分支**：`packages/renderer/src/components/workspace/PanelContainer.vue:157`
-`<SubagentTab v-else-if="drawerTab === 'subagent'" />`（8 tab 中 7 个是 `v-else-if`，
-subagent 是第 4 个；`drawerTab` 来源 `:386 useDrawerControl().activeTab`）。
+**内容分支**：`packages/renderer/src/components/workspace/PanelContainer.vue` 经 `useDrawerContentDispatch` 按 `effectiveTab` 分派（host 内置面板组件表 / 插件 `ViewHost`；`drawerTab` 来源 `useDrawerControl().activeTab`）。
 `SubagentTab` **无 props**——完全自治（读 core selection 分区 + store），不依赖 `panelSessionId`。
 
-**`SubagentTab.vue`（332 行）结构**：
+**`SubagentTab.vue`（316 行）结构**（行号 2026-12-30 实测；优先看符号）：
 
-| 区块 | 行 | 说明 |
+| 区块 | 符号 / 行 | 说明 |
 |---|---|---|
-| 二级 tab 条 | `:30-53` | 恒渲染（单 tab / 空都不隐藏，`:24-29` 注释裁决）；`ItabStrip`（`data-vid` + 关闭叉 + `role=tablist`） |
-| 空态 | `:56-73` | `Bot` 图标 + `noSubagent` + `subagentHint` + 最近关闭恢复（F19，`:67-71`） |
-| coarse 提示 | `:78-85` | 非 pi 引擎 running（`coarseHintVisible` `:250-254`） |
-| 流降级提示 | `:90-98` | `chatStore.isSubagentStreamDegraded`（`streamDegraded` `:258-263`） |
-| 错误态 | `:101-118` | `loadError` + outcome 摘要兜底（`:275-280`）+ retry（`:114-116`，`reload` `:328-331`） |
-| **对话流** | `:125-129` | `<MessageStream :session-id="activeTab" :main-session-id="panelStore.focusedSessionId ?? undefined" />` |
-| 已停诊断行 | `:132-141` | 已停 chatCapable 实例（`composerVisible && channelStopped`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮回执失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
-| composer 带 / 只读行 | `:143-153` | composer 带 `:143-149`（`<Composer :session-id="activeTab" :show-btw="false" subagent />` `:148`；子代理 composer 不渲染指标/统计行，`metricsSlot` 恒 `absent`）；只读行 `:153`（`SubagentChannelStats` 仅 readonly 形态，`data-testid="drawer-subagent-readonly"`） |
+| 二级 tab 条 | `<ConversationPane>`（`:22-37`）+ `#strip-item` 槽（`:38-48`） | 恒渲染（`strip-when-empty` 由壳裁决，单 tab / 空都不隐藏）；`ItabStrip`（`data-vid` + 关闭叉 + `role=tablist`） |
+| 空态 | `!activeTab` 分支 `<EmptyState test-id="drawer-subagent-empty">`（`:52-69`） | `Bot` 图标 + `noSubagent` + `subagentHint` + 最近关闭恢复（F19，`lastClosedTab` 按钮 `:60-68`） |
+| coarse 提示 | `v-if="coarseHintVisible"`（`:75-82`） | 非 pi 引擎 running（`coarseHintVisible` computed `:239-243`） |
+| 错误态 | `v-if="loadError"`（`:87-104`） | `loadError` + outcome 摘要兜底（`outcomeSummaryText` computed `:256-261`，`data-testid="subagent-outcome-summary"`）+ retry 按钮（`@click="reload"` `:95`，`reload` 函数 `:312-315`） |
+| **对话流** | `<MessageStream :key="activeTab" :session-id="activeTab" />`（`:108-112`） | **无 `:main-session-id` prop**（`session-id` 单一驱动）；切 tab 由 `:key="activeTab"` 重挂 |
+| 已停诊断行 | `v-if="composerVisible && channelStopped"`（`:117-124`） | 已停 chatCapable 实例（`composerVisible` / `channelStopped` computed `:265` / `:268`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮回执失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
+| composer 带 / 只读行 | `#composer` 槽（`:131-133`）/ `#statusBand` 槽 `v-else-if`（`:137-139`） | composer 带挂 `<Composer :session-id="activeTab" :show-btw="false" subagent />`（子代理 composer 不渲染指标/统计行，`metricsSlot` 恒 `absent`）；只读行挂 `SubagentChannelStats`（仅 readonly 形态，`data-testid="drawer-subagent-readonly"`） |
 
-关键：`:127 :key="activeTab"` 在 `MessageStream` 上（切 tab 重挂对话流）+ `:125` 直接复用主对话流 `MessageStream`，
+关键：`<MessageStream>`（`:108-112`）直接复用主对话流组件并带 `:key="activeTab"`（切 tab 重挂对话流），
 文件头 `:4-6` 明写「D3 完整复用原则（硬约束）：直接挂主对话流同一个 MessageStream……
 不重写任何对话流渲染」。标题栏已随 drawer-restyle G9/F18-F21 删除（`:7-9` 头注：不再显示
-agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口与来源 badge 迁入 Composer subagent 通道，composer 不渲染指标/统计行）；`Composer` 挂载点（`:148`）无 `:key`
+agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口与来源 badge 迁入 Composer subagent 通道，composer 不渲染指标/统计行）；`Composer` 挂载点（`:132`）无 `:key`
 ——跨二级 tab 复用同一实例，按 `props.sessionId` 切会话身份。
 
 **数据编排（已下沉 composable）**：
 
-- `useSubagentTabData.ts`（213 行）：`loadSubagentData`（拉历史 + 订阅流 + outcome 兜底 + task 气泡种入）、
-  `stopSubagentStream`、`loadError`；`STREAM_SCOPE='drawer:subagent'`（`:67`）；
-  deps 契约见 `:41-59`（`streamScope` 可选，overlay 用独立 token 防互停）。
-- `useSubagentDrawerTabs.ts`（87 行）：二级 tab 编排（`:47 openDrawerTab` 选中入口开 tab、`:53 activate`
-  点击激活、`:62 close` 关 tab——关最后二级 tab 时 `:70 clearSubagentSelection` 清 core 选中态并停流，
-  保留抽屉空态供「重新打开」（不再关空收敛）、`:79 reopenLastClosed` 空态恢复）。
-- `subagent-composer-lane.ts`（195 行）：`isSubagentComposerEligible`（`:84`）、
-  `useSubagentComposerLane`（`:91`，发送 `:122 subagentAction('message')`、中止 `:138 cancelSubagent`）、
-  `wireSubagentLaneTerminals`（`:177`）。
-- `useSubagentModel.ts`（396 行）：模型标签四分支合成 + `setModel` 回执写状态（禁乐观写）。
-- store：`stores/subagent.ts`（549 行）——`recordsOf`（`:210-216`）、`applyRecords`（`:251-253`）、
-  `drawerTabs` 分区（`:267`）、`loadSubagents`（`:349`）、stream 订阅表（`:185`）。
+- `useSubagentTabData.ts`（179 行）：`loadSubagentData` / `loadSubagentVirtualPartition`（拉历史 + 订阅流 + outcome 兜底 + task 气泡种入）、
+  `stopSubagentStream`、`loadError`；`STREAM_SCOPE='drawer:subagent'`（`:51`）；
+  deps 契约见 `SubagentTabDataDeps`（`:32-43`，`streamScope` 可选，多消费方用独立 token 防互停）。
+- `useSubagentDrawerTabs.ts`（87 行）：二级 tab 编排（选中态 watch 入口 `openDrawerTab`（`:44-50`）、`activate`
+  点击激活（`:53`）、`close` 关 tab（`:62`）——关最后二级 tab 时 `clearSubagentSelection` 清 core 选中态并停流，
+  保留抽屉空态供「重新打开」（不再关空收敛）、`reopenLastClosed` 空态恢复（`:79`））。
+- `subagent-composer-lane.ts`（182 行）：`isSubagentComposerEligible`（`:71`）、
+  `useSubagentComposerLane`（`:78`，发送 `subagentAction('message')`（`:109`）、中止 `cancelSubagent`（`:125`））、
+  `wireSubagentLaneTerminals`（`:164`）。
+- `useSubagentModel.ts`（308 行）：模型标签四分支合成 + `setModel` 回执写状态（禁乐观写）。
+- store：`stores/subagent.ts`（547 行）——`recordsOf`（`:208-217`）、`applyRecords`（`:249-251`）、
+  `drawerTabs` 分区（`:260`）、`loadSubagents`（`:347`）、stream 订阅表（`streamUnsub` `:183`）。
 
 **打开入口（3 个）**：
 
@@ -401,22 +398,22 @@ agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口
 2. 对话流行点击：`SubagentRow.vue:160`；
 3. workflow 成员 record：层 4 的 `AgentStreamDrawer` + `useSubagentDrawerTabs`。
 
-### 4.2 固定点清单（12 处 / 3137 行）
+### 4.2 固定点清单（12 处 / 3112 行）
 
 | # | 固定点 | 位置 | 为什么是固定点 |
 |---|---|---|---|
-| L3-1 | `RightDrawerTab` 八值联合 | `packages/core/src/domain/drawer/types.ts:22` | 新增 drawer tab 必须改类型（编译层锁） |
-| L3-2 | `SUBAGENT_ENTRY` 元信息 | `packages/core/src/domain/drawer/registry.ts:97-104` | icon 字符串 + 3 个 i18n key 写死 |
-| L3-3 | `RIGHT_DRAWER_REGISTRY` 数组位置 | `drawer/registry.ts:156-165` | tab 顺序 = 数组序 |
-| L3-4 | `ICON_BY_ID` 映射 | `DrawerPanel.vue:181-193` | 新 icon 标识须入表，否则落 `FALLBACK_ICON`（`:196`） |
-| L3-5 | `PanelContainer` 七分支 `v-else-if` | `PanelContainer.vue:146-176` | 每个 tab 一个专属组件，无法注册 |
-| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 已停诊断 / 只读行） | `SubagentTab.vue:132-153`（已停诊断行 + composer 带 + 只读行）+ `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`）+ `SubagentChannelDiagnostics.vue`（只读行与已停诊断行共用） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；无 composer 分支（chatCapable≠true）只读行保留，已停 chatCapable 实例改由 composer 带上方已停诊断行承接诊断（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
-| L3-7 | `MessageStream` 挂载（对话流复用） | `SubagentTab.vue:125-129` | **不可替代资产**（见 §7.1 缺口 1） |
-| L3-8 | `Composer` subagent 车道挂载 | `SubagentTab.vue:147-149` + `subagent-composer-lane.ts:84,91,177` | 发送/中止分流到 `session.subagentAction` |
-| L3-9 | 二级 tab 条 + 关闭编排 | `SubagentTab.vue:30-53` + `useSubagentDrawerTabs.ts:47,62,70` | 多 subagent 并行、关最后二级 tab 保留抽屉空态（不再关空收敛） |
-| L3-10 | 五类状态提示条 | `SubagentTab.vue:78-118,132-153`（coarse/降级/错误含 outcome/已停诊断/只读行） | 非 pi 引擎降级语义专属 |
-| L3-11 | selection 分区写入 | `core/domain/drawer/selection/subagent.ts:23,53,62` + `drawer/coordination.ts:74-77` | `selectedSubagentId` per-session 分区 |
-| L3-12 | 数据编排三件套 | `useSubagentTabData.ts`(213) + `useSubagentDrawerTabs.ts`(87) + `useSubagentModel.ts`(396) | 虚拟 id 三段式管线 + 模型切换回执 |
+| L3-1 | `RightDrawerTab` 开放 string + 8 员校验 | `packages/core/src/domain/drawer/types.ts` 的 `RightDrawerTab` / `RIGHT_DRAWER_TAB_IDS`（+ `registry.ts` 的 `RIGHT_DRAWER_REGISTRY` 声明序交叉校验） | 新增 drawer tab 必须入表（运行时校验） |
+| L3-2 | `SUBAGENT_ENTRY` 元信息 | `packages/core/src/domain/drawer/registry.ts` 的 `SUBAGENT_ENTRY` | icon 字符串 + 3 个 i18n key 写死 |
+| L3-3 | `RIGHT_DRAWER_REGISTRY` 数组位置 | `drawer/registry.ts` 的 `RIGHT_DRAWER_REGISTRY`（`SUBAGENT_ENTRY` 成员位） | tab 顺序 = 数组序 |
+| L3-4 | tab 图标派生 | `DrawerPanel.vue` 的 `contributionIconComponent`（按 `icon` 元信息派生） | 新 icon 标识须能映射到组件，否则 fallback |
+| L3-5 | tab 内容分派 | `PanelContainer.vue` + `useDrawerContentDispatch`（host 内置组件表 / 插件 `ViewHost`） | 每个 tab 一个专属面板挂载 |
+| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 已停诊断 / 只读行） | `SubagentTab.vue` 的已停诊断行（`v-if="composerVisible && channelStopped"`）+ `#composer` / `#statusBand` 槽 + `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`）+ `SubagentChannelDiagnostics.vue`（只读行与已停诊断行共用） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；无 composer 分支（chatCapable≠true）只读行保留，已停 chatCapable 实例改由 composer 带上方已停诊断行承接诊断（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
+| L3-7 | `MessageStream` 挂载（对话流复用） | `SubagentTab.vue` 的 `<MessageStream :key="activeTab" :session-id="activeTab" />` | **不可替代资产**（见 §7.1 缺口 1） |
+| L3-8 | `Composer` subagent 车道挂载 | `SubagentTab.vue` 的 `#composer` 槽 + `subagent-composer-lane.ts` 的 `isSubagentComposerEligible` / `useSubagentComposerLane` / `wireSubagentLaneTerminals` | 发送/中止分流到 `session.subagentAction` |
+| L3-9 | 二级 tab 条 + 关闭编排 | `SubagentTab.vue` 的 `<ConversationPane>` tab 条（`#strip-item` 槽）+ `useSubagentDrawerTabs.ts` 的 `activate` / `close` / `reopenLastClosed`（`close` 空态调 `clearSubagentSelection`） | 多 subagent 并行、关最后二级 tab 保留抽屉空态（不再关空收敛） |
+| L3-10 | 状态分支（coarse / 错误含 outcome / 已停诊断 / 只读行） | `SubagentTab.vue`（`coarseHintVisible` / `loadError` / `channelStopped` / `composerVisible` 分支） | 非 pi 引擎降级语义专属 |
+| L3-11 | selection 分区写入 | `core/domain/drawer/selection/subagent.ts` 的 `useSubagentSelection` / `setSubagentView` / `clearSubagentViewFor` + `drawer/coordination.ts` 的 `openSubagent` / `clearSubagentSelection` | `selectedSubagentId` per-session 分区 |
+| L3-12 | 数据编排三件套 | `useSubagentTabData.ts`(179) + `useSubagentDrawerTabs.ts`(87) + `useSubagentModel.ts`(308) | 虚拟 id 三段式管线 + 模型切换回执 |
 
 ### 4.3 插件化改造方案（可行度：低，仅标题栏可迁）
 
@@ -432,7 +429,7 @@ agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口
    **这是 subagent 域真正的护城河：内容不是声明式 UI，是「另一个会话的完整对话」。**
 2. **composer 车道不可表达**：`text-input` 只有 `value` + `onUiEvent`（值变更回传），
    没有「提交」动作语义（`extension-protocol/src/core/types.ts:126-134`）；而 lane 需要发送 / 跟随 / 中止三种终端
-   （`wireSubagentLaneTerminals`，`subagent-composer-lane.ts:177`）。
+   （`wireSubagentLaneTerminals`，`subagent-composer-lane.ts`）。
 
 可行部分（收益明确但都不足以整 tab 迁出）：
 
@@ -531,7 +528,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 3. **会制造第三套 subagent 容器**：现有两套（drawer tab / overlay agent drawer），
    加一套 = 同一个 `MessageStream` 挂载点变三处，`streamScope` 隔离矩阵从 2×2 变 3×3，
    `useSubagentTabData` 的 scope token 语义进一步复杂化（现已需防「drawer 与 overlay 互停订阅」，
-   `useSubagentTabData.ts:53-58` 注释）。
+   `useSubagentTabData.ts` 的 `SubagentTabDataDeps.streamScope` 注释）。
 4. **本层收益与成本倒挂**：进一级 tab 只换来「不用先开 run 就能看 agent」，
    而该需求已被「托盘行点击 → drawer」覆盖（层 1 L1-6）。
 
@@ -547,7 +544,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 
 ## 6 规模统计
 
-全部数字为 `wc -l` 实测（2026-10-24，工作树当前状态）。
+全部数字为 `wc -l` 实测（2026-10-24 基线；L3 各文件行数与 L3 小计/合计已于 2026-12-30 重测）。
 
 ### 6.1 分层源码规模
 
@@ -555,9 +552,9 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 |---|---:|---:|---:|
 | L1 composer 入口 | 6 | 1834 | 6 |
 | L2 对话流行内 | 13 | 3572 | 5 |
-| L3 drawer 一级 tab | 12 | 3137 | 12 |
+| L3 drawer 一级 tab | 12 | 3112 | 12 |
 | L4 overlay 一级 tab | 6 | 1541 | 6 |
-| 合计 | 37 | 10084 | 29 |
+| 合计 | 37 | 10059 | 29 |
 
 分层明细：
 
@@ -582,18 +579,18 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 | L2 | `composables/features/chat/useBackgroundWork.ts` | 40 |
 | L2 | `composables/effects/useMessageEffects.ts` | 279 |
 | L2 | `core/coordination/route-inbound.ts` | 501 |
-| L3 | `panel/SubagentTab.vue` | 332 |
-| L3 | `stores/subagent.ts` | 549 |
-| L3 | `composables/panel/useSubagentTabData.ts` | 213 |
+| L3 | `panel/SubagentTab.vue` | 316 |
+| L3 | `stores/subagent.ts` | 547 |
+| L3 | `composables/panel/useSubagentTabData.ts` | 179 |
 | L3 | `composables/panel/useSubagentDrawerTabs.ts` | 87 |
-| L3 | `composables/features/subagent/useSubagentModel.ts` | 396 |
-| L3 | `composables/panel/subagent-composer-lane.ts` | 195 |
-| L3 | `packages/core/src/domain/drawer/types.ts` | 45 |
-| L3 | `packages/core/src/domain/drawer/registry.ts` | 178 |
-| L3 | `core/domain/drawer/coordination.ts` | 158 |
-| L3 | `core/domain/drawer/selection/subagent.ts` | 78 |
-| L3 | `ui/features/drawer/DrawerPanel.vue` | 285 |
-| L3 | `components/workspace/PanelContainer.vue` | 554 |
+| L3 | `composables/features/subagent/useSubagentModel.ts` | 308 |
+| L3 | `composables/panel/subagent-composer-lane.ts` | 182 |
+| L3 | `packages/core/src/domain/drawer/types.ts` | 78 |
+| L3 | `packages/core/src/domain/drawer/registry.ts` | 229 |
+| L3 | `core/domain/drawer/coordination.ts` | 220 |
+| L3 | `core/domain/drawer/selection/subagent.ts` | 94 |
+| L3 | `ui/features/drawer/DrawerPanel.vue` | 324 |
+| L3 | `components/workspace/PanelContainer.vue` | 548 |
 | L4 | `workflow-viz/overlay/WorkflowVizOverlay.vue` | 588 |
 | L4 | `workflow-viz/overlay/WorkflowVizOverlayHost.vue` | 307 |
 | L4 | `workflow-viz/overlay/workflow-viz-overlay.ts` | 227 |
@@ -772,7 +769,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `log-report-router` 46 
 | K2 | `list-tree` 信息密度不足以承载当前托盘行 | 托盘行有 6 类信息（引擎 icon / spinner / agent / slug / 3 个统计 / task 摘要）；`TreeItem` 只有 `label`+`status`+`icon`+`children` | 拼成单 label（`agent · slug · Nt · Nk · Ns`）+ 第三行用 `children` 嵌套；或接受密度下降 |
 | K3 | 撤销宿主 built-in 分支会丢现有端到端测试 | L1 测试 3094 行 4 文件全部针对 built-in 三件；迁 widget 后需重写为 widget 区测试 | 分两 commit：先加 widget 推送并行跑，再删 built-in 分支 + 迁移测试 |
 | K4 | 两套托盘机制并存期计数可能双显 | widget 区与 built-in 区同时渲染 subagent 条目 = 两个按钮 | 灰度期用 `aggregated` 档或 flag 门控；切换时同步删 built-in |
-| K5 | `subagent:` 虚拟 id 的 `MessageStream` 复用 | 独立 `streamScope` 已存在，若再加容器需谨慎 | 复用 `useSubagentTabData` 的 `streamScope` 参数（`deps` 已支持，`:58`） |
+| K5 | `subagent:` 虚拟 id 的 `MessageStream` 复用 | 独立 `streamScope` 已存在，若再加容器需谨慎 | 复用 `useSubagentTabData` 的 `streamScope` 参数（`deps` 已支持，`SubagentTabDataDeps.streamScope`） |
 
 ---
 
@@ -837,7 +834,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `log-report-router` 46 
 理由见 §4.3（`MessageStream` 不可替代）与 §5.3（语义层级错配）。
 替代动作（低成本、收益明确）：
 
-- **层 3 标题栏容器化（已退役）**：原标题栏（`SubagentTab.vue:80-150`）已随 drawer-restyle G9/F18-F21 删除，
+- **层 3 标题栏容器化（已退役）**：原标题栏（`SubagentTab.vue`，已删除）已随 drawer-restyle G9/F18-F21 删除，
   模型入口/来源 badge 迁入 Composer subagent 通道（`useSubagentChannel.ts`；身份由二级 tab 短名/title 承载，
   子代理 composer 不渲染指标/统计行）；若仍要容器化需针对 composer
   通道内元信息块评估 `ViewHost` 挂载点（如 `drawer.tab.header`）。前置：`registerMountPoints`
@@ -863,5 +860,4 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `log-report-router` 46 
   （R37 托盘固定 / R39 customType 硬编码 / G4 drawer tab 集未注册）
 - [docs/architecture/extension-gui-protocol.md](../../architecture/extension-gui-protocol.md)——GuiComponent 渲染协议
 - [docs/extensions/subagents/architecture.md](../../extensions/subagents/architecture.md)——subagent 包拓扑与机制落点
-- [docs/extensions/subagents/engine-development-guide.md](../../extensions/subagents/engine-development-guide.md)——引擎契约
 - `docs/domain-model.md`——本域未登记（无聚合/不变量条目），若改造涉及状态机需补登

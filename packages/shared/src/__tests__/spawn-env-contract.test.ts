@@ -18,12 +18,11 @@ import {
 import { ENV_WHITELIST_PREFIXES } from '../constants'
 
 describe('SPAWN_ENV_OUTBOUND_DENY_LIST 出站剥除清单', () => {
-  it('成员清单锁定：首版 2 实证害项 + [M3 D4/D6] TAIJI_ENGINE_RAW_MIRROR + [§6.1] TAIJI_RUNTIME_ID（runtime 实例标识，生命周期标志族）', () => {
-    expect(SPAWN_ENV_OUTBOUND_DENY_LIST).toHaveLength(4)
+  it('成员清单锁定：首版 2 实证害项 + [§6.1] TAIJI_RUNTIME_ID（runtime 实例标识，生命周期标志族）', () => {
+    expect(SPAWN_ENV_OUTBOUND_DENY_LIST).toHaveLength(3)
     expect([...SPAWN_ENV_OUTBOUND_DENY_LIST]).toEqual([
       'TAIJI_AGENT_PACKAGED',
       'TAIJI_RUNTIME_TOKEN',
-      'TAIJI_ENGINE_RAW_MIRROR',
       'TAIJI_RUNTIME_ID',
     ])
   })
@@ -42,11 +41,10 @@ describe('SPAWN_ENV_OUTBOUND_DENY_LIST 出站剥除清单', () => {
 describe('SPAWN_ENV_FORWARD_REFERENCE 参考清单（文档性质，不参与过滤）', () => {
   const names = SPAWN_ENV_FORWARD_REFERENCE.map(entry => entry.name)
 
-  it('含 B 组四项', () => {
+  it('含 B 组三项', () => {
     expect(names).toContain('PI_CODING_AGENT_DIR')
     expect(names).toContain('TAIJI_AGENT_DEBUG')
     expect(names).toContain('TAIJI_GLOBAL_AGENTS_DIR')
-    expect(names).toContain('TAIJI_ZCODE_CLI')
   })
 
   it('每条目均带 injectionPath 与非空消费锚点', () => {

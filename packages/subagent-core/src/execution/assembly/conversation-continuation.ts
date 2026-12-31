@@ -22,10 +22,7 @@
 // 通知门（notifyGateAllowsDelivery）双闸消费：成功分支 route 前 + 失败分支独立
 // 载荷发出前（B#19 投递门照迁移），与 onRunSettled 的 status 终态侧正交双闸。
 
-import type {
-  AgentOutcome,
-  ResumeAnchor,
-} from "@zhushanwen/subagent-engine-sdk";
+import type { AgentOutcome, ResumeAnchor } from "../pi/types.ts";
 
 import { toErrorMessage } from "../../core/error-message.ts";
 import { getLogger } from "../../core/logger.ts";
@@ -35,9 +32,8 @@ import { tryEnterRunning } from "../persistence/subagent-execution.ts";
 // 回合结束 outcome 入参（权威定义在 subagent-finalize.ts，本文件 re-export 供 host 契约引用；
 // subagent-finalize 不反向依赖本模块，无循环）。
 import { type SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
+import { type SubagentTurnExpectation, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 export type { SubagentTurnSettlementOutcome };
-import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
-import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 import { type BgNotifyRecord, notifyGateAllowsDelivery } from "../notify/notifier.ts";
 // [subagent-message-steer] 忙时受理的持久承诺队列（store 端口宿主注入；本模块只消费）。
 import {
@@ -61,7 +57,7 @@ const logger = getLogger("subagents");
  *  ——zcode 无 steer 通道、无锚不尝试 steer，均非本 helper 的合法输入面）。 */
 function piAnchorSessionFile(record: SubagentState): string | undefined {
   const anchor = transcriptAnchorOf(record);
-  return anchor !== undefined && anchor.engine === "pi" ? anchor.sessionFile : undefined;
+  return anchor !== undefined ? anchor.sessionFile : undefined;
 }
 
 /**
@@ -123,12 +119,6 @@ export function buildReopenSummaryPrompt(input: {
  * 两引擎恒 'shared'，锚点补全 handle 无需池定位。
  */
 export function resumeAnchorOf(record: SubagentState): ResumeAnchor {
-  const anchor = transcriptAnchorOf(record);
-  if (anchor !== undefined && anchor.engine === "zcode") {
-    return {
-      sessionRef: { sessionId: anchor.sessionId, dbPath: anchor.dbPath },
-    };
-  }
   return {
     sessionRef: {
       subagentId: record.id,
@@ -177,8 +167,10 @@ export interface ContinuationHost {
   /** 泛化派发主干（D6：kickOffChatTurn 共享部分——pool acquire / stream / chat 键
    *  组装），应答经 handlers 回流。 */
   dispatchChatTurn(record: SubagentState, input: ContinuationDispatchInput): void;
-  /** 回合结束记录（settleTurnToIdle wrapper，D7 outcome 入参）。 */
-  finalizeTurnOutcome(record: SubagentState, outcome: SubagentTurnSettlementOutcome): Promise<void>;
+  /** 回合结束记录（settleTurnToIdle wrapper，D7 outcome 入参 + R3 写点门）。
+   *  返回 false = 未落定（record 不在内存 / CAS 拒绝 / pending-hold 挂起）——调用方
+   *  必须跳过完成通知等收尾副作用。 */
+  finalizeTurnOutcome(record: SubagentState, outcome: SubagentTurnSettlementOutcome, gate?: SubagentTurnWriteGate): Promise<boolean>;
   /** 成功完成通知（toNotifyRecord 检查映射 + notify——正文权威 = record.result）。
    *  [collect 退役] 原 collectCoordinator.route（async 直通/sync 批缓冲双路）收敛为
    *  单一 async 直通路径。 */
@@ -187,10 +179,7 @@ export interface ContinuationHost {
   notifyRecord(record: BgNotifyRecord): void;
   /** 红线②派发前兜底：镜像在途子进程活着 → kill 等退出（引擎存活期状态错配）。 */
   killStaleChild(subagentId: string): Promise<void>;
-  /** [modeless 波1] message 资格的引擎能力轴判据（conversation 位；unsupported /
-   *  未注册 = false）——与 record 形态无关（万物可续，无升级概念）。 */
-  engineSupportsConversation(record: SubagentState): boolean;
-  /** D4 resume 格的宿主侧：resume 后的 record register + 迁移上报（entry 落盘）。 */
+  
   resumeClosedRecord(record: SubagentState): void;
   /** [U4 / §3.2.3] reopen 降级原语接线（store.markReopened）：锚失效降级路径的同 id
    *  带历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘。
@@ -202,7 +191,7 @@ export interface ContinuationHost {
   /** 回合开始簿记（store.startTurn：status=running + result/stopReason 清除 +
    *  迁移上报 entry 落盘——[U2b 修复回合/D2] 收敛原 dispatchTurnAsync 三行现场写；
    *  [U6/D4] stopReason 清点随回合开始清点族扩字段）。 */
-  startTurn(record: SubagentState): void;
+  startTurn(record: SubagentState, gate?: SubagentTurnWriteGate): void;
   /**
    * [U5 / §3.2.5 worktree 续聊重建] 绑定丢失的自动重建（worktree-manager reconstruct）：
    * 三失败形态在 outcome 判别联合内表达（形态③ IO 错 = throw 响亮）。
@@ -335,6 +324,9 @@ export class ConversationContinuation {
         // 同 clientUuid 历史承诺命中：原承诺的生命周期（已 steer / 留守待补投）独立
         // 运作，本调用不再重复插播（二次 steer = 模型上下文双份注入）。回执 queued +
         // deduped 标记（原承诺若已 steer，形态由其自身 verdict 兑现，与本调用无关）。
+        // 原承诺已兑现（终局，投影态 delivered）：不会再投递，按已送达报 dispatched——
+        // 不把「已投递且不会再投」误报成 queued（stateOf 投影单源）。
+        if (this.queue.stateOf(id) === "delivered") return { delivery: "dispatched", deduped: true };
         return { delivery: "queued", deduped: true };
       }
       const sessionFile = piAnchorSessionFile(record);
@@ -348,8 +340,9 @@ export class ConversationContinuation {
           if (issued) {
             this.queue?.markSteered(id, steerOffset);
           } else {
-            // 写入落空（无活跃子进程 / stdin 死 / 协议错误）：承诺留守 queued 形态
-            //（下一回合边界 / 启动重放补投），留痕在宿主 issueChatSteer 侧。
+            // 写入落空（无活跃子进程 / stdin 死 / 协议错误）= deferral 事实（恒等转移：不
+            // 回退 attempted、不产 failed——本通道无 reason 事实），承诺留守待下一回合边界 /
+            // 启动重放补投，留痕在宿主 issueChatSteer 侧。
             this.queue?.demoteSteered(id);
           }
         });
@@ -381,7 +374,6 @@ export class ConversationContinuation {
     if (record.closedReason !== undefined) return false;
     if (record.origin === "workflow") return false;
     if (this.activeRunId !== undefined) return false;
-    if (!this.host.engineSupportsConversation(record)) return false;
     const pending = this.queue?.pendingEntries() ?? [];
     if (pending.length === 0) return false;
     if (record.status !== "running") {
@@ -432,7 +424,7 @@ export class ConversationContinuation {
    * dispatchTurnAsync isStaleTurnArrival）先行拦截迟到应答——本方法到达的应答
    * 已保证属于当前在途回合。
    */
-  onRunSettled(outcome: AgentOutcome): void {
+  onRunSettled(outcome: AgentOutcome, expectation?: SubagentTurnExpectation): void {
     this.clearActiveTurn();
     // [subagent-message-steer] 落定边沿 steer 消费裁决（终态检查之前——已终态化
     // record 的已消费承诺也要兑现，close 回执 pending:N 才不虚报）：已消费 → 兑现，
@@ -446,22 +438,22 @@ export class ConversationContinuation {
       // → 回合落定 rec.lastTurn）——判定分类、「正常收尾」派生判据、接管三态、usage 快照
       // 与观察性事实不因 chat 域载体丢失。
       voidTurnFinalChain(
-        this.settleTurnFailed(outcome.error, settlementFactsOf(outcome)),
+        this.settleTurnFailed(outcome.error, settlementFactsOf(outcome), expectation, outcome.bashPendingTaskIds),
         "settleTurnFailed (onRunSettled)",
       );
       return;
     }
-    voidTurnFinalChain(this.settleTurnSuccess(outcome), "settleTurnSuccess (onRunSettled)");
+    voidTurnFinalChain(this.settleTurnSuccess(outcome, expectation), "settleTurnSuccess (onRunSettled)");
   }
 
   /** run reject（prepare 期失败——进程创建前）：合成失败回合末分流。 */
-  onTurnRejected(err: unknown): void {
+  onTurnRejected(err: unknown, expectation?: SubagentTurnExpectation): void {
     this.clearActiveTurn();
     // [subagent-message-steer] 落定边沿 steer 消费裁决（prepare 期失败同样可能已
     // 发生 steer 等待窗——裁决同 onRunSettled 口径）。
     this.queue?.settleVerdict(piAnchorSessionFile(this.record));
     if (this.record.status !== "running") return;
-    voidTurnFinalChain(this.settleTurnFailed(toErrorMessage(err)), "settleTurnFailed (onTurnRejected)");
+    voidTurnFinalChain(this.settleTurnFailed(toErrorMessage(err), undefined, expectation), "settleTurnFailed (onTurnRejected)");
   }
 
   /** acquire 被打断/排队窗取消（无 run 产生）：不终态化、不通知（无后续派发）。 */
@@ -517,22 +509,22 @@ export class ConversationContinuation {
         // [U4] 锚字段缺失（从未开跑）：全新 session 直派；无历史回合可摘要（binding
         // 只在首回合 run 后存在），不注入 reopen 摘要。
         freshSession = true;
-      } else if (summaryPrefix === undefined && anchor?.engine === "pi" && !isAnchorResolvable(record)) {
-        // [U4] 续回合窗口内 pi transcript 文件被回收：全新 session 直派 + 摘要注入。
-        // 完整 reopen 降级（markReopened 世代推进）只在 idle-message 路径
-        //（resumeOrThrow）发生；本分支不推进世代（markReopened CAS 仅收 idle，
-        // U2 原语契约领地外不可放宽；round 连续保持通知去重键单调，磁盘一致性由
-        // run 应答回填 writeBindingForRecord 保证）——偏差登记见实现单元报告。
-        //
-        // [锚判据收窄] 与 resumeOrThrow 同判据（neverRan = turnCount===0，语义详见
-        // 其注）：首回合 flush 前中止/spawn 失败的 record 按「从未开跑」全新 session
-        // 直派，不注入摘要（「transcript 被回收」表述对从未落盘的文件是误导）；
-        // 跑过多回合后的真实回收（turnCount≥1，跨重启 fold 恢复）仍走摘要注入。
-        //
-        // [U3] zcode 锚不进本降级：库派生预检查对 zcode 系统性误判（app-server 入库
-        // 滞后于 create 应答，分钟级窗 + 部分行永不入库——详见 resumeOrThrow 注），
-        // 误触发会丢 resume 通道。zcode 锚活性由引擎真实 resume 结果承担（失败时
-        // 引擎注入锚失效声明段），此处带锚正常派发。
+      } else if (summaryPrefix === undefined && anchor !== undefined && !isAnchorResolvable(record)) {
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
         freshSession = true;
         if (record.turnCount !== 0) {
           summaryPrefix = this.reopenSummaryFor(record);
@@ -622,7 +614,12 @@ export class ConversationContinuation {
     // 落盘让 GUI 派生缓存失效、从 waiting 切回 spinner。U1 原语簿记为原三行现场写
     // 的超集，多出 notifyChange 刷新）。record 不在 store 内存的形态 = false 旁路
     // debug 留痕（生产链路 Continuation 绑定的 record 恒在册）。
-    this.host.startTurn(record);
+    // [R3 写点 CAS] 回合期望元组在回合启动处捕获（与结算透传同一元组）。
+    const turnExpectation: SubagentTurnExpectation = {
+      reopenGeneration: record.reopenGeneration ?? 0,
+      turn: record.turnIndex ?? 0,
+    };
+    this.host.startTurn(record, { expect: turnExpectation });
     const concludeTurn = (): void => {
       recordSignal.removeEventListener("abort", onRecordAbort);
     };
@@ -661,12 +658,12 @@ export class ConversationContinuation {
           onSettled: (outcome) => {
             concludeTurn();
             if (isStaleTurnArrival("onSettled")) return;
-            this.onRunSettled(outcome);
+            this.onRunSettled(outcome, turnExpectation);
           },
           onRejected: (err) => {
             concludeTurn();
             if (isStaleTurnArrival("onRejected")) return;
-            this.onTurnRejected(err);
+            this.onTurnRejected(err, turnExpectation);
           },
           onAbandoned: () => {
             concludeTurn();
@@ -786,9 +783,23 @@ export class ConversationContinuation {
 
   /** 成功分支：回合结束记录（success）→ notifyGate 三元组门 → route（次序：route 晚于簿记）
    *  （v13.1 D1：closeAfterRound 归档消费已删——close 改忙时拒绝，无收尾回合归档）。 */
-  private async settleTurnSuccess(outcome: AgentOutcome): Promise<void> {
+  /**
+   * [R3 A10] 写点门：expect 由派发期捕获；pendingBashTaskIds 用引擎回报的「本次回合
+   * 在册集合」作权威（旧引擎/无该事实 = undefined → 由 store 原语回退读盘现算）。
+   */
+  private turnGate(
+    expectation: SubagentTurnExpectation | undefined,
+    pendingBashTaskIds?: readonly string[],
+  ): SubagentTurnWriteGate {
+    return {
+      ...(expectation !== undefined ? { expect: expectation } : {}),
+      ...(pendingBashTaskIds !== undefined ? { pendingBashTaskIds } : {}),
+    };
+  }
+
+  private async settleTurnSuccess(outcome: AgentOutcome, expectation?: SubagentTurnExpectation): Promise<void> {
     const record = this.record;
-    await this.host.finalizeTurnOutcome(record, {
+    const settled = await this.host.finalizeTurnOutcome(record, {
       kind: "success",
       content: outcome.content,
       // [§3.3.3/§3.3.1 P6] 收尾边沿事实（停因原值/重试计数/接管三态/usage 快照/
@@ -796,7 +807,10 @@ export class ConversationContinuation {
       // settleTurn handled 分支（stopReason 不写 + 结清 no_result + 通知接管
       // 分支）由此可达。
       ...settlementFactsOf(outcome),
-    });
+    }, this.turnGate(expectation, outcome.bashPendingTaskIds));
+    // [R3 MF-3] 未落定（CAS 拒绝 / held 挂起）不得发完成通知（held 时 status 仍
+    // running、result 未落盘）。
+    if (!settled) return;
     // 成功通知：「门 → 直发」双闸（[v13.1 D1] closeAfterRound 挂起机制已删——
     // 归档只发生在 close 的立即路径（idle / 无在途执行 / force），本通知与归档无
     // 时序耦合；正文权威 = record.result = 本回合 content）。
@@ -818,13 +832,16 @@ export class ConversationContinuation {
   private async settleTurnFailed(
     reason: string,
     facts?: SubagentSettlementFacts,
+    expectation?: SubagentTurnExpectation,
+    pendingBashTaskIds?: readonly string[],
   ): Promise<void> {
     const record = this.record;
-    await this.host.finalizeTurnOutcome(record, {
+    const settled = await this.host.finalizeTurnOutcome(record, {
       kind: "failed",
       reason,
       ...(facts ?? {}),
-    });
+    }, this.turnGate(expectation, pendingBashTaskIds));
+    if (!settled) return;
     if (!notifyGateAllowsDelivery(record)) {
       return;
     }
@@ -844,8 +861,8 @@ export class ConversationContinuation {
       ...(record.model !== undefined ? { model: record.model } : {}),
       error: `round did not complete: ${reason}`,
       ...(record.lastTurn?.failure !== undefined ? { lastTurnFailure: record.lastTurn.failure } : {}),
-      ...(record.lastTurn?.engineStopReason !== undefined
-        ? { lastTurnStopReason: record.lastTurn.engineStopReason }
+      ...(record.lastTurn?.stopReason !== undefined
+        ? { lastTurnStopReason: record.lastTurn.stopReason }
         : {}),
       startedAt: record.startedAt,
       endedAt: Date.now(),
@@ -899,8 +916,8 @@ export class ConversationContinuation {
     // 恢复（内存侧无递增写点）——真实「transcript 被回收」（跑过多回合后重启再续聊）
     // turnCount≥1 仍走完整 reopen 降级。
     const neverRan = record.turnCount === 0;
-    if (anchor !== undefined && anchor.engine === "pi" && !isAnchorResolvable(record) && !neverRan) {
-      // 摘要快照先于 markReopened（后者 round 归零——摘要须反映重开前的历史回合数）。
+    if (anchor !== undefined && !isAnchorResolvable(record) && !neverRan) {
+      
       const summary = buildReopenSummaryPrompt({
         id: record.id,
         task: record.task,
@@ -926,12 +943,9 @@ export class ConversationContinuation {
         );
       }
     }
-    // [modeless 波1·升级路径删除] chatMode 置位格消亡——「模式」不是 record 状态。
-    // 引擎能力轴的 message 资格检查保留（与 record 无关：pi native / zcode cold
-    // 均可续；unsupported 引擎硬拒 + fork/重派指引，防续聊行为悬空）。
-    if (!this.host.engineSupportsConversation(record)) {
-      throw engineConversationMessageUnsupportedError(resolveEngineRouteId(record, record.id));
-    }
+    
+    
+    
     if (!tryEnterRunning(record)) {
       // 判据刚确认 idle——竞态窗口（close/cancel 抢先翻位）的防御分支。
       throw new Error(

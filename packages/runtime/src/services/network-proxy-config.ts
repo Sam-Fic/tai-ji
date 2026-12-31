@@ -2,7 +2,7 @@
  * LLM 网络代理配置域（runtime 侧：配置 RMW 读写 + 统计读侧聚合 + 测试连接两段探测）。
  *
  * 配置文件 = ${PI_CODING_AGENT_DIR}/config/network-proxy-ext-config.json（与
- * @zhushanwen/pi-network-proxy extension 的 llm-shared getConfigPath('network-proxy')
+ * @zhushanwen/pi-provider networkProxy 子系统的 llm-shared getConfigPath('network-proxy')
  * 路径契约对齐）；RMW / 锁协议走共享基建 ext-config-rmw.ts（与 smart-context / rename
  * 同款跨进程形态，写入 mode 0o600——凭据与 pi auth.json 同安全模型，设计
  * llm-network-proxy §3.3 决策 3）。

@@ -144,13 +144,13 @@ try {
       block('GUI 层构造法（U6 执行）',
         '1. install-mock-pi --scenario repro-dismiss-no-persist → 真机走 S1 至审批条 ready；\n2. 点「忽略」→ 断言审批条未整条消失（降级分支 plan-review-degraded 出现）；\n3. CDP 断言（负向）：suppress 断言此处**应红**（现版确实闪 degraded——基线期是症状，修复后转绿）；\n4. 结束 restore 三证恢复。'),
       block('代码锚点', anchor('packages/renderer/src/components/panel/plan/PlanReviewBar.vue', /reviewState|shouldRender/) + '\n' +
-        anchor('extensions/universal/plan/src/tool.ts', /The review was cancelled/)),
+        anchor('extensions/universal/goal/src/plan/tool.ts', /The review was cancelled/)),
     ].join('\n'));
   }
 
   // ═══ F2 忽略语义自相矛盾：agent 收到「停止等待」，UI 显示「等待 agent」 ═══
   {
-    const extCopy = anchor('extensions/universal/plan/src/tool.ts', /The review was cancelled/, 2);
+    const extCopy = anchor('extensions/universal/goal/src/plan/tool.ts', /The review was cancelled/, 2);
     const zhCopy = anchor('packages/renderer/src/i18n/locales/zh-CN/plan.ts', /waitingResubmit|degradedRecoverHint/, 4);
     const enCopy = anchor('packages/renderer/src/i18n/locales/en-US/plan.ts', /waitingResubmit|degradedRecoverHint/, 4);
     const ok = extCopy.includes('The review was cancelled') && zhCopy.includes('等待 agent 重新提交') && enCopy.includes('remind the agent');
@@ -181,7 +181,7 @@ try {
     m.proc.kill('SIGKILL');
     // 「重开 session」= 对同一持久文件重新派生（E3 的 reconstructPlanState 读同一条 entry）
     const probe = deriveProbe(session);
-    const e3 = anchor('extensions/universal/plan/src/index.ts', /reviewState === "awaiting"|reviewState === "revising"|reviewStateSource = "resubmit"|E3/, 8);
+    const e3 = anchor('extensions/universal/goal/src/plan/index.ts', /reviewState === "awaiting"|reviewState === "revising"|reviewStateSource = "resubmit"|E3/, 8);
     const ok = probe.view?.reviewState === 'awaiting' && e3.includes('reviewState === "awaiting"');
     record('F3', ok, `持久态 reviewState=${JSON.stringify(probe.view?.reviewState)} 经重开派生仍存活 + E3 恢复分支条件成立 → steer 重挂（复活链完备）`);
     sections.push([
@@ -265,7 +265,7 @@ try {
       block('GUI 层构造法（U6 执行）',
         '1. install-mock-pi --scenario repro-exec-form-pending → 走 S1 至审批条 ready；2. 点「确认执行」→ 表单挂起；3. 断言状态带阶段点停在③（基线期为症状②闪退，修复后 S5「无阶段倒退」转绿）。'),
       block('代码锚点',
-        anchor('extensions/universal/plan/src/tool.ts', /persistPlanState\(pi, state\);|const choice = await resolveCompleteChoice/, 6) + '\n' +
+        anchor('extensions/universal/goal/src/plan/tool.ts', /persistPlanState\(pi, state\);|const choice = await resolveCompleteChoice/, 6) + '\n' +
         anchor('packages/renderer/src/stores/plan-store.ts', /export function derivePlanStage|reviewState === 'awaiting'|return 'writing'/, 6)),
     ].join('\n'));
   }

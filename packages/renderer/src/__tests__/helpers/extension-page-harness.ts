@@ -29,6 +29,7 @@ export interface ExtensionApiMock { // oe-exempt:20260930:test:测试 mock 的�
   fetchRecommended: Mock
   onExtensions: Mock
   toggle: Mock<() => Promise<{ extensions: ExtensionItem[] }>>
+  toggleFeature: Mock<() => Promise<{ extensions: ExtensionItem[] }>>
   install: Mock
   installDir: Mock
   installGitRepository: Mock
@@ -47,6 +48,7 @@ export const extensionApiMock: ExtensionApiMock = {
   fetchRecommended: vi.fn(() => Promise.resolve([])),
   onExtensions: vi.fn(() => () => {}),
   toggle: vi.fn((): Promise<{ extensions: ExtensionItem[] }> => Promise.resolve({ extensions: [] })),
+  toggleFeature: vi.fn((): Promise<{ extensions: ExtensionItem[] }> => Promise.resolve({ extensions: [] })),
   install: vi.fn(() => Promise.resolve()),
   installDir: vi.fn(() => Promise.resolve()),
   installGitRepository: vi.fn(() => Promise.resolve()),
@@ -71,6 +73,7 @@ function wireExtensionTransport(): void {
   provideSettingsTransport(makeSettingsTransportStub({
     fetchRecommendedExtensions: extensionApiMock.fetchRecommended,
     toggleExtension: extensionApiMock.toggle,
+    toggleExtensionFeature: extensionApiMock.toggleFeature,
     installExtension: extensionApiMock.install,
     installExtensionDir: extensionApiMock.installDir,
     installExtensionGitRepository: extensionApiMock.installGitRepository,

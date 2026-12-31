@@ -20,6 +20,7 @@ import {
   checkReverseCoverage,
   checkDependencyClosure,
   checkExportsKeyCoverage,
+  checkPublishConfigTargets,
   exportsKeyCovers,
   runGuard,
 } from '../check-publish-surface.mjs'
@@ -476,6 +477,107 @@ describe('checkExportsKeyCoverage（检查项 5：顶层 exports 键集 ⊆ publ
       expect(exportsKeyCovers('./*', './workflows/*')).toBe(true)
       expect(exportsKeyCovers('./workflows/*/*', './workflows/*')).toBe(false)
     })
+  })
+})
+
+describe('checkPublishConfigTargets（检查项 6：publishConfig 指针目标存在性）', () => {
+  const DIR = (root) => join(root, 'packages', 'p')
+  it('publishConfig 缺席 → 绿（无替换发生，不参与检查）', () => {
+    expect(checkPublishConfigTargets('/nonexistent', undefined)).toEqual([])
+  })
+  it('main/module/types 与 exports 目标指向实际不存在的 .mjs/.d.mts → 五条全红（含 ERR_MODULE_NOT_FOUND 与修复指引）', () => {
+    const root = makeRepo({
+      'packages/p/package.json': pkgJsonOf({
+        publishConfig: {
+          main: 'dist/index.mjs',
+          module: 'dist/index.mjs',
+          types: 'dist/index.d.mts',
+          exports: { '.': { types: './dist/index.d.mts', import: './dist/index.mjs' } },
+        },
+      }),
+      'packages/p/dist/index.js': 'export {}',
+      'packages/p/dist/index.d.ts': 'export {}',
+    })
+    try {
+      const problems = checkPublishConfigTargets(DIR(root), {
+        main: 'dist/index.mjs',
+        module: 'dist/index.mjs',
+        types: 'dist/index.d.mts',
+        exports: { '.': { types: './dist/index.d.mts', import: './dist/index.mjs' } },
+      })
+      expect(problems.length).toBe(5)
+      expect(problems[0]).toContain('publishConfig.main 指向 "dist/index.mjs" 在磁盘上不存在')
+      expect(problems[0]).toContain('ERR_MODULE_NOT_FOUND')
+      expect(problems[0]).toContain('tsup format=esm')
+      expect(problems.some((p) => p.includes('publishConfig.exports["."].import'))).toBe(true)
+      expect(
+        checkPublishConfigTargets(DIR(root), {
+          main: 'dist/index.js',
+          module: 'dist/index.js',
+          types: 'dist/index.d.ts',
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+        }),
+      ).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+  it('exports 通配目标按静态前缀目录判定：目录含文件绿、缺失红', () => {
+    const root = makeRepo({ 'packages/p/workflows/a.js': 'export {}' })
+    try {
+      expect(
+        checkPublishConfigTargets(DIR(root), { exports: { './workflows/*': './workflows/*' } }),
+      ).toEqual([])
+      const problems = checkPublishConfigTargets(DIR(root), { exports: { './missing/*': './missing/*' } })
+      expect(problems.length).toBe(1)
+      expect(problems[0]).toContain('通配目标 "./missing/*" 的静态前缀目录在磁盘上不存在或为空')
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+  it('指针指向空文件 / 目录 → 红', () => {
+    const root = makeRepo({
+      'packages/p/dist/empty.js': '',
+      'packages/p/dist/sub/placeholder.js': 'export {}',
+    })
+    try {
+      const problems = checkPublishConfigTargets(DIR(root), {
+        main: 'dist/empty.js',
+        types: 'dist/sub',
+      })
+      expect(problems.length).toBe(2)
+      expect(problems[0]).toContain('不是非空文件')
+      expect(problems[1]).toContain('不是非空文件')
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+  it('runGuard 全链路：publishConfig 指针缺失 → failures 含指针红；改成实际产物后绿', () => {
+    const root = makeRepo({
+      'packages/p/package.json': pkgJsonOf({
+        files: ['dist/'],
+        publishConfig: { main: 'dist/index.mjs', types: 'dist/index.d.mts' },
+      }),
+      'packages/p/dist/index.js': 'export {}',
+      'packages/p/dist/index.d.ts': 'export {}',
+    })
+    try {
+      const red = runGuard(root)
+      expect(red.failures.length).toBe(2)
+      expect(red.failures[0]).toContain('✗ @fixture/guarded: ')
+      expect(red.failures[0]).toContain('publishConfig.main')
+
+      writeFileSync(
+        join(root, 'packages', 'p', 'package.json'),
+        pkgJsonOf({
+          files: ['dist/'],
+          publishConfig: { main: 'dist/index.js', types: 'dist/index.d.ts' },
+        }),
+      )
+      expect(runGuard(root).failures).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 })
 

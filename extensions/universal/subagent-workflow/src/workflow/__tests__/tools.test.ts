@@ -309,6 +309,27 @@ describe("workflow_control execute", () => {
 		});
 	});
 
+	it("setModel 档位命中后的下游失败：错误输出首行前置 tierTrail（C-P1 溯源行）", async () => {
+		const service = makeService({
+			setModel: vi.fn(async () => {
+				throw new WorkflowOpError("model_unavailable", "Model not in catalog", { reason: "model_unavailable" });
+			}),
+		});
+		const { api, tools } = fakePi();
+		registerWorkflowNextTools(api, makeDeps(service, () => resolved({ provider: "p", modelId: "m" }, 'tier "fast" → "p/m"')));
+		const tool = tools.get("workflow_control")!;
+		let thrown: Error | undefined;
+		try {
+			await tool.execute("t1", { action: "setModel", runId: RUN_ID, model: "fast" });
+		} catch (err) {
+			thrown = err as Error;
+		}
+		expect(thrown).toBeInstanceOf(Error);
+		const lines = thrown!.message.split("\n");
+		expect(lines[0]).toBe('tier "fast" → "p/m"');
+		expect(JSON.parse(lines[1]!)).toMatchObject({ code: "model_unavailable" });
+	});
+
 	it("setModel 缺 model / resolveModel 未解析 → invalid_params，service.setModel 零调用", async () => {
 		const service = makeService();
 		const { api, tools } = fakePi();

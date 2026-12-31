@@ -122,15 +122,6 @@ extraResources:
   # pi Skill 通过绝对路径引用此文件
   - from: dist/runtime/cli.cjs
     to: bin/taiji-settings
-  # subagent 引擎 CLI 包（W9，设计 §3.7 Electron 打包态）：bundle-extensions.mjs
-  # 预先 bundle 到 resources/engines/<id>/（数量 = packages/*-subagent-cli 动态发现，
-  # 不在此写死）；runtime 侧 engine-roots.ts 推导 Resources/engines 绝对路径并经 env
-  # TAIJI_AGENT_ENGINE_ROOTS 显式注入 pi 子进程（不 cwd 探测）。sourcemap 不进产物。
-  - from: resources/engines
-    to: engines
-    filter:
-      - "**/*"
-      - "!**/*.map"
   # 移动壳构建产物（remote-access 静态托管，D3）：packages/mobile-renderer 的 vite
   # 独立 web 构建（base:'./'，outDir 本包 dist，与 electron 加载链无耦合），由
   # build / build:dir 编排在 renderer 构建后先行 `pnpm run build:mobile` 产出。

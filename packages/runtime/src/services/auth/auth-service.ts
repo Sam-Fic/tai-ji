@@ -59,7 +59,7 @@ export class AuthService implements IAuthService {
    * 启动 OAuth login（异步执行，立即返回 started 状态）。
    * 已有进行中 flow 或 provider 无 oauthConfig → 返回 started:false + error。
    * onAuthenticated（可选）：flow 成功把凭据写入 auth.json 后回调（凭据域变更事件，
-   * 供 zcode provider 镜像等联动消费方重跑——见 IAuthService.login 注释）。
+   * 供联动消费方重跑——见 IAuthService.login 注释）。
    */
   login(providerId: string, onAuthenticated?: () => void): { started: boolean; error?: string } {
     const config = this.deps.getOAuthConfig(providerId)
@@ -115,7 +115,7 @@ export class AuthService implements IAuthService {
   /**
    * 写 auth.json 凭证（A1-4 写收敛）：全 runtime 的 auth.json 写入只剩本方法背后那一个
    * 写通道（catalog apiKey 保存 / provider 导入 / legacy 迁移 / OAuth 登录全部经此）。
-   * AuthStorage 的锁语义（@zhushanwen/pi-file-lock/core 统一 mkdir 锁 + 原子写 + 0600）不变，
+   * AuthStorage 的锁语义（@zhushanwen/pi-ext-kit/file-lock/core 统一 mkdir 锁 + 原子写 + 0600）不变，
    * 只是调用点收拢；实例占用守卫（实例文件写锁内裁决）在注入的写通道上。
    */
   async saveCredential(providerId: string, credential: Credential): Promise<void> {
@@ -181,7 +181,7 @@ export class AuthService implements IAuthService {
       if (signal.aborted) return
       this.broadcastAuth('auth.success', { providerId })
       // 凭据域变更事件（login 成功 = auth.json 已写入 oauth 凭据 + models.json apiKey 已清）：
-      // 联动消费方（zcode provider 镜像）在此重跑，事件驱动不做时间轮询（ADR-0122）。
+      // 联动消费方在此重跑，事件驱动不做时间轮询（ADR-0122）。
       // 回调隔离：回调自身抛错不得污染 flow 终态（否则会走 catch 广播 auth.error，与已落盘凭据矛盾）。
       try {
         onAuthenticated?.()

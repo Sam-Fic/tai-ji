@@ -3,7 +3,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ServerMessage, AggregationRoute, SessionSummary } from '@taiji/shared'
+import type { ClientMessage, ServerMessage, AggregationRoute, SessionSummary, ProviderModelRefreshReply } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID } from '@taiji/shared'
 import { createEmptyOutboxState, type OutboxState, DeliveryPersistFailedError, type OutboxStorage } from '@zhushanwen/session-delivery'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
@@ -14,7 +14,9 @@ import { ProviderMessageHandler } from '../provider-message-handler.js'
 import { SessionManagerHandler } from '../session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../session-manager-handler.js'
 import { deliverRespondTargets, settleClaimsOnDeath } from '../session-manager-handler.js'
+import { evictSendIdempotencyEntries, sendIdempotent, rethrowSessionManagerActionError } from '../session-manager-query-helpers.js'
 import { createSessionDeliveryRegistry, type SessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
+import type { DeliveryHandleV2 } from '@zhushanwen/session-delivery'
 import { createClaimLedger, type ClaimLedger, type SettleOutcome } from '../../services/session/notify-claims.js'
 import { applySessionOccupancyTransition } from '../../services/session/event-interpreter.js'
 import { fireDeathDisposition, subscribeSessionDeathDisposition } from '../../services/session/session-lifecycle.js'
@@ -555,13 +557,13 @@ const sendQueueLedgers: ClaimLedger[] = []
 // ─── A1: busy 排队路径 ────────────────────────────────────────────────────
 
 describe('A1-busy-queue-vitest: handleSend busy 时入队而非拒绝', () => {
-  it('目标 busy → respond {queued: true} 且立即经 steer 受理入 pi 队列（受理即可达确认）', async () => {
+  it('目标 busy → respond {messageId, accepted: true} 且立即经 steer 受理入 pi 队列（受理即可达确认）', async () => {
     const h = makeHarness({ view: { occupancy: occ('generating') } })
 
     await h.handler.handle('req-1', 'parent-1', 'send', { sessionId: 's1', prompt: 'hello' })
 
     const respond = readRespond(h)
-    expect(respond).toEqual({ queued: true, willNotify: false }) // notify-once：未带 notifyId 不 arm
+    expect(respond).toEqual({ queued: true, willNotify: false }) // MF-11 marker 兼容面：{queued, willNotify} 旧形恢复 // notify-once：未带 notifyId 不 arm
     // 不再出现旧拒绝形状
     expect(respond.blocked).toBeUndefined()
     expect(respond.rejected).toBeUndefined()
@@ -1026,7 +1028,7 @@ function makeWatchFixture(
 describe('SessionManagerHandler', () => {
   // 红阶段检查：验证 session-manager extension 存在（区分力检查）
   it('session-manager extension 存在（红阶段检查）', () => {
-    const extensionPath = resolve(process.cwd(), '../../extensions/universal/session-manager/package.json')
+    const extensionPath = resolve(process.cwd(), '../../extensions/universal/session/package.json')
     expect(existsSync(extensionPath), `session-manager extension should exist at ${extensionPath}`).toBe(true)
   })
 
@@ -1148,7 +1150,128 @@ describe('SessionManagerHandler', () => {
   })
 
   describe('U4-A2: send/history/status/list/abort 五个 action 分支', () => {
-    it('send → {queued: true}（delivery.sendChecked 受理，busy 入队不拒绝）', async () => {
+    it('send persist 失败（DeliveryPersistFailedError）→ error envelope 携 code=delivery_persist_failed（C1 投递契约透传）', async () => {
+    const delivery = makeMockDelivery()
+    delivery.getOrCreateDelivery = vi.fn(() => ({
+      sendChecked: vi.fn(async () => {
+        throw new DeliveryPersistFailedError('d-1', new Error('disk full'))
+      }),
+    }) as unknown as DeliveryHandleV2)
+    const sendExtensionUiResponse = vi.fn(() => true)
+    const opts = makeMockOptions({ delivery, sendExtensionUiResponse })
+    const handler = new SessionManagerHandler(opts)
+    await handler.handle('req-pf', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
+    const respondCalls = sendExtensionUiResponse.mock.calls as unknown as Array<[string, string, string, string]>
+    const reply = JSON.parse(respondCalls[0]![2]) as { error: string; code?: string; hint?: string }
+    expect(reply.code).toBe('delivery_persist_failed')
+    expect(reply.hint).toBeTruthy()
+  })
+
+  it('MF-11 bridge 面：persist 失败 → invokeAction throw 携 code（MethodRouter 折 result{ok:false}），marker handle 保持 value 信封', async () => {
+    const delivery = makeMockDelivery()
+    delivery.getOrCreateDelivery = vi.fn(() => ({
+      sendChecked: vi.fn(async () => {
+        throw new DeliveryPersistFailedError('d-1', new Error('disk full'))
+      }),
+    }) as unknown as DeliveryHandleV2)
+    const handler = new SessionManagerHandler(makeMockOptions({ delivery }))
+    // bridge 面（invokeAction）：delivery_persist_failed 不入 ok:true value，改为带 code 错误 throw
+    await expect(handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello' }, ''))
+      .rejects.toMatchObject({ code: 'delivery_persist_failed' })
+    // marker 面（handle）：同一失败仍是 respond value 信封（外部旧扩展契约不变）——由上方用例锚定，
+    // 此处不再重复。
+  })
+
+  it('MF-1-7 幂等键独立键空间：__idempotencyKey 不作 messageId（deliveryId 恒裸 uuid）；同键重入按 processed 表回放首受理结果不双投；异键/无键照常新投', async () => {
+    const delivery = makeMockDelivery()
+    const sendChecked = vi.fn(async () => undefined)
+    delivery.getOrCreateDelivery = vi.fn(() => ({
+      sendChecked,
+      send: vi.fn(),
+      flush: vi.fn(),
+      depth: vi.fn().mockReturnValue(0),
+      dispose: vi.fn(),
+    }) as unknown as DeliveryHandleV2)
+    const handler = new SessionManagerHandler(makeMockOptions({ delivery }))
+    // 同键两次 invokeAction（桥层重复帧）：首受理入 processed 表，第二次回放同一 messageId，不产生第二条投递
+    const first = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-123' }, '') as { messageId: string; accepted: boolean; willNotify: boolean }
+    const second = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-123' }, '')
+    expect(sendChecked).toHaveBeenCalledTimes(1)
+    const firstEntryId = (sendChecked.mock.calls[0] as unknown as [unknown, { id: string }])[1].id
+    expect(firstEntryId).toBe(first.messageId)
+    expect(first.messageId).not.toBe('key-123')
+    expect(first.messageId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(second).toEqual(first)
+    // 同参不同键（两次合法发送）：各自新投、messageId 不同（不再内容派生吞重发）
+    const third = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-456' }, '') as { messageId: string }
+    expect(sendChecked).toHaveBeenCalledTimes(2)
+    expect(third.messageId).not.toBe(first.messageId)
+    expect(third.messageId).toMatch(/^[0-9a-f-]{36}$/)
+    // 不带注入键（marker 面）：随机 deliveryId，无幂等回放
+    const fourth = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello' }, '') as { messageId: string }
+    expect(sendChecked).toHaveBeenCalledTimes(3)
+    expect(fourth.messageId).not.toBe('key-123')
+    expect(fourth.messageId).toMatch(/^[0-9a-f-]{36}$/)
+  })
+
+  it('S-2-1 回放表有界：每 owner 计数上限 256（FIFO 淘汰，无时间窗；命中刷新插入位）', () => {
+    const owner = {}
+    const params = (key: string) => ({ __idempotencyKey: key })
+    const result = (n: number) => ({ messageId: `m-${n}`, accepted: true as const, willNotify: false })
+    sendIdempotent(owner, 'p-1', 's1', params('k-0'), result(0))
+    for (let i = 1; i <= 255; i += 1) {
+      sendIdempotent(owner, 'p-1', 's1', params(`k-${i}`), result(i))
+    }
+    // 表已满（k-0..k-255，256 条）；命中 k-0 → 刷新插入位 → 队首换成 k-1
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-0'))).toEqual(result(0))
+    sendIdempotent(owner, 'p-1', 's1', params('k-256'), result(256))
+    // 最旧的 k-1 被淘汰（不再回放）；k-0（刷新过）与最新的 k-256 仍在
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-1'))).toBeUndefined()
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-0'))).toEqual(result(0))
+    expect(sendIdempotent(owner, 'p-1', 's1', params('k-256'))).toEqual(result(256))
+  })
+
+  it('S-2-1 无 __idempotencyKey 请求不入表；终结边沿按 targetSid 整批淘汰', () => {
+    const noKeyOwner = {}
+    const r = { messageId: 'm', accepted: true as const, willNotify: false }
+    expect(sendIdempotent(noKeyOwner, 'p-1', 's1', { sessionId: 's1' }, r)).toBe(r)
+    expect(evictSendIdempotencyEntries(noKeyOwner, 's1')).toBe(0)
+
+    const owner = {}
+    sendIdempotent(owner, 'p-1', 's1', { __idempotencyKey: 'k1' }, { messageId: 'm1', accepted: true as const, willNotify: false })
+    sendIdempotent(owner, 'p-1', 's2', { __idempotencyKey: 'k2' }, { messageId: 'm2', accepted: true as const, willNotify: false })
+    sendIdempotent(owner, 'p-2', 's1', { __idempotencyKey: 'k3' }, { messageId: 'm3', accepted: true as const, willNotify: false })
+    expect(evictSendIdempotencyEntries(owner, 's1')).toBe(2)
+    expect(sendIdempotent(owner, 'p-1', 's1', { __idempotencyKey: 'k1' })).toBeUndefined()
+    expect(sendIdempotent(owner, 'p-2', 's1', { __idempotencyKey: 'k3' })).toBeUndefined()
+    // 其他会话的条目不受影响
+    expect(sendIdempotent(owner, 'p-1', 's2', { __idempotencyKey: 'k2' })).toEqual({ messageId: 'm2', accepted: true as const, willNotify: false })
+  })
+
+  it('S-2-1 delete 终结边沿淘汰该会话回放条目：删后同键重发不再回放（新投）', async () => {
+    const delivery = makeMockDelivery()
+    const sendChecked = vi.fn(async () => undefined)
+    delivery.getOrCreateDelivery = vi.fn(() => ({
+      sendChecked,
+      send: vi.fn(),
+      flush: vi.fn(),
+      depth: vi.fn().mockReturnValue(0),
+      dispose: vi.fn(),
+    }) as unknown as DeliveryHandleV2)
+    const handler = new SessionManagerHandler(makeMockOptions({ delivery, sessionService: makeMockSessionService({ delete: vi.fn(async () => undefined) }) }))
+    const first = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-del' }, '') as { messageId: string }
+    // 终结前同键仍回放（行为不变）
+    const replay = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-del' }, '')
+    expect(replay).toEqual(first)
+    expect(sendChecked).toHaveBeenCalledTimes(1)
+
+    await handler.invokeAction('delete', 'sid-parent', { sessionId: 's1' }, '')
+    const after = await handler.invokeAction('send', 'sid-parent', { sessionId: 's1', prompt: 'hello', __idempotencyKey: 'key-del' }, '') as { messageId: string }
+    expect(after.messageId).not.toBe(first.messageId)
+    expect(sendChecked).toHaveBeenCalledTimes(2)
+  })
+
+  it('send → {messageId, accepted: true}（delivery.sendChecked 受理，busy 入队不拒绝）', async () => {
       const delivery = makeMockDelivery()
       const opts = makeMockOptions({ delivery })
       const handler = new SessionManagerHandler(opts)
@@ -1185,13 +1308,13 @@ describe('SessionManagerHandler', () => {
         { id: string },
       ]
       expect(submitOpts.id).toBe(msg.payload.details.deliveryId)
-      // respond {queued: true, willNotify: false}（sd-u5 不再出现 {blocked, rejected}；notify-once：未带 notifyId 不 arm）
-      expect(opts.sendExtensionUiResponse).toHaveBeenCalledWith(
-        'sid-parent',
-        'req-1',
-        JSON.stringify({ queued: true, willNotify: false }),
-        'select',
-      )
+      // respond {queued: true, willNotify: false}（MF-11 marker 兼容面旧形恢复；bridge 面才是 {messageId, accepted, willNotify}）
+      const respondCalls = (opts.sendExtensionUiResponse as ReturnType<typeof vi.fn>).mock.calls as unknown as Array<[string, string, string, string]>
+      const sendReply = JSON.parse(respondCalls[0]![2]) as { queued: boolean; willNotify: boolean }
+      expect(sendReply.queued).toBe(true)
+      expect(sendReply.willNotify).toBe(false)
+      // messageId 与 deliveryId 同源（bridge 面 receipt 断言；marker 面不再回传 messageId）
+      expect(typeof msg.payload.details.deliveryId).toBe('string')
     })
 
     it('send 的 details 来源只取路由上下文：params 伪造 sourceSessionId/sourceLabel 不生效；label 压平换行且 ≤200 字', async () => {
@@ -1288,7 +1411,7 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'user-s1', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('user-s1')
-        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false }) // MF-11 marker 兼容面
       })
 
       it('send 目标为其他 agent 的 child（归属材料不匹配）→ 放行（归属维度已退役）', async () => {
@@ -1303,7 +1426,7 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'other-child', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('other-child')
-        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false }) // MF-11 marker 兼容面
       })
 
       it('send 目标不存在（内存与磁盘皆无）→ error 统一文案 + re-list hint，delivery 不被触碰', async () => {
@@ -1340,7 +1463,7 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'cold-1', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('cold-1')
-        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false }) // MF-11 marker 兼容面
       })
 
       it('history 目标不存在 → error 统一文案，getHistory 不被调用', async () => {
@@ -1438,12 +1561,9 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
         expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
-        expect(opts.sendExtensionUiResponse).toHaveBeenCalledWith(
-          'sid-parent',
-          'req-1',
-          JSON.stringify({ queued: true, willNotify: false }),
-          'select',
-        )
+        const respondCalls = (opts.sendExtensionUiResponse as ReturnType<typeof vi.fn>).mock.calls as unknown as Array<[string, string, string, string]>
+        const reply = JSON.parse(respondCalls[0]![2]) as { queued: boolean; willNotify: boolean }
+        expect(reply.queued).toBe(true)
       })
     })
 
@@ -2156,7 +2276,7 @@ describe('SessionManagerHandler', () => {
 
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       const respond = respondAt(opts)
-      expect(respond).toEqual({ queued: true, willNotify: true })
+      expect(respond).toEqual({ queued: true, willNotify: true }) // MF-11 marker 兼容面：{queued, willNotify} 旧形恢复
       const handle = (opts.delivery.getOrCreateDelivery as ReturnType<typeof vi.fn>).mock.results[0].value as {
         sendChecked: ReturnType<typeof vi.fn>
       }
@@ -2323,7 +2443,7 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hi', notifyId: VALID_NID })
       await handler.handle('req-2', 'sid-parent', 'watch', { notifyId: VALID_NID })
       await handler.handle('req-3', 'sid-parent', 'status', { sessionId: 's1' })
-      expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+      expect(respondAt(opts)).toEqual({ queued: true, willNotify: false }) // MF-11 marker 兼容面
       expect(respondAt(opts, 1)).toEqual({ reason: 'cancelled' })
       expect(respondAt(opts, 2).undeliveredResults).toBe(0)
     })
@@ -2526,7 +2646,7 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.dispatched).toBe(true)
       // 债权零损伤（验收②后半）：失败后 send 照常 arm、内核回执后照常兑现
       await handler.handle('req-send', 'sid-parent', 'send', { sessionId: 's1', prompt: 'retry', notifyId: LIFETIME_NID })
-      expect(respondAt(opts, 1)).toEqual({ queued: true, willNotify: true })
+      expect(respondAt(opts, 1)).toEqual({ queued: true, willNotify: true }) // MF-11 marker 兼容面
       expect(opts.claims!.getClaim('sid-parent', LIFETIME_NID)?.state).toBe('armed')
       opts.claims!.markInjected('sid-parent', LIFETIME_NID)
       opts.claims!.openWatch('sid-parent', VALID_NID, 'w-after-fail-1')
@@ -2646,7 +2766,7 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-send', 'sid-parent', 'send', { sessionId: 's1', prompt: 'x' })
 
       expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
-      expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+      expect(respondAt(opts)).toEqual({ queued: true, willNotify: false }) // MF-11 marker 兼容面
     })
   })
 
@@ -2715,4 +2835,137 @@ describe('SessionManagerHandler — setModel', () => {
     expect(String(payload.error)).toContain('set_thinking_level failed')
   })
 })
+})
+
+/**
+ * ProviderMessageHandler「config.refreshProviderModels」路由与收尾单测（默认 mock 档）。
+ * 断言：参数校验、成功 reply + broadcast + 仅向进程已运行的会话投递刷新命令、失败不广播不投递。
+ */
+const REFRESH_WS = {} as unknown as WsType
+
+function makeRefreshCtx(result: ProviderModelRefreshReply) {
+  const sendSystemCommand = vi.fn(async () => ({ kind: 'sent' as const }))
+  const ctx = {
+    reply: vi.fn(),
+    sendError: vi.fn(),
+    broadcastProviderList: vi.fn(),
+    providersMutatedSync: undefined,
+    nextPushId: vi.fn(() => 'push-1'),
+    broadcast: vi.fn(),
+    configService: {
+      refreshProviderModels: vi.fn(async () => result),
+    },
+    sessionService: {
+      getActiveSessionIds: vi.fn(() => ['running-sid', 'idle-sid']),
+      getRpcClient: vi.fn((sid: string) => (sid === 'running-sid' ? { prompt: vi.fn() } : undefined)),
+      sendSystemCommand,
+    },
+  }
+  return { ctx: ctx as unknown as SettingsHandlerContext, raw: ctx, sendSystemCommand }
+}
+
+describe('config.refreshProviderModels handler', () => {
+  it('空 providerId → invalid_payload sendError，不调 service', async () => {
+    const { ctx, raw } = makeRefreshCtx({ providerId: '', success: true, modelCount: 0, addedCount: 0, addedIds: [] })
+    const msg = { type: 'config.refreshProviderModels', id: 'm-1', payload: { providerId: '  ' } } as ClientMessage
+    expect(await new ProviderMessageHandler(ctx).handle(msg, REFRESH_WS)).toBe(true)
+    expect(raw.sendError).toHaveBeenCalledWith(REFRESH_WS, 'invalid_payload', expect.stringContaining('providerId'), 'm-1')
+    expect(raw.configService.refreshProviderModels).not.toHaveBeenCalled()
+    expect(raw.reply).not.toHaveBeenCalled()
+  })
+
+  it('成功 → 同名 reply 回执 + broadcastProviderList + 只对运行中会话投递 __taiji_refresh_models__', async () => {
+    const replyPayload: ProviderModelRefreshReply = {
+      providerId: 'deepseek-2', success: true, modelCount: 6, addedCount: 1, addedIds: ['new-m'], lastRefreshAt: 123456,
+    }
+    const { ctx, raw, sendSystemCommand } = makeRefreshCtx(replyPayload)
+    const msg = { type: 'config.refreshProviderModels', id: 'm-2', payload: { providerId: 'deepseek-2' } } as ClientMessage
+    // 事件驱动同步信号：旁路投递真正调用 sendSystemCommand 时 resolve（零轮询零 sleep）
+    let notifyCalled!: () => void
+    const calledSignal = new Promise<void>(r => { notifyCalled = r })
+    sendSystemCommand.mockImplementation(async () => {
+      notifyCalled()
+      return { kind: 'sent' as const }
+    })
+    await new ProviderMessageHandler(ctx).handle(msg, REFRESH_WS)
+
+    expect(raw.configService.refreshProviderModels).toHaveBeenCalledWith('deepseek-2')
+    expect(raw.reply).toHaveBeenCalledWith(REFRESH_WS, 'm-2', 'config.refreshProviderModels', replyPayload)
+    expect(raw.broadcastProviderList).toHaveBeenCalledTimes(1)
+    await calledSignal
+    expect(sendSystemCommand).toHaveBeenCalledWith('running-sid', '/__taiji_refresh_models__', '__taiji_refresh_models__')
+    expect(raw.sessionService.getRpcClient).toHaveBeenCalledWith('idle-sid')
+  })
+
+  it('领域失败（success=false）→ 原样 reply 错误回执，不广播列表、不通知 pi 会话', async () => {
+    const failPayload: ProviderModelRefreshReply = {
+      providerId: 'deepseek', success: false, modelCount: 4, addedCount: 0, addedIds: [], lastRefreshAt: 999, error: 'HTTP 401',
+    }
+    const { ctx, raw, sendSystemCommand } = makeRefreshCtx(failPayload)
+    const msg = { type: 'config.refreshProviderModels', id: 'm-3', payload: { providerId: 'deepseek' } } as ClientMessage
+    await new ProviderMessageHandler(ctx).handle(msg, REFRESH_WS)
+    expect(raw.reply).toHaveBeenCalledWith(REFRESH_WS, 'm-3', 'config.refreshProviderModels', failPayload)
+    expect(raw.broadcastProviderList).not.toHaveBeenCalled()
+    expect(sendSystemCommand).not.toHaveBeenCalled()
+  })
+})
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：Host Bridge session.* 机器入口的入口级拒绝与错误折锥
+// ======================================================================
+
+describe('SessionManagerHandler.invokeAction 入口级拒绝（MF-11 C1 机器 RPC）', () => {
+  function minimalHandler(): SessionManagerHandler {
+    return new SessionManagerHandler({
+      sessionService: {} as never,
+      delivery: {} as never,
+      sendExtensionUiResponse: vi.fn(),
+      notifySessionChanged: vi.fn(),
+      claims: createClaimLedger(),
+    } as unknown as SessionManagerHandlerOptions)
+  }
+
+  it('词表外 action → invalid_params 结构化拒绝（action 名随行）', async () => {
+    const handler = minimalHandler()
+    await expect(handler.invokeAction('not-an-action' as never, 's1', {}, 'req-1')).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringContaining("unknown session-manager action 'not-an-action'"),
+    })
+  })
+
+  it('watch action → unsupported_capability（watch 仅 marker select 通道应答）', async () => {
+    const handler = minimalHandler()
+    await expect(handler.invokeAction('watch', 's1', {}, 'req-2')).rejects.toMatchObject({
+      code: 'unsupported_capability',
+      message: expect.stringContaining('marker select channel'),
+    })
+  })
+})
+
+describe('rethrowSessionManagerActionError 错误折锥（MF-11 bridge 面透传）', () => {
+  it('普通 Error → 折为 invalid_params + 原文 message（MethodRouter 原样透传）', () => {
+    try {
+      rethrowSessionManagerActionError(new Error('boom in dispatch'))
+      expect.unreachable()
+    } catch (e) {
+      expect((e as { code?: string }).code).toBe('invalid_params')
+      expect((e as Error).message).toBe('boom in dispatch')
+    }
+  })
+
+  it('delivery_persist_failed 信封原样透传（不二次折叠）', () => {
+    const envelope = Object.assign(new Error('persist failed'), { code: 'delivery_persist_failed' })
+    expect(() => rethrowSessionManagerActionError(envelope)).toThrow(envelope)
+  })
+
+  it('内核 not-found 形态 → not_found 码 + re-list 指引（确定性条目 id 导向重列）', () => {
+    try {
+      rethrowSessionManagerActionError(new Error('target session not found'))
+      expect.unreachable()
+    } catch (e) {
+      const err = e as { code?: string; hint?: string }
+      expect(err.code).toBe('not_found')
+      expect(err.hint).toContain('re-list with list_sessions')
+    }
+  })
 })

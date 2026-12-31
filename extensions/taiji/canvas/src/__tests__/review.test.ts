@@ -4,7 +4,10 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { CanvasState } from "@zhushanwen/extension-protocol";
+import {
+  setCanvasReviewerDispatcher,
+  type CanvasState,
+} from "@zhushanwen/extension-protocol";
 
 import {
   REVIEWER_REPORT_SCHEMA,
@@ -19,7 +22,8 @@ import {
 } from "../review.js";
 import { withExtLogEnv } from "./helpers/canvas-harness.js";
 
-const SLOT_KEY = Symbol.for("@zhushanwen/subagent-core.service");
+// A4 收口后：reviewer 派发槽由协议单点承载（canvas 不再 import subagent-core）
+const SLOT_KEY = Symbol.for("taiji.canvas.reviewer-dispatch");
 
 function makeState(overrides: Partial<CanvasState> = {}): CanvasState {
   return {
@@ -40,25 +44,24 @@ function makeState(overrides: Partial<CanvasState> = {}): CanvasState {
 }
 
 afterEach(() => {
-  delete (globalThis as Record<symbol, unknown>)[SLOT_KEY];
+  setCanvasReviewerDispatcher(undefined);
 });
 
 describe("resolveReviewerDispatcher（SubagentService 访问器）", () => {
-  it("槽缺位（current=null）→ 结构化错误（review_dispatch_unavailable + 恢复动作）", () =>
+  it("槽缺位 → 结构化错误（review_dispatch_unavailable + 恢复动作）", () =>
     withExtLogEnv(undefined, () => {
       expect(() => resolveReviewerDispatcher()).toThrow(/review_dispatch_unavailable/);
       expect(() => resolveReviewerDispatcher()).toThrow(/恢复动作/);
     }));
 
-  it("current 形态漂移（executeAndAwait 非函数）→ 同款结构化错误", () => {
-    (globalThis as Record<symbol, unknown>)[SLOT_KEY] = { current: { nope: true } };
+  it("槽值形态漂移（executeAndAwait 非函数）→ 同款结构化错误", () => {
+    setCanvasReviewerDispatcher({ nope: true });
     expect(() => resolveReviewerDispatcher()).toThrow(/review_dispatch_unavailable/);
   });
 
-  it("current 形态合法 → 经访问器返回 service 本体（D3-A4：旧 mock 把本体直放槽里，与断链的生产形态不同构）", () => {
+  it("槽值端口本体合法 → 原样返回（生产形状 = 端口直存，setCanvasReviewerDispatcher(service)）", () => {
     const port: ReviewerDispatchPort = { executeAndAwait: async () => ({}) };
-    // 生产形状 = {current} 持有者（service-bootstrap.ts setSubagentService 只置 .current）
-    (globalThis as Record<symbol, unknown>)[SLOT_KEY] = { current: port };
+    setCanvasReviewerDispatcher(port);
     expect(resolveReviewerDispatcher()).toBe(port);
   });
 });

@@ -303,7 +303,7 @@ export function useTurnTrace(
   /**
    * v-memo deps（按单元类型二选一，见模板注释）。
    * 聚合单元键 = [members.length, 逐成员 block.ref（map 展开）, counts 三类步数 / 思考数 /
-   * 总耗时 / 失败数, followedByText, turnWorking]：段内成员 ref 即「身份+内容」（D-1 不可变
+   * 总耗时 / 失败数 / 重试数, followedByText, turnWorking]：段内成员 ref 即「身份+内容」（D-1 不可变
    * 替换语义，引用同 ⇒ 内容同；成员中途改状态是常态，逐成员展开入键即全段内容指纹，不假设
    * 「只有末成员会变」——0c81f904c 教训）；length 覆盖成员增减；counts 各字段覆盖摘要行 /
    * 聚合条 / 组头的计数显示（ProcessSegmentCounts 契约：三处计数唯一口径，字段值是原始类型，
@@ -332,6 +332,7 @@ export function useTurnTrace(
         seg.counts.thinkingCount,
         seg.counts.totalDurationMs,
         seg.counts.failedCount,
+        seg.counts.retryCount,
         seg.followedByText,
         isWorkingTurn(),
       ]
@@ -368,8 +369,10 @@ export function useTurnTrace(
       content: block.block.ref as string,
       streaming: textLive,
       entrance: turnStreaming() && !assistant?.textFinalized,
-      status: block.assistantStatus,
-      error: assistant?.error,
+      // [auto-retry-aggregate] 已被 pi 省略的中间失败（retryOmitted）：error 由过程卡
+      // retry 行承载，即便该消息留有 partial 正文，正文块也不以 error 形态红显。
+      status: assistant?.retryOmitted ? 'complete' : block.assistantStatus,
+      error: assistant?.retryOmitted ? undefined : assistant?.error,
       messageTimestamp: assistant?.timestamp,
     }
   }

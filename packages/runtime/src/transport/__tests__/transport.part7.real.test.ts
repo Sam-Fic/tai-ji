@@ -38,6 +38,7 @@ import { PiConfigStore } from '../../infra/pi/pi-config-store.js'
 import { ModelApiDiscoverer } from '../../infra/model-api-discoverer.js'
 import { ModelService } from '../../services/model-service.js'
 import { ExtensionService } from '../../services/extension-service.js'
+import { createHostDialogBundle } from '../../services/host-dialog-queue.js'
 import { NpmGitInstaller } from '../../infra/installers/npm-git-installer.js'
 import { ExtensionResolver } from '../../infra/installers/extension-resolver.js'
 import { PiExtensionSettings } from '../../infra/pi/pi-extension-settings.js'
@@ -1985,7 +1986,6 @@ import { readUiPreferences } from '../../services/ui-preferences-helper.js';
 import { CanvasMessageHandler, canvasNotifyText } from '../canvas-message-handler.js';
 import { ConfigPreferencesMessageHandler } from '../config-preferences-message-handler.js';
 import { ModelMessageHandler } from '../model-message-handler.js';
-import { OauthMessageHandler } from '../oauth-message-handler.js';
 import { ProjectMessageHandler, type ProjectHandlerContext } from '../project-message-handler.js';
 import { ProviderMessageHandler } from '../provider-message-handler.js';
 import { QuotaMessageHandler, type QuotaHandlerContext } from '../quota-message-handler.js';
@@ -2880,142 +2880,6 @@ describe('RT-7#4：unsupported 凭据形态在发请求前拦截（禁止下发 
 // ← src/transport/oauth-message-handler-mirror.test.ts
 // ======================================================================
 
-const WS_m2 = {} as never
-
-
-function miscMockCtx_m2(options: {
-  providersMutatedSync?: () => Promise<void>
-  loginStarted?: boolean
-  logoutThrows?: boolean
-} = {}) {
-  const replies: Array<{ type: string; id?: string; payload: unknown }> = []
-  const providersMutatedSync = options.providersMutatedSync ?? vi.fn(async () => {})
-  const authService = {
-    login: vi.fn((_providerId: string, onAuthenticated?: () => void) => {
-      // 模拟流程终态：started 时异步回调（真实实装由 runFlow 在 auth.success 后调用）
-      if (options.loginStarted !== false) onAuthenticated?.()
-      return options.loginStarted === false
-        ? { started: false, error: 'provider "x" 不支持 OAuth' }
-        : { started: true }
-    }),
-    cancel: vi.fn(() => ({ cancelled: false })),
-    hasOAuth: vi.fn(async () => false),
-    logout: vi.fn(async () => {
-      if (options.logoutThrows) throw new Error('EACCES')
-    }),
-  }
-  const ctx = {
-    send: vi.fn(),
-    sendError: vi.fn(),
-    reply: vi.fn((_ws: unknown, id: string | undefined, type: string, payload: unknown) => {
-      replies.push({ type, id, payload })
-    }),
-    authService,
-    providersMutatedSync,
-  }
-  return { ctx: ctx as unknown as SettingsHandlerContext, replies, authService, providersMutatedSync }
-}
-
-
-function miscMsg(type: string, payload: Record<string, unknown>): ClientMessage {
-  return { type, id: 'm1', payload } as unknown as ClientMessage
-}
-
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('oauth-message-handler-mirror', () => {
-afterEach(() => {
-  vi.restoreAllMocks()
-})
-describe('OauthMessageHandler · 凭据域变更触发 zcode provider 镜像（MF-2）', () => {
-  it('config.oauthLogin 成功（flow 终态回调）→ providersMutatedSync 恰被调用一次', async () => {
-    const { ctx, providersMutatedSync, replies } = miscMockCtx_m2()
-    const handler = new OauthMessageHandler(ctx)
-
-    const handled = await handler.handle(miscMsg('config.oauthLogin', { providerId: 'anthropic' }), WS_m2)
-
-    expect(handled).toBe(true)
-    expect(replies.some(r => r.type === 'config.oauthLoginReply')).toBe(true)
-    expect(providersMutatedSync).toHaveBeenCalledTimes(1)
-  })
-
-  it('config.oauthLogin started:false（无 oauthConfig / 已有 flow）→ 回调不触发、无镜像调用', async () => {
-    const { ctx, providersMutatedSync } = miscMockCtx_m2({ loginStarted: false })
-    const handler = new OauthMessageHandler(ctx)
-
-    await handler.handle(miscMsg('config.oauthLogin', { providerId: 'anthropic' }), WS_m2)
-
-    expect(providersMutatedSync).not.toHaveBeenCalled()
-  })
-
-  it('config.oauthLogout 成功 → 凭据域变更触发一次镜像', async () => {
-    const { ctx, providersMutatedSync, replies } = miscMockCtx_m2()
-    const handler = new OauthMessageHandler(ctx)
-
-    const handled = await handler.handle(miscMsg('config.oauthLogout', { providerId: 'anthropic' }), WS_m2)
-
-    expect(handled).toBe(true)
-    expect(replies.some(r => r.type === 'config.oauthLogoutReply' && (r.payload as { ok?: boolean }).ok === true)).toBe(true)
-    expect(providersMutatedSync).toHaveBeenCalledTimes(1)
-  })
-
-  it('config.oauthLogout 失败（凭据可能仍在）→ 不触发镜像', async () => {
-    const { ctx, providersMutatedSync } = miscMockCtx_m2({ logoutThrows: true })
-    const handler = new OauthMessageHandler(ctx)
-
-    await handler.handle(miscMsg('config.oauthLogout', { providerId: 'anthropic' }), WS_m2)
-
-    expect(providersMutatedSync).not.toHaveBeenCalled()
-  })
-
-  it('ctx 未注入 providersMutatedSync（存量测试装配形态）→ 登录/退出照常应答、不炸', async () => {
-    const { ctx, replies } = miscMockCtx_m2()
-    delete (ctx as { providersMutatedSync?: unknown }).providersMutatedSync
-    const handler = new OauthMessageHandler(ctx)
-
-    await handler.handle(miscMsg('config.oauthLogin', { providerId: 'anthropic' }), WS_m2)
-    await handler.handle(miscMsg('config.oauthLogout', { providerId: 'anthropic' }), WS_m2)
-
-    expect(replies.map(r => r.type)).toEqual(['config.oauthLoginReply', 'config.oauthLogoutReply'])
-  })
-
-  it('镜像 reject → catch 只 console.warn（fire-and-forget，不阻断 OAuth 应答）', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const { ctx, replies } = miscMockCtx_m2({
-      providersMutatedSync: vi.fn(async () => { throw new Error('mirror boom') }),
-    })
-    const handler = new OauthMessageHandler(ctx)
-
-    await handler.handle(miscMsg('config.oauthLogout', { providerId: 'anthropic' }), WS_m2)
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
-      '[oauth-message-handler] zcode provider mirror sync failed:',
-      'mirror boom',
-    ), { interval: 1 })
-
-    expect(replies.some(r => r.type === 'config.oauthLogoutReply')).toBe(true)
-  })
-
-  it('镜像同步 throw（同步异常形态）→ logout 应答仍是单份 ok:true，不回第二份 ok:false（S-8）', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const { ctx, replies } = miscMockCtx_m2({
-      // 同步 throw 而非 rejected promise：挪出主 try 前会走 catch 对同一 msg.id 回
-      // 第二份 ok:false；挪出后由 mirrorAfterCredentialMutation 内部捕获只 warn
-      providersMutatedSync: vi.fn((): Promise<void> => { throw new Error('sync throw') }),
-    })
-    const handler = new OauthMessageHandler(ctx)
-
-    const handled = await handler.handle(miscMsg('config.oauthLogout', { providerId: 'anthropic' }), WS_m2)
-
-    expect(handled).toBe(true)
-    const logoutReplies = replies.filter(r => r.type === 'config.oauthLogoutReply')
-    expect(logoutReplies).toHaveLength(1)
-    expect((logoutReplies[0].payload as { ok?: boolean }).ok).toBe(true)
-    expect(warn).toHaveBeenCalledWith(
-      '[oauth-message-handler] zcode provider mirror sync failed:',
-      'sync throw',
-    )
-  })
-})
-});
 
 // ======================================================================
 // ← src/transport/project-message-handler.test.ts
@@ -3446,167 +3310,6 @@ describe('config.refreshProviderCatalogs（远程目录刷新 + 顺带 remote-co
 // ← src/transport/provider-message-handler-mirror.test.ts
 // ======================================================================
 
-const WS_m4 = {} as never
-
-
-function miscMockCtx_m3(options: { providersMutatedSync?: () => Promise<void> } = {}) {
-  const replies: Array<{ type: string; id?: string; payload: unknown }> = []
-  const configService = {
-    listProviders: vi.fn(() => []),
-    getScopedModels: vi.fn(() => []),
-    isModelsStoreCorrupted: vi.fn(() => false),
-    isInstancesStoreCorrupted: vi.fn(() => false),
-    getDefaultModel: vi.fn(() => null),
-    refreshProviderCatalogs: vi.fn(async () => ({ updated: 0, failed: [] as string[] })),
-    setProvider: vi.fn(async () => ({ newDefault: undefined, quotaAutoEnabled: false })),
-    deleteProvider: vi.fn(async () => ({ removed: true, newDefault: undefined })),
-    toggleProviderEnabled: vi.fn(() => ({ newDefault: undefined })),
-    removeProviderByKind: vi.fn(async () => ({ removed: true, newDefault: undefined })),
-    applyImportProviders: vi.fn(async () => ({
-      result: { imported: 1, skipped: 0 } satisfies { imported: number; skipped: number },
-    })),
-  }
-  const providersMutatedSync = options.providersMutatedSync ?? vi.fn(async () => {})
-  const ctx = {
-    send: vi.fn(),
-    sendError: vi.fn(),
-    reply: vi.fn((_ws: unknown, id: string | undefined, type: string, payload: unknown) => {
-      replies.push({ type, id, payload })
-    }),
-    configService,
-    sessionService: {},
-    modelService: {},
-    authService: {},
-    skillRegistry: {},
-    projectRoot: '/test',
-    nextPushId: vi.fn(() => 'push_1'),
-    broadcast: vi.fn(),
-    broadcastProviderList: vi.fn(),
-    broadcastSkillList: vi.fn(),
-    broadcastSkillCacheInvalidated: vi.fn(),
-    broadcastAgentList: vi.fn(),
-    broadcastSkillDirs: vi.fn(),
-    broadcastAgentDirs: vi.fn(),
-    broadcastExtensionDirs: vi.fn(),
-    connectionTester: { supports: vi.fn(), test: vi.fn() },
-    providersMutatedSync,
-  }
-  return { ctx: ctx as unknown as SettingsHandlerContext, replies, configService, providersMutatedSync }
-}
-
-
-function miscMsg_m4(type: string, payload: Record<string, unknown>): ClientMessage {
-  return { type, id: 'm1', payload } as unknown as ClientMessage
-}
-
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('provider-message-handler-mirror', () => {
-afterEach(() => {
-  vi.restoreAllMocks()
-})
-describe('ProviderMessageHandler · mirrorAfterMutation write-through 触发链（ADR-0142）', () => {
-  it.each([
-    {
-      name: 'config.setProvider',
-      message: miscMsg_m4('config.setProvider', { providerId: 'stepfun', name: 'StepFun' }),
-      serviceFn: 'setProvider' as const,
-    },
-    {
-      name: 'config.deleteProvider',
-      message: miscMsg_m4('config.deleteProvider', { providerId: 'stepfun' }),
-      serviceFn: 'deleteProvider' as const,
-    },
-    {
-      name: 'config.toggleProviderEnabled',
-      message: miscMsg_m4('config.toggleProviderEnabled', { providerId: 'stepfun', enabled: false }),
-      serviceFn: 'toggleProviderEnabled' as const,
-    },
-    {
-      name: 'config.removeProviderByKind',
-      message: miscMsg_m4('config.removeProviderByKind', { providerId: 'stepfun', kind: 'custom' }),
-      serviceFn: 'removeProviderByKind' as const,
-    },
-    {
-      name: 'config.refreshProviderCatalogs',
-      message: miscMsg_m4('config.refreshProviderCatalogs', {}),
-      serviceFn: 'refreshProviderCatalogs' as const,
-    },
-  ])('$name 处理成功 → providersMutatedSync 恰被调用一次', async ({ message, serviceFn }) => {
-    const { ctx, providersMutatedSync, configService } = miscMockCtx_m3()
-    const handler = new ProviderMessageHandler(ctx)
-
-    const handled = await handler.handle(message, WS_m4)
-
-    expect(handled).toBe(true)
-    expect(configService[serviceFn]).toHaveBeenCalled()
-    expect(providersMutatedSync).toHaveBeenCalledTimes(1)
-  })
-
-  it('config.applyImportProviders 成功分支：同步触发 + 目录刷新 .then 回调再触发（共两次）', async () => {
-    const { ctx, providersMutatedSync, configService, replies } = miscMockCtx_m3()
-    const handler = new ProviderMessageHandler(ctx)
-
-    const handled = await handler.handle(
-      miscMsg_m4('config.applyImportProviders', { importId: 'imp-1', selectedIds: ['stepfun'] }),
-      WS_m4,
-    )
-
-    expect(handled).toBe(true)
-    expect(replies.some(r => r.type === 'config.providersImported')).toBe(true)
-    // 同步一次（mutation 落盘后）+ refreshProviderCatalogs resolve 后 .then 一次
-    await vi.waitFor(() => expect(providersMutatedSync).toHaveBeenCalledTimes(2), { interval: 1 })
-    expect(configService.applyImportProviders).toHaveBeenCalledWith('imp-1', ['stepfun'])
-  })
-
-  it('镜像同步 reject → catch 只 warn，不上抛不阻断 handler（fire-and-forget 语义）', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const { ctx, providersMutatedSync } = miscMockCtx_m3({
-      providersMutatedSync: vi.fn(async () => {
-        throw new Error('mirror write failed')
-      }),
-    })
-    const handler = new ProviderMessageHandler(ctx)
-
-    const handled = await handler.handle(miscMsg_m4('config.setProvider', { providerId: 'stepfun' }), WS_m4)
-
-    expect(handled).toBe(true)
-    await vi.waitFor(() => expect(warnSpy).toHaveBeenCalled(), { interval: 1 })
-    const warnText = warnSpy.mock.calls.map(args => args.map(String).join(' ')).join('\n')
-    expect(warnText).toContain('[provider-message-handler] zcode provider mirror sync failed')
-    expect(warnText).toContain('mirror write failed')
-  })
-
-  it('镜像同步 throw（同步异常形态）→ handler 正常返回、配置写入应答照常（S-8 同族）', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const { ctx, replies } = miscMockCtx_m3({
-      // 同步 throw 而非 rejected promise：触发点均在 reply 之后，未防护时会冒泡到
-      // server 层对同一 msg_m4.id 补发 error envelope（成功 + 失败双回复）
-      providersMutatedSync: vi.fn((): Promise<void> => { throw new Error('sync throw') }),
-    })
-    const handler = new ProviderMessageHandler(ctx)
-
-    const handled = await handler.handle(miscMsg_m4('config.setProvider', { providerId: 'stepfun' }), WS_m4)
-
-    expect(handled).toBe(true)
-    expect(replies.filter(r => r.type === 'config.providerUpdated')).toHaveLength(1)
-    expect(warnSpy).toHaveBeenCalledWith(
-      '[provider-message-handler] zcode provider mirror sync failed:',
-      'sync throw',
-    )
-  })
-
-  it('ctx 未注入（undefined，存量测试装配形态）→ 不调用不炸，配置写入照常应答', async () => {
-    const { ctx, replies } = miscMockCtx_m3()
-    delete (ctx as { providersMutatedSync?: unknown }).providersMutatedSync
-    const handler = new ProviderMessageHandler(ctx)
-
-    const handled = await handler.handle(miscMsg_m4('config.setProvider', { providerId: 'stepfun' }), WS_m4)
-
-    expect(handled).toBe(true)
-    expect(replies.some(r => r.type === 'config.providerUpdated')).toBe(true)
-  })
-})
-});
 
 // ======================================================================
 // ← src/transport/quota-message-handler.test.ts
@@ -3903,6 +3606,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       new ConfigService('/tmp', new PiConfigStore()),
       new ModelService(new ModelApiDiscoverer()),
       {
+        hostDialog: createHostDialogBundle(),
         extension: new ExtensionService({
           settingsDir: new PiConfigStore().getPiAgentDir(),
           installer: new NpmGitInstaller(),
@@ -4053,9 +3757,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       }))
 
       const errMsg = await errorPromise
+      // MF-5 重排后 miss 判定前置：req-err 未在挂起表登记 → unknown_request（mobile-pending-
+      // reconcile 根修语义——迟到提交显式回错，优先于 client 在场判定）。
       expect(errMsg.payload).toMatchObject({
-        code: 'extension_response_send_failed',
-        message: 'No active session for extension response: unknown-session',
+        code: 'extension_response_unknown_request',
         sessionId: 'unknown-session',
       })
     })
@@ -4400,6 +4105,7 @@ describe('RuntimeServer: extension timeout mechanism', () => {
       new ConfigService('/tmp', new PiConfigStore()),
       new ModelService(new ModelApiDiscoverer()),
       {
+        hostDialog: createHostDialogBundle(),
         extension: new ExtensionService({
           settingsDir: new PiConfigStore().getPiAgentDir(),
           installer: new NpmGitInstaller(),

@@ -16,12 +16,10 @@ import { join, resolve } from 'node:path'
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 const SRC_DIR = join(REPO_ROOT, 'packages', 'subagent-core', 'workflows', 'project-src')
 const FILES = {
-  'dev-merge-gates.shared.ts': ['changeset-check.mjs', 'quality-gates.mjs'],
   'pr-lifecycle.shared.ts': ['quality-gates.mjs', 'pr-pre-merge.sh', 'coverage-gate.py', 'metrics-gate.py'],
 }
 /** 脚本在调用行里的出现形态：字面路径（"scripts/x.mjs"）或常量名（GATES_SCRIPT / CHANGESET_SCRIPT，定义处指向该脚本） */
 const MENTIONS = {
-  'changeset-check.mjs': ['scripts/changeset-check.mjs', 'CHANGESET_SCRIPT'],
   'quality-gates.mjs': ['scripts/quality-gates.mjs', 'GATES_SCRIPT'],
   'pr-pre-merge.sh': ['scripts/pr-pre-merge.sh'],
   'coverage-gate.py': ['coverage-gate.py'],

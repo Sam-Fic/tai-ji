@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-27T13:22:19.610Z",
-    "totalFiles": 322
+    "generatedAt": "2026-12-31T14:47:31.021Z",
+    "totalFiles": 307
   },
   "packages": {
     "packages/core": [
@@ -11,15 +11,6 @@
     ],
     "packages/extension-protocol": [
       "src/integration-fs-bundle.test.ts"
-    ],
-    "packages/pi-subagent-cli": [
-      "src/__tests__/pi-engine-bundle.test.ts",
-      "src/__tests__/pi-invocation.test.ts",
-      "src/__tests__/prompt-ack.test.ts",
-      "src/__tests__/protocol-bin-e2e.test.ts",
-      "src/__tests__/run-spawn-once-session-file-fallback.e2e.test.ts",
-      "src/__tests__/run-spawn.test.ts",
-      "src/__tests__/spawn-runner.test.ts"
     ],
     "packages/runtime": [
       "src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -39,9 +30,13 @@
       "src/infra/__tests__/logger.part2.real.test.ts",
       "src/infra/__tests__/logger.part3.real.test.ts",
       "src/infra/__tests__/logger.real.test.ts",
+      "src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts",
       "src/infra/installers/__tests__/npm-installer.part2.real.test.ts",
       "src/infra/installers/__tests__/npm-installer.part3.real.test.ts",
       "src/infra/installers/__tests__/npm-installer.real.test.ts",
+      "src/infra/pi/__tests__/compiled-bundle-process-manager.test.ts",
+      "src/infra/pi/__tests__/compiled-bundle.test.ts",
+      "src/infra/pi/__tests__/extension-features-file.test.ts",
       "src/infra/pi/__tests__/pi-rpc.part2.real.test.ts",
       "src/infra/pi/__tests__/pi-rpc.part3.real.test.ts",
       "src/infra/pi/__tests__/pi-rpc.part4.real.test.ts",
@@ -59,10 +54,10 @@
       "src/infra/pi/__tests__/session-files.part7.real.test.ts",
       "src/infra/pi/__tests__/session-files.part8.real.test.ts",
       "src/infra/pi/__tests__/session-files.real.test.ts",
-      "src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts",
-      "src/infra/subagent-control/__tests__/subagent-control.real.test.ts",
       "src/infra/system/__tests__/watchers.part2.real.test.ts",
       "src/infra/system/__tests__/watchers.real.test.ts",
+      "src/services/__tests__/extension-features-settings.test.ts",
+      "src/services/__tests__/extension-route-disabled.test.ts",
       "src/services/__tests__/file-listdir-real-io.test.ts",
       "src/services/__tests__/file-live-fs.integration.test.ts",
       "src/services/__tests__/file-readbinary-real-io.test.ts",
@@ -78,7 +73,6 @@
       "src/services/__tests__/quota-usage.part2.real.test.ts",
       "src/services/__tests__/quota-usage.part3.real.test.ts",
       "src/services/__tests__/quota-usage.real.test.ts",
-      "src/services/__tests__/services-bundle.real.test.ts",
       "src/services/__tests__/services-misc.part13.real.test.ts",
       "src/services/__tests__/services-misc.part15.real.test.ts",
       "src/services/__tests__/services-misc.part16.real.test.ts",
@@ -96,6 +90,7 @@
       "src/services/artifact/__tests__/artifact.test.ts",
       "src/services/auth/__tests__/auth.real.test.ts",
       "src/services/background-task/__tests__/background-task.real.test.ts",
+      "src/services/canvas/__tests__/canvas-export-publish-input.test.ts",
       "src/services/comment/__tests__/comment-design-adapter.test.ts",
       "src/services/message-bus/__tests__/message-bus.part3.real.test.ts",
       "src/services/migration/__tests__/migration.real.test.ts",
@@ -123,11 +118,19 @@
       "src/services/session/__tests__/session-lifecycle.part2.real.test.ts",
       "src/services/session/__tests__/session-lifecycle.part3.real.test.ts",
       "src/services/session/__tests__/session-lifecycle.part4.real.test.ts",
-      "src/services/session/__tests__/session-lifecycle.part7.real.test.ts",
       "src/services/session/__tests__/session-lifecycle.part8.real.test.ts",
       "src/services/session/__tests__/session-lifecycle.part9.real.test.ts",
+      "src/services/session/__tests__/session-origin-create.test.ts",
       "src/services/session/__tests__/session-scan.part2.real.test.ts",
       "src/services/session/__tests__/session-scan.real.test.ts",
+      "src/services/session/subagent-stream/__tests__/subagent-tee.test.ts",
+      "src/services/update/__tests__/download-asset.test.ts",
+      "src/services/update/__tests__/preloaded.test.ts",
+      "src/services/update/__tests__/update-domain-bundle.test.ts",
+      "src/services/update/__tests__/update-settings.test.ts",
+      "src/services/update/__tests__/update-state.test.ts",
+      "src/services/update/pi/__tests__/pi-runtime-cache.test.ts",
+      "src/transport/__tests__/extension-toggle-feature.test.ts",
       "src/transport/__tests__/transport.part4.real.test.ts",
       "src/transport/__tests__/transport.part5.real.test.ts",
       "src/transport/__tests__/transport.part6.real.test.ts",
@@ -145,7 +148,6 @@
     "packages/subagent-core": [
       "src/__tests__/review-fix-loop-script.test.ts",
       "src/__tests__/review-fix-loop-utils.test.ts",
-      "src/__tests__/rfl-parity-guard.test.ts",
       "src/__tests__/subagent-store-cache.test.ts",
       "src/__tests__/subagent-store-index.test.ts",
       "src/__tests__/subagent-store-last-line.test.ts",
@@ -161,11 +163,12 @@
       "src/execution/__tests__/logger-quiet-suite.test.ts",
       "src/execution/__tests__/manifest-store-suite.test.ts",
       "src/execution/__tests__/model-config-service.test.ts",
-      "src/execution/__tests__/run-orchestration-tiers.test.ts",
+      "src/execution/__tests__/pending-hold-session-projection.test.ts",
       "src/execution/__tests__/run-orchestration-write-lease.test.ts",
-      "src/execution/__tests__/run-orchestration-zcode-chat.test.ts",
       "src/execution/__tests__/run-orchestration.test.ts",
       "src/execution/__tests__/session-reconstructor.test.ts",
+      "src/execution/__tests__/settle-chain-transition.test.ts",
+      "src/execution/__tests__/stale-generation-cas.test.ts",
       "src/execution/__tests__/state-marker.test.ts",
       "src/execution/__tests__/subagent-actions-core.test.ts",
       "src/execution/__tests__/subagent-created-write-failure.test.ts",
@@ -173,25 +176,16 @@
       "src/execution/__tests__/subagent-group-identity-coldread.test.ts",
       "src/execution/__tests__/subagent-origin.test.ts",
       "src/execution/__tests__/subagent-service-multiproc-guard.test.ts",
+      "src/execution/__tests__/subagent-session-id-mapping.test.ts",
       "src/execution/__tests__/subagent-store-intent-api.test.ts",
       "src/execution/__tests__/subagent-store-persistence-suite.test.ts",
       "src/execution/__tests__/subagent-store.test.ts",
       "src/execution/__tests__/worktree-reconcile.integration.test.ts",
       "src/execution/__tests__/worktree-registry.test.ts",
-      "src/execution/engine/__tests__/common/session-view-service.test.ts",
-      "src/execution/engine/__tests__/conformance/contract-suite.test.ts",
-      "src/execution/engine/__tests__/conformance/engine-conformance.live.test.ts",
-      "src/execution/engine/__tests__/conformance/protocol-blackbox.test.ts",
-      "src/execution/engine/__tests__/conformance/static-spawn-guard.test.ts",
-      "src/execution/engine/__tests__/engine-discovery-scan.test.ts",
-      "src/execution/engine/__tests__/engine-discovery.test.ts",
-      "src/execution/engine/__tests__/model-prompt.test.ts",
-      "src/execution/engine/__tests__/pi-agent-dir-injection.test.ts",
-      "src/execution/engine/__tests__/remote-engine-translation.test.ts",
-      "src/execution/engine/client/__tests__/engine-client.test.ts",
-      "src/execution/engine/client/__tests__/pid-file.test.ts",
-      "src/execution/engine/host/__tests__/host-ui-endpoint.test.ts",
       "src/execution/notify/__tests__/notify-reconcile.test.ts",
+      "src/execution/pi/runner/pi-invocation.test.ts",
+      "src/execution/pi/runner/prompt-ack.test.ts",
+      "src/execution/pi/runner/spawn-runner.test.ts",
       "src/execution/registry-reconcile/reconcile-sweep-settlement.test.ts",
       "src/orchestration/__tests__/config-loader.test.ts",
       "src/orchestration/__tests__/workflow-script-registry-impl.test.ts",
@@ -209,28 +203,11 @@
       "src/workflow/__tests__/workflow-engine.test.ts",
       "src/workflow/__tests__/workflow-service.test.ts"
     ],
-    "packages/subagent-engine-sdk": [
-      "src/__tests__/cli-entry.test.ts"
-    ],
     "packages/zcode-session-source": [
       "src/__tests__/access.test.ts",
       "src/__tests__/converter.test.ts",
       "src/__tests__/error-contract.test.ts",
       "src/__tests__/read-schema-version.test.ts"
-    ],
-    "packages/zcode-subagent-cli": [
-      "src/__tests__/appserver-launcher.test.ts",
-      "src/__tests__/preparer.test.ts",
-      "src/__tests__/reader.test.ts",
-      "src/__tests__/session-channel.test.ts",
-      "src/__tests__/session-db-maintenance.test.ts",
-      "src/__tests__/stderr-rotation.test.ts",
-      "src/__tests__/zcode-engine.abort-chain-mock.test.ts",
-      "src/__tests__/zcode-engine.abort-dispose.test.ts",
-      "src/__tests__/zcode-engine.events.test.ts",
-      "src/__tests__/zcode-engine.reasoning-errors.test.ts",
-      "src/__tests__/zcode-engine.resume-retry.test.ts",
-      "src/__tests__/zcode-session-db.test.ts"
     ],
     "apps/electron": [
       "main/diagnostics/__tests__/crash-forensics-annotations.test.ts",
@@ -254,7 +231,6 @@
       "main/sessions/__tests__/session-export-ipc.test.ts",
       "main/test/artifact-loopback-server.test.ts",
       "main/test/atomic-write-json.test.ts",
-      "main/test/download-asset.test.ts",
       "main/test/html-cache.test.ts",
       "main/test/local-file.test.ts",
       "main/test/orchestrator.test.ts",
@@ -266,7 +242,6 @@
       "main/test/process-control-stderr-sink.test.ts",
       "main/test/proxy-config.test.ts",
       "main/test/proxy-handlers.test.ts",
-      "main/test/release-checker-upgrade-fetch.test.ts",
       "main/test/remote-access-handlers.test.ts",
       "main/test/remote-access-merged.test.ts",
       "main/test/remote-access.test.ts",
@@ -283,79 +258,75 @@
       "main/test/w2-main-integration.test.ts",
       "main/test/window-state.test.ts",
       "main/update/__tests__/constants-lazy-path.test.ts",
-      "main/update/__tests__/curl-download.test.ts",
-      "main/update/__tests__/download-asset-fallback.test.ts",
       "main/update/__tests__/pi-runtime-cache.test.ts",
       "main/update/__tests__/release-sources.test.ts",
       "main/update/__tests__/update-handlers-local.test.ts",
       "main/update/__tests__/upgrade-fetch.test.ts",
       "scripts/__tests__/dev-instance.test.mjs"
     ],
-    "extensions/taiji/system-prompt-trace": [
-      "src/__tests__/baseline-wiring-bundle.test.ts"
+    "extensions/taiji/host-bridge": [
+      "src/trace/__tests__/baseline-wiring-bundle.test.ts"
     ],
-    "extensions/universal/base-tool-enhance": [
-      "src/__tests__/background-lifecycle.test.ts",
-      "src/__tests__/bash-tool.test.ts",
-      "src/__tests__/force-patterns-project.test.ts",
-      "src/__tests__/injector-foreground-branch.test.ts",
-      "src/__tests__/log-retention.test.ts",
-      "src/__tests__/mock-unit-bundle.test.ts",
-      "src/__tests__/notify.test.ts",
-      "src/__tests__/parity-bundle.test.ts",
-      "src/__tests__/pending-reconcile.test.ts",
-      "src/__tests__/reap-stale-task-logs.test.ts",
-      "src/__tests__/registry-write-fail-visible.test.ts",
-      "src/__tests__/registry.test.ts",
-      "src/__tests__/subagent-guard.test.ts",
-      "src/__tests__/wrapper-foreground-idle.test.ts"
+    "extensions/universal/base-tools": [
+      "src/enhance/__tests__/background-lifecycle.test.ts",
+      "src/enhance/__tests__/bash-tool.test.ts",
+      "src/enhance/__tests__/force-patterns-project.test.ts",
+      "src/enhance/__tests__/injector-foreground-branch.test.ts",
+      "src/enhance/__tests__/log-retention.test.ts",
+      "src/enhance/__tests__/mock-unit-bundle.test.ts",
+      "src/enhance/__tests__/notify.test.ts",
+      "src/enhance/__tests__/parity-bundle.test.ts",
+      "src/enhance/__tests__/pending-reconcile.test.ts",
+      "src/enhance/__tests__/reap-stale-task-logs.test.ts",
+      "src/enhance/__tests__/registry-write-fail-visible.test.ts",
+      "src/enhance/__tests__/registry.test.ts",
+      "src/enhance/__tests__/subagent-guard.test.ts",
+      "src/enhance/__tests__/wrapper-foreground-idle.test.ts"
     ],
     "extensions/universal/goal": [
-      "src/__tests__/index.test.ts"
+      "src/__tests__/index.test.ts",
+      "src/plan/__tests__/review.test.ts",
+      "src/plan/__tests__/tool-bundle.test.ts",
+      "src/plan/exec-skills/__tests__/exec-skills.test.ts",
+      "src/scheduler/__tests__/scheduler-runtime-bundle.test.ts",
+      "src/scheduler/__tests__/widget-push.test.ts"
     ],
-    "extensions/universal/network-proxy": [
-      "src/__tests__/network-proxy-bundle.test.ts"
+    "extensions/universal/notify": [
+      "src/delivery-port/__tests__/reconcile-judgement.test.ts"
     ],
     "extensions/universal/permission": [
-      "src/__tests__/config-extension-bundle.test.ts"
+      "src/__tests__/config-extension-bundle.test.ts",
+      "src/ast/__tests__/loader-env-root.test.ts"
     ],
-    "extensions/universal/plan": [
-      "src/__tests__/tool-bundle.test.ts"
+    "extensions/universal/provider": [
+      "src/aggregation/__tests__/hot-reload-quota-bundle.test.ts",
+      "src/live-sync/__tests__/instances-bridge-invariants.test.ts",
+      "src/live-sync/__tests__/instances-bridge-pi-runtime.test.ts",
+      "src/live-sync/__tests__/instances-bridge.test.ts",
+      "src/live-sync/__tests__/model-sync.test.ts",
+      "src/live-sync/__tests__/pi-semantics-builtin-catalog.test.ts",
+      "src/live-sync/__tests__/pi-semantics-registry.test.ts",
+      "src/live-sync/__tests__/sdk-contract.test.ts",
+      "src/network-proxy/__tests__/network-proxy-bundle.test.ts",
+      "src/quota-watch/__tests__/quota-watch-arm.test.ts",
+      "src/quota-watch/__tests__/quota-watch-fs.test.ts",
+      "src/quota-watch/__tests__/quota-watch-store.test.ts",
+      "src/retry-rules/__tests__/config-message-end-bundle.test.ts"
     ],
-    "extensions/universal/provider-aggregation": [
-      "src/__tests__/hot-reload-quota-bundle.test.ts",
-      "src/__tests__/quota-watch-arm.test.ts",
-      "src/__tests__/quota-watch-fs.test.ts",
-      "src/__tests__/quota-watch-store.test.ts"
-    ],
-    "extensions/universal/provider-live-sync": [
-      "src/__tests__/instances-bridge-invariants.test.ts",
-      "src/__tests__/instances-bridge-pi-runtime.test.ts",
-      "src/__tests__/instances-bridge.test.ts",
-      "src/__tests__/model-sync.test.ts",
-      "src/__tests__/pi-semantics-builtin-catalog.test.ts",
-      "src/__tests__/pi-semantics-registry.test.ts",
-      "src/__tests__/sdk-contract.test.ts"
-    ],
-    "extensions/universal/rename-session": [
+    "extensions/universal/session": [
       "e2e/harness.test.mjs",
       "e2e/scenarios.test.mjs",
-      "src/__tests__/pure.test.ts"
-    ],
-    "extensions/universal/retry-rules": [
-      "src/__tests__/config-message-end-bundle.test.ts"
-    ],
-    "extensions/universal/scheduler": [
-      "src/__tests__/scheduler-runtime-bundle.test.ts",
-      "src/__tests__/widget-push.test.ts"
-    ],
-    "extensions/universal/session-reader": [
-      "src/__tests__/index.test.ts",
-      "src/__tests__/path-encoding.test.ts",
-      "src/__tests__/roots-merged.test.ts",
-      "src/__tests__/roots.test.ts",
-      "src/__tests__/tool-handler.test.ts",
-      "src/__tests__/workflow-run-log-special-file.test.ts"
+      "src/harness/__tests__/capability-gate.test.ts",
+      "src/harness/__tests__/pi.test.ts",
+      "src/harness/__tests__/zcode.test.ts",
+      "src/reader/__tests__/index.test.ts",
+      "src/reader/__tests__/path-encoding.test.ts",
+      "src/reader/__tests__/read-action.test.ts",
+      "src/reader/__tests__/roots-merged.test.ts",
+      "src/reader/__tests__/roots.test.ts",
+      "src/reader/__tests__/tool-handler.test.ts",
+      "src/reader/__tests__/workflow-run-log-special-file.test.ts",
+      "src/rename/__tests__/pure.test.ts"
     ],
     "extensions/universal/subagent-workflow": [
       "src/__tests__/delivery-records-count.test.ts",
@@ -370,20 +341,10 @@
       "src/workflow/__tests__/effect-registry.test.ts",
       "src/workflow/__tests__/lifecycle.test.ts"
     ],
-    "extensions/shared/delivery-port": [
-      "src/__tests__/reconcile-judgement.test.ts"
-    ],
-    "extensions/shared/exec-skills": [
-      "src/__tests__/exec-skills.test.ts"
-    ],
-    "extensions/shared/extension-logger": [
-      "src/__tests__/extension-logger.test.ts"
-    ],
-    "extensions/shared/file-lock": [
-      "src/__tests__/lock-protocol-bundle.test.ts"
-    ],
-    "extensions/shared/llm-shared": [
-      "src/__tests__/config-locale-bundle.test.ts"
+    "extensions/shared/ext-kit": [
+      "src/config/__tests__/config-locale-bundle.test.ts",
+      "src/file-lock/__tests__/lock-protocol-bundle.test.ts",
+      "src/logger/__tests__/extension-logger.test.ts"
     ]
   }
 }

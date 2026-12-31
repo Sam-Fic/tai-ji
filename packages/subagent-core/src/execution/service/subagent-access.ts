@@ -37,17 +37,11 @@ import { bestEffort } from "../assembly/best-effort.ts";
 import { COLD_LOOKUP_SCAN_LIMIT, coldLookupForAction, type ColdLookupDeps } from "../assembly/cold-lookup.ts";
 import { getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import { createSubagentState, project, snapshot } from "../persistence/subagent-execution.ts";
-import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
-import {
-  joinEngineModelRef,
-  validateModelForEngine,
-  withCrossEngineHint,
-} from "../engine/model-validation.ts";
-import type { EnginePort } from "../engine/port.ts";
-import { getEngine, listEngines } from "../engine/registry.ts";
+import type { ExecutionNestingContext } from "../pi/process/nesting-guard.ts";
+import { joinModelRef, splitModelRef } from "../../shared/model-ref.ts";
 import type { ManifestStore } from "../persistence/manifest-store.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
-import type { AgentConfig, ModelInfo, ResolvedModel } from "../assembly/model-resolver.ts";
+import type { AgentConfig, ModelInfo } from "../assembly/model-resolver.ts";
 import type { SubagentStore, StatusFilter } from "../persistence/subagent-store.ts";
 // [R6/D-R3-2] 跨进程身份 env 名 ENV_SELF_SUBAGENT_ID 归位常量叶子文件
 // service-constants.ts（原 SSOT 在 session-baselines.ts，R3 时的聚合间单向 import
@@ -156,9 +150,8 @@ function piSessionFileAnchor(
   id: string,
   mainSessionId: string | null,
 ): string | undefined {
-  const isPiEngine = opts.engine === undefined || opts.engine === "pi";
   const isForkDispatch = opts.fork === true || opts.forkFromSessionFile !== undefined;
-  if (!isPiEngine || isForkDispatch || mainSessionId === null || mainSessionId === "") return undefined;
+  if (isForkDispatch || mainSessionId === null || mainSessionId === "") return undefined;
   return join(getSubagentSessionDir(mainSessionId), `${id}.jsonl`);
 }
 
@@ -266,23 +259,12 @@ export class SubagentAccess {
         ? this.deps.getModelService().getRequiredAgentConfig(opts.agent)
         : undefined;
 
-    let resolved: ResolvedModel;
-    try {
-      resolved = this.deps.getModelService().resolveModel(
-        opts.agent ?? "",
-        { model: opts.model, thinkingLevel: opts.thinkingLevel },
-        opts.ctxModel,
-        agentConfig,
-      );
-    } catch (err) {
-      throw withCrossEngineHint(err, listEngines(), (id) => {
-        try {
-          return getEngine(id);
-        } catch {
-          return undefined; // 清单快照与注册表并发变化的防御：取不到引擎按未注册处理
-        }
-      });
-    }
+    const resolved = this.deps.getModelService().resolveModel(
+      opts.agent ?? "",
+      { model: opts.model, thinkingLevel: opts.thinkingLevel },
+      opts.ctxModel,
+      agentConfig,
+    );
 
     return { agent, agentConfig, resolved };
   }
@@ -302,19 +284,13 @@ export class SubagentAccess {
  * 引擎未实现 validateModel 时 modelRef 原样透传（其 prepare 期校验兜底，现状语义）。
  */
   resolveIdentityForEngine(
-    engine: EnginePort,
-    engineModel: string | undefined,
     agent: string,
     agentConfig: AgentConfig | undefined,
     opts: ExecuteOptions,
   ): ResolvedIdentity {
-    // [⑦ 模型引用三元组化] validateModelForEngine 直接返回裁决产物的三元组
-    // （SplitModelRef）：trim 归一缺席、canonical 空白回落显式输入、无斜杠 ref 拆分
-    // （provider=""/id=ref/整串进 name）都已在内聚单点完成——本方法只把结构体映射成
-    // ModelInfo，不再各自 normalize + splitEngineModelRef 二次裁词形。双缺席（用户未
-    // 指定且引擎裁决缺席）→ model undefined = record.model 条件留空（R4/D6-② 禁空串
-    // 哨兵，如实映射「用户未指定」，引擎走自身缺省解析如 zcode 的 defaultModelSelection）。
-    const split = validateModelForEngine(engine, engineModel);
+    const split = opts.model !== undefined && opts.model.trim() !== ""
+      ? splitModelRef(opts.model.trim())
+      : undefined;
     return {
       agent,
       agentConfig,
@@ -371,7 +347,7 @@ export class SubagentAccess {
       // [R4/D6-②] 条件盖章：resolved.model 缺席（用户未指定）不落 model 键——
       // record.model = undefined 如实映射，禁空串哨兵。
       ...(identity.resolved.model !== undefined
-        ? { model: joinEngineModelRef(identity.resolved.model) }
+        ? { model: joinModelRef(identity.resolved.model) }
         : {}),
       // [subagent-detail-model-info] 派发期来源标注（opts.modelSource 由路由层
       // resolveIdentityForRoute/resolveWorkflowIdentity 四层解析产物写入；缺席 =
@@ -388,13 +364,10 @@ export class SubagentAccess {
       // G3（originFields × groupId 互斥 fail-fast）已在本方法头部执行（双收 throw、
       // 零子代理副作用）——本行只做身份落位。
       ...(groupId !== undefined ? { groupId } : {}),
-      // [modeless] chatMode 不落子代理（「模式」不是子代理状态——万物可续，
-      // conversation 派发参数已随波 5 删除）。
-      // P4 引擎留痕（D9①）：opts.engine 由引擎适配层写入（PiEngine.run
-      // 从 EngineRunContext 回填；缺省视为 pi，存量调用方零感知）
-      engine: opts.engine,
-      // [collect 退役] collect 路由选项不在子代理落值（原 sync 成员由
-      // executeViaEngine 派发时点登记进协调器，随批机制删除——collect 值从未入子代理）。
+      
+      
+      
+      
       controller,
     });
     // [H2 W2] 来源身份在对象构造点落位（origin/parentRunId 为 readonly，创建期一次性

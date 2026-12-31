@@ -21,7 +21,7 @@ import {
 
 // logger mock（error spy —— 失败响亮断言的消费点）
 const loggerSpies = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => loggerSpies,
 }));
 

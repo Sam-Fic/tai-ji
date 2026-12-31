@@ -12,8 +12,8 @@
  * - same-model 模式：完整上下文 + 会话原 system prompt + tools + 末尾追加压缩指令（kv-cache 前缀命中）
  * - cross-model 模式：直接调用包导出的 compact(preparation, 压缩Model, ...)（原生组装零复刻，R4 结论）
  *
- * 后台压缩路径（agent_settled 自动触发，U2）：不经过 AgentSession（D2），本文件自管——
- * - 触发判定（D4）：agent_settled + tokens 越过 ratio×窗口 + 无进行中任务 + 门控前置 + 独立熔断未开
+ * 后台压缩路径（turn_end 自动触发，U2）：不经过 AgentSession（D2），本文件自管——
+ * - 触发判定（D4）：turn_end（每个模型回合边界；agent_settled 在 goal 连续 followUp 自跑下不发生）+ tokens 越过 ratio×窗口 + 无进行中任务 + 门控前置 + 独立熔断未开
  * - 准备数据组装：pi prepareCompaction 不在包根导出清单（实测 undefined），按 D2 用包根原子函数
  *   组装等价数据（buildContextEntries → findCutPoint → sessionEntryToContextMessages）；
  *   settings 取 DEFAULT_COMPACTION_SETTINGS（ExtensionContext 无设置读取通道，AS10）。
@@ -65,13 +65,14 @@ import type {
 	SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { guardStaleCtx, isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { createLogger } from "@zhushanwen/pi-extension-logger";
-import { resolveModel } from "@zhushanwen/pi-llm-shared";
-import { filterActivePath } from "@zhushanwen/pi-session-path";
+import { guardStaleCtx, isRecord, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { createLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { resolveModel } from "@zhushanwen/pi-ext-kit/llm";
+import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 import { readFileSync } from "node:fs";
 
 import { callSameModelCompaction, projectTools } from "./llm.js";
+import { compactionTriggerLine } from "./reminder.js";
 import {
 	buildSameModelInstruction,
 	buildTranscriptPointer,
@@ -172,6 +173,55 @@ export function createBackgroundCompactionState(): BackgroundCompactionState {
 export function isAutoCompactTriggered(tokens: number, contextWindow: number, ratio: number): boolean {
 	if (!Number.isFinite(tokens) || !Number.isFinite(contextWindow) || contextWindow <= 0) return false;
 	return tokens >= contextWindow * ratio;
+}
+
+/** pi 生效压缩设置（让位判定输入）。 */
+interface EffectiveCompactionSettings {
+	/** pi 原生自动压缩开关；false 时原生压缩链不会跑，本包后台早压不得让位。 */
+	enabled: boolean;
+	/** 原生压缩触线的保留预算（window − reserveTokens 即触发线）。 */
+	reserveTokens: number;
+}
+
+/**
+ * 读 pi 生效压缩设置（让位判定输入）：ExtensionContext 无设置读取通道（AS10），但
+ * ExtensionAPI 有 `getSettings()`（pi 实装：loader.js getSettings → agent-session.js:2941
+ * `settingsManager.getSettings()`，返回 global+project 合并后的生效 Settings）；其
+ * `compaction` 段字段逐项按 pi 自身解析序回落（modelOverrides["provider/id"] → 普通项 →
+ * 包根常量，与 settings-manager.js getCompactionSettings 同序）——本函数只复刻回落序，
+ * 不吞异常地沉默：读不到（通道缺失、取设置抛错）回落常量并留日志。
+ */
+function resolveEffectiveCompactionSettings(
+	pi: ExtensionAPI,
+	model: { provider: string; id: string } | undefined,
+): EffectiveCompactionSettings {
+	const fallback: EffectiveCompactionSettings = {
+		enabled: DEFAULT_COMPACTION_SETTINGS.enabled,
+		reserveTokens: DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+	};
+	if (typeof pi.getSettings !== "function") return fallback;
+	let settings: unknown;
+	try {
+		settings = pi.getSettings();
+	} catch (error) {
+		debugLog(`compaction settings read failed, using defaults: ${toErrorMessage(error)}`);
+		return fallback;
+	}
+	const compaction = isRecord(settings) && isRecord(settings.compaction) ? settings.compaction : undefined;
+	if (!compaction) return fallback;
+	const enabled = typeof compaction.enabled === "boolean" ? compaction.enabled : fallback.enabled;
+	const overrides = isRecord(compaction.modelOverrides) ? compaction.modelOverrides : undefined;
+	const modelKey = model ? `${model.provider}/${model.id}` : undefined;
+	const rawModelEntry = overrides && modelKey !== undefined ? overrides[modelKey] : undefined;
+	const modelEntry = isRecord(rawModelEntry) ? rawModelEntry : undefined;
+	const usable = (value: unknown): value is number =>
+		typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+	const reserveTokens = usable(modelEntry?.reserveTokens)
+		? modelEntry.reserveTokens
+		: usable(compaction.reserveTokens)
+			? compaction.reserveTokens
+			: fallback.reserveTokens;
+	return { enabled, reserveTokens };
 }
 
 /**
@@ -678,7 +728,7 @@ function collectCompressedFileOps(
  * 续段钩子（落盘段跨 await 持有 ctx，见 AfterGenerationHook 注释）——注入方不传即该防线
  * 关闭（guardStaleCtx 缺省语义：仅错误文案兜底分诊）。
  *
- * 两个启动入口共享同一「进行中」单态容器（RL1）：maybeStart = agent_settled 自动触发
+ * 两个启动入口共享同一「进行中」单态容器（RL1）：maybeStart = turn_end 自动触发
  * （互斥 + 门控 + 探测 + 熔断 + 触发线 + 膨胀段全判定）；startForTool = compact_context
  * 工具显式请求（互斥 + 门控前置，跳过触发线与独立熔断——SI5：两者仅约束自动触发入口）。
  */
@@ -810,6 +860,21 @@ export function createBackgroundCompactionManager(
 		const usage = ctx.getContextUsage();
 		if (!usage || usage.tokens === null) return false;
 		if (!isAutoCompactTriggered(usage.tokens, usage.contextWindow, config.autoCompactThresholdRatio)) return false;
+
+		// 让位规则（领域对齐 S4 / MVP §3.3）：已达/越过 pi 原生压缩阈值线（window −
+		// reserveTokens）时不启动后台早压——让位给紧随其后的 pi 原生压缩链（该链经
+		// session_before_compact 仍走本包双模式接管，质量不打折），避免同一回合双份
+		// LLM 摘要生成与随后取消丢弃。让位判定用 >=（pi 自身 shouldCompact 用严格 >，
+		// 提前让位无副作用）。阈值线与开关取 pi 生效配置（resolveEffectiveCompactionSettings，
+		// pi 的 compaction.reserveTokens 与每模型 override 均可配）：compaction.enabled=false
+		// 时 pi 原生链不会跑，不让位（否则两侧都不压缩）。仅本自动入口生效；工具/手动路径
+		// 不查让位线。
+		const nativeCompaction = resolveEffectiveCompactionSettings(pi, ctx.model);
+		const nativeTriggerLine = compactionTriggerLine(usage.contextWindow, nativeCompaction.reserveTokens);
+		if (nativeCompaction.enabled && usage.tokens >= nativeTriggerLine) {
+			debugLog(`background compaction yields to native compaction line (tokens=${usage.tokens} >= ${nativeTriggerLine})`);
+			return false;
+		}
 
 		// 准备数据组装（D2）：无可压（刚压缩完/预算内）→ 不触发
 		const preparation = buildBackgroundPreparation(ctx);
@@ -1002,7 +1067,7 @@ async function runBackgroundTask(
 }
 
 
-/** 统一 logger（@zhushanwen/pi-extension-logger：debug 文件日志 / warn 走 appendEntry 持久化）。 */
+/** 统一 logger（@zhushanwen/pi-ext-kit/logger：debug 文件日志 / warn 走 appendEntry 持久化）。 */
 const logger = createLogger("smart-context");
 
 /** 开发调试日志（TAIJI_AGENT_DEBUG=1 时写文件，默认 no-op；logging-conventions 统一通道）。 */

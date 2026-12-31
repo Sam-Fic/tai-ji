@@ -60,13 +60,8 @@ const RECEIPT_SCHEMA_VERSION = 1
 /** env 键集登记表路径（相对仓根；单一 SSOT，本文件不持有键集字面量） */
 const ENV_KEYS_REGISTRY_REL = join('test-guard', 'receipt-env-keys.json')
 
-/**
- * 宿主注入、子进程必剥 env 键（与 scripts/quality-gates.mjs HOST_ONLY_ENV_KEYS 同清单；
- * 单一登记处 = test-guard/host-strip-env-keys.json，对账由单测锁定逐项相等）。
- * envSignature 采样前剥离：这些键标识「运行者进程身份」，同一门在宿主 shell 与手工
- * shell 里跑必须产出同一 envSignature，否则收据永远假失效。
- */
-export const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET', 'TAIJI_AGENT_PI_EXECUTABLE']
+
+export const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET']
 
 /**
  * test-growth 门输入里的共享收集输入六文件（照抄 scripts/test-growth-gate.mjs
@@ -117,7 +112,7 @@ export const RECEIPT_GATE_SPECS = {
     modes: ['full'],
     inputs: [...TEST_SUITE_BASE_INPUTS, 'scripts/bundle-extensions.mjs'],
     artifactRel: null,
-    artifactGlobs: ['apps/electron/resources/extensions/**', 'apps/electron/resources/engines/**'],
+    artifactGlobs: ['apps/electron/resources/extensions/**'],
   },
   // scripts-guards：直扫 .agents 脱离 git 的 skill 实体与仓内 workflow 产物（旧
   // .agents/workflows/{*.js,src/*.shared.ts} 已迁入仓内 scripts/workflows 与

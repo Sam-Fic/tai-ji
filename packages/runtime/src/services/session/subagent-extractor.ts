@@ -49,7 +49,6 @@ import {
   type SubagentRegisteredEntryData,
   type SubagentSettledEntryData,
 } from '@zhushanwen/subagent-core'
-import { extractRecordsFromSessionFile, type SessionFileExtraction } from './session-file-extraction.js'
 import { normalizeSubagentStatus } from './subagent-status.js'
 import { isEnoent } from '../../utils/errors.js'
 import { warnOnce } from '../../utils/warn-once.js'
@@ -289,8 +288,6 @@ function projectV2Subagent(id: string, pair: V2SubagentPair): Subagent | null {
     parentRunId: registered.parentRunId,
     stepIndex: registered.stepIndex,
     ...v2SettledProjection(settled),
-    ...(settled?.engine !== undefined ? { engine: settled.engine } : {}),
-    ...(settled?.engineHandle !== undefined ? { engineHandle: settled.engineHandle } : {}),
   }
 }
 
@@ -307,31 +304,7 @@ function deriveElapsedSeconds(startedAt: number | undefined, endedAt: number | u
 
 
 /**
- * 从主 session JSONL 文件提取 Subagent[]（冷启动 / getSubagents RPC 路径）。
- *
- * 读取/预检/降级语义走 ./session-file-extraction.ts 共享骨架（与 workflow-extractor
- * 同一实现）；本函数只注入日志标签、降级文案与 scanSubagentEntries 扫描器。
- *
- * 读失败分级（renderer 侧栏 stale 检查的契约前提，由骨架承担）：
- * - 文件不存在（ENOENT）→ 返回空数组（合法边界：pi session 文件延迟写入，首条 assistant
- *   前 file 可能不存在——文件都没有必然无 subagent）。
- * - 其他读错误（EACCES / EISDIR 等）→ 原样上抛（RPC 报错，renderer catch 保留旧分区并
- *   显示重试态；降级 [] 会让 renderer 的空结果检查把「读失败」与「真实删空」混淆）。
- * 文件存在但无 subagent 调用时返回空数组（真实删空语义）。
- *
- * [G3 / crash-resilience D5⑤] READ_PRECHECK 预检（> 32MB 降级空列表 + oversize 标记
- * + warn 留痕）语义见骨架文件。
- */
-export function extractSubagentsFromSessionFile(filePath: string): SessionFileExtraction<Subagent> {
-  return extractRecordsFromSessionFile(filePath, {
-    warnTag: 'subagent-extractor',
-    subject: 'subagent',
-    scan: scanSubagentEntries,
-  })
-}
-
-/**
- * [legacy] 旧双管线的磁盘解析逻辑（W18 前的 extractSubagentsFromSessionFile 主体）。
+ * [legacy] 旧双管线的磁盘解析逻辑（W18 前的冷启动全量解析主体）。
  *
  * 降级兜底：仅当 session 无自描述 subagent-record entry（W16 改造前创建）时被
  * scanSubagentEntries 调用。W16 前创建的存量 session 由此路径继续可见（不静默丢失）。

@@ -8,3 +8,4 @@
 export * from './pending'
 export * from './events'
 export * from './request'
+export * as update from './domains/update'

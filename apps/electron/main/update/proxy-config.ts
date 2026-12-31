@@ -128,9 +128,16 @@ export function decryptCredential(enc: string): string {
       return Buffer.from(enc, 'base64').toString('utf-8')
     }
   }
-  return Buffer.from(enc, 'base64').toString('utf-8')
+  const decoded = Buffer.from(enc, 'base64').toString('utf-8')
+  if (!isPlausibleCredentialText(decoded)) {
+    throw new Error('credential decrypt unavailable: safeStorage-encrypted credential cannot be decoded in this process')
+  }
+  return decoded
 }
 
+function isPlausibleCredentialText(text: string): boolean {
+  return !/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\uFFFD]/.test(text)
+}
 /**
  * 剥离 URL 中的凭证（user:pass），写盘前脱敏。
  *
@@ -167,7 +174,8 @@ export function withCredential(safeUrl: string, enc: string | undefined): string
   let cred: string
   try {
     cred = decryptCredential(enc)
-  } catch {
+  } catch (err) {
+    console.warn('[proxy] credential decrypt unavailable, using proxy without credentials:', err instanceof Error ? err.message : String(err))
     return safeUrl
   }
   try {

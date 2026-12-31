@@ -92,12 +92,8 @@ export const SNAPSHOT_REL = 'scripts/test-growth-snapshot.json'
 const TIME_BIN = '/usr/bin/time'
 const TIME_REPORT_DIR = 'test-results'
 export const TIME_REPORT_REL = `${TIME_REPORT_DIR}/growth-gate.time`
-// 校准轮的预构建：pi-subagent-cli 的门控 e2e 依赖 dist/main.js，默认档是否触达不影响，
-// 测前 build 一次保险（key = 包目录，value = pnpm --filter 的包名）。
-const PREBUILD_BY_PKG = { 'packages/pi-subagent-cli': '@zhushanwen/pi-subagent-cli' }
 
-// 共享收集输入：任一变更会漂移全部包的默认档收集集合 → 全包触发（保守，WARN 说明）。
-// test-guard/ 是仓库根目录段（工厂 + fs 池登记表 + 门控资产），其余是仓库根精确文件。
+
 const SHARED_INPUT_FILES = [
   'docs/testing/domain-map.json',
   'package.json',
@@ -501,16 +497,6 @@ function stripCalibrationEnv(deps, line) {
  *  中间态落盘由调用方统一承担）。CPU 口径负载无关，无测量中途负载护栏（v2 语义退役）。 */
 function calibratePackage(deps, pkg, args, snapshot, childEnv, line) {
   const writeIntermediate = () => deps.writeText(SNAPSHOT_REL, `${JSON.stringify(snapshot, null, 2)}\n`)
-  const prebuild = PREBUILD_BY_PKG[pkg]
-  if (prebuild) {
-    line(`预构建 ${pkg}（pnpm --filter ${prebuild} build）：其门控 e2e 依赖 dist 产物，测前 build 一次保险`)
-    const r = deps.exec('pnpm', ['--filter', prebuild, 'build'], '', childEnv)
-    if (r.status !== 0) {
-      writeIntermediate()
-      line(`status=FAIL 预构建失败（exit ${r.status ?? '未知'}）：${pkg} 停止。恢复：单独跑 pnpm --filter ${prebuild} build 修复后重跑同命令`)
-      return { outcome: 'stop', exitCode: 1 }
-    }
-  }
   const rounds = runCalibrationRounds(deps, pkg, args, childEnv)
   if (rounds.failViolations) {
     writeIntermediate()

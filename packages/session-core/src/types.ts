@@ -19,12 +19,29 @@
  * pi message entry 的 role 域（窄联合：解析时值检查收窄，词表外 role 整文件解析
  * 抛 UnknownMessageRoleError——fail-fast，不静默丢 message）。
  *
- * 四值闭集与 pi 1.0 AgentMessage 的 role 全集对齐（pi-ai dist/types.d.ts SystemMessage/
- * UserMessage/AssistantMessage/ToolResultMessage）。词表外 role 意味着写入方 pi 版本
- * 较新：显式失败优于静默丢内容（用户裁决 2026-10-30），pi 新增 role 时扩展本词表
- *（编译期穷尽断言强制清单同步）并补行为测试。
+ * 八值闭集与 pi 实装版 AgentMessage 的 role 全集对齐（pi-agent-core 基础四值
+ * SystemMessage/UserMessage/AssistantMessage/ToolResultMessage + pi-coding-agent
+ * dist/core/messages.d.ts CustomAgentMessages 扩展四值）：
+ * - `bashExecution`：用户 ! 命令执行，经 appendMessage 以 type=message 落盘
+ *   （实测真实 session JSONL 在场）。
+ * - `custom`：extension sendMessage 注入消息，同样走 appendMessage 落盘；v2 时代的
+ *   hookMessage role 经 pi 自身迁移逻辑改名 custom。
+ * - `branchSummary` / `compactionSummary`：当前 pi 实装经 appendBranchSummary/
+ *   appendCompaction 落成独立顶层 entry（不走 message entry），词表防御性收录——
+ *   pi 未来版本若改变落盘策略或手工修复该行 role 时不再整文件崩。
+ *
+ * 词表外 role 意味着写入方 pi 版本较新：显式失败优于静默丢内容（用户裁决
+ * 2026-10-30），pi 新增 role 时扩展本词表（编译期穷尽断言强制清单同步）并补行为测试。
  */
-export type SessionMessageRole = 'user' | 'assistant' | 'toolResult' | 'system'
+export type SessionMessageRole =
+  | 'user'
+  | 'assistant'
+  | 'toolResult'
+  | 'system'
+  | 'bashExecution'
+  | 'custom'
+  | 'branchSummary'
+  | 'compactionSummary'
 
 /**
  * role 词表运行时值清单（isMessageRole 检查取数源）+ 编译期穷尽断言（两层）：
@@ -38,6 +55,10 @@ export const SESSION_MESSAGE_ROLES = [
   'assistant',
   'toolResult',
   'system',
+  'bashExecution',
+  'custom',
+  'branchSummary',
+  'compactionSummary',
 ] as const satisfies readonly SessionMessageRole[]
 
 type _RoleExhaustive = Exclude<SessionMessageRole, (typeof SESSION_MESSAGE_ROLES)[number]>
@@ -57,12 +78,44 @@ export interface Entry {
     toolName?: string
     /** toolResult 关联的 toolCall.id（仅 role=toolResult 时存在） */
     toolCallId?: string
+    /** assistant 的停止原因（pi StopReason：stop/length/toolUse/error/aborted/deferred/pending） */
+    stopReason?: string
+    /** assistant 失败时的错误全文（pi AssistantMessage.errorMessage） */
+    errorMessage?: string
+    /** toolResult 失败标志（pi ToolResultMessage.isError） */
+    isError?: boolean
+    /** bashExecution 的命令行（仅 role=bashExecution） */
+    command?: string
+    /** bashExecution 的输出文本（仅 role=bashExecution；pi 实装为 string，null 防御） */
+    output?: string | null
+    /** bashExecution 的退出码（pi 实装 number | undefined，落盘缺席或 null 防御） */
+    exitCode?: number | null
+    /** custom 消息的消息型 customType（role=custom 的 message 内字段，区别于顶层 customType） */
+    customType?: string
+    /** assistant 的模型 id（pi AssistantMessage.model；error 定位用） */
+    model?: string
+    /** bashExecution 是否被取消（仅 role=bashExecution） */
+    cancelled?: boolean
+    /** bashExecution 是否被排除出 LLM 上下文（!! 前缀形态，仅 role=bashExecution） */
+    excludeFromContext?: boolean
   }
   customType?: string
   data?: unknown
   parentSession?: string
   cwd?: string
   summary?: unknown
+  /** custom_message entry 的正文（顶层字段，不在 message 内；string 或 text/image 块数组） */
+  content?: unknown
+  /** custom_message entry 的展示标志（true = 进 TUI 对话流） */
+  display?: boolean
+  /** custom_message entry 的结构化附加信息 */
+  details?: unknown
+  /** context_edit entry 的被改写目标 entry id */
+  targetId?: string
+  /** context_edit 的改写内容（null = 该 entry 已被自动恢复省略，不再进入 LLM 上下文） */
+  replacement?: unknown
+  /** compaction entry 的压缩前 token 数（pi appendCompaction 顶层字段） */
+  tokensBefore?: number
 }
 
 export interface ParseResult {

@@ -11,7 +11,7 @@
  * （见 notices.ts 通道三分段）。
  *
  * deps.background 是生产接线契约（BackgroundCompactionControls）：注册点注入与
- * agent_settled 自动触发共享同一 session 级互斥容器的查询/启动能力（RL1）；
+ * turn_end 自动触发共享同一 session 级互斥容器的查询/启动能力（RL1）；
  * 未注入 = 接线缺失，execute 在门控与阈值检查后 fail-fast（不撒谎回执、不静默降级）。
  */
 
@@ -55,7 +55,7 @@ export interface CompactContextDetails {
 /**
  * 后台压缩任务依赖（U4 工具路径接线契约；U5 起由 index.ts 注册点注入生产实装）。
  *
- * 注入的实现必须与 agent_settled 自动触发共享同一 session 级互斥容器
+ * 注入的实现必须与 turn_end 自动触发共享同一 session 级互斥容器
  * （RL1：同一时刻至多一个后台压缩任务在执行），即 compact-handler.ts
  * createBackgroundCompactionManager 所用 BackgroundCompactionState 的能力面。
  */
@@ -64,7 +64,7 @@ export interface BackgroundCompactionControls {
 	isActive: () => boolean;
 	/**
 	 * 启动后台压缩任务（工具路径 = 显式请求：不做触发线（D4 ratio×窗口）与独立熔断
-	 * （SI5）判定——两者仅约束 agent_settled 自动触发入口）。
+	 * （SI5）判定——两者仅约束 turn_end 自动触发入口）。
 	 * 返回 true = 已启动；false = 已有任务进行中（isActive 与本调用之间竞态窗口的
 	 * 兜底判定，调用方按互斥幂等处理）——false 是唯一的互斥语义，非互斥原因不可启动
 	 * （门控拒绝 / 压缩接口探测失败 / 无可压内容）由实现抛错上浮（诚实失败，不谎报幂等）。

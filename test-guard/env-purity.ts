@@ -54,7 +54,7 @@ const HOST_IDENTITY_ENV_PREFIXES = ['PI_SUBAGENT_'] as const
  * 源码模块纪律，对账走字面量 grep 而非 import；新增宿主注入单键 = 登记表与本表同批补，
  * 漏改任一处必红。
  */
-const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET', 'TAIJI_AGENT_PI_EXECUTABLE'] as const
+const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET'] as const
 
 for (const prefix of HOST_IDENTITY_ENV_PREFIXES) {
   for (const key of Object.keys(process.env)) {

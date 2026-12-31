@@ -25,6 +25,7 @@ vi.mock('node:fs', async (importOriginal) => {
   readFileSync: vi.fn(() => ''),
   // B7: session-lifecycle 直读/写 JSONL（stripSessionEnd 已删），需 mock 这些同步 fs 操作
   writeFileSync: vi.fn(),
+  renameSync: vi.fn(),
   unlinkSync: vi.fn(),
   mkdirSync: vi.fn(), }
 })
@@ -114,6 +115,7 @@ function makeLifecycle(opts: MakeOpts = {}) {
     findScannedSession: vi.fn(() => ({
       id: 'src', filePath: '/fake/src.jsonl', cwd: tmpdir(), name: 'src',
       lastModified: 1, timestamp: '', size: 0, outcome: null,
+      origin: { kind: 'direct' as const }, originSource: 'meta' as const,
     })),
     // FR-20: forkSession 读源 active session 的 sessionFilePath 判断 parentSession fallback。
     // 源未注册进 Map（未活跃 / 已落盘），走 source.filePath 主路径。

@@ -55,7 +55,7 @@
 | 信号 | 位置 | 形态 | 缺什么 |
 |---|---|---|---|
 | pi 崩溃上下文 | `logs/pi-crash-<date>-<sid>.log`（rpc-client.ts 落盘） | runtime-context 头（lastRpcCommand/uptime/内存快照）+ stderr 全量 ≤1MB | 不进任何统一视图；7 天后随保留期消失 |
-| 杀链决策日志 | `runtime-*.log`（reap-orphan-pi.ts / pi-respawn.ts / infra/subagent-control/control-server.ts） | 结构化行（schedule/attempt/fail/success 四态、kill decision） | 同上；grep 人工统计 |
+| 杀链决策日志 | `runtime-*.log`（reap-orphan-pi.ts / pi-respawn.ts） | 结构化行（schedule/attempt/fail/success 四态、kill decision） | 同上；grep 人工统计 |
 | 内存水位 | `runtime-*.log` 每 5min 一行（logger.ts，main-logger.ts 同款） | rss/heap 四指标文本行 | 无 60s 环形采样、无阈值判定、无曲线出口（只在日志里） |
 | renderer 错误 | `logs/renderer-error-<date>.log`（IPC 落 main，限流 100/min） | 时间戳 + 栈 + performance.memory | 与 render-process-gone 事件无关联记录 |
 | supervisor 重启决策 | main 日志（trigger/退避/计数） | 结构化行 | renderer 崩溃 reload、pi respawn、runtime 重启三类事件无统一计数面 |
@@ -367,7 +367,7 @@ pi 崩溃（exit 1）
 
 | 防线 | 原决策 | 消灭的崩溃侧 | 现役锚点 |
 |---|---|---|---|
-| ① extension 异步回调检查 | D1 | stale ctx 异步回调炸死 pi 进程（9/3 实锤） | `extensions/shared/ext-guards` guardStaleCtx（接入终态 SSOT = stale-ctx-audit.md §2；C-pi-17） |
+| ① extension 异步回调检查 | D1 | stale ctx 异步回调炸死 pi 进程（9/3 实锤） | `extensions/shared/ext-kit/src/guards` guardStaleCtx（接入终态 SSOT = stale-ctx-audit.md §2；C-pi-17） |
 | ② renderer 错误边界 + 显式失败 | D2 | renderer 白屏无痕、崩溃 reload 循环 | `window-factory.ts` render-process-gone 链（ADR-0122：一次崩溃即静态错误页，原 recovery-policy 熔断已删；C-proc-16）+ renderer-log 落盘 |
 | ③ server→client 传输预算（含历史治理侧） | D3/D4/D5 | 出站巨帧打穿 renderer；大历史加载/传输/附着无界（字节预算、分页协议、全量读预检） | `outbound-frame-registry.ts` 穷举表（SSOT）+ guardOutboundPushFrame（C-comm-14）；预算化读取与游标分页在 runtime session 链 |
 | ④ 内存观测与取证打点 | D6 | 崩溃取证盲区、内存无水位、日志清理只在启动跑一次 | main/runtime 水位 5min 打点 + `log-retention.ts` 每日复扫 + pi-crash 上下文头 + 杀链决策日志 |
@@ -400,7 +400,7 @@ E1（9/3 pi 进程被 extension 炸死）/ E2（9/5 七 session 同秒连坐）/
 - **E1 增量**：崩溃日志形态 `pi-crash-2026-09-03-835c6577-*.log`（打包版 pi exit 1）；同构现场除 smart-context 外还有 plan/compact.ts 的 `onComplete`/`onError` 裸调 `pi.sendUserMessage`（u1 接入检查时一并收尾）。stale ctx 机制与「pi 单独用不崩、套 GUI 就崩」的差异解释见 architecture §2.2。
 - **E2 增量**：同秒 7 pi exit 143 期间，dev worktree（fix-zcode-subagent-failed）的 runtime 实例在用 **prod 数据目录** `~/.taiji` 运行（fallback 到系统 PATH 的 pi）——归因为「dev 实例与打包版共享数据目录 + 重启/收割级联」的混合事件，确切触发者不可定论——这本身是当时取证缺口的证据（无内存水位、无收割决策日志、无主谋记录；水位打点与决策日志后由防线④补齐）。残余部分已由 datadir pin 缩小，复发即升级立项的重审触发见本文附录 A #16。
 - **E3 增量**：renderer 启动 0.31 秒后在 libuv `uv__malloc` 帧 SIGTRAP（V8 对分配失败立即 crash）。
-- **背景噪音（9/9 同日佐证，非崩溃）**：`plugin-host worker trusted-1 exited with code 1` 出现 13 次（当时 worker 有重建机制但无崩溃取证落盘——plugin-crash log 后由防线④补齐）；runtime stderr 大量 control 通道 `kill decision` 行（主 pi 死亡后 kill-on-disconnect 连坐杀 subagent 子进程，`infra/subagent-control/control-server.ts`，属预期内级联）。
+- **背景噪音（9/9 同日佐证，非崩溃）**：`plugin-host worker trusted-1 exited with code 1` 出现 13 次（当时 worker 有重建机制但无崩溃取证落盘——plugin-crash log 后由防线④补齐）；runtime stderr 大量 control 通道 `kill decision` 行（主 pi 死亡后 kill-on-disconnect 连坐杀 subagent 子进程，当时的 `infra/subagent-control/control-server.ts`——该机制已随引擎薄壳退役删除，git 可追溯）。
 
 ### D.4 session 历史数据流档案（磁盘到用户眼前，v1 基线快照）
 

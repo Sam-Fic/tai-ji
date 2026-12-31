@@ -23,7 +23,7 @@ import { isAbsolute } from "node:path";
 
 import { Text, type Component } from "@earendil-works/pi-tui";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import type { TSchema } from "typebox";
 import type { Static } from "@earendil-works/pi-schema";
 
@@ -52,7 +52,7 @@ import {
   SubagentStartParams,
 } from "./subagent-tool-schema.ts";
 import { type RenderContext, renderSubagentCall, renderSubagentResult, renderSubagentSetModelResult } from "./tool-render.ts";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 // ============================================================
 // 回调类型（抽 alias 绕 registerTool(unknown) 的 TS2307 误报）

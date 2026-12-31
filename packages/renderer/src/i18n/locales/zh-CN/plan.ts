@@ -11,7 +11,6 @@ export default {
     // 文案含「暂存待办」提示（计划进度与评论草稿保留）
     dismiss: '搁置',
     dismissTip: '暂存待办：暂不审阅本次提交，计划进度与评论草稿保留',
-    revising: 'agent 正在根据评论修订文档，完成后会在这里更新版本',
     // D8 降级态可行动化（分源文案）：resubmit = E3 会话重启后 agent 尚未重提；其余不猜测来源
     degradedResubmit: '审批提问已随会话重启失效',
     degradedMissing: '审批提问未挂起',
@@ -41,10 +40,8 @@ export default {
     exit: '退出',
     // E9：错误消息内嵌恢复动作（错误 → 恢复闭环），状态带保持原状
     exitError: '退出失败：{message}。修复后重试退出，或手动在对话输入 /plan abort',
-    // §3.5 退出确认 Popover（分情境警示）：revising = agent 侧修订将中止（GUI 草稿在
-    // revise 提交时已清，警示指 agent 侧）；有评论草稿 = 草稿将丢弃；两警示按序取首个命中
+    // §3.5 退出确认 Popover（分情境警示）：有评论草稿 = 草稿将丢弃
     exitConfirmTitle: '退出计划模式？',
-    exitWarnRevising: 'agent 正在修订文档，退出将中止修订',
     exitWarnDrafts: '{count} 条评论草稿将丢弃',
     exitConfirm: '确认退出',
     exitCancel: '取消',
@@ -68,7 +65,6 @@ export default {
   docs: {
     // 文档面板（plan 模式重设计 u1-docs-panel：L2 文档 tab + meta + 正文）
     sourceLabel: '来源',
-    revisingBadge: '修订中',
     copyPath: '复制文档路径',
     // E2：docs 登记的文件不存在（file.read 失败）→ 占位错误态 + agent 可重新产出提示，条目不清
     notFound: '文档不存在或已删除',
@@ -85,8 +81,6 @@ export default {
     cancel: '取消',
     add: '添加评论',
     delete: '删除',
-    // 设计 §3.1 失败路径：修订中评论禁用（避免并发修订语义），浮条仍现、按钮不可用
-    revisingDisabled: '修订中，暂不能添加评论',
     draftsTitle: '评论草稿（{count}）',
   },
 }

@@ -1,31 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { SETTLEMENT_REASONS, TAIJI_AGENT_NO_ASK } from '@zhushanwen/extension-protocol'
 import { ALL_RUN_OUTCOMES, ALL_SETTLEMENT_REASONS, type ResolvedSettlementReason } from '../run-vocabulary.ts'
-import { NO_ASK_ENV_VAR } from '@zhushanwen/pi-subagent-cli'
+import { NO_ASK_ENV_VAR } from '../../execution/pi/runner/constants.ts'
 import { stringifySchemaCached } from '../schema-jsonify.ts'
 import type { AgentMeta, ResourceMeta, WorkflowMeta } from '../resource-meta.ts'
-import { splitZcodeModelRef } from '../zcode-model-ref.ts'
-// src/shared/__tests__/run-vocabulary.test.ts
-//
-// [subagent-observability u-foundation] run-vocabulary 词表枚举完整性测试锚
-// （设计 §3.4「FailureCause.kind 词表与 SettlementReason 结清枚举同款枚举完整性
-// 测试锚」——run-vocabulary 同位）。
-//
-// 锁定范围：
-//   ① SettlementReason 结清枚举封闭五值（completed/failed/cancelled/lost/no_result，
-//      §3.3.6）+ 解析缺省 unknown 的 fail-visible 类型面（词表外 reason 不落五值）
-//      + 与 extension-protocol SETTLEMENT_REASONS 的跨包对拍（词表漂移防线）；
-//   ② WorkflowSettlementOutcome 四值（含 partially_succeeded 成员交付结算派生档，§3.3.8）+ 双包
-//      对账的 core 侧成员集合（runtime workflow-outcome-vocab-parity 断言的 core
-//      输入面）。
-//
-// [cleanup-legacy] DoneReason 三词表对拍段与 RunDoneReason 镜像锚随 DoneReason
-// 权威词表退役（agent-call-types）删除；time_limited 成员（run 级超时终局）随
-// 墙钟判死机制全仓退役（ADR-0190）从 WorkflowSettlementOutcome / RunErrorCode / RunDoneReason
-// 三处一并收窄——历史事件解析按 ADR-0141 旧格式一刀切口径处置（legacy_format_
-// unsupported），不再为已无写入方的成员保留解析词表。
-//
-// 纯常量/纯函数断言，零 fs / 零 timer——不触碰真实数据目录。
+
 
 
 
@@ -98,7 +77,7 @@ describe("merged:no-ask-env-key.test.ts", () => {
 // 在孙进程内静默失效，fail-open 方向的错误无报警面）。
 
 describe("no-ask 快照 env 键跨包对拍", () => {
-  it("extension-protocol 规范名 === pi-subagent-cli 写侧副本", () => {
+  it("extension-protocol 规范名 === core runner 写侧副本", () => {
     expect(NO_ASK_ENV_VAR).toBe(TAIJI_AGENT_NO_ASK);
     // 值本身也是契约（子进程 env 键名走 execve 继承，与源码标识符无关）
     expect(TAIJI_AGENT_NO_ASK).toBe("TAIJI_AGENT_NO_ASK");
@@ -191,51 +170,4 @@ describe("ResourceMeta 类型族", () => {
 });
 })
 
-// ===== 并入自 zcode-model-ref.test.ts（机械合并：test-growth 文件数棘轮）=====
-describe("merged:zcode-model-ref.test.ts", () => {
-// src/shared/__tests__/zcode-model-ref.test.ts
-//
-// [⑦ 模型引用三元组化] splitZcodeModelRef 收敛到 parseModelSelector 单源后的语义锚定：
-// 切分语法（`/` 取第一个、id 可含 `/`、合法 thinking 档位后缀剥离、非白名单冒号不误剥）
-// 只在 shared/model-ref.ts 裁决，本文件锁定 zcode 命名域返回形状（providerId/modelId）
-// 与单源语义一致——防未来回退为本地 split 双实现漂移。
 
-
-
-describe("splitZcodeModelRef（parseModelSelector 单源语义）", () => {
-  it("规范全名 provider/model → {providerId, modelId}", () => {
-    expect(splitZcodeModelRef("zai-coding-cn/glm-5.3")).toEqual({
-      providerId: "zai-coding-cn",
-      modelId: "glm-5.3",
-    });
-  });
-
-  it("id 含斜杠：`/` 取第一个（id 保留余段），与 parseModelSelector 同源", () => {
-    expect(splitZcodeModelRef("prov/org/model")).toEqual({
-      providerId: "prov",
-      modelId: "org/model",
-    });
-  });
-
-  it("合法 thinking 档位后缀随单源剥离（档位不进 modelId）", () => {
-    expect(splitZcodeModelRef("prov/model:xhigh")).toEqual({
-      providerId: "prov",
-      modelId: "model",
-    });
-  });
-
-  it("非白名单冒号不误剥（model:foo 仍属 id）", () => {
-    expect(splitZcodeModelRef("prov/model:foo")).toEqual({
-      providerId: "prov",
-      modelId: "model:foo",
-    });
-  });
-
-  it("无斜杠形态：providerId 空串、整串进 modelId", () => {
-    expect(splitZcodeModelRef("bare-model")).toEqual({
-      providerId: "",
-      modelId: "bare-model",
-    });
-  });
-});
-})

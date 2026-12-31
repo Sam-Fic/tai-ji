@@ -3,12 +3,10 @@
  */
 
 import { UPDATE_PREFIX_LENGTH } from "./constants";
-import type { BudgetConfig } from "./engine/types";
 
 export interface GoalCommandArgs {
 	action: "set" | "status" | "pause" | "resume" | "clear" | "update" | "history";
 	objective?: string;
-	budget?: Partial<BudgetConfig>;
 	/** update 的可选新 successCriteria（`/goal update <obj> --criteria <a;b;c>`）；undefined = 未提供，保留旧值 */
 	criteria?: string[];
 }
@@ -46,7 +44,7 @@ export function parseGoalArgs(raw: string): GoalCommandArgs {
 		return { action: "update" };
 	}
 
-	// /goal <objective> [--tokens N]
+	// /goal <objective>
 	return parseSetArgs(fullRaw);
 }
 
@@ -73,28 +71,11 @@ function parseCriteriaList(criteriaText: string): string[] | undefined {
 	return criteria.length > 0 ? criteria : undefined;
 }
 
-/** /goal <objective> [--tokens N] 分支：objective 剥已知 flag + budget 解析 */
+/** /goal <objective> 分支（D50：--tokens flag 随预算族退役，objective 全文直取） */
 function parseSetArgs(fullRaw: string): GoalCommandArgs {
-	const objective = stripKnownTokenFlag(fullRaw);
-	const budget = parseTokenBudget(fullRaw);
+	const objective = fullRaw.trim();
 	if (!objective) {
 		return { action: "status" };
 	}
-	return { action: "set", objective, budget };
-}
-
-/** 只匹配已知 flag，避免误删 objective 中的 -- 文本 */
-function stripKnownTokenFlag(fullRaw: string): string {
-	return fullRaw.replace(/--tokens\s+\d+/g, "").trim();
-}
-
-/** 提取 --tokens N 的数值；缺失 / 非法（isNaN 或 ≤0）→ 空 budget */
-function parseTokenBudget(fullRaw: string): Partial<BudgetConfig> {
-	const budget: Partial<BudgetConfig> = {};
-	const tokenMatch = fullRaw.match(/--tokens\s+(\d+)/);
-	if (tokenMatch) {
-		const val = parseInt(tokenMatch[1]!, 10);
-		if (!isNaN(val) && val > 0) budget.tokenBudget = val;
-	}
-	return budget;
+	return { action: "set", objective };
 }

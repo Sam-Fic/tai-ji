@@ -58,7 +58,7 @@ import { SessionModelControl } from '../session/session-model-control.js';
 import type { IManagedSessionView } from '../session/types.js';
 import type { SessionReplicatedStates } from '../session/session-state-projection.js';
 import { evaluateRouteAt, blankWindowTable, fmtSlot, fmtSlotRange, nowFromClock, DAY_COUNT, SLOT_COUNT } from '../../../../../packages/ui/src/features/settings/provider/route-preview.ts';
-import { evaluateRoute, isWithinTimeWindow, type RouteQuotaSnapshot } from '../../../../../extensions/universal/provider-aggregation/src/router.ts';
+import { evaluateRoute, isWithinTimeWindow, type RouteQuotaSnapshot } from '../../../../../extensions/universal/provider/src/aggregation/router.ts';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
 

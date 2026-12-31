@@ -42,10 +42,7 @@
   },
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/pi-ext-guards": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*",
-    "@zhushanwen/pi-llm-shared": "workspace:*",
-    "@zhushanwen/pi-session-path": "workspace:*"
+    "@zhushanwen/pi-ext-kit": "workspace:*"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.12",
@@ -58,9 +55,9 @@
     "vitest.config.ts"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0",
     "typebox": "1.3.27"
   },
   "peerDependenciesMeta": {

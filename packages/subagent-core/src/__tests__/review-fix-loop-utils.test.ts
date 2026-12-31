@@ -106,7 +106,7 @@ describe("VALID_ARG_KEYS（未知参数 fail-fast 白名单）", () => {
       "agents", "aggregatorModel", "autoCommit", "batchNames", "convergeNewIssues",
       "convergeRounds", "fallowScan", "fixAgent", "fixPrompt", "maxFixAttempts", "maxRounds",
       "recheckAfterFix", "reviewPrompt", "skipCleanAgents",
-      "stuckThreshold", "target", "targetType",
+      "stuckThreshold", "target", "targetType", "zeroSuggestions",
     ]);
   });
 

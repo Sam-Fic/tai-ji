@@ -16,7 +16,7 @@ utilityProcess.fork），要求每个调用点的实参区窗口内出现出站�
 
 判定模型（逐调用点判定，2026-09-20 RT-8#9 事故后由文件级白名单改造）：
 1. 对每个检测到的进程创建调用点，要求其窗口内出现契约构建器
-   （buildOutboundChildEnv / composeChildEnvBase / buildEngineChildEnv 任一）的
+   （buildOutboundChildEnv / composeChildEnvBase 任一）的
    import 或调用形态。窗口 = 调用行向前回看 BACKWARD_LINES 行（覆盖
    「const env = builder(...) 预组装」「const childOpts = { env: builder(...) }」
    形态），向后到「调用行 + FORWARD_LINES 行」与「自调用括号起点按配对括号延伸的
@@ -33,6 +33,13 @@ utilityProcess.fork），要求每个调用点的实参区窗口内出现出站�
    .spawn()、node:worker_threads 的 new Worker()、electron 的 utilityProcess.fork），
    外加显式 port 注入形态 deps.spawn()/deps.execFile()——规避 `ctx.xxx.spawn(...)`
    这类业务方法调用的误报；
+   import 别名形态：`import { spawn as nodeSpawn }` 按被导入 API 名激活 spawn 模式，
+   同时把本地别名注册为等价调用点模式（`nodeSpawn(` 逐字面匹配，label 沿用基础
+   API 名）——别名不改运行时语义，只认字面 `spawn(` 会让别名调用点整体逃检
+   （subagent-core process/spawn.ts 实例）；
+   函数声明守卫：`function <api>(` 形态是定义点不是调用点（同名包装函数导出，
+   process/spawn.ts 的 `export function spawn(opts`），匹配列前缀以 function 关键
+   字结尾的命中不记调用点；
    promisify 产物名追踪：`const execFileAsync = promisify(execFile)` 的产物调用
    写作 execFileAsync(，不命中裸 API 名正则（形态逃逸，process-probe.ts 实例）。
    对非注释行上的 promisify 绑定提取「产物名 → 被包裹 API」，被包裹 API 确已
@@ -41,7 +48,7 @@ utilityProcess.fork），要求每个调用点的实参区窗口内出现出站�
    命中则放行并计入豁免统计。用行内容子串而非行号做指纹，代码平移不会让豁免
    静默漂移到新位置；豁免失效时宁可重新报警人工复核，不允许静默放行。
    豁免两类：无 env 出站（只读探测 / kill / Worker 同进程线程），与间接组装
-   （env 经本文件包装函数 / 跨包注入 / SDK 类型契约封住，豁免理由须指向组装点）。
+   （env 经本文件包装函数 / 跨包注入，豁免理由须指向组装点）。
 
 退出码：0=通过；2=存在违规；1=脚本自身异常。
 豁免/范围调整须同步 docs/architecture/env-propagation-boundary.md §3.6 R5 并过评审。
@@ -60,21 +67,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCAN_ROOTS = [
     "packages/runtime/src",
     "apps/electron/main",
-    # [历史注记] W12 主时点扩展（impl-plan §2.12 / §7.1 拖尾清单第 4 项）仅加入 SDK 与
-    # 两个引擎 CLI 包——出生即经 SDK 原语（buildEngineChildEnv / spawnEngineChild），
-    # 无存量违规面；包未创建时 iter_ts_files 对缺目录 root 打 [WARN] 后 continue
-    # （容错行为，勿改）。packages/subagent-core/src 条目已由 W11 收尾批
-    # （W12 拖尾子项④执行）加入——终态口径见下条注释。
-    "packages/subagent-engine-sdk/src",
-    "packages/zcode-subagent-cli",
-    "packages/pi-subagent-cli",
-    # [W11 收尾 / W12 拖尾子项④，终态口径] engines/ 内建目录已删、壳侧裸 spawn 已消
-    # （唯一 spawn 面 = EngineClient（buildEngineChildEnv）/ worktree git
-    # （buildOutboundChildEnv）/ SDK node-executor 探针（豁免通道兜底））——core/src 已入扫描；
-    # 收尾判据 = 「迁移期临时豁免清零」（engines/zcode 相关临时条目随目录删除消失），
-    # 现存 6 条 core 侧永久类豁免（pid-file/reaper/pi-engine/session-runner×2/worker-host
-    # 的只读探测/kill/Worker 场景，EXEMPT_CALLSITES 逐条附理由，语义合理非泄漏面）；
-    # 豁免申请仍走既有 EXEMPT_CALLSITES 通道。
+    # 唯一 spawn 面 = worktree git（buildOutboundChildEnv）；core/src 侧豁免均为
+    # 只读探测 / kill / Worker 同进程线程类（EXEMPT_CALLSITES 逐条附理由，
+    # 语义合理非泄漏面）；豁免申请仍走既有 EXEMPT_CALLSITES 通道。
     "packages/subagent-core/src",
 ]
 
@@ -84,16 +79,15 @@ EXCLUDED_FILE_SUFFIXES = (".test.ts", ".spec.ts", ".d.ts")
 
 # 构建器符号（判定对象）：调用点窗口内出现以下任一符号的 import 或调用形态即视为
 # 已武装。裸子串匹配（`b in source`）会让仅注释提及构建器的行静默放行，故必须用
-# 形态化正则：import {...} 花括号内出现符号名，或紧跟 ( 的调用形态。
+# 形态化正则：import {...} 花括号内出现符号名（值导入；import type 不算——纯类型
+# import 无运行时行为，把它当武装证据会让真实 spawn 点借类型导入搭便车，
+# subagent-core process/spawn.ts 实例），或紧跟 ( 的调用形态。
 CONTRACT_BUILDER_SYMBOLS = (
     "buildOutboundChildEnv",
     "composeChildEnvBase",
-    # W12：SDK 引擎 env 三层契约构建器（与 shared 版构建器并列的可接受符号——
-    # F9：SDK 消费方不可依赖 shared，自持同语义构建器）
-    "buildEngineChildEnv",
 )
 CONTRACT_BUILDER_USAGE_RE = re.compile(
-    r"(?:import\s+(?:type\s+)?\{[^}]*\b(?:%s)\b[^}]*\}|\b(?:%s)\s*\()"
+    r"(?:import\s+\{[^}]*\b(?:%s)\b[^}]*\}|\b(?:%s)\s*\()"
     % ("|".join(CONTRACT_BUILDER_SYMBOLS), "|".join(CONTRACT_BUILDER_SYMBOLS))
 )
 
@@ -157,6 +151,9 @@ DEPS_PATTERNS = [
     ("deps.spawn", re.compile(r"deps\.spawn\s*\(")),
     ("deps.execFile", re.compile(r"deps\.execFile\s*\(")),
 ]
+# 函数声明守卫：匹配列以 function 关键字结尾 = 定义点不是调用点（同名包装函数导出形态，
+# subagent-core process/spawn.ts 的 `export function spawn(opts` 实例）。
+CALLSITE_DECL_GUARD_RE = re.compile(r"\bfunction\s+$")
 # promisify 绑定形态：捕获（产物名, 被包裹符号）。仅追踪赋值绑定形态
 # （`const execFileAsync = promisify(execFile)`），内联 `promisify(execFile)(...)`
 # 本身即含裸 API 名、天然命中既有模式，无需追踪。
@@ -174,42 +171,7 @@ COMMENT_LINE_RE = re.compile(r"^\s*(?://|/\*|\*)")
 # ---------------------------------------------------------------------------
 
 EXEMPT_CALLSITES = [
-    # --- packages/subagent-engine-sdk ---
-    (
-        "engine-sdk/src/spawn.ts",
-        "spawn(opts.command",
-        "SDK 引擎任务子进程唯一 spawn 原语 spawnEngineChild：env 形态由类型契约封住"
-        "（SpawnEngineChildOptions.env: EngineChildEnv = ReturnType<typeof "
-        "buildEngineChildEnv>，非构建器输出无法通过编译），原语自身不经手 env 组装"
-        "——类型契约形态豁免（RT-8#9 检查逐调用点化登记 2026-09-20）",
-    ),
-    (
-        "engine-sdk/src/spawn.ts",
-        "spawn(command, [...args], options)",
-        "SDK 自灭链 Windows 分支 taskkill 自身进程树的 spawn 缺省实现（D7/B-U-4）："
-        "数组参数不经 shell、stdio ignore、windowsHide、fire-and-forget，无 env 出站面"
-        "（与 engine/client/reaper.ts / transport/local.ts taskkill 先例同构；"
-        "spawnFn 为平台分支单测 seam，缺省实现仅在 win32 分支调用 taskkill）",
-    ),
-    (
-        "node-executor.ts",
-        'spawn(execPath, ["--eval", "process.exit(0)"]',
-        "引擎执行器可用性探针（W9，SDK 单源）："
-        "手工构造的白名单最小 env（仅 PATH/HOME/ELECTRON_RUN_AS_NODE）探测执行器可运行性，"
-        "父 env 全量不继承，deny 键零暴露——语义强于构建器（全量继承 + deny 剥离），"
-        "改用构建器反而放宽 env 面，故按白名单显式构造豁免（db-isolation/protocolization W9 登记 2026-09-09）",
-    ),
     # --- packages/runtime/src ---
-    (
-        "infra/subagent-control/control-server.ts",
-        "spawn(launch.command",
-        "引擎 CLI 进程 spawn（M3 控制通道唯一 spawn 面）：env 由本文件 buildEngineLaunchEnv "
-        "组装（内部 buildEngineChildEnv 三层契约——L1 deny 剥 PACKAGED/TOKEN/凭证键、"
-        "L2 manifest prefixes 放行、L0 基础设施键注入），等价性由 "
-        "__tests__/subagent-control/engine-launch-env.test.ts 键集合锚定；构建器调用距 "
-        "spawn 18 行、超出检查器 12 行武装窗口故走豁免通道（relay-spawn-transport "
-        "u-m3-control 登记 2026-10-18）",
-    ),
     (
         "services/reap-orphan-pi.ts",
         "execFile(",
@@ -299,67 +261,30 @@ EXEMPT_CALLSITES = [
         "D5 决策：终端身份跟随用户最小剥离）——间接组装形态，非裸继承"
         "（RT-8#9 检查逐调用点化登记 2026-09-20）",
     ),
-    # --- packages/subagent-core/src（W11 收尾批加入 SCAN_ROOTS；以下均为永久类，
-    # 非迁移期临时豁免——迁移期临时条目已随 engines/zcode 删除清零） ---
+    # --- packages/subagent-core/src（以下均为永久类豁免） ---
+    (
+        "execution/pi/process/spawn.ts",
+        "nodeSpawn(",
+        "task pi 唯一 spawn 包装层的 nodeSpawn 别名调用（import { spawn as nodeSpawn }）："
+        "env 由调用方组装——唯一组装链是 runner/child-env.ts buildChildEnv（经 "
+        "process/env.ts buildOutboundChildEnv 出站构建器，缺省白名单前缀 + deny 终态），"
+        "本层只透传 opts.env 并硬编码 spawn 契约选项（detached:false / windowsHide:true / "
+        "子 stdin 自有 pipe，forbidden keys 直接抛错拒收）——间接组装形态，非裸继承；"
+        "同文件 import type { buildOutboundChildEnv } 仅取 PiChildEnv 形状，不构成武装 "
+        "（import type 已从构建器判定正则剔除，RT-8 追补）",
+    ),
     (
         "shared/file-lock.ts",
         'spawnSync("ps"',
         "中立目录锁属主记录的 pid start time 只读探测（算法移植自 extensions/shared/"
         "file-lock/src/lock-core.ts：属主死亡判定的确定性事实源），数组参数不经 "
-        "shell，仅读进程表，无 env 传播意图（与 engine/client/pid-file.ts ps 探测"
-        "先例同构；零依赖约束禁引 @taiji/shared 构建器）",
+        "shell，仅读进程表，无 env 传播意图（零依赖约束禁引 @taiji/shared 构建器）",
     ),
     (
         "workflow/sandbox/worker-host.ts",
         "new Worker(this.source",
         "node:worker_threads 的 Worker 是同进程线程而非 OS 子进程，不存在 env 出站"
         "边界（workflow 沙箱壳）",
-    ),
-    (
-        "engine/client/pid-file.ts",
-        'spawnSync("ps"',
-        "引擎 pidfile 清扫的 pid cmdline/start time 只读探测（R9-3/R9-3b：pid 复用"
-        "防御），数组参数不经 shell、显式 timeout，仅读进程表，无 env 传播意图"
-        "（与 reap-orphan-pi.ts ps 探测先例同构）",
-    ),
-    (
-        "engine/client/reaper.ts",
-        "taskkill",
-        "Windows 进程树终止（引擎崩溃收割 kill 处置，无数据回流通路；与 "
-        "supervisor/windows-process.ts taskkill.exe 先例同构）",
-    ),
-    (
-        "engine/client/transport/local.ts",
-        'spawn("taskkill"',
-        "Windows 进程树终止 kill 处置（u-m3-local 自 engine-client.ts 进程面迁移的同一"
-        "豁免，签名/语义未变），stdio ignore、无数据回流通路，无 env 出站面"
-        "（relay-spawn-transport u-m3-local 登记 2026-10-18）",
-    ),
-    (
-        "engine/engines/pi/pi-engine.ts",
-        "execFile(",
-        "pi 可执行入口版本探测（`<command> --version` 只读探测、显式 timeout、"
-        "仅回读 stdout 版本串，无 env 传播意图；chat 域 inproc 保留范围，W7 包内"
-        "等价物同形态）",
-    ),
-    (
-        "engine/engines/pi/session-runner.ts",
-        'spawnSync("ps"',
-        "后代 pid cmdline 只读探测（身份校验/收割判定），数组参数不经 shell、显式"
-        " timeout，仅读进程表（chat 域 inproc 保留范围）",
-    ),
-    (
-        "engine/engines/pi/session-runner.ts",
-        'execFile(\n          "git"',
-        "git rev-parse --abbrev-ref HEAD 只读探测（子进程 env block 的 branch 行数据"
-        "源），cwd 限定、显式 timeout、仅回读 stdout，无 env 传播意图（chat 域 "
-        "inproc 保留范围）",
-    ),
-    (
-        "orchestration/worker-host.ts",
-        "new Worker(workerCode",
-        "node:worker_threads 的 Worker 是同进程线程而非 OS 子进程，不存在 env 出站"
-        "边界（与 plugin-host.ts new Worker 先例同构）",
     ),
     # --- apps/electron/main ---
     (
@@ -474,17 +399,42 @@ def _extract_brace_names(group):
     return names
 
 
+def _extract_child_process_aliases(group):
+    """import {...} 花括号内 `api as local` 别名对提取（被导入 API 名 ∈
+    CHILD_PROCESS_APIS 才有效；内联 type 修饰跳过）。别名不改运行时语义，
+    本地别名须注册为等价调用点模式，否则别名调用点整体逃检（subagent-core
+    process/spawn.ts 的 import { spawn as nodeSpawn } 实例）。"""
+    pairs = []
+    for item in group.split(","):
+        item = item.strip()
+        if not item or item.startswith("type "):
+            continue
+        m = re.fullmatch(r"(\w+)\s+as\s+(\w+)", item)
+        if m and m.group(1) in CHILD_PROCESS_APIS:
+            pairs.append((m.group(1), m.group(2)))
+    return pairs
+
+
 def active_call_patterns(source):
     """根据本文件的 import 提取启用的调用点检测器列表 [(label, compiled_re)]。
     只有真 import 了对应符号才激活对应模式，天然排除注释提及与方法式误报
     （ctx.terminalService.spawn 等）；deps.* 兕底模式无条件启用。"""
     patterns = []
     imported_apis = set()
+    alias_pairs = []
     for m in IMPORT_CHILD_PROCESS_RE.finditer(source):
         imported_apis |= _extract_brace_names(m.group(1))
+        alias_pairs.extend(_extract_child_process_aliases(m.group(1)))
     for api in CHILD_PROCESS_APIS:
         if api in imported_apis:
             patterns.append((api, CALL_PATTERNS[api]))
+    # import 别名：本地别名注册为等价调用点模式（label 沿用基础 API 名）——
+    # 别名不改运行时语义，只认字面 spawn( 会让别名调用点整体逃检。
+    for api, local in alias_pairs:
+        if local != api:
+            patterns.append(
+                (api, re.compile(r"(?<![\w.$])%s\s*\(" % re.escape(local)))
+            )
     # promisify 产物名追踪：绑定提取跳过注释行（防注释示例激活），且仅当被包裹
     # API 确已 import 才注册——与阶段 A「真 import 才激活」同哲学。
     for line in source.splitlines():
@@ -583,6 +533,9 @@ def main():
             for label, pat in patterns:
                 m = pat.search(line)
                 if m:
+                    # 函数声明守卫：定义点不记调用点（见 CALLSITE_DECL_GUARD_RE 注释）
+                    if CALLSITE_DECL_GUARD_RE.search(line[: m.start()]):
+                        continue
                     # 一行多模式命中只记首个（label 仅用于违规展示）
                     call_sites.append((idx, label, line, m.start()))
                     break

@@ -36,8 +36,10 @@ import { createMobilePlatformAdapter, createPageEventsPort } from './platform/mo
 import {
   notifyAuthRejected,
   notifyTokenInputRequired,
+  retryConnection,
   setupConnectionView,
 } from './shell/connection-view'
+import { setupUpgradeReconnect } from './shell/upgrade-reconnect'
 import { setupRouteHistory } from './shell/route'
 
 // vue-i18n 的 t 复杂重载收窄为 (key, params?) => string（对齐 app-runtime 同款收窄）
@@ -146,6 +148,7 @@ export async function bootstrap(): Promise<void> {
     onTokenInputRequired: notifyTokenInputRequired,
   })
   setupConnectionView(profile)
+  setupUpgradeReconnect({ retryConnection })
 
   // 4. 壳层端口注入（远程 profile 形态：无 ipc；凭据派生 D4 + auth 拒绝消费 D8）。
   setConnectionPorts({

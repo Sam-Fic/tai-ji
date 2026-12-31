@@ -12,7 +12,8 @@ import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { parseResourceMeta } from "../shared/meta-parser.ts";
-import { checkScriptStatic, WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/static-check.ts";
+import { checkScriptStatic } from "../workflow/sandbox/static-check.ts";
+import { WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/facade-names.ts";
 import { WorkflowOpError } from "../workflow/application/errors.ts";
 import { WorkflowEngine } from "../workflow/engine/engine.ts";
 import { assertArgsAgainstSchema } from "../workflow/engine/engine-support.ts";
@@ -22,7 +23,7 @@ const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WORKFLOWS_DIR = join(TEST_DIR, "..", "..", "workflows");
 const REPO_ROOT = resolve(TEST_DIR, "..", "..", "..", "..");
 const REPO_WORKFLOWS_DIR = join(REPO_ROOT, "scripts", "workflows");
-const REPO_PRIVATE_NAMES = new Set(["merge", "pr-lifecycle", "dev-merge-gates"]);
+const REPO_PRIVATE_NAMES = new Set(["merge", "pr-lifecycle"]);
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
@@ -109,9 +110,9 @@ describe("P1-6 内置脚本 parameters schema（@pi-meta + AJV assertArgsAgainst
     ).not.toThrow();
   });
 
-  it("review-fix-loop：targetType/target 必填 + batch1/agents oneOf 互斥 + minLength:1 + additionalProperties:false", () => {
+  it("review-fix-loop：targetType/target 必填 + batch1/agents oneOf 互斥 + minLength:1 + additionalProperties:false", async () => {
     const source = readBuilt("review-fix-loop");
-    expect(checkScriptStatic(source)).toEqual([]);
+    expect(await checkScriptStatic(source)).toEqual([]);
     const params = parametersOf("review-fix-loop");
     expect(params.required).toEqual(["targetType", "target"]);
     expect(params.additionalProperties).toBe(false);
@@ -162,7 +163,7 @@ describe("P1-6 内置脚本 parameters schema（@pi-meta + AJV assertArgsAgainst
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: "5" })).toThrow(WorkflowOpError);
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: 5 })).not.toThrow();
     }
-    for (const key of ["autoCommit", "skipCleanAgents", "recheckAfterFix", "fallowScan"]) {
+    for (const key of ["autoCommit", "skipCleanAgents", "recheckAfterFix", "fallowScan", "zeroSuggestions"]) {
       expect(String(props[key]?.description)).toContain("JSON boolean");
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: "false" })).toThrow(WorkflowOpError);
       expect(() => assertArgsAgainstSchema(params, { ...base, [key]: false })).not.toThrow();
@@ -302,7 +303,7 @@ const ENV_PROBE_BANNED_TOKENS = [
 ] as const;
 
 describe("环境探针退役（3 个仓私有脚本产物与 shared 源反向锁 + mock proc.exec 前段推进）", () => {
-  for (const name of ["merge", "pr-lifecycle", "dev-merge-gates"] as const) {
+  for (const name of ["merge", "pr-lifecycle"] as const) {
     it(`${name}：产物与 shared 源均不含 node/PATH 探针、env 改写与 mktemp wrapper`, () => {
       const built = readBuilt(name);
       const shared = readFileSync(join(WORKFLOWS_DIR, "project-src", `${name}.shared.ts`), "utf8");
@@ -372,16 +373,12 @@ describe("环境探针退役（3 个仓私有脚本产物与 shared 源反向锁
       visit(sf);
       return names;
     };
-    for (const name of ["merge", "pr-lifecycle", "dev-merge-gates"]) {
+    for (const name of ["merge", "pr-lifecycle"]) {
       const ids = collectIdentifiers(readBuilt(name));
       for (const bad of ["nodeAbs", "hookNodeDirProbe", "hookNodeBinDir", "NODE_PROBES", "PATH_PREFIX", "commitShScript"]) {
         expect(ids.has(bad), `${name} AST 残留标识符 ${bad}`).toBe(false);
       }
     }
-    const gates = readBuilt("dev-merge-gates");
-    expect(gates).toContain('runNode(["scripts/gate-scope-map.mjs", "--failed", failedGroups.join(","), "--from-sha", fromSha, "--base", base, "--json"], { timeoutMs: 120_000 })');
-    expect(/await runNode\(\s*rerunOnly === null/.test(gates)).toBe(true);
-    expect(gates).toContain("{ timeoutMs: 1_800_000 }");
   });
 });
 
@@ -398,16 +395,14 @@ type ExecLayerHarness = {
 };
 
 function buildExecLayerHarness(
-  name: "merge" | "pr-lifecycle" | "dev-merge-gates",
+  name: "merge" | "pr-lifecycle",
   worldRun: (...args: unknown[]) => Promise<ShRunResult>,
 ): ExecLayerHarness {
   const sharedTs = readFileSync(join(WORKFLOWS_DIR, "project-src", `${name}.shared.ts`), "utf8");
   const start = sharedTs.indexOf('let wt = "";');
   const endMarker = name === "merge"
     ? "// 文件读探针"
-    : name === "pr-lifecycle"
-      ? "// 观测层源 hash 探针"
-      : "// 参数/装配早退的观测收尾";
+    : "// ── 参数窄化 + 白名单"; // 执行层段界：B-1 安装位 hash 探针已随 zcode 平台退役删除，段界后移到参数窄化段
   const end = sharedTs.indexOf(endMarker, start);
   if (start < 0 || end <= start) throw new Error(`${name}.shared.ts 执行层片段定位失败`);
   const snippet = sharedTs.slice(start, end);
@@ -423,7 +418,7 @@ function buildExecLayerHarness(
 }
 
 describe("runSh / runNode / commitGit 纯 cwd 执行层契约", () => {
-  for (const name of ["merge", "pr-lifecycle", "dev-merge-gates"] as const) {
+  for (const name of ["merge", "pr-lifecycle"] as const) {
     it(`${name}：runSh/runNode 脚本体只含 cd 与 exec（零 export/unset/PATH=），world.run 第三参不含 cwd/env`, async () => {
       const worldRun = vi.fn(async (..._args: unknown[]): Promise<ShRunResult> => ({ exitCode: 0, stdout: "", stderr: "" }));
       const h = buildExecLayerHarness(name, worldRun);

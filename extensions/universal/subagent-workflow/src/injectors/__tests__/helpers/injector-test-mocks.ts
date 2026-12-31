@@ -6,7 +6,7 @@
 //   vi.mock("../../shared/resource-discovery.ts", async (importOriginal) =>
 //     createDiscoveryModuleMock(spies, importOriginal),
 //   );
-//   vi.mock("@zhushanwen/pi-extension-logger", createLoggerModuleMock);
+//   vi.mock("@zhushanwen/pi-ext-kit/logger", createLoggerModuleMock);
 //
 // vi.mock 工厂引用本 helper 的 import 绑定是安全的：工厂惰性执行（被 mock 模块首次被
 // import 时），此时本 helper（静态 import、非被 mock 模块）已完成加载。

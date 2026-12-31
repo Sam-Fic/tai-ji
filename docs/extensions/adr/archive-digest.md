@@ -66,7 +66,7 @@
 <a id="pi-ext-019"></a>
 ### ADR-019：StructuredOutput 独立扩展与 Extension 依赖管理（proposed，已实施演进）
 - 结论：StructuredOutput 拆独立 extension（tool call 机制仿 Claude Code：注册 tool + `terminate: true` 结束 + `before_agent_start` 注入指令 + `turn_end` 未调用时重试提醒），不内嵌 workflow；项目根新增 `extension-dependencies.json` 声明 extension 间依赖（runtime / package / optional 三型）。方案对比否决了内嵌 workflow（无法复用）、改进 prompt + 重试（LLM 不保证返 JSON）、文件中转（并发冲突 + 失败点）。
-- 去向：已实施并演进——structured-output 现役包 `extensions/universal/structured-output/`；依赖登记现行规范在 [extension-conventions.md](../extension-conventions.md)「Extension 依赖管理」（SO peer 精确版本联动规则同节）；workflow 侧接管机制已被 structured-output-redesign 重设计（PI_WORKFLOW_SCHEMA 单参数合成工具，见 AGENTS.md）；引用的 pi-statusline / pi-context-engineering / pi-evolve-daily 包已删除。决策追溯全文见 git 历史。
+- 去向：已实施并演进——structured-output 现役包 `extensions/universal/base-tools/`；依赖登记现行规范在 [extension-conventions.md](../extension-conventions.md)「Extension 依赖管理」（SO peer 精确版本联动规则同节）；workflow 侧接管机制已被 structured-output-redesign 重设计（PI_WORKFLOW_SCHEMA 单参数合成工具，见 AGENTS.md）；引用的 pi-statusline / pi-context-engineering / pi-evolve-daily 包已删除。决策追溯全文见 git 历史。
 
 <a id="pi-ext-020"></a>
 ### ADR-020：Coding-Workflow 依赖 Workflow Extension（Accepted，通道已死）

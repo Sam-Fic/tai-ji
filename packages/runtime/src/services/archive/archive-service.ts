@@ -117,8 +117,14 @@ export interface ScannedSessionRef {  // oe-exempt:20261020:wip:归档域内部�
  * 经本面进入，不在本服务内 import session-lifecycle 实例方法。
  */
 export interface ArchiveServiceDeps { // oe-exempt:20261020:framework:服务依赖注入面（组装根接线 + 测试 fake，DI 端口先立单实现常态）
-  /** 生成中判定（前置三门之首，D13——防 RPC 绕过前端禁用后杀 pi 丢尾部未落盘 entry）。 */
+  /** 生成中判定（前置三门之一，D13——防 RPC 绕过前端禁用后杀 pi 丢尾部未落盘 entry）。 */
   isGenerating(sessionId: string): boolean
+  /**
+   * held 判定（前置三门之二，[domain-model r5]）：session 被未终局后台任务持有（held）——
+   * 不得当空闲归档（判据 11）。事实源 = 组合根注入（后台任务 registry 主源 + session
+   * 条目 pending 差集辅源，或）；本服务不自建探测/缓存/定时——同步事实读，零副作用。
+   */
+  isHeld(sessionId: string): boolean
   /** 活跃 session 查找（内存 Map 在册判定；undefined = 非活跃）。 */
   getActiveSession(sessionId: string): ActiveSessionRef | undefined
   /** 扫描态 session 查找（磁盘扫描；undefined = 磁盘无主文件）。 */
@@ -346,7 +352,15 @@ export class ArchiveService {
     if (this.deps.isGenerating(sessionId)) {
       throw new ArchiveError('archive_generating', `会话正在生成中，无法归档 (sessionId=${sessionId})`)
     }
-    // 门 2：归档目录已存在该 sessionId 的簿记（两态与恢复中标记都算在档）。
+    // 门 2：held 拒绝（未终局后台任务在跑的会话不得当空闲归档——与门 1 同位置，拒绝
+    // 发生在任何 teardown 之前：不杀 pi、不登记死亡处置、不收殓、零搬移、不写簿记）。
+    if (this.deps.isHeld(sessionId)) {
+      throw new ArchiveError(
+        'archive_held',
+        `会话持有未结束的后台任务，无法归档 (sessionId=${sessionId})；请等待后台任务结束或先结束后台任务再归档`,
+      )
+    }
+    // 门 3：归档目录已存在该 sessionId 的簿记（两态与恢复中标记都算在档）。
     const existing = findLedgerBySessionId(this.archiveRoot, sessionId, this.deps.warn)
     if (existing !== null) {
       throw new ArchiveError(

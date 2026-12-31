@@ -296,7 +296,7 @@ describe('ExtensionResolver', () => {
     const devGroupDir = `${devSourceDir}/universal`
     const nameByDir: Record<string, string> = {
       goal: '@zhushanwen/pi-goal',
-      todo: '@zhushanwen/pi-todo',
+      'host-bridge': '@zhushanwen/pi-host-bridge',
       'context-engineering': '@zhushanwen/pi-context-engineering',
     }
 
@@ -341,10 +341,10 @@ describe('ExtensionResolver', () => {
     it('dev 扫描源码目录并按 mandatory SSOT 过滤（保留 mandatory，剔除非 mandatory）', () => {
       mockDevSource()
       const result = resolver.scanBundledExtensions('/project', false)
-      // 只剩 2 个 mandatory（goal + todo），非 mandatory 的 context-engineering 被过滤
+      // 只剩 2 个 mandatory（goal + host-bridge），非 mandatory 的 context-engineering 被过滤
       expect(result.size).toBe(2)
       expect(result.has('@zhushanwen/pi-goal')).toBe(true)
-      expect(result.has('@zhushanwen/pi-todo')).toBe(true)
+      expect(result.has('@zhushanwen/pi-host-bridge')).toBe(true)
       expect(result.has('@zhushanwen/pi-context-engineering')).toBe(false)
       // 路径指向源码目录（join mock 不解析 ..；包在分组层下）
       expect(result.get('@zhushanwen/pi-goal')).toBe(devGroupDir + '/goal')

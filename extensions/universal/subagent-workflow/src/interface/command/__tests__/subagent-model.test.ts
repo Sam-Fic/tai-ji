@@ -21,7 +21,7 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { getSubagentModelSwitchResultsDir } from "@zhushanwen/subagent-core";
 
-import { runSubagentModelRpc } from "../subagent-model.ts";
+import { runSubagentModelRpc, runSubagentModelSwitch } from "../subagent-model.ts";
 import type { SubagentModelCommandDeps } from "../subagent-model.ts";
 import subagentsWorkflowExtension from "../../../index.ts";
 import { _resetWorkflowNextAssemblyForTest } from "../../../workflow/assembly-slot.ts";
@@ -256,5 +256,81 @@ describe("注册形态 — 生产组合根（唯一注册点，workflow/commands
     await cmd.handler(VALID_ARGS, ctx);
     expect(notifies[0]?.level).toBe("warning");
     expect(notifies[0]?.msg).toContain("internal taiji GUI channel");
+  });
+});
+
+// ── 执行内核（Host Bridge subagent.model_set 延迟方法共用）──────────────
+// 契约 = 与命令 handler 同一执行体（runSubagentModelSwitch）：payload 校验 →
+// service.setModel → 结构化结果（SetModelReply / 错误 envelope）直接返回；全程不抛。
+// 回执承载形态分家在调用方——命令路写结果文件（上方用例覆盖），桥接路直接返回本对象
+//（不落文件）。
+
+describe("runSubagentModelSwitch — 执行内核（桥接路与命令路共用）", () => {
+  it("合法 payload：setModel 收到 target/model/thinkingLevel，结构化结果直接返回（零文件）", async () => {
+    const service = stubService();
+    const { deps: d, resultsDir } = deps(service);
+
+    const result = await runSubagentModelSwitch(d, {
+      requestId: "req-kernel",
+      subagentId: "sa-1",
+      provider: "zai-coding-cn",
+      modelId: "glm-5.3-flash",
+      thinkingLevel: "high",
+    });
+
+    expect(result).toEqual({ scope: "chat", reply: { kind: "recorded", notice: "已记录，下次执行生效。" } });
+    expect(service.setModel).toHaveBeenCalledWith(
+      { domain: "chat", record: { id: "sa-1" } },
+      { provider: "zai-coding-cn", modelId: "glm-5.3-flash" },
+      "high",
+    );
+    // 桥接路跳过结果文件（信箱目录零写入）
+    expect(existsSync(join(resultsDir, "req-kernel.json"))).toBe(false);
+  });
+
+  it("service.setModel 抛错：错误 envelope 直接返回（code/recovery 与命令路结果文件同形），全程不抛", async () => {
+    const service = stubService();
+    service.setModel.mockRejectedValue(
+      Object.assign(new Error("thinking 档位 max 在模型 X 上不可用"), { code: "thinking_level_unavailable" }),
+    );
+    const { deps: d } = deps(service);
+
+    const result = (await runSubagentModelSwitch(d, {
+      requestId: "req-kernel-err",
+      subagentId: "sa-1",
+      provider: "p",
+      modelId: "m",
+    })) as { scope: string; error: { code: string; message: string; recovery: string } };
+
+    expect(result.scope).toBe("error");
+    expect(result.error.code).toBe("thinking_level_unavailable");
+    expect(result.error.message).toContain("不可用");
+    expect(result.error.recovery).toContain("重试切换");
+  });
+
+  it("service 未就绪（null）：subagent_runtime_not_ready envelope 直接返回", async () => {
+    const { deps: d } = deps(null);
+    const result = (await runSubagentModelSwitch(d, {
+      requestId: "req-kernel-notready",
+      subagentId: "sa-1",
+      provider: "p",
+      modelId: "m",
+    })) as { error: { code: string } };
+    expect(result.error.code).toBe("subagent_runtime_not_ready");
+  });
+
+  it("字段校验失败（缺 provider）：invalid_payload envelope 直接返回（service 未触达）", async () => {
+    const service = stubService();
+    const { deps: d } = deps(service);
+
+    const result = (await runSubagentModelSwitch(d, {
+      requestId: "req-kernel-bad",
+      subagentId: "sa-1",
+      modelId: "m",
+    })) as { error: { code: string; message: string } };
+
+    expect(result.error.code).toBe("invalid_payload");
+    expect(result.error.message).toContain("provider");
+    expect(service.setModel).not.toHaveBeenCalled();
   });
 });

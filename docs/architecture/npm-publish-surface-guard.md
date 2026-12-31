@@ -25,9 +25,6 @@
 | dist 发布包 | `@zhushanwen/extension-protocol` | `dist`（无尾斜杠） | tsup，正式/dev 两线均有显式 build 步骤 |
 | dist 发布包 | `@zhushanwen/session-delivery` | `dist`（无尾斜杠） | tsup，**仅正式线**有显式 build 步骤 |
 | dist 发布包 | `@zhushanwen/subagent-core` | `dist/` + `dist.bundle/`（双档） | tsup 两档（`build` / `build:bundle`），发布流程无显式步骤、由 smoke 副作用承载 |
-| dist 发布包 | `@zhushanwen/subagent-engine-sdk` | `src/`（排除 `__tests__`）+ `dist/` | tsup，正式/dev 两线均有显式 build 步骤（MF-4 批次接入） |
-| dist 发布包 | `@zhushanwen/pi-subagent-cli` | `bin/` + `dist/`（CLI 包：bin 是唯一 npm 消费方，不带 src/） | tsup，正式/dev 两线均有显式 build 步骤（MF-4 批次接入） |
-| dist 发布包 | `@zhushanwen/zcode-subagent-cli` | `bin/` + `dist/`（CLI 包：bin 是唯一 npm 消费方，不带 src/） | tsup，正式/dev 两线均有显式 build 步骤（MF-4 批次接入） |
 | dist 发布包 | `@zhushanwen/pi-rpc` | `src/`（排除 `__tests__`）+ `dist/`（库包双形态：workspace 走 exports import 条件 → src，npm 走 publishConfig → dist） | tsup，正式/dev 两线均有显式 build 步骤（2026-09 pi-subagent-cli 依赖可解析性缺口批次接入） |
 
 TS 源直发类不存在本缺口（声明的都是 git 里就有的文件）；风险集中在 dist 发布包。
@@ -194,6 +191,7 @@ session-delivery 缺口尚未炸的原因只是它从未走过 dev 线（npm 版
 - **检查项 1 幽灵条目（幽灵声明方向）**：files 每个条目磁盘存在且非空——**判定信号以磁盘 stat 为准而非字符串尾斜杠**（条目在磁盘是目录即按目录形态处理：须至少含 1 文件；是文件即按文件形态：须存在。extension-protocol / session-delivery 的 files 条目是 `"dist"` 无尾斜杠，字符串形态判定会错走精确文件分支漏掉非空断言——tsup 漂移产出空 dist 目录时将检查绿，而 npm pack 对空目录同样静默跳过）。glob 条目须至少命中 1 文件。语义与 check-extension-files.mjs 检查项 3 对齐。
 - **检查项 2 自包含探针（仅有自包含档的包）**：自包含档的识别约定 = 目录名 `dist.bundle`（tsup.config.ts 注释已确立该语义，「自包含 vendoring 产物」）。未来新增自包含档遵循同命名约定，探针自动覆盖。**不**对常规 `dist/` 档做自包含要求——常规档刻意保留外部依赖（宿主有 node_modules 解析范围），这是双档设计的本意。
 - **检查项 3 产物目录反向覆盖（漏声明方向）**：包目录下磁盘存在的顶层 `dist*` 目录，必须被 files 白名单至少一个条目覆盖（目录条目或同名的精确条目）——新增产物档（如 `dist.worker/`）构建了但忘加 files 时，tarball 同样静默缺货零报警（与 0.4.0 事故严格对偶的形态），此检查项在构建后拦截。配套命名约定（写入 C-proc-11）：`dist` 前缀目录 = 发布产物意图，非发布用途的构建目录不得用 `dist` 前缀（否则反向检查误红——fail-closed 取向，改名即可）。
+- **检查项 6 publishConfig 指针目标存在性（发布断链方向，fail-closed）**：publishConfig 的入口指针（main / module / types / typings / browser / exports 树内全部字符串目标）必须命中磁盘上的非空文件——指针相对包目录解析；exports 通配目标（含 `*`）按通配前的静态前缀目录判定（目录须存在且含 ≥1 文件）。成因：顶层指针指向 `src` 供 workspace 形态，npm publish 不构建、照 publishConfig 原样打包——指针指向实际不存在的产物（如 `.mjs`/`.d.mts` 而 tsup 产出 `.js`/`.d.ts`）时发布即断链，消费方 import `ERR_MODULE_NOT_FOUND`。publishConfig 缺席 = 无替换发生，不参与检查。
 
 **D6 pi-unified-hooks 进 changeset ignore**
 
@@ -283,3 +281,4 @@ S7 是外部消费方（zsw）真实回归，作为发布后场景登记——�
 | 2026-09-16 | v9 | D7 重审裁决同型适用：subagent-engine-sdk `files` 同步移除 `src/`（含 `!src/__tests__` 排除项一并失效）——该包与 subagent-core 同型双形态（$comment 明写「双形态同 subagent-core 先例 D4」），src 进 files 是同一处偏离的两处落点；量级差异仅 252KB（低于 5MB 阈值，检查从不 warning 故无人审视——偏离靠一致性巡检暴露而非体积报警）。tarball 收敛至解包 1.2MB；dist 无 sourcemap/URL 引用，移除零断链；npm main 隐含打包残留同 subagent-core（src/index.ts 3.2KB）。至此 7 个 dist 发布包 files 口径统一（extension-protocol / session-delivery / subagent-core / subagent-engine-sdk / pi-rpc / pi-subagent-cli / zcode-subagent-cli = 只发 dist，bin/workflows/agents 资产条目除外）|
 | 2026-09-11 | v8 | ext-simplify-01 删包移除 ignore 条目，发布范围计数不变（`.changeset/config.json` ignore 数组删除 `@zhushanwen/pi-unified-hooks` 末项——unified-hooks 整包删除后不在磁盘，删前被 ignore 排除、删后不在磁盘，31 包计数不变；§1.1 S / §1.2 全景句 / §1.2 分类表三处现行口径句同批补注记） |
 | 2026-09-14 | v9 | 检查项 4 workspace 依赖发布闭包（依赖可解析性，PR review 双维度发现 pi-subagent-cli → pi-rpc 首发缺口 M1/MUST_FIX）：dependencies / peerDependencies 指向 workspace 内包的依赖 X，「registry 可解析」静态信号 = X/CHANGELOG.md 存在（changesets changelog 每次 version bump 写入）∨ X 有 pending changeset，两信号皆无 → 红（publish 替换 workspace:* 为 ^<version> 后 E404、tarball 装不上——npm install 面，晚于检查项 1-3 的 files ↔ 产物域）；private 依赖无条件红；外部依赖零网络不可验不纳入。同批：pi-rpc 由 TS 源直发改双形态 dist 发布（对齐 subagent-engine-sdk，Node 拒载 node_modules 内 .ts），三处构建段（release-npm.yml / release-npm-dev.yml / ci.yml）补 pi-rpc build，检查动态发现范围 6→7 包 |
+| 2026-12-29 | v10 | 检查项 6 publishConfig 指针目标存在性（发布断链方向，fail-closed）：publishConfig 的 main / module / types / typings / browser / exports 树内全部字符串目标须命中磁盘非空产物文件（指针相对包目录解析），exports 通配目标按通配前静态前缀目录判定（须存在且含 ≥1 文件）；根因 = npm publish 不构建、照 publishConfig 原样打包，指针指向不存在的产物即发布断链（消费方 import ERR_MODULE_NOT_FOUND）；publishConfig 缺席不参与检查。D5 补检查项 6 条 + C-proc-11 summary 同步一句 |

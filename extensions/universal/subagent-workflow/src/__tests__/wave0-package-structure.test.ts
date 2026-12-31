@@ -36,7 +36,6 @@ import { fileURLToPath } from "node:url";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_CONFIG } from "@zhushanwen/subagent-core/execution/assembly/config.ts";
 
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
 
@@ -132,12 +131,3 @@ const pkg = JSON.parse(
 	readFileSync(join(fileURLToPath(import.meta.url), "../../../package.json"), "utf-8"),
 ) as { "taiji"?: { startupConfig?: StartupConfigEntry[] } };
 
-describe("startupConfig 声明守护", () => {
-	it("声明 content 与代码 DEFAULT_CONFIG 深相等", () => {
-		const entry = pkg["taiji"]?.startupConfig?.find(
-			(e: StartupConfigEntry) => e.path === "subagents/config.json",
-		);
-		expect(entry).toBeDefined();
-		expect(entry?.content).toEqual(DEFAULT_CONFIG);
-	});
-});

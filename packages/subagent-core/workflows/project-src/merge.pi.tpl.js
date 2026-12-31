@@ -1,9 +1,9 @@
 /* @pi-meta
 name: merge
-description: taiji 九阶段合并发布 workflow（6 个粗 step：init / premerge / merge-ci / release / gitcode-sync / cleanup，agent 与内部子阶段归一；CI 基础设施取消自动 rerun 并内联失败诊断，含 rescue 兜底与机器分类路由），承载 merge skill 的合并发布全流程
-when: zcode 之外的 pi 主 agent 执行 merge skill（含 pr-cr-fix-merge 第二段）的合并发布流程
+description: taiji 九阶段合并发布 workflow（15 step 串行，含 rescue 兜底与机器分类路由，终态 released/failed/needs-squash-approval/needs-human），承载 merge skill 的合并发布全流程
+when: pi 主 agent 执行 merge skill（含 pr-cr-fix-merge 第二段）的合并发布流程
 notFor: 纯分支合并不发布、npm 预发布（prerelease skill 线）、非 taiji 仓库
-phases: ['初始化与 commit 整理', '本地验证与 Dev-Link 清理', 'PR CI 合并与主干 CI', '版本发布与 Release Notes', 'GitCode 镜像同步', '清理 worktree']
+phases: ['环境预检', '发起前检查', '初始化与 PR 发现', 'commit 整理判定', '本地验证', 'Dev-Link 清理', 'PR CI 与合并', 'Post-merge CI', '版本校验', 'e2e 圈定', '版本 bump 与发布', 'npm 发布检测', 'Release Notes 撰写', '交付物复核', 'GitCode 镜像同步', '清理 worktree']
 parameters:
   type: object
   required: [worktree]
@@ -23,7 +23,7 @@ parameters:
       description: 单阶段 rescue 兜底修复轮次上限（0-5，0 = 不派 rescue agent），默认 2
     skipSteps:
       type: string
-      description: 跳过的粗 step id，逗号分隔（人工接管逃生舱；合法值 init/premerge/merge-ci/release/gitcode-sync/cleanup。警告：任何被 skipSteps 跳过的环节都会触发阶段 7 零未决失败清理门禁 needs-human；人工已完成 commit 整理请传 squashMode=skip，正常恢复请不传 skipSteps 直接全链幂等重发）
+      description: 跳过的 step id，逗号分隔（人工接管逃生舱；合法值 preflight/init/squash-check/premerge/prune-devlink/pr-merge/post-merge-ci/version-check/e2e-select/bump-release/npm-detect/notes/verify/gitcode-sync/cleanup；任意被跳过的 step 都会触发阶段 7 清理门禁 needs-human——恢复默认不传 skipSteps 全链幂等重发，squashMode="skip" 不占 skipSteps）
     taskId:
       type: string
       description: 阶段观测任务 id（可选；与 executionId 同时给出才启用观测，缺省零行为差异）
@@ -38,22 +38,22 @@ usage: |
   ## 使用说明
   - 发起：workflow_run 工具，本仓研发流程脚本经 skill 以绝对路径调用（name 传 <目标 worktree 根>/scripts/workflows/merge.js 绝对路径），如 {"name":"<目标 worktree 根>/scripts/workflows/merge.js","args":{"worktree":"<workspace>/feat-xxx","squashMode":"auto","maxRescueRounds":2}}（参数只在 args 内，不平铺顶层）
   - worktree 必传且不得为 main；gh 已认证；main worktree 存在（<workspace>/main）
-  - 终态 return：status=released（含 prUrl/tag/releaseUrl/mergeSha/stages/npmHandoff/rescues/nextAction）
-    或 failed / needs-squash-approval / needs-human（含 failedStep/failedSubStep/error/failure（结构化 diagnosis/日志路径）/recovery）
+  - 终态 return：status=released（含 prUrl/tag/releaseUrl/stages/npmHandoff/rescues/nextAction）
+    或 failed / needs-squash-approval / needs-human（含 failedStep/error/recovery）
   - 范围语义：0.5 需整理时停回出计划（主 agent 人工段整理后传 squashMode="skip" 重新发起，勿用 skipSteps）；
     4N 检测到 extensions 改动时主链继续、移交主 agent 人工段；3.7 真机 e2e 默认只圈不跑
-  - 恢复：failed 处置后直接不带 skipSteps 重新发起（默认幂等 + premerge 同 HEAD 门收据复用）；skipSteps 跳过环节会触发清理门禁
+  - 恢复：failed 处置后默认【不带 skipSteps】全链幂等重发（init/premerge/pr-merge 幂等且 premerge 有同 HEAD 门收据、bump-release 远端目标 tag 幂等预检、notes 定稿幂等预检、gitcode 断点续传）；被 skipSteps 跳过的环节会触发阶段 7 清理门禁 needs-human（保留现场交人工清理）
 */
-// 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
+// 构建产物注记：本文件由 packages/subagent-core/scripts/build-workflows.mjs 生成
 //（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
 // 落点 = 本仓 scripts/workflows/merge.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
-// ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
+// ── $ARGS（平铺字符串）→ args 对象 ──
 // 本层只做承载形态转换（字符串 → 对象/数字/数组）；白名单校验与类型 fail-fast 全部由
 // 公共体参数段接管（单一权威，两平台同一套报错）。_runId 是 pi 引擎注入的内部字段，
 // 不属于业务参数，不进 args。未知键同理交给公共体白名单报错。
 
-// $CTX 双引擎兼容 shim（同 dev-merge-gates 壳；ask 翻译 model 位依赖，旧沙箱无注入）
+// $CTX 兼容 shim（ask 翻译 model 位依赖，旧沙箱无注入）
 const strArg = (v) => (typeof v === "string" ? v.trim() : "");
 const splitList = (v) =>
   Array.isArray(v)

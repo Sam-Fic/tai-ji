@@ -250,12 +250,27 @@ function checkProjectGuard(configPath, label, text) {
 
 /** 单个 config 文件校验：返回违规描述列表（不存在 / 未含防线特征 / project 级漏挂），合法返回空数组。 */
 function checkConfig(configPath, missingText) {
-  if (!existsSync(configPath)) return [`${missingText}：vitest.config.ts 不存在`]
+  const baseName = path.basename(configPath)
+  if (!existsSync(configPath)) return [`${missingText}：${baseName} 不存在`]
   const text = readFileSync(configPath, 'utf-8')
   if (!text.includes(FACTORY_MARK)) {
-    return [`${missingText}：vitest.config.ts 存在但未引用 ${FACTORY_MARK}（未经 taijiTestConfig 包装）`]
+    return [`${missingText}：${baseName} 存在但未引用 ${FACTORY_MARK}（未经 taijiTestConfig 包装）`]
   }
   return checkProjectGuard(configPath, missingText, text)
+}
+
+const PACKAGE_VITEST_CONFIG_RE = /^vitest(?:\..+)?\.config\.(ts|mts|mjs)$/
+
+/** 包根一层（不递归子目录）收集 vitest.config.ts 与同根其它 vitest*.config.{ts,mts,mjs}。 */
+function collectPackageVitestConfigs(pkgAbsDir) {
+  const names = new Set(['vitest.config.ts'])
+  if (isDirectory(pkgAbsDir)) {
+    for (const entry of readdirSync(pkgAbsDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      if (PACKAGE_VITEST_CONFIG_RE.test(entry.name)) names.add(entry.name)
+    }
+  }
+  return [...names].sort().map((name) => path.join(pkgAbsDir, name))
 }
 
 const failures = []
@@ -283,12 +298,15 @@ const pkgRootEntries = [...testsByPkgRoot.entries()]
   .sort((a, b) => a.rel.localeCompare(b.rel))
 
 for (const { rel, tests } of pkgRootEntries) {
-  failures.push(
-    ...checkConfig(
-      path.join(targetRoot, rel, 'vitest.config.ts'),
-      `${rel}（包根，${tests.length} 个测试文件归属）`,
-    ),
-  )
+  for (const configPath of collectPackageVitestConfigs(path.join(targetRoot, rel))) {
+    const fileName = path.basename(configPath)
+    failures.push(
+      ...checkConfig(
+        configPath,
+        `${rel}（包根，${tests.length} 个测试文件归属，config=${fileName}）`,
+      ),
+    )
+  }
 }
 
 for (const file of orphans) {

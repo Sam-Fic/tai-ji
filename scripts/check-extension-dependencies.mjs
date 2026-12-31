@@ -22,6 +22,8 @@
  *    登记必须仍在该包 package.json 的 dependencies/peerDependencies 中，防依赖
  *    在 package.json 侧删除后登记单向静默留存（见 3c）；④文件存在——reason
  *    点名的 .ts 路径必须磁盘存在，防文件改名/搬移/删除后 reason 静默悬空（见 3d）
+ * 3e. features：mandatory-extensions.json 各条目的可选 features[] 结构校验
+ *    （validateMandatoryFeatures，scripts/lib/extension-features.mjs 零依赖纯函数）
  * 4. 分组：包必须在 taiji/（taiji 集成）或 universal/（独立通用）分组下；
  *    package.json 的 taiji.role 必须与所在分组一致；role=taiji 的包必须在
  *    mandatory-extensions.json（taiji 集成包随应用打包，见 docs/extensions/extension-conventions.md）
@@ -31,6 +33,8 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import { dirname, join, extname, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { validateMandatoryFeatures } from './lib/extension-features.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
@@ -175,8 +179,8 @@ for (const pkg of reverseCheckTargets) {
 // 3b 只防「声明了不登记」，防不了「登记了但 package.json 已不再声明」——依赖在
 // package.json 侧删除后（重构收敛、依赖搬迁），登记条目无人拦截地静默留存，
 // extension-dependencies.json 与磁盘事实单向漂移（scheduler 的
-// @zhushanwen/pi-session-path 即此形态：backend.ts 的该 import 与 package.json
-// dependencies 同删，登记及其 reason 仍指原状）。故对 type=package 的登记补
+// 旧实例：某共享库的 import 与 package.json dependencies 同删，登记及其 reason
+// 仍指原状）。故对 type=package 的登记补
 // 「仍声明」校验，与 3b 合成声明 ↔ 登记的双向闭环。
 //
 // 只覆盖 type=package：runtime 型登记本就「代码层零 import、不体现于
@@ -276,10 +280,16 @@ for (const entry of entries) {
   }
 }
 
+// ── 3e. mandatory-extensions.json 的 features 声明结构校验 ──────
+// 子开关声明（可选 features[]）的唯一权威 = mandatory-extensions.json；结构非法在
+// pre-commit（本脚本）与 runtime 启动（validateExtensionFeatureDeclarations）双落点拦截。
+const mandatoryEntries = JSON.parse(readFileSync(MANDATORY_FILE, 'utf-8'))
+for (const problem of validateMandatoryFeatures(mandatoryEntries)) {
+  fail(`mandatory-extensions.json features 声明非法: ${problem}`)
+}
+
 // ── 4. 分组：目录位置 ↔ taiji.role ↔ mandatory 清单 ───────────
-const mandatoryNames = new Set(
-  JSON.parse(readFileSync(MANDATORY_FILE, 'utf-8')).map((e) => e.name),
-)
+const mandatoryNames = new Set(mandatoryEntries.map((e) => e.name))
 for (const pkg of diskPackages) {
   const role = pkg.pkg['taiji']?.role
   if (role !== pkg.group) {

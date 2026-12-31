@@ -51,8 +51,8 @@ const visit = (dir) => {
 visit(path.join(repoRoot, 'packages'))
 visit(path.join(repoRoot, 'extensions'))
 const allowed = (rel) =>
-  rel === 'extensions/universal/provider-aggregation/src/quota-watch/command.ts' ||
-  rel.startsWith('extensions/taiji/host-internals/src/')
+  rel === 'extensions/universal/provider/src/quota-watch/command.ts' ||
+  rel.startsWith('extensions/taiji/host-bridge/src/internals/')
 const unexpected = hits.filter((h) => !allowed(h))
 check('全仓手写 marker 字面量仅限单源与窄镜像', unexpected.length === 0, unexpected.join(', '))
 

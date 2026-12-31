@@ -5,13 +5,14 @@ export {
   ARTIFACT_KINDS,
   ARTIFACT_FORMATS,
   ARTIFACT_TARGETS,
+  ARTIFACT_ORIGIN_KINDS,
   validateArtifactRelPath,
   sidecarPathFor,
   parseArtifactManifest,
   inferKindAndFormat,
   isHtmlFamilyFile,
 } from './manifest'
-export type { ArtifactKind, ArtifactFormat, ArtifactTarget, ArtifactManifest } from './manifest'
+export type { ArtifactKind, ArtifactFormat, ArtifactTarget, ArtifactManifest, ArtifactOriginKind, ArtifactOrigin } from './manifest'
 export { PROVIDER_IDS, isValidArtifactKey } from './provider'
 export type {
   ProviderId,
@@ -69,7 +70,10 @@ export {
   parseCommentDeliveryId,
   renderCommentDeliveryBlock,
 } from './thread'
-export type { CommentReply, DeliveryRecordStatus, DeliveryRecord, CommentThread, ThreadView } from './thread'
+export { pendingResponseOf } from './thread'
+export type { CommentReply, DeliveryRecordStatus, DeliveryRecord, CommentThread, CommentThreadState, ThreadView } from './thread'
+export type { ArtifactItem } from './item'
+export { artifactItemFromRef } from './item'
 export { COMMENT_ERROR_CODES, commentError } from './comment-adapter'
 export type {
   CommentErrorCode,
@@ -84,6 +88,7 @@ export {
   ARTIFACT_MARKER_ACTIONS,
   isArtifactMarkerRequest,
   isArtifactMarkerPayload,
+  callArtifactMarker,
 } from './marker'
 export type {
   ArtifactMarkerAction,

@@ -36,7 +36,7 @@ ext-simplify 16 份设计（01-16）消解的是「包内过度设计」；本�
 | # | 候选 | 漂移实证（已核实） |
 |---|------|--------------------|
 | P1-a | ThinkingLevel 白名单三份手写副本 | `packages/pi-subagent-cli/src/spawn-args.ts:24` 自称镜像 `model-ref.ts` 字面量面，但六值缺 `xhigh`（**合流基线落点勘误：U1 归并后白名单本体在 `packages/pi-rpc/src/types.ts:39`，spawn-args 仅 re-export——本漂移已随 D5 修复为七值，见 §3.2 D5 配套段补记**）；pi-ai 上游 `ModelThinkingLevel` 七值**确认含 xhigh**（`node_modules/@earendil-works/pi-ai/dist/types.d.ts:25`）——上游 `:xhigh` 后缀被本包白名单静默拒掉降级 undefined，确认滞后 |
-| P1-b | bte 未接入 ext-guards `toErrorMessage` | bte 生产代码 13 处 inline（[B 基线] `grep -rn "instanceof Error ? " extensions/universal/base-tool-enhance/src/` 实测 13；[A 基线] 19，差异来自 B 组 13 号改造删 reaper.ts 等）；7 个兄弟包已迁移，bte 连 package.json 依赖都没有 |
+| P1-b | bte 未接入 ext-guards `toErrorMessage` | bte 生产代码 13 处 inline（[B 基线] `grep -rn "instanceof Error ? " extensions/universal/base-tools/src/enhance/` 实测 13；[A 基线] 19，差异来自 B 组 13 号改造删 reaper.ts 等）；7 个兄弟包已迁移，bte 连 package.json 依赖都没有 |
 | P1-c | bte subagent 进程判据失效 | `subagent-guard.ts:14-21` 查 `PI_SUBAGENT_MAIN_SESSION_ID` + `PI_SUBAGENT_SELF_SUBAGENT_ID`；全仓 grep **无任何代码向子进程 env 写入这两键**（`spawn-runner.ts:191` 只读继承，注释自述「保留给 standalone/裸 CLI 形态」；`state-marker.ts:32` 明文「旧注入链消失」）。现行统一标记 = `TAIJI_AGENT_SUBAGENT=1`（`subagent-engine-sdk/env.ts:157` 恒注入、`nesting-guard.ts:26` `NESTED_SPAWN_ENV`）。SDK `env.ts:70` 注释仍声称 `PI_SUBAGENT_MAIN_SESSION_ID` 由 bte 消费——注释漂移，同批清扫 |
 | P1-d | ModelSelector 恢复函数双写 | rename-session `pure.ts:171-178` 与 smart-context `pure.ts:62-68` 核心谓词同构；两包都 import llm-shared 的 `ModelSelector` 类型，序列化形态的恢复逻辑却各持一份，类型扩形态时静默漂移 |
 

@@ -59,9 +59,9 @@ session-manager extension 与 taiji runtime 之间的长挂应答事件通道（
 
 ### pending type 'session'
 
-`pending_notifications` 查询范围的注册类型之一：managed session 债权在挂期间以三键 `{id: notifyId, type: 'session', name}` 注册（P4 既有 emit 契约零改动；lifetime 同类——每子会话 1 条 register，随终局死亡 unregister，写侧每 session 共 2 行 entry）。词表真身 = `extensions/universal/pending-notifications/src/state.ts`（`PendingType` 扩值 + `normalizePendingType` 放行，否则写侧归一成 'workflow' 展示错标）；`reconcile-sweep` 按 raw type 分流时对 `session` 跳过（不入 workflow run-state 判据，防误销活跃 claim）；注销 reason 经 `mapReasonToStatus` 族映射（stopped→aborted、exited/deleted/orphaned→cancelled），**不扩共享词表**——精确状态由通知正文与 `get_session_status` 承载。消费方 `countActiveFromEntries()` 不传 type 过滤，managed session 计入活跃集 = 有意为之（goal continuation 检查在子会话未收尾时不误判「已干完」）。
+`pending_notifications` 查询范围的注册类型之一：managed session 债权在挂期间以三键 `{id: notifyId, type: 'session', name}` 注册（P4 既有 emit 契约零改动；lifetime 同类——每子会话 1 条 register，随终局死亡 unregister，写侧每 session 共 2 行 entry）。词表真身 = `extensions/universal/notify/src/state.ts`（`PendingType` 扩值 + `normalizePendingType` 放行，否则写侧归一成 'workflow' 展示错标）；`reconcile-sweep` 按 raw type 分流时对 `session` 跳过（不入 workflow run-state 判据，防误销活跃 claim）；注销 reason 经 `mapReasonToStatus` 族映射（stopped→aborted、exited/deleted/orphaned→cancelled），**不扩共享词表**——精确状态由通知正文与 `get_session_status` 承载。消费方 `countActiveFromEntries()` 不传 type 过滤，managed session 计入活跃集 = 有意为之（goal continuation 检查在子会话未收尾时不误判「已干完」）。
 
-**代码映射**: `extensions/universal/pending-notifications/src/state.ts`（词表）；`packages/extension-protocol/src/pending-entries.ts`（族映射）；`packages/subagent-core/src/execution/round-supervisor/reconcile-sweep.ts`（skip 分支）。
+**代码映射**: `extensions/universal/notify/src/state.ts`（词表）；`packages/extension-protocol/src/pending-entries.ts`（族映射）；`packages/subagent-core/src/execution/round-supervisor/reconcile-sweep.ts`（skip 分支）。
 
 ### Session 切入链
 用户在侧栏点选一个 session 后，前端按固定顺序执行的 13 步动作序列：`cancelActiveFlow → switchSession RPC → setActiveId → clearUnread → ensureStreamSubscription → touchRecency → syncSessionToPanel → navigation.push → getHistory（hydrate/reconcile）→ preloadFileTree → touchRecency(panel 绑定 session) → evictLru → refreshLiveState`。其中步 9 的 getHistory 已不串行等待：selectSession 在步 2 switchSession **之前并行发出**（索引窗口读取不依赖 pi 执行进程——turn-boundary-index 终态，session-history 按 `history-index/turns.json` 索引直接读窗、索引缺失时本次请求完成首次边界扫描后返回，无后台补齐与第二次精化；session-cold-switch-perf §3.3-4 最小切口的并行发出结构保留），链内步 9 仅 await 同一 promise——两种到达顺序收敛到同一终态；switchSession 失败时后续步骤全部短路（现状失败语义），并行发出的 getHistory 不受短路影响、reply 独立写入 store。
@@ -78,7 +78,7 @@ session 导入统一入口的多 coding-agent 抽象：一个导入源负责「�
 撤回 = 把一条已发出的 user 消息（连同其引发的回复与派生）从模型上下文移出，原文回草稿。机制 = pi `navigateTree` **树内回退**（被撤内容移出活跃路径，非删除——session 文件保留完整历史），LabelEntry（label `taiji:revoked`）落文件尾 = 持久化锚（重启/空闲回收后回退不复活）。**派生侧口径二分准则**：未来状态随树回退（plan/todo/goal/scheduler/模型绑定——经 session_tree 重建或失效信号重建），已发生事实照实保留（subagent/workflow run 记录、usage 消耗）。撤回 ≠ 抹除：tee 日志、provider 侧已收请求、工具副作用均如实保留，UI 按此表述。机制裁决与重审触发：[decisions.md ADR-0076](adr/decisions.md)。
 
 ### 会话读取基座（session-core / zcode-session-source）
-session「发现 → 读取 → 归一化 → 序列化」的零依赖共享实现，两层：`packages/session-core/`（canonical 原语——`NormalizedSession` 归一化模型 `{header, entries, degradations}`、JSONL parse/serialize、首行读取、session/zcode sa-id 工具）与 `packages/zcode-session-source/`（zcode 宿主 SQLite 库只读访问层——sqlite 驱动双形态适配、**四级恢复阶梯**（L1 直开 → L2 immutable 逃逸 → L3 快照 → L4 SqliteUnreadableError）、transcript 转换）。两个消费方：session-reader 扩展（通知链 `session_read` 的 zcode 读链）与 runtime zcode 导入源——同一套实现，禁止各自复制副本。`degradations` 承载无法保真的内容（显式登记，禁止伪造）；sa-id → zcode 会话的路由经 manifest/entry 锚双键（`engine: 'zcode'` + sessionRef）判别，db 路径白名单闸放行。
+session「发现 → 读取 → 归一化 → 序列化」的零依赖共享实现，两层：`packages/session-core/`（canonical 原语——`NormalizedSession` 归一化模型 `{header, entries, degradations}`、JSONL parse/serialize、首行读取、session/zcode sa-id 工具）与 `packages/zcode-session-source/`（zcode 宿主 SQLite 库只读访问层——sqlite 驱动双形态适配、**四级恢复阶梯**（L1 直开 → L2 immutable 逃逸 → L3 快照 → L4 SqliteUnreadableError）、transcript 转换）。两个消费方：`@zhushanwen/pi-session`（session_read 的 zcode 读链，经 `@zhushanwen/session-core/port` 端口）与 runtime zcode 导入源——同一套实现，禁止各自复制副本。`degradations` 承载无法保真的内容（显式登记，禁止伪造）；sa-id → zcode 会话的路由经 manifest/entry 锚双键（`engine: 'zcode'` + sessionRef）判别，db 路径白名单闸放行。
 
 ### Agent Runtime
 taiji 的后端服务进程（Node.js）。职责：托管 pi 子进程的生命周期、协议翻译（pi stdin/stdout JSON RPC ↔ WebSocket）、session CRUD、配置持久化（provider/skill/agent）、model 查询。是 taiji 唯一的后端，所有业务逻辑和数据持久化都在这里。前端不直接和 pi 通信，前端不做业务决策。
@@ -97,8 +97,8 @@ Agent Runtime（一个 Node.js 进程）
 │                model-capability、git/、terminal/、quota/ 等；跨服务接口契约
 │                在 interfaces.ts，pi 引擎接口唯一权威在 services/ports/pi-engine.ts。
 └── infra/       基础设施与外部系统适配：pi/（rpc-client、process-manager、
-                 event-adapter、message-converter、session-store 等 pi 协议适配族）、
-                 subagent-control/、git、fs、spawn-env、watchdog 等。
+                 event-adapter、message-converter、session-store、subagent-tee 等
+                 pi 协议适配族）、git、fs、spawn-env、watchdog 等。
 ```
 
 设计原则：变化隔离——pi 升级改 infra/pi，业务能力改 services，WS 契约改 transport，不同速率的变化不交叉。
@@ -136,7 +136,7 @@ taiji 与 pi 之间对 pi 私有语义的统一适配层（[ADR-0064](../adr/dec
 
 > **术语演进（2026-09）**：旧「树形引擎 / TaskNode / TaskTree」词条随树形引擎退役消亡（旧实现 = subagent-workflow 单包三层，已迁 `packages/subagent-core` + 引擎协议化，历史见 [subagents/architecture.md §7](../extensions/subagents/architecture.md)）。本词条描述现行体系。
 
-taiji subagent 体系的子任务执行单元：由引擎进程派生子进程（pi 引擎 spawn pi 子进程；zcode 引擎走 app-server RPC）执行子任务，宿主与引擎经 engine-protocol v1（NDJSON stdio）通信。体系由 5 类包协作：shell（`extensions/universal/subagent-workflow`）→ host core（`packages/subagent-core`）→ engine（`packages/pi-subagent-cli` / `packages/zcode-subagent-cli`）→ contract（`packages/subagent-engine-sdk`）。结构导航 SSOT：[docs/extensions/subagents/architecture.md](../extensions/subagents/architecture.md)。
+taiji subagent 体系的子任务执行单元：宿主侧执行链内建于 `packages/subagent-core`（pi runner 在 `src/execution/pi/`，进程内直跑并 spawn pi 任务子进程），薄壳 = `extensions/universal/subagent-workflow`（注册 + 宿主适配 + 渲染）。结构导航 SSOT：[docs/extensions/subagents/architecture.md](../extensions/subagents/architecture.md)。
 
 ### review-fix-loop 状态机 severity 词表
 
@@ -172,7 +172,7 @@ fork 会话的首个 run 注入一条一次性的模型上下文提示（customT
 
 ### Resume 锚点（锚）
 
-subagent 跨 run 续聊时定位既有会话的凭据（引擎中立形态 `ResumeAnchor`，`packages/subagent-engine-sdk/src/protocol/contract-types.ts`）：引擎自选载体——zcode 锚 = `sessionRef {sessionId, dbPath}`（隔离库定位），pi 锚 = `{subagentId?, sessionFile?}`（JSONL 定位）。经 `run.params.resume` 协议消息携带；锚判活 = 引擎侧载体存在性（库条目/文件在），失效走世代推进（reopen，同 id 带历史重开）。衍生用语：「锚稳定」（续回合 sessionId 不变）、「锚换钉」（锚被替换为新会话锚，历史连续性切断的降级形态）、「锚生命周期」（锚的确立/复刻/清空时点义务）。契约义务权威：[docs/extensions/subagents/engine-development-guide.md](../extensions/subagents/engine-development-guide.md) §5/§7/§10。
+subagent 跨 run 续聊时定位既有会话的凭据（`ResumeAnchor`，`packages/subagent-core/src/execution/pi/types.ts`）：pi 锚 = `{subagentId?, sessionFile?}`（JSONL 定位）。经 run 参数 resume 携带；锚判活 = 引擎侧载体存在性（文件在），失效走世代推进（reopen，同 id 带历史重开）。衍生用语：「锚稳定」（续回合 sessionId 不变）、「锚换钉」（锚被替换为新会话锚，历史连续性切断的降级形态）、「锚生命周期」（锚的确立/复刻/清空时点义务）。
 
 ### Subagent
 
@@ -187,49 +187,21 @@ subagent 运行状态的内存单源（`packages/subagent-core/src/execution/per
 
 - **subagent.stream_chunk 消息型**：唯一的内容推送通道。runtime 对子代理的每个文本增量发一条 `{ sessionId, subagentId, msgSeq, deltaSeq, delta }`，`delta` 是真增量片段（非累积全文）。transient 主题（不分配 seq、不入 ring、不写快照，断连即丢、无回放），推送允许丢失，正确性由拉取收敛兜底。
 - **msgSeq / deltaSeq 双序号**：`msgSeq` = 每个子代理独立的 assistant 消息序号，表达消息边界（产生端从 1 开始——首条 assistant 消息 = 1，message_start 递进；消费端状态机初始 0）；`deltaSeq` = per-message 从 0 递增。消费端按双序号拼合：边界推进（msgSeq 前向变化）开新消息并重置 deltaSeq 期望值；msgSeq 回退（陈旧 chunk）丢弃不推进；序号连续即追加；跳号即失步。
-- **session.getSubagentStreamState RPC**：拉取某 record 当前流状态的只读快照（`SubagentTee` 既有内存状态的派生视图，不新增保留状态）。入参 `{ sessionId, subagentId }`；出参 `{ found, msgSeq, lastDeltaSeq, lines, degraded? }`。`found: false` = 该 record 无进行中流（未开始或已定稿，合法回执非错误）；`found: true` 时 `lines` = 当前消息累积全文（消费端复用现有全量替换入口），`lastDeltaSeq` = 这份全文包含到第几条 delta；`degraded: true`（additive，缺省不出现）= raw mirror 出现 seq 空洞/丢弃，live 视图已停止更新、reload 不受影响。失败走统一 error envelope，无独立错误码词表。
+- **session.getSubagentStreamState RPC**：拉取某 record 当前流状态的只读快照（`SubagentTee` 既有内存状态的派生视图，不新增保留状态）。入参 `{ sessionId, subagentId }`；出参 `{ found, msgSeq, lastDeltaSeq, lines, degraded? }`。`found: false` = 该 record 无进行中流（未开始或已定稿，合法回执非错误）；`found: true` 时 `lines` = 当前消息累积全文（消费端复用现有全量替换入口），`lastDeltaSeq` = 这份全文包含到第几条 delta；`degraded: true`（additive，缺省不出现）= tee 放弃态（连续翻译失败），live 视图已停止更新、reload 不受影响（seq 空洞改走 resync 收敛，不置本字段）。失败走统一 error envelope，无独立错误码词表。
 - **水位（watermark，记录已处理到哪的位置标记）**：`lastDeltaSeq` 在消费端的用法——拉取响应携带的 `lastDeltaSeq` 标记这份全文覆盖到哪条 delta，`<= 水位` 的在途/缓冲 chunk 丢弃，`> 水位` 的按序回放；跨通道（RPC 应答 × 广播）拼接正确性靠水位 + 缓冲回放保证。
 - **sealedMsgSeq**：消费端状态机的定稿水位——已定稿到的最高消息序号，单调推进、从不重置（清除消息按其携带的 msgSeq 置位）。用于丢弃「定稿后同消息序号的晚到拉取响应」，防止已定稿消息被复活。
 
 收敛分工：chunk 推送是性能提示；接入（订阅建立/晚订阅/刷新）与失步（跳号）触发拉取；定稿由清除消息 + entry 权威链（`session.subagentEntriesAppended`）收敛——拉为主、推补充（[ADR-0097](adr/decisions.md)）。
 
-**代码映射**: 协议类型 `packages/shared/src/protocol.ts`（ServerMessageMapBase 的 `subagent.stream_chunk` / `session.getSubagentStreamState` 条目）；产生端 `packages/runtime/src/infra/subagent-control/subagent-tee.ts`（数据源 = 引擎 fd3 raw mirror）；消费端状态机 `packages/core/src/domain/chat/streaming-state-machine.ts`。
+**代码映射**: 协议类型 `packages/shared/src/protocol.ts`（ServerMessageMapBase 的 `subagent.stream_chunk` / `session.getSubagentStreamState` 条目）；产生端 `packages/runtime/src/infra/pi/subagent-tee.ts`（数据源 = core pi runner 进程内 raw stdout relay）；消费端状态机 `packages/core/src/domain/chat/streaming-state-machine.ts`。
 
-### 引擎控制通道（control channel）
+### degraded（live 流降级）与 seq 空洞重同步（subagentStreamResync）
 
-托管态（runtime 存活）下 extension 与 runtime 之间的 typed socket 通道，承载 control 消息（`hello` / `hello_ok` / `hello_reject` / `engine_open` / `engine_opened` / `engine_open_failed` / `engine_frame` / `engine_close` / `engine_closed` / `error`；词表与版本 SSOT = SDK `protocol/control-protocol.ts`，`SUBAGENT_CONTROL_PROTOCOL_VERSION=1`）。选择谓词单源 = `isControlEnvActive`（`TAIJI_SUBAGENT_CONTROL_SOCKET` 非空 → runtime transport；空串/缺失 → local transport）。连接死亡 = `engine_transport_lost` fan-out，不自动重连；通道终局（`engine_closed`）与连接死亡两分，`unknown_channel` 原 code 透传。**代码映射**：runtime `infra/subagent-control/control-server.ts`、core `execution/engine/client/transport/control-client.ts`、SDK `protocol/control-protocol.ts` + `control-env.ts`。
-
-### control server
-
-runtime 侧的 control 通道服务端（`SubagentControlServer`，`packages/runtime/src/infra/subagent-control/control-server.ts`）：socket 权限（`run/` 0700 + socket 0600）与跨代扫描、`hello` 握手、`engine_open`（校验归属根/在册引擎/绝对路径，spawn 引擎并回 `engine_opened`）、`engine_frame` 双向路由、`engine_close` 有界等待后按进程组终止、`engine_closed` 通知、channel 注册表、pid 文件/启动 sweep、raw mirror 读取。runtime listen 后同步初始化，失败即 fatal（托管态下 control 通道是引擎 spawn 的唯一权威，不静默回落 local）。
-
-### EngineTransport
-
-extension ↔ engine 接缝的传输契约（`EngineTransport`，`packages/subagent-core/src/execution/engine/client/transport/types.ts`）：`open` / `writeFrame` / `onFrame` / `onExit` / `close`，另有只读 `mainSessionId` 与可选 `onTransportError`。它只负责消息搬运与通道生死；engine-protocol 语义（initialize 握手 / 请求-应答关联 / 反向路由 / 崩溃重建）留在 `EngineClient`，送达回执留在引擎 run 生命周期。两实现 = `LocalEngineTransport` / `RuntimeEngineTransport`，选择谓词单源 = SDK `isControlEnvActive`；`TAIJI_SUBAGENT_TRANSPORT=local` 是显式逃生舱（强制 local，不改变 control env 注入范围）。
-
-### LocalEngineTransport
-
-standalone（无 control env）下的 `EngineTransport` 实现（`packages/subagent-core/src/execution/engine/client/transport/local.ts`）：extension 进程直接 spawn 引擎 CLI，stdio 接线、pidfile 与孤儿 reaper 仅该模式注册；进程面错误由 `onExit` + `writeFrame` 回执表达，无 `onTransportError`。
-
-### RuntimeEngineTransport
-
-托管态（control env 非空）下的 `EngineTransport` 实现（`packages/subagent-core/src/execution/engine/client/transport/runtime.ts`）：经 `RuntimeControlClient` 连 control socket，`open` = `hello` + `engine_open`（收到 `engine_opened` 才 resolve），`writeFrame` 包进 `engine_frame` 信封，`engine_closed` 映射 `onExit`（含 `stderrTail`/`reason`），连接死亡经 `onTransportError` 报 `engine_transport_lost`。共享客户端按 `(socketPath, mainSessionId)` 复用（引用计数归零 dispose）——一条连接只服务一个根，首个 `engine_open` 定根，异根拒绝；无 run 上下文的探针用 spawn 期 temp 根独立成连接。
-
-### 引擎通道（engine channel）
-
-control 连接上的一次引擎进程生命周期单元（`channelId`）：`engine_open` 创建、`engine_close` / `engine_closed` 终结；一个 channel 可服务多次 run（引擎进程级），一个连接可承载多个 channel（通道数上限 256）。channel 树按 `mainSessionId` / `parentSubagentId` / `depth` 维护嵌套关系；当前 `engine_open` 未携带 `subagentId`，递归收割为机制预留，实际收割 = 同组进程杀 + 连接 close fan-out。
-
-### raw mirror（原始 stdout 镜像）
-
-引擎侧 fd3 原始 stdout 字节镜像：runtime 注入 `TAIJI_ENGINE_RAW_MIRROR=1` 后，引擎在 `child.stdout` 上于 `setEncoding` 前 tap 原始 Buffer、按字节层行切分，写 `{v, subagentId, seq, b64}` NDJSON 到 fd3；runtime `SubagentMirrorHub` 解码并按 `(mainSessionId, subagentId)` 索引 `SubagentTee`，同批落盘 `pi-subagent-<date>-<subagentId>.jsonl`。tee 是权威数据（pi session / 运行日志）的派生视图，不是第二权威；`TAIJI_ENGINE_RAW_MIRROR` 在引擎构建 task pi env 时由 `buildChildEnv` 显式 delete 承重（`task-pi-env-shape` 测试锁定）；shared 出站 deny 只覆盖 shared builder 消费方。**代码映射**：`packages/pi-subagent-cli/src/raw-mirror.ts` + runtime `infra/subagent-control/mirror.ts`。
-
-### degraded（live 流降级）
-
-raw mirror 的显式降级标注（additive）：写侧 seq 按 `subagentId` 进程级单调、首条必须为 0；任一 record 首条非 0 或后续非 `last+1`（空洞/丢弃/坏条目）→ 该 record `degraded:true`，停止发布 live 视图，`session.getSubagentStreamState` 响应带 `degraded`，磁盘镜像与 reload 不受影响。可见性 = 拉取触发（订阅建立 / chunk 失步）：drawer 已开且 seq 空洞后无新 chunk 时提示条不即时出现，重开/刷新后 visible；即时推送面未实现。**代码映射**：`packages/runtime/src/infra/subagent-control/{mirror,subagent-tee}.ts`、core `streaming-state-machine.ts`、renderer `SubagentTab.vue`。
+tee 放弃态标注（additive）：live 帧 seq 按 `subagentId` 进程级单调、首条必须为 0；首条非 0 或后续前向跳号（seq 空洞）→ runtime 发 `session.subagentStreamResync` 帧一次性重同步（幂等消费，gap 区间 = 丢失帧 seq 范围，仅诊断留痕），前端清 chunk 中间态 + 重拉子代理历史按 message id 去重合并补齐空洞（空洞由客户端补读收敛，不降级）；重复/倒退帧警告并丢弃。`degraded:true` 仅表示 tee 放弃（连续翻译失败，恒 50 次）：停止发布 live 视图，`session.getSubagentStreamState` 响应带 `degraded`，tee 磁盘日志与 reload 不受影响；放弃态无 UI 呈现（仅 runtime warn + 快照字段）；tee 重建（降级恢复）后经受控 deltaSeq 缺口驱动前端拉快照清 degraded。**代码映射**：`packages/runtime/src/infra/pi/subagent-tee.ts`、core `streaming-state-machine.ts`。
 
 ### prompt 送达回执（prompt delivery receipt）
 
-引擎 run 生命周期内的送达判定（M2）：pi 对 `prompt` 命令的 response 是唯一成功回执；stdout 活性只用于取消「prompt 写入后 30s 完全零输出」计时器（不是第二回执、不是 pending 状态）。完全零输出 → `engine_prompt_not_delivered`；`success:false` → `engine_prompt_rejected`；stdin 不可用 / EPIPE → 立即失败；迟到 response 不重复 settle；**不加重试**（prompt 可能已产生副作用）。**代码映射**：`packages/pi-subagent-cli/src/prompt-ack.ts` + `spawn-runner.ts`。pi 语义锚点 = PS-81（[pi-semantics.json](pi-semantics.json)；探针 `pi-semantics-prompt-response.test.ts`，pi 升级时由版本门禁复验）。
+pi runner run 生命周期内的送达判定：pi 对 `prompt` 命令的 response 是唯一成功回执；stdout 活性只用于取消「prompt 写入后 30s 完全零输出」计时器（不是第二回执、不是 pending 状态）。完全零输出 → 送达失败；`success:false` → prompt 被拒绝；stdin 不可用 / EPIPE → 立即失败；迟到 response 不重复 settle；**不加重试**（prompt 可能已产生副作用）。**代码映射**：`packages/subagent-core/src/execution/pi/runner/prompt-ack.ts` + `spawn-runner.ts`。pi 语义锚点 = [pi-semantics.json](pi-semantics.json)（探针 `packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts`，pi 升级时由版本门禁复验）。
 
 ### 模型覆盖（modelOverride）
 
@@ -324,10 +296,10 @@ taiji 自有全部 session 维度衍生数据的统一落点：`<dataDir>/ext-se
 ### 归档（archive）
 session 的可恢复中间存储态：把闲置 session 的主文件与旁挂、附件三目录整体搬入归档目录并做 zstd 压缩（实测省 70%-94%），名称与摘要明文存[簿记文件](#簿记文件archivejson)供免解压查看，恢复时解压回原路径、project 归属随旁挂自动还原——补齐「在场 ↔ 销毁」之间缺的「退场但可回」一档。归档是**文件位置派生态**：文件移出 sessions/ 扫描根即从侧边栏构造性消失，不进 SessionStatus 词表（不产生列表条目的枚举死值）；一等载体是簿记 status 字段与 ArchiveSummary。用户入口 = 侧边栏悬停归档钮（两段确认，Archive 归档箱图标——归档域同族四处：侧栏入口钮 / 悬停归档钮 / 归档列表与主区空态；与「标记完成」的对勾系 CircleCheck 图标是两个语义：做完了 vs 收起来，图标区分文案不共用）；agent 入口 = session-manager 扩展 `archive_session` 工具主动归档任意顶层会话（侧栏会话）（仅 archive，恢复 / 彻底删除归用户）+ session_read 命中归档 session 只见摘要且显式标注「已归档」。语义边界：与 [Compaction](#compaction) 互补——compaction 压的是 LLM 上下文、JSONL 文件只增不减，归档压的是文件本身。机制与决策登记 [ADR-0153](adr/decisions.md)；领域登记见 [domain-model.md](domain-model.md) session 存储归档域。
 
-**代码映射**: runtime `packages/runtime/src/services/archive/`（ArchiveService 三操作 archive/unarchive/purgeArchive + 自愈 + 状态机）；RPC 挂 session 域（`session.archive` / `session.unarchive` / `session.purgeArchive`）+ session-manager select 通道 `archive` action（agent 工具 `archive_session`，`packages/runtime/src/transport/session-manager-handler.ts` handleArchive → 同一 ArchiveService，仅开放 archive 一操作）；renderer `packages/renderer/src/components/archive/`（主区摘要视图宿主 + 摘要视图）+ `packages/renderer/src/components/sidebar/ArchiveListView.vue`（归档列表视图）+ sidebar 归档入口；session-reader `extensions/universal/session-reader/` 第五扫描根（簿记收集器）。
+**代码映射**: runtime `packages/runtime/src/services/archive/`（ArchiveService 三操作 archive/unarchive/purgeArchive + 自愈 + 状态机）；RPC 挂 session 域（`session.archive` / `session.unarchive` / `session.purgeArchive`）+ session-manager select 通道 `archive` action（agent 工具 `archive_session`，`packages/runtime/src/transport/session-manager-handler.ts` handleArchive → 同一 ArchiveService，仅开放 archive 一操作）；renderer `packages/renderer/src/components/archive/`（主区摘要视图宿主 + 摘要视图）+ `packages/renderer/src/components/sidebar/ArchiveListView.vue`（归档列表视图）+ sidebar 归档入口；`@zhushanwen/pi-session`（reader 子上下文，`extensions/universal/session/src/reader/`）第五扫描根（簿记收集器）。
 
 ### 归档单元（ArchiveEntry）
-一个已归档 session 的全部归档物构成的聚合：主文件压缩体（staging 期为明文）+ 六类旁挂文件（原样明文随迁）+ 附件三目录（`assets/<sessionId>/{attachments,artifacts,image-cache}`，源 = session 存储树三域，显式映射搬入）+ [簿记文件](#簿记文件archivejson)。聚合根 = 簿记文件——簿记在即归档单元在（列表条目存在、purge 可重试），簿记消失即单元消亡（恢复或彻底删除完成）。物理落位镜像 sessions 布局：`<agentDir>/archive/<encodeCwd>/<原主文件名>…`。聚合自带显式状态机（staging / archived / restoring 三态 + compress_done / unarchive / restore_done / 双回滚 / purge 六事件，`@zhushanwen/state-machine` 声明），状态判定唯一权威 = 读磁盘（无簿记 = 无单元；status 字段 = staging/archived；`.restoring` 后缀 = restoring）；不变量四条（互斥存在 / 压缩体消费前校验 / 列表派生 / 扫描范围互斥）登记见 [domain-model.md](domain-model.md)。
+一个已归档 session 的全部归档物构成的聚合：主文件压缩体（staging 期为明文）+ 六类旁挂文件（原样明文随迁）+ 附件三目录（`assets/<sessionId>/{attachments,artifacts,image-cache}`，源 = session 存储树三域，显式映射搬入）+ [簿记文件](#簿记文件archivejson)。聚合根 = 簿记文件——簿记在即归档单元在（列表条目存在、purge 可重试），簿记消失即单元消亡（恢复或彻底删除完成）。物理落位镜像 sessions 布局：`<agentDir>/archive/<encodeCwd>/<原主文件名>…`。聚合自带显式状态机（staging / archived / restoring 三态 + compress_done / unarchive / restore_done / 双回滚 / purge 六事件，`@zhushanwen/state-machine` 声明），状态判定唯一权威 = 读磁盘（无簿记 = 无单元；status 字段 = staging/archived；`.restoring` 后缀 = restoring）；不变量五条（互斥存在 / 压缩体消费前校验 / 列表派生 / 扫描范围互斥 / held 不得当空闲归档）登记见 [domain-model.md](domain-model.md)。
 
 **代码映射**: 状态机声明 `packages/runtime/src/services/archive/archive-entry-machine.ts`；路径派生与簿记扫描 `archive-paths.ts`；共享契约 `packages/shared/src/archive.ts`。
 
@@ -341,7 +313,7 @@ session 的可恢复中间存储态：把闲置 session 的主文件与旁挂、
 
 ### Marker RPC（select+marker 通道原语，2026-09-14）
 
-extension 与 taiji runtime 之间的请求-回包通道原语（`packages/extension-protocol/src/core/select-rpc.ts` 的 `callMarkerRpc`）：extension 侧以 `ctx.ui.select(MARKER, [payload])` 发起（payload 为已序列化字符串），runtime 侧对应 handler 响应同一 marker。回包是判别联合 `MarkerRpcResult`——`{ok:true, value}`（value 恒 raw string，JSON 合法性由原语检测但 parse 消费留调用方）或 `{ok:false, reason}` 四态失败（`cancelled` / `timeout` / `channel-error` / `non-json`，由 `signal.aborted` 反推区分）。mode 门控（裸 TUI 下不发）留在调用方。现役消费方：session-manager / subagent-workflow inflight-reporter / ui-form（统一表单协议，见下节）；错误回包形状单源为 `ChannelErrorResult`。
+extension 与 taiji runtime 之间的请求-回包通道原语（`packages/extension-protocol/src/core/select-rpc.ts` 的 `callMarkerRpc`）：extension 侧以 `ctx.ui.select(MARKER, [payload])` 发起（payload 为已序列化字符串），runtime 侧对应 handler 响应同一 marker。回包是判别联合 `MarkerRpcResult`——`{ok:true, value}`（value 恒 raw string，JSON 合法性由原语检测但 parse 消费留调用方）或 `{ok:false, reason}` 四态失败（`cancelled` / `timeout` / `channel-error` / `non-json`，由 `signal.aborted` 反推区分）。mode 门控（裸 TUI 下不发）留在调用方。现役消费方：`@zhushanwen/pi-session`（manager 子上下文）/ subagent-workflow inflight-reporter / ui-form（统一表单协议，见下节）；错误回包形状单源为 `ChannelErrorResult`。
 
 ### 统一表单协议（ui-form，2026-09-19）
 
@@ -370,9 +342,9 @@ form / planReview 类 ui-request 请求的双壳消费通道：C4 富交互放�
 
 ### 计划模式（Plan Mode）
 
-pi-plan extension 提供的只读规划态：用户输入 `/plan <需求> [--skills a,b]` 或 `/plan <需求> --template <path>` 进入，agent 限只读工具集（read/bash/grep/find/ls/plan/ask_user，D10——ask_user 供探索期结构化提问），按挂载技能（AI 自行 read 技能 SKILL.md）或模板流程产出计划文档——模板三源发现（内置 5 + 用户级 `~/.agents/plans/` + 项目级 `.agents/plans/`，同名项目 > 用户 > 内置 last-writer-wins），进入计划态时清单以 `<available-plans>` 段随提示词一次性注入（name + location，模型自选，无查询 action），`select-template` 返回 content 携带胜者文件全文、错名报错自带可用清单；`--template` 直传任意外部 md（与 `--skills` 互斥 fail-fast）时提示词内嵌该文件全文且不注入清单段。文档就绪后 `submit-review`（必带 selfReview 自审结论，见词条「selfReview（自审结论）」）挂审阅，用户三键裁决（approve 确认执行 / revise 提交评论并要求修订 / dismiss 搁置——非破坏协议级决策，见词条「dismiss（搁置）」；选择框被解散非批准），approve/abort 退出并恢复工具集；approve 后调 `complete` 时弹出执行方式选择（统一表单协议单 choice 问题；**无 plan-exec 技能时不弹表单，直通 execute**，D7②）：≤2 个检测到的 plan-exec skill 档（`Execute via skill: <name>`，`plan-exec: true` frontmatter 四根扫描检测，同构 pi loadSkillsFromDir，root 序前 2 个）+ Execute 档（goal 跟踪已整合：可用时先建 goal 跟踪，再按复杂度派发 subagent / 本会话直执）+ 暂不执行（Not now，留在 plan mode）。修订后重写文档须重调 `register-doc`（version+1）。taiji 形态的挂载信号 = `TAIJI_AGENT_EXT_LOG=1`（runtime 对托管 pi 恒注入；marker 交互另需 `ctx.mode === 'rpc'`，env 泄漏到 TUI 等非 rpc 形态回落文本软门）。
+pi-goal 合并包 plan 子扩展提供的只读规划态：用户输入 `/plan <需求> [--skills a,b]` 或 `/plan <需求> --template <path>` 进入，agent 限只读工具集（read/bash/grep/find/ls/plan/ask_user，D10——ask_user 供探索期结构化提问），按挂载技能（AI 自行 read 技能 SKILL.md）或模板流程产出计划文档——模板三源发现（内置 5 + 用户级 `~/.agents/plans/` + 项目级 `.agents/plans/`，同名项目 > 用户 > 内置 last-writer-wins），进入计划态时清单以 `<available-plans>` 段随提示词一次性注入（name + location，模型自选，无查询 action），`select-template` 返回 content 携带胜者文件全文、错名报错自带可用清单；`--template` 直传任意外部 md（与 `--skills` 互斥 fail-fast）时提示词内嵌该文件全文且不注入清单段。文档就绪后 `submit-review`（必带 selfReview 自审结论，见词条「selfReview（自审结论）」）挂审阅，用户三键裁决（approve 确认执行 / revise 提交评论并要求修订 / dismiss 搁置——非破坏协议级决策，见词条「dismiss（搁置）」；选择框被解散非批准），approve/abort 退出并恢复工具集；approve 后调 `complete` 时弹出执行方式选择（统一表单协议单 choice 问题；**无 plan-exec 技能时不弹表单，直通 execute**，D7②）：≤2 个检测到的 plan-exec skill 档（`Execute via skill: <name>`，`plan-exec: true` frontmatter 四根扫描检测，同构 pi loadSkillsFromDir，root 序前 2 个）+ Execute 档（goal 跟踪已整合：可用时先建 goal 跟踪，再按复杂度派发 subagent / 本会话直执）+ 暂不执行（Not now，留在 plan mode）。修订后重写文档须重调 `register-doc`（version+1）。taiji 形态的挂载信号 = `TAIJI_AGENT_EXT_LOG=1`（runtime 对托管 pi 恒注入；marker 交互另需 `ctx.mode === 'rpc'`，env 泄漏到 TUI 等非 rpc 形态回落文本软门）。
 
-**代码映射**: `extensions/universal/plan/src/`（command.ts 命令与 --skills/--template 解析 / tool.ts 六 action（enter / select-template / register-doc / submit-review / complete / abort）/ state.ts 状态 / prompts.ts 提示词五段（产物纪律 / Phase C.5 自审清单 / 只读纪律 / 模板流程含三源清单注入与直传全文内嵌）/ index.ts hooks）。
+**代码映射**: `extensions/universal/goal/src/plan/`（command.ts 命令与 --skills/--template 解析 / tool.ts 六 action（enter / select-template / register-doc / submit-review / complete / abort）/ state.ts 状态 / prompts.ts 提示词五段（产物纪律 / Phase C.5 自审清单 / 只读纪律 / 模板流程含三源清单注入与直传全文内嵌）/ index.ts hooks）。
 
 ### plan-state entry
 
@@ -380,7 +352,7 @@ pi-plan extension 提供的只读规划态：用户输入 `/plan <需求> [--ski
 计划模式在 session JSONL 中的持久化状态条目（customType 字面量 `"plan-state"`，session 内取最后一条为当前态）。字段 = 现状四字段 `isActive` / `planFilePath` / `requirement` / `templateName` + 旧 entry 可缺省字段 `templateProvidedPath`（`--template` 直传标记：直传进入时为展开后模板绝对路径，select-template 防御判据；模板流程缺失）/ `skills`（挂载技能名）/ `docs`（产物清单 `PlanDocMeta[]`：fileName + absPath + sourceSkill + version）/ `state`（生命周期八值，D1/D2 取代式——每次转移落盘，见词条「计划生命周期状态机」）/ `selfReview`（上次 submit-review 的自审结论，≤4KB 写侧截断：E3 重挂回传源 + 防照抄比较基线，见词条「selfReview（自审结论）」）/ `resumeHint`（降级等待原因 `resubmit`：会话重启待重提交，仅描述当前降级等待、submit-review 重挂起点清空，不跨回合残留）/ `lastSubmitReviewDocsFingerprint`（submit-review 重提交指纹快照）。旧键 `reviewState` / `reviewStateSource` **已停写**（取代式演进），仅作重建映射输入（reviewState：awaiting→reviewing / revising→revising / 无→planning|idle 按 isActive；reviewStateSource:'resubmit'→resumeHint:'resubmit'）。旧 entry（无新字段）逐字段降级读 + 映射读。runtime 派生视图链按同字面量派生扫描，前端消费与冷启动首次拉取共用同一份派生代码。
 
 
-**代码映射**: `extensions/universal/plan/src/state.ts`（schema + 重建/落盘唯一入口）；`packages/extension-protocol/src/core/types.ts` 的 `PlanDocMeta`（产物元数据契约）。
+**代码映射**: `extensions/universal/goal/src/plan/state.ts`（schema + 重建/落盘唯一入口）；`packages/extension-protocol/src/core/types.ts` 的 `PlanDocMeta`（产物元数据契约）。
 
 ### 计划生命周期状态机（Plan Lifecycle State Machine）
 
@@ -408,7 +380,7 @@ plan 审批的第三键裁决（D3）：`PlanReviewResponse` 判别联合 `{ dec
 
 ### PLAN_REVIEW_MARKER
 
-plan 审阅请求的 select title marker（`\x00TAIJI_PLAN_REVIEW:`，与 `UI_FORM_MARKER` / `GUI_WIDGET_MARKER` 同族 select 通道 marker）：pi-plan 的 `submit-review` 挂审批时以此 marker 为 title 发 `ctx.ui.select`（options[0] = `PlanReviewRequest` JSON：`{ docs, selfReview }`），runtime event-adapter 按 marker 检测后广播 `extension_ui_request`（planReview 标记，与 form 消息同构分流），前端审批条渲染三键审批（提交修订/确认执行/搁置）而非原始 dialog——marker 控制符 title 落入通用 dialog 会渲染成乱码。回传 `PlanReviewResponse` 判别联合（approve 无评论 / revise 必带 `{ quote, comment }[]` / dismiss 无评论）。
+plan 审阅请求的 select title marker（`\x00TAIJI_PLAN_REVIEW:`，与 `UI_FORM_MARKER` / `GUI_WIDGET_MARKER` 同族 select 通道 marker）：pi-goal（plan 子扩展）的 `submit-review` 挂审批时以此 marker 为 title 发 `ctx.ui.select`（options[0] = `PlanReviewRequest` JSON：`{ docs, selfReview }`），runtime event-adapter 按 marker 检测后广播 `extension_ui_request`（planReview 标记，与 form 消息同构分流），前端审批条渲染三键审批（提交修订/确认执行/搁置）而非原始 dialog——marker 控制符 title 落入通用 dialog 会渲染成乱码。回传 `PlanReviewResponse` 判别联合（approve 无评论 / revise 必带 `{ quote, comment }[]` / dismiss 无评论）。
 
 **代码映射**: `packages/extension-protocol/src/core/markers.ts`（常量）+ `core/types.ts`（payload/decision/comment 契约 SSOT）。
 
@@ -425,7 +397,7 @@ plan 审阅请求的 select title marker（`\x00TAIJI_PLAN_REVIEW:`，与 `UI_FO
 
 > **术语演进（2026-09 核对）**：原词条「Human Confirm」的代码符号已消亡，任务级用户确认统一到 ask_user 概念（主对话的 ask-user 工具与子代理的反向 UI 通道是同一交互侧）。
 
-agent（主对话或子代理 run）在执行中请求用户输入/确认的交互。子代理场景的链路：引擎进程的 dialog/UI 请求经 engine-protocol v1 的 `host/askUser` 反向通道到达宿主（`packages/subagent-core/src/execution/ui/ui-request-handler-factory.ts`，dialog 类经 `dialog-queue.ts` 跨子进程串行），GUI 模式透传进宿主 UI 通道，以 extension UI 请求呈现给用户（富交互形态 = [统一表单协议](#统一表单协议ui-form2026-09-19)的 FormOverlay：选项/多选/Other/自由文本）。ask-user 包的 channel-handler 以 `ui_form` / `ask_user` 双通道名注册并双读 `formQuestions ?? questions` 入参（孙进程版本不可控的兼容范围）。用户回复不是简单的 allow/deny，可以是自由文本、修正指令或附加信息。
+agent（主对话或子代理 run）在执行中请求用户输入/确认的交互。子代理场景的链路：pi runner 的 dialog/UI 请求经 core 的 UI 请求队列到达宿主（`packages/subagent-core/src/execution/ui/ui-request-handler-factory.ts`，dialog 类经 `dialog-queue.ts` 跨子进程串行），GUI 模式透传进宿主 UI 通道，以 extension UI 请求呈现给用户（富交互形态 = [统一表单协议](#统一表单协议ui-form2026-09-19)的 FormOverlay：选项/多选/Other/自由文本）。ask-user 包的 channel-handler 以 `ui_form` / `ask_user` 双通道名注册并双读 `formQuestions ?? questions` 入参（孙进程版本不可控的兼容范围）。用户回复不是简单的 allow/deny，可以是自由文本、修正指令或附加信息。
 
 **Tool Approval vs Ask User**: Tool Approval 是权限控制（binary + always allow），Ask User 是任务级沟通（开放式输入）。
 
@@ -440,7 +412,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 ### 统一投递（unified delivery，v3）
 
-全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（出站通道原语：lane / 受理出站 / 送达凭据申报 / 失败留队，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：submit 受理 + outbox 两态持久 + 撤销/编辑编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/shared/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 送达凭据 + 启动差集重放）。文本消息域持久态 = **outbox 两态**（未送达 pending / 已 delivered 无副本，见「outbox 单槽」词条）；通知域持久态 = 投递日志 session entry。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
+全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（出站通道原语：lane / 受理出站 / 送达凭据申报 / 失败留队，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：submit 受理 + outbox 两态持久 + 撤销/编辑编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/universal/notify/src/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 送达凭据 + 启动差集重放）。文本消息域持久态 = **outbox 两态**（未送达 pending / 已 delivered 无副本，见「outbox 单槽」词条）；通知域持久态 = 投递日志 session entry。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
 
 **投递方式判定（lane，runtime 单点）**：每条消息的投递路径判定 = runtime `laneOf`（session-delivery-registry.ts），判定源 = occupancy 派生——「回合进行中」（turn ∈ `ACTIVE_TURN_PHASES` = dispatching / generating / settling，shared 单点常量）→ steer；持有期 → queued（持有结束后自动投出），其中压缩窗口（occupancy.compacting）与交接在途（occupancy.handingOff）来自 occupancy 派生，撤回编排走 registry 私有 revoking 标志（session-delivery-registry.ts `currentHold`，不进 occupancy 派生视图通道）、同归 queued 非 occupancy 派生；其余空闲 → direct（立即成为对话流气泡）。settling（收尾中）纳入「回合进行中」由探针 P1 实测背书（pi settling 窗口 steer 受理正确）——回合结束瞬间的追问与生成中的行为一致，进队列区。
 
@@ -450,7 +422,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 **实际注入时机（actualTiming）**：与 timing 对偶的实际发生形态——immediate（立即注入/入队）/ at-boundary（回合边界出队）/ at-run-end（运行结束出队），唯一例外 compaction-wait（压缩窗 pi 硬拒绝期间的提交侧等待，compaction_end 边沿重发同 id）。
 
-**条目状态（wire 四态派生）**：内核持久两态（outbox 有记录 = 未送达 / 无记录且 pi 文件有 = delivered）+ attempted / lastError 字段派生 wire 四态——queued（未交通道）/ delivering（已交通道）/ delivered（送达回执命中）/ failed（lastError 在，首败留队上报面）。`session.delivery` 状态广播是派生视图（`frameStateOfEntry` 唯一状态源）：pending 全量 + delivered 最近 50 条，撤销不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。
+**条目状态（wire 四态派生）**：内核持久两态（outbox 有记录 = 未送达 / 无记录且 pi 文件有 = delivered）+ attempted / lastError 字段派生 wire 四态——queued（未交通道）/ delivering（已交通道）/ delivered（送达回执命中）/ failed（lastError 在，首败留队上报面）。唯一状态源 = `@zhushanwen/session-core` facet 的 `projectDeliveryState` + `factsFrom*` 转移（主会话 outbox 与子代理 chat 承诺队列共用同一台机；`session.delivery` 状态广播是派生视图，`toFrameEntry` 单点调用共享投影）：pending 全量 + delivered 最近 50 条，撤销不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。attempted 一经 true 单调不回退（收回重投也不清）。
 
 **message_end 即 delivered**：送达判定 = `message_end(user)` 文本尾 marker 提取命中 outbox pending 记录 → removePending + lastDelivered 单槽换槽，即转 delivered（零 get_entries 逐条确认，用户裁决 2026-12-20）；通知路径 = `message_end` 命中 `details.deliveryId`。受理 = submit reply（runtime 签发 messageId + 初始 lane/state），受理 ≠ 送达——未送达事实由 outbox pending 承载，崩溃恢复归启动单槽校验。
 
@@ -464,7 +436,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 **启动单槽校验（verifyOutboxOnStartup）**：文本投递路径唯一恢复通道——读 outbox（pending + lastDelivered 单槽）按 messageId 查 pi entries / 会话文件：命中 → 删记录 / 清槽；缺失 → 重发同 id；查不到定论（pi 存活且忙）→ 推迟到下一 agent_settled 边沿重查（无时间窗，ADR-0190）。运行中残余不一致的边沿通道 = compaction_end（deferred 条目重发）与 agent_settled（deferred 校验重查），事件驱动非定时器。
 
-**差集重放（replay，通知域）**：重启后按投递日志差集把未送达通知重新注入的恢复机制（通知域专有；文本路径恢复 = 启动单槽校验）——DeliveryPort 的 session_start 差集扫描（投递日志未终局条目重放）+ notify-reconcile 单遍驱动器（意图 entry 由扩展在 handleRespond 写、写序 = 意图→注销；`port.recover()` 差集补投，事件驱动非定时器）。切回边沿的跨域转发 = `extensions/shared/delivery-port/src/reconcile-edge.ts`（共同依赖包内进程级注册槽）。
+**差集重放（replay，通知域）**：重启后按投递日志差集把未送达通知重新注入的恢复机制（通知域专有；文本路径恢复 = 启动单槽校验）——DeliveryPort 的 session_start 差集扫描（投递日志未终局条目重放）+ notify-reconcile 单遍驱动器（意图 entry 由扩展在 handleRespond 写、写序 = 意图→注销；`port.recover()` 差集补投，事件驱动非定时器）。切回边沿的跨域转发 = `extensions/universal/notify/src/delivery-port/reconcile-edge.ts`（共同依赖包内进程级注册槽）。
 
 **投递日志（delivery log）**：通知投递路径耐久侧 = 待投记录 / 已投回执两列 session entry（port 经 appendEntry 写，schema v2 + v1 记录集存量兼容读）；持久化承诺先于投递尝试（受理前落盘）。
 
@@ -564,7 +536,7 @@ pi session 文件（JSONL）中通过 `parentId` 构建的逻辑树结构。同�
 
 ### resume 世代（resumed 申报键；[Batch C-6] 原申报键 reviveEpoch，磁盘旧键读侧回落一代）
 
-pending:register entry 的可选布尔申报键（ADR-0202）：写侧自述「本条是该 id 的**复活登记**」——终态翻活续跑（subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / run resume）复用同一 id 重新进入运行态时的第二次及以后登记。差集判据据此分两档：申报条目按世代抵消（世号 = 该 id 第 n 条 register；注销上界 = 注销落盘时点已登记世数；覆盖 = 上界 ≥ 世号），未申报条目保持历史全局抵消逐字兼容。为什么需要：注册表早年按「id 全局唯一 ⇒ register 只出现一次」建设，复活登记被去重门吞掉 + 早先注销全局抵消 ⇒ 差集漏计运行中实体，goal 的 agent_end 防线据此放行 continuation（「有空闲就催、催了停不下来」死循环）。规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（落盘契约 + 世代判据）；写侧申报点 = `packages/subagent-core`（回合开始 startRound / workflow 成员复用 / run resume；close 与 model-switch 冷查**不申报**——不跑回合无配对注销）；listener 落盘透传 + 「id 仍活跃时申报视为同世重复广播」守卫 = `extensions/universal/pending-notifications/src/index.ts`。
+pending:register entry 的可选布尔申报键（ADR-0202）：写侧自述「本条是该 id 的**复活登记**」——终态翻活续跑（subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / run resume）复用同一 id 重新进入运行态时的第二次及以后登记。差集判据据此分两档：申报条目按世代抵消（世号 = 该 id 第 n 条 register；注销上界 = 注销落盘时点已登记世数；覆盖 = 上界 ≥ 世号），未申报条目保持历史全局抵消逐字兼容。为什么需要：注册表早年按「id 全局唯一 ⇒ register 只出现一次」建设，复活登记被去重门吞掉 + 早先注销全局抵消 ⇒ 差集漏计运行中实体，goal 的 agent_end 防线据此放行 continuation（「有空闲就催、催了停不下来」死循环）。规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（落盘契约 + 世代判据）；写侧申报点 = `packages/subagent-core`（回合开始 startRound / workflow 成员复用 / run resume；close 与 model-switch 冷查**不申报**——不跑回合无配对注销）；listener 落盘透传 + 「id 仍活跃时申报视为同世重复广播」守卫 = `extensions/universal/notify/src/index.ts`。
 
 ### 待回答条（pending form bar）
 聊天输入区上方的待办入口条（remote-use-mobile-v2 §6.5/§7.1 输入区固定顺序之一）：form/planReview/dialog 三型请求任一在场时呈现（黄色提示色），点击打开 FormSheet 作答；ask-user 表单在场时 Composer 隐藏（互斥面仅 ask-user，planReview/dialog 与 Composer 并存）。数据源与「进行中」页聚合区、底部导航计数消费同一份待办状态（sessions-runtime 待回答覆盖读口 + companion-bridge 分区，同源构造性一致）；作答回传通道与桌面一致（extension.ui_response / dialog queue 双源路由）。
@@ -588,8 +560,8 @@ run 与 record 两域状态词表的单源口径，消费方按维取值、禁�
 ### 介质归位（run/record 运行态持久化，W1）
 run 与 record 的运行态数据持久化形态（[ADR-0094](adr/decisions.md) / [ADR-0082](adr/decisions.md) D1）：**事件流是唯一事实源**——run 侧 = record 事件流（`<runId>.record.jsonl`，[ADR-0082] D1 由旧事件流更名并升格：全文入事件、state 快照删除），record 侧 = 事件文件 `<recordsDir>/<sa-id>.events`（无 .jsonl 后缀，既有 .jsonl 扫描器结构性忽略；首行 `{"type":"subagent-events"}` 头行自描述）。子术语：
 
-- **注册条目 / 终态条目**：主 session JSONL 里每实体只写的两条小 entry（v:2，kind 判别 registered/settled，customType 不变）——注册条记身份与锚点（诞生时写；workflow-record 族携带 recordPath 锚点），终态条记终局与摘要（结束时写，含 result 全文与 engineHandle 双键）。旧读者按版本门跳过 v2。
-- **落盘键的旧词裁决（已完成）**：事件流升格前的旧词在代码符号与落盘键里的残留已全部改成现行词，不做迁移、不留兼容读——项目未上线，不存在需要兼容的 v1 数据。三处落盘键现状：事件文件头行 = `{"type":"subagent-events"}`（`SUBAGENT_EVENTS_HEADER_TYPE`，`subagent-events.ts`；旧头行 `record-events` 与三代旧事件名 `record-*` 读侧兼容识别、写侧只写新名——[Batch D] 事件词根改名兼容读，映射归 `LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP`）；engineHandle 落盘键 = `engineHandle.sessionRef`（SDK `EngineHandleData`/`ResumeAnchor` wire 契约与 core record/manifest/entry 形状同源；[引擎事件流水退役] `eventsPath` 已删，存量记录的该键读侧结构化忽略）；workflow-record 注册条目锚点键 = `recordPath`（record 流路径，D16③ 后锚点语义 = `<runId>.record.jsonl`）。
+- **注册条目 / 终态条目**：主 session JSONL 里每实体只写的两条小 entry（v:2，kind 判别 registered/settled，customType 不变）——注册条记身份与锚点（诞生时写；workflow-record 族携带 recordPath 锚点），终态条记终局与摘要（结束时写，含 result 全文与终局统计字段）。旧读者按版本门跳过 v2。
+- **落盘键的旧词裁决（已完成）**：事件流升格前的旧词在代码符号与落盘键里的残留已全部改成现行词，不做迁移、不留兼容读——项目未上线，不存在需要兼容的 v1 数据。三处落盘键现状：事件文件头行 = `{"type":"subagent-events"}`（`SUBAGENT_EVENTS_HEADER_TYPE`，`subagent-events.ts`；旧头行 `record-events` 与三代旧事件名 `record-*` 读侧兼容识别、写侧只写新名——[Batch D] 事件词根改名兼容读，映射归 `LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP`）；会话文件锚键 = `sessionFile`（pi JSONL 路径字符串，`Subagent.sessionFile` 与 `subagent-created` / `subagent-turn-ended` / `subagent-settled` 事件及 entry 锚同源）；workflow-record 注册条目锚点键 = `recordPath`（record 流路径，D16③ 后锚点语义 = `<runId>.record.jsonl`）。
 - **落盘汇总 / 索引**：折叠结果的落盘副本（record 侧 manifest、run 侧 manifest、`.binding`、`sessions-index.json`）。三条硬性质（可删 / 带水位 / 无独有字段）与逐项现状见 [落盘汇总（不用重放事件流就能直接读）与索引](#落盘汇总（不用重放事件流就能直接读）与索引)。`.alive` 是操作租约，不计事实源。
 - **事件流增量读**：从上次读到的位置（offset）继续读新增事件行的增量读取方式（`packages/subagent-core/src/execution/persistence/event-tail.ts`，run 与 record 两域共用）——runtime 内存派生视图的增量喂入源之一（另一源 = pi entry 游标）。
 - **收编**：把「有注册记录、无终态记录」的实体判定为中断并补齐记录的动作（本域领域词）——run 侧 = 落 `run-interrupted` 转移事件转 interrupted 暂停态（[ADR-0082] D15：壳侧 recoverCrashedRuns 与 runtime startupSweep 两链经终局编排单一入口），record 侧 = 幂等追加终态事件；事件流重放后幂等追加。`recoverCrashedRuns`（崩溃孤儿收编链）与 `rebuildRunFromRecord`（resume 正常路径的聚合重建侧——fold 判 resume 资格、重建供 worker 接管的完整聚合）均经调用链甄别为现役机制非补偿残留，保留。
@@ -600,7 +572,7 @@ run 与 record 的运行态数据持久化形态（[ADR-0094](adr/decisions.md) 
 
 run 与 record 的状态变化唯一落盘形态：append-only 文本流，逐行一个事件，行带单调 `seq`。
 
-- record 侧 = `<recordsDir>/<sa-id>.events`（首行 `{"type":"subagent-events"}` 自描述；六类事件 `subagent-created` / `subagent-turn-started` / `subagent-turn-ended` / `subagent-settled` / `subagent-reopened` / `subagent-model-override`；旧名 `record-*` 三代兼容读，写侧只写新名；[bound 事件退役 2026-12-20] 原 `subagent-bound` 退役——锚字段并入 `subagent-created`（创建即知：sessionFile / engine / engineHandle）与 `subagent-turn-ended` / `subagent-settled`（晚知），存量旧文件里的 `subagent-bound` / `record-bound` 行第四代兼容读折算进锚槽位）；
+- record 侧 = `<recordsDir>/<sa-id>.events`（首行 `{"type":"subagent-events"}` 自描述；六类事件 `subagent-created` / `subagent-turn-started` / `subagent-turn-ended` / `subagent-settled` / `subagent-reopened` / `subagent-model-override`；旧名 `record-*` 三代兼容读，写侧只写新名；[bound 事件退役 2026-12-20] 原 `subagent-bound` 退役——锚字段并入 `subagent-created`（创建即知：sessionFile）与 `subagent-turn-ended` / `subagent-settled`（晚知 sessionFile），存量旧文件里的 `subagent-bound` / `record-bound` 行第四代兼容读折算进锚槽位）；
 - run 侧 = `<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/<runId>.record.jsonl`（九类事件，见 [Run record 事件流](#run-record-事件流workflow-域)）；
 - **单一写者**：状态变化只能追加事件，其它模块禁止直写盘上派生视图（写侧检查 `scripts/check-record-write-surface.mjs`）；
 - **崩溃安全**：只追加、不原地改，尾部损坏按 [事件流损坏形态](#事件流损坏形态半写--坏行--截断)处理，不需要跨文件事务。
@@ -648,15 +620,19 @@ run 与 record 的状态变化唯一落盘形态：append-only 文本流，逐�
 
 ### 回合（turn）与回合事件
 
-record 的执行单位：一次「派发 → 回收」= 一回合。`subagent-turn-started` 记回合起、`subagent-turn-ended` 记回合结束（带 `stopReason` / `endedAt` 与晚知引擎锚字段）。引擎会话锚（`sessionFile` / `engine` / `engineHandle`）随 `subagent-created`（创建即知）与 `subagent-turn-ended` / `subagent-settled`（晚知——fork 运行中发现 / zcode 回合末回填）落盘（原 `subagent-bound` 事件已退役，旧文件读侧折算）。回合是终局进度与统计（`turns` / `totalTokens`）的聚合单位。
+record 的执行单位：一次「派发 → 回收」= 一回合。`subagent-turn-started` 记回合起、`subagent-turn-ended` 记回合结束（带 `stopReason` 与晚知会话文件锚字段）。会话文件锚（`sessionFile`，pi JSONL 路径）随 `subagent-created`（创建即知）与 `subagent-turn-ended` / `subagent-settled`（晚知回填）落盘（原 `subagent-bound` 事件已退役，旧文件读侧折算）。回合是终局进度与统计（`turns` / `totalTokens`）的聚合单位。
 
 ### 回合落定（lastTurn）
 
-一回合结束后留下的执行事实快照（`Subagent.lastTurn`，wire 载荷形状 `SubagentLastTurn`，`packages/shared/src/subagent.ts`；写点 = `subagent-store-turns.ts` settleTurn 经 `subagent-turn-ended` 事件承载）：`engineStopReason`（引擎停因原值 stop/error/aborted）+ `failure`（失败分类，成功回合/被接管回合不写）+ `result`（结果正文，空串 = 无文本输出非异常）+ `turns` / `usage`（最终尝试值，失败尝试不计入——经 `retryAttempts` 计数与 auto_retry 事件可查）+ `promptDisposition`（被接管标注）+ `observations`（观察性事实数组，如「结构化输出未调用」）。回合落定**只存事实，推断词只派生不存储**（[ADR-0158](adr/decisions.md)）：查询入口（`subagent_manage list`）、回合应答通知、renderer 失败红点判据（红 = `lastTurn.failure` 非空且非 `user.cancelled`，SSOT `packages/renderer/src/lib/subagent-bucket.ts`）全部读回合落定事实字段；占用判据 = `running && stopReason === undefined`（回合落定已写 = 本回合不在途的等价信号）。运行时行为断言先验证红线：任何「回合落定会写 X」的声称以 `subagent-store-turns.ts` 实装为准。
+一回合结束后留下的执行事实快照（`Subagent.lastTurn`，wire 载荷形状 `SubagentLastTurn`，`packages/shared/src/subagent.ts`；写点 = `subagent-store-turns.ts` settleTurn 经 `subagent-turn-ended` 事件承载）：`engineStopReason`（引擎停因原值 stop/error/aborted）+ `failure`（失败分类，成功回合/被接管回合不写）+ `result`（结果摘要锚，≤200 字；空串 = 无文本输出非异常——轮终展示摘要通道，全文只经 `Subagent.result` 的 v2 终态条目）+ `turns` / `usage`（最终尝试值，失败尝试不计入——经 `retryAttempts` 计数与 auto_retry 事件可查）+ `promptDisposition`（被接管标注）+ `observations`（观察性事实数组，如「结构化输出未调用」）。回合落定**只存事实，推断词只派生不存储**（[ADR-0158](adr/decisions.md)）：查询入口（`subagent_manage list`）、回合应答通知、renderer 失败红点判据（红 = `lastTurn.failure` 非空且非 `user.cancelled`，SSOT `packages/renderer/src/lib/subagent-bucket.ts`）全部读回合落定事实字段；占用判据 = `running && stopReason === undefined`（回合落定已写 = 本回合不在途的等价信号）。运行时行为断言先验证红线：任何「回合落定会写 X」的声称以 `subagent-store-turns.ts` 实装为准。
+
+### 结果（Subagent.result）
+
+子代理会话的最终结果全文（`Subagent.result`，wire 字段）：唯一来源 = v2 终态条目 `result`（**末 user 后窗口**规则，与 `session_read {action:"result"}` 及冷重建 `reconstructFromFile` 同源——`@zhushanwen/session-core` facet `readResultWindow(foldTranscript(entries))` 是唯一实现）。轮终 200 字 `resultSummary` **不冒充** `result`（轮终未 settled 时 `result` 为 undefined，摘要只经 `Subagent.lastTurn.result`）。多轮续聊只含末轮正文；无 user 时窗口起点 0（取全部 assistant）。
 
 ### 失败分类（FailureCause）
 
-回合失败时的结构化死因（`packages/subagent-engine-sdk/src/protocol/contract-types.ts`，引擎协议词表家址——原位替换 `AgentFailureKind` 三值分诊词表，后者保留为 `@deprecated` 历史解析兼容）：五维正交 `class`（`provider / harness / agent / engine / user`）× `kind`（封闭登记词表：`provider.rate_limited` / `provider.protocol_unsupported` / `agent.no_deliverable` / `harness.turn_budget_exhausted` / `user.cancelled` / `engine.*` 透传族）× `retryable` 三态（`true` = 等待后重发可恢复 / `false` = 重发必然同样失败 / `"conditional"` = 条件恢复——等限额重置窗口或人/账户先动作）+ 可选 `retryAfterMs` + `raw` 原文。由引擎收尾边沿一次产出写入回合落定，下游只读不可替换；cause 优先级严格递减 provider 事实 > harness 预算/契约 > agent 行为 > engine 崩溃。分类输入是结构化字段（pi 事件 `diagnostics` / `rawStopReason` 保留 + openai 兼容层 status 前缀与 body 业务码机读主通道），文案子串匹配退役为兜底；`retryable` 必须由 provider 业务码层裁决，禁止仅按 HTTP 状态码判可重试（429 不全可重试——欠费/套餐到期同样走 429）。
+回合失败时的结构化死因（词表家址 = `packages/subagent-core/src/shared/agent-call-types.ts`）：五维正交 `class`（`provider / harness / agent / engine / user`）× `kind`（封闭登记词表：`provider.rate_limited` / `provider.protocol_unsupported` / `agent.no_deliverable` / `harness.turn_budget_exhausted` / `user.cancelled` / `engine.*` 透传族）× `retryable` 三态（`true` = 等待后重发可恢复 / `false` = 重发必然同样失败 / `"conditional"` = 条件恢复——等限额重置窗口或人/账户先动作，执行层不自动重试）+ 可选 `retryAfterMs` + `raw` 原文。由 pi runner 收尾边沿一次产出写入回合落定，下游只读不可替换；cause 优先级严格递减 provider 事实 > harness 预算/契约 > agent 行为 > runner 崩溃。分类输入是结构化字段（pi 事件 `diagnostics` / `rawStopReason` 保留 + openai 兼容层 status 前缀与 body 业务码机读主通道），文案子串匹配退役为兜底；`retryable` 必须由 provider 业务码层裁决，禁止仅按 HTTP 状态码判可重试（429 不全可重试——欠费/套餐到期同样走 429）。
 
 ### 债权结清（SettlementReason）
 
@@ -668,7 +644,7 @@ subagent 回合等待债权的结清状态词表（封闭五值 `completed/faile
 
 ### 被接管回合（handled turn；prompt disposition = handled）
 
-回合结束第三形态：派发 prompt 被扩展接管（pi `prompt` 应答 disposition=handled——「本条 prompt 未启动任何 run」），引擎从未执行。回合落定记事实：`engineStopReason` 无值（无停因可言）+ `promptDisposition: "handled"` + 结果正文空 + 不写 FailureCause（无失败发生）——不进成功/失败二元。回执层成功（派发送达 + stdin EOF 收割退出码 0）；判定判据 = `get_state` RPC 应答的 `isStreaming` 同步查询（事件位仅作零成本预筛）：`isStreaming=false` 立即回合结束不挂起、`true` 继续等 settled、无应答不判定。消费面：回合应答文案「被扩展接管，引擎未执行」、债结清 `no_result` + promptDisposition 细因、resume 划分按有无 agent-settled 事件落重派集（任务从未执行，无双跑风险）。接线点 = `packages/pi-subagent-cli/src/prompt-ack.ts` 的 onHandled 回调。
+回合结束第三形态：派发 prompt 被扩展接管（pi `prompt` 应答 disposition=handled——「本条 prompt 未启动任何 run」），引擎从未执行。回合落定记事实：`engineStopReason` 无值（无停因可言）+ `promptDisposition: "handled"` + 结果正文空 + 不写 FailureCause（无失败发生）——不进成功/失败二元。回执层成功（派发送达 + stdin EOF 收割退出码 0）；判定判据 = `get_state` RPC 应答的 `isStreaming` 同步查询（事件位仅作零成本预筛）：`isStreaming=false` 立即回合结束不挂起、`true` 继续等 settled、无应答不判定。消费面：回合应答文案「被扩展接管，引擎未执行」、债结清 `no_result` + promptDisposition 细因、resume 划分按有无 agent-settled 事件落重派集（任务从未执行，无双跑风险）。接线点 = `packages/subagent-core/src/execution/pi/runner/prompt-ack.ts` 的 onHandled 回调。
 
 ### 事件流损坏形态（半写 / 坏行 / 截断）
 
@@ -678,21 +654,21 @@ subagent 回合等待债权的结清状态词表（封闭五值 `completed/faile
 
 处置纪律：尾部半写与截断行可丢弃（保留已确认前缀）；坏行跳过并计数/告警。**禁止把跳过做成无声**——静默跳过会把数据损坏伪装成「什么都没发生过」。
 
-### 三级降级读取链（引擎历史）
+### 子代理历史读取链（sessionFile 直读）
 
-非 pi 引擎的 record 详情读取顺序：① 引擎原生读取（zcode 隔离会话库 / 协议 `read`）→ ② 宿主事件文件重放 → ③ outcome-only（record 字段派生视图摘要）。逐级降级并留痕；pi record 不走该链（直接读取会话文件）。**身份已知才允许降级**——「有会话锚却没有 engine」是数据损坏，必须显式失败，不能按 pi 链读。
+子代理 record 的历史详情只读 `record.sessionFile` 指向的 pi 会话 JSONL 文件：runtime `SessionRecords.getSubagentHistory` 先取 `record.sessionFile`，为空或路径不在会话存储根目录（`getSessionStoreDir(getDataDir())`）内时返回空历史，否则经 `getHistoryFromFilePath` 读取归一化历史消息。不做跨引擎历史降级。
 
 ### 模型引用与三元组（`{provider, id, thinkingLevel}`）
 
 模型引用在人类输入与磁盘格式里是字符串 `provider/id[:thinkingLevel]`（后缀 = 该模型的思考档位，spawn 时拼成 `--model provider/id:level` 交给 pi）。内部表示目标是**三元组** `{provider, id, thinkingLevel?}`：
 
 - 字符串只在**入口**解析一次——工具参数 / agent `.md` frontmatter / 配置 / GUI 选择器 / runtime IPC / 扩展 `ctx` / CLI 参数；
-- core、runtime、SDK、引擎协议、renderer 之间只传结构体；
+- core、runtime、renderer 之间只传结构体；
 - 解析单点 = `parseModelSelector`（无损，连档位一起返回）；禁止各处再按 `/` 或 `:` 自行切分；
 - thinking 档位词表现存三份副本，收敛为单一事实源后删比对脚本。
 
 ### 武装回执（armed，workflow 域）
-schema 强制链的引擎确认信号：native 引擎在启动期武装断言通过 + 孙进程 spawn 成功后上报一次 `armed` 事件（载荷 = env 变量名 + 必备扩展包名）。宿主是独立信号源（监控不与施控同源），等待窗内未收到即 fail-fast。仅 native 引擎、仅 schema 任务；emulated 引擎恒不上报。契约义务见 [engine-development-guide](extensions/subagents/engine-development-guide.md) §6。
+schema 强制链的 runner 确认信号：pi runner 在启动期武装断言通过 + 孙进程 spawn 成功后产出一次 `armed` 事件（载荷 = env 变量名 + 必备扩展包名）。宿主是独立信号源（监控不与施控同源），等待窗内未收到即 fail-fast。仅 schema 任务上报。
 
 ### 终局必达通知
 workflow run 的结果语义通知纪律：成功/失败/取消一律出终局通知，走确认式送达（持久记录集 + 幂等键，at-least-once）。是 C-ext-19 确认式送达在 workflow 域的细化（C-ext-26），终局内容由 run 状态机统一裁决，禁止旁路第二通知侧。
@@ -743,7 +719,7 @@ extension 工具注册定义（`registerTool`）的 `exposure` 字段取 `deferr
 
 ### tool_search（pi 内置工具检索）
 
-pi 内置扩展提供的工具检索工具：BM25 排序（Okapi BM25），检索文本覆盖工具 name、description、schema 字段说明与参数名、namespace 描述。模型调用 `tool_search {"query": "..."}` 命中 [deferred](#deferredextension-工具可达性分级) 工具时该工具加入激活集、下一回合可用，返回结果列出已加载的工具；无命中返回空结果（模型自然回落 bash 等在场工具，行为与无检索工具时一致）。启用形态 = settings.json `defaultTools` 的 `+tool_search` 条目（[工具增量条目](#工具增量条目name---name-语法)语法），经启动迁移默认启用（复用 codemode 迁移通道：幂等追加、`-tool_search` 视为已含即用户永久关闭；写入单点 `packages/runtime/src/infra/pi/pi-codemode-settings.ts`）。settings.json 全 pi 进程共享，但孙进程模板不装载 `builtin:tool-search`（pi-subagent-cli spawn-args 恒带 `--no-extensions` + 显式 extension 白名单；pi-rpc 子代理模板只带 `builtin:codemode`）——tool_search 在孙进程未注册，`+tool_search` 条目无消费方（pi 语义：defaultTools 只能激活已注册工具），零声明零成本（[ADR-0136](adr/decisions.md) 终态：零波及；回归锚 `packages/pi-rpc/src/__tests__/spawn-args.test.ts` 的 not.toContain('builtin:tool-search') 断言）。
+pi 内置扩展提供的工具检索工具：BM25 排序（Okapi BM25），检索文本覆盖工具 name、description、schema 字段说明与参数名、namespace 描述。模型调用 `tool_search {"query": "..."}` 命中 [deferred](#deferredextension-工具可达性分级) 工具时该工具加入激活集、下一回合可用，返回结果列出已加载的工具；无命中返回空结果（模型自然回落 bash 等在场工具，行为与无检索工具时一致）。启用形态 = settings.json `defaultTools` 的 `+tool_search` 条目（[工具增量条目](#工具增量条目name---name-语法)语法），经启动迁移默认启用（复用 codemode 迁移通道：幂等追加、`-tool_search` 视为已含即用户永久关闭；写入单点 `packages/runtime/src/infra/pi/pi-codemode-settings.ts`）。settings.json 全 pi 进程共享，但孙进程模板不装载 `builtin:tool-search`（pi runner spawn-args 恒带 `--no-extensions` + 显式 extension 白名单，`packages/subagent-core/src/execution/pi/runner/spawn-args.ts`；pi-rpc 子代理模板只带 `builtin:codemode`）——tool_search 在孙进程未注册，`+tool_search` 条目无消费方（pi 语义：defaultTools 只能激活已注册工具），零声明零成本（[ADR-0136](adr/decisions.md) 终态：零波及；回归锚 `packages/pi-rpc/src/__tests__/spawn-args.test.ts` 的 not.toContain('builtin:tool-search') 断言）。
 
 **代码映射**: pi builtin extension（实装 `dist/extensions/tool-search/`）；taiji 侧迁移写点 `packages/runtime/src/infra/pi/pi-codemode-settings.ts`。
 

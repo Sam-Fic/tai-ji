@@ -1,7 +1,7 @@
 /* @pi-meta
 name: pr-lifecycle
 description: taiji PR 全链生命周期 workflow（3 个粗 step：prepare → local-verify（全部本地门禁、pre-CI 确定性与修复/评审/简化 agent 归一）→ pr-submit（代码冻结后一次 push 触发唯一一轮 PR CI）），承载 pr-cr-fix skill
-when: zcode 之外的 pi 主 agent 执行 pr-cr-fix skill 的完整 PR 生命周期
+when: pi 主 agent 执行 pr-cr-fix skill 的完整 PR 生命周期
 notFor: 只跑 review+fix 循环不进门禁不开 PR 的场景（用内置 review-fix-loop）与非 taiji 仓库
 phases: ['发起前检查', '本地门禁与修复简化', '一次推送开 PR']
 parameters:
@@ -50,16 +50,16 @@ usage: |
     含 prUrl/headSha/remoteSynced=true/pushNeeded=false/gates/subStages/sweptFiles/skippedSteps/nextAction——主 agent 3b 无需再 push，
     直接披露后进合并阶段等 PR CI）或 failed（含 failedStep/failedSubStep/error/failure/subStages/prUrl?/recovery）
 */
-// 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
+// 构建产物注记：本文件由 packages/subagent-core/scripts/build-workflows.mjs 生成
 //（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
 // 落点 = 本仓 scripts/workflows/pr-lifecycle.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
-// ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
+// ── $ARGS（平铺字符串）→ args 对象 ──
 // 本层只做承载形态转换（字符串 → 对象/数字/数组）；白名单校验与类型 fail-fast 全部由
 // 公共体参数段接管（单一权威，两平台同一套报错）。_runId 是 pi 引擎注入的内部字段，
 // 不属于业务参数，不进 args。未知键同理交给公共体白名单报错。
 
-// $CTX 双引擎兼容 shim（同 dev-merge-gates 壳；ask 翻译 model 位依赖，旧沙箱无注入）
+// $CTX 兼容 shim（ask 翻译 model 位依赖，旧沙箱无注入）
 const strArg = (v) => (typeof v === "string" ? v.trim() : "");
 const splitList = (v) =>
   Array.isArray(v)

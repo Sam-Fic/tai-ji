@@ -18,8 +18,8 @@
 |----|---------|------------------------------|---------------------|
 | workflow run 生命周期（单一 status 五值，无独立 outcome 字段；终态吸收） | init → running / interrupted / completed / failed / cancelled（interrupted 非终态可 resume） | `WORKFLOW_RUN_MACHINE`（packages/subagent-core/src/workflow/domain/machine.ts） | throw——`IllegalTransitionError` 保形（应用边界映射 `WorkflowOpError`，消息含当前态合法事件清单） |
 | 画布节点生命周期 | draft / under-review / passed（terminal）/ rejected / shelved | `canvasLifecycleMachine`（packages/runtime/src/services/canvas/canvas-foundation.ts） | throw——`CanvasDomainError` 保形（`lifecycle_transition_illegal` 错误码 + recover 指引） |
-| plan 计划生命周期 | idle / planning / reviewing / revising / approved / dispatching / completed / exited（终态 + enter 重启出边并存） | `PLAN_MACHINE`（packages/extension-protocol/src/extensions/plan/state-machine.ts） | result——表外 `{ok:false}` 不炸 turn |
-| goal 目标状态 | active / paused / blocked / complete / budget_limited / cancelled（后三 terminal） | `GOAL_MACHINE`（extensions/universal/goal/src/engine/goal.ts；`transitionStatus` 保形包装对外） | throw |
+| plan 计划生命周期 | 领域五值 planning / reviewing / approved / completed / exited（终态 + enter 重启出边并存）+ `idle` 无实例哨兵（8→5 收窄，包业务域对齐）；领域收窄单点 = pi-goal `applyPlanStateEntry`（wire 枚举 8 值冻结：`revising`/`dispatching` 仅存旧 entry，wire 读侧 `readLifecycleState` 原样透传，renderer 修订中 UI 语义不丢） | `PLAN_MACHINE`（extensions/universal/goal/src/plan/machine.ts，transitions 声明 12 行 / 按 from 展开 14 条具体边（含 idle 哨兵入口），模型领域口径 11 边不含初始入口且将修订/搁置/中断合为一行；wire 契约与 `derivePhase` 留 packages/extension-protocol/src/extensions/plan/state-machine.ts） | result——表外 `{ok:false}` 不炸 turn |
+| goal 目标状态 | active / paused / blocked / complete / cancelled（后二 terminal；`budget_limited` 已随 D50 预算族退役，旧 entry 读侧经 codec 归 `cancelled`，notify 侧 `budget_limited→failed` 映射保留） | `GOAL_MACHINE`（extensions/universal/goal/src/engine/goal.ts；`transitionStatus` 保形包装对外；`resume`/`cancel` 两边对 agent 开放 = goal_control 工具动作） | throw |
 | permanent-session 两态 | running / idle（词表与 ExecutionStatus satisfies 双向锁定） | `permanentSessionStatusMachine`（packages/subagent-core/src/execution/domain/subagent-status-machine.ts） | result——表外拒绝经域内原语转 return false（两态 CAS 语义保形） |
 | 归档单元（session 归档子域，基建首个新消费者） | staging / archived / restoring | `archiveEntryMachine`（packages/runtime/src/services/archive/archive-entry-machine.ts） | throw——对外错误码由服务层承载 |
 | session occupancy turn 维（对话回合进行阶段，chat-flow-consistency D1 承接 ADR-0152 第 5 条 session 域立项） | idle / dispatching / generating / settling（无 terminal——回合状态可任意重入） | `SESSION_TURN_MACHINE`（packages/runtime/src/services/session/event-interpreter.ts） | throw（词表外事件在枚举类型层拦截 + 机器定义期自检兜底；**全组合合法表**形态——每事件 × 每状态一行、幂等 no-op 也是行，表外仅词表外值可达，详见下「session occupancy turn 状态机」节） |
@@ -130,6 +130,7 @@ session 存储域（SessionLifecycle 写、SessionScanner 读、文件系统为�
 2. **压缩体消费前校验**：恢复与 purge 引用枚举两条路径消费压缩体前 sha256 校验必须通过（agent 引用只读簿记明文，不消费压缩体，不涉校验；purge 侧校验不过 = 引用状态不可知 → 级联 keep-all 保守保留，宁保留不误删）
 3. **列表派生**：归档列表条目恒等于 `archive/**/*.archive.json` 扫描结果——不允许存在独立登记渠道（`.restoring` 标记不在列表，恢复中条目对用户不可见）
 4. **扫描范围互斥**：归档目录永不进 SessionScanner 的 sessions 扫描范围（物理隔离，构造性保证——构造性 = 由结构本身保证、无需额外验证；两根互不为对方子树）
+5. **held 不得当空闲归档**（判据 11）：归档前置门序 = `isGenerating`（`archive_generating`）→ `isHeld`（`archive_held`）→ 簿记存在（`archive_already_archived`）→ 定位（找不到拒，普通 not found）；拒绝发生在任何 teardown 之前（零搬移 / 零簿记 / 零广播）。held 事实源 = 组合根注入（后台任务 registry 主源 running/killing + session 条目 pending bash 差集辅源，取或；`ArchiveService` 内不自建探测/缓存/定时）。辅源是磁盘事实（`pending:register` − `pending:unregister` 差集，无活性门）：死会话残留未注销的 `pending:register` 恒报 held（该会话不可归档，恢复 = 清理残留条目）。`sa-` 子代理不在 active/scanned 两源 → 不可归档且不建归档单元
 
 **归档单元状态机**（`@zhushanwen/state-machine` 声明，实现载体登记见上「状态机基建」节；表外转移一律 fail-fast）：
 
@@ -148,19 +149,20 @@ session 存储域（SessionLifecycle 写、SessionScanner 读、文件系统为�
 **唯一入口**：领域规则单实现 = `ArchiveService`（archive / unarchive / purgeArchive 三操作 + 启动自愈，`packages/runtime/src/services/archive/`）；transport 入口两条，均只调该服务、不各自持有归档规则——① 三条 WS RPC（`session.archive` / `session.unarchive` / `session.purgeArchive`，分发表挂 session 域，命名避开已承载「重开 dead session」语义的 `session.restore`；GUI 侧栏 / 归档视图的调用通道）② session-manager select 通道 `archive` action（agent 工具 `archive_session` → `SessionManagerHandler.handleArchive`：存在性校验〔目标在内存活跃或磁盘扫描面在册即可寻址，与创建关系无关；已归档不在扫描面按不存在拒绝〕后调 `archiveService.archive(sessionId)`；仅开放 archive 一操作，unarchive / purgeArchive 不开放给 agent）；彻底删除复用 session 删除级联原语（cascadeDeleteSessionContent + 引用枚举源入参扩展），不自建删除清单。
 
 ## subagent 会话回合债权域
-> 机制纪律：record 会话状态权威 = subagent-core RecordStore 意图原语族（唯一写入口，C-data-20），回合成败判定唯一产点 = 引擎收尾边沿（pi 引擎适配层），债权结清唯一裁决 = 回合结束事实（pending 注销枚举 SettlementReason）。统一语言词条（回合落定 / 失败分类 / 债权结清 / 失联清点 / 被接管回合）见 [CONTEXT.md](CONTEXT.md)；决策登记 [ADR-0158](adr/decisions.md)～[ADR-0163](adr/decisions.md)。
+> 机制纪律：record 会话状态权威 = subagent-core RecordStore 意图原语族（唯一写入口，C-data-20），回合成败判定唯一产点 = 引擎收尾边沿（pi runner，`packages/subagent-core/src/execution/pi/`），债权结清唯一裁决 = 回合结束事实（pending 注销枚举 SettlementReason）。统一语言词条（回合落定 / 失败分类 / 债权结清 / 失联清点 / 被接管回合）见 [CONTEXT.md](CONTEXT.md)；决策登记 [ADR-0158](adr/decisions.md)～[ADR-0163](adr/decisions.md)。
 
 subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织（permanent-session 模型，万物可续）：**record 是会话**不是任务——两态（running/idle）+ 归档 + 复活（归档唤醒续聊），没有也不需要任务终局（失败可续聊、成功也可续聊）；**执行**（agent run）是一次派发到落定（settled）的有界过程——可含多输入（回合之间追加延长同一次执行，不新起；执行在途时新消息**受理入队 + steer 送达**——[subagent-message-steer] R10 改裁决（2026-12-12 用户裁决：与 composer 对在跑会话输入后发送等价）：先承诺后受理（投递记录 `delivery-records/<subagentId>.jsonl`，键 = record.id），pi 引擎插播（prompt + streamingBehavior:'steer'）由落定边沿按会话记录裁决消费、未消费/插播不可用承诺留守，回合边界或启动重放补投，实装 `packages/subagent-core/src/execution/assembly/conversation-continuation.ts` onMessage + `chat-delivery-queue.ts`；[HISTORICAL] v13.1 D1 忙拒形态已被本裁决替换）与多 attempt（同一次执行内的失败重试不新起执行），是成败判定的承载单位；**进程边界 ≠ 执行边界**（一个 pi 进程先后承载多次执行，执行由派发与落定的边沿界定）；**record 是状态投影，内容权威是子会话记录**（record 由事件流折叠落盘两态与统计，消息正文以子会话记录为准）；**债权**是一笔「等待这次执行结果」的请求（派发即欠、落定结清、失联也是结清形态，对齐 managed session 债权模型 ADR-0087）；**run** 是一次性编排，有终局（与 record 无终局不矛盾——run 终局由成员交付结算集合派生，见 [ADR-0159](adr/decisions.md)）。
 
 **`close` 与 `archive` 不可互换**：`close` = 资源收尾——子代理 record 的收起写点 `settleOut` 回收 worktree、释放 `.alive` 写权、刷新 manifest 派生视图（record 归已结束桶，消息仍可续聊，[ADR-0067](adr/decisions.md)）；`archive` = 物理搬移——session 主文件与旁挂、附件目录整体搬入归档目录并压缩，可一键恢复原位（[ADR-0153](adr/decisions.md)）。前者是会话生命周期动作，后者是存储层位置变更；用错词会把「会话告一段落」误读成「文件被搬走」。
 
-不变量（全部可核对，违反即缺陷；词表锚与枚举完整性测试 = `packages/subagent-engine-sdk/src/__tests__/failure-cause-vocabulary.test.ts` / `packages/subagent-core/src/execution/domain/__tests__/subagent-types.test.ts` / `packages/subagent-core/src/shared/__tests__/run-vocabulary.test.ts`）：
+不变量（全部可核对，违反即缺陷；词表锚与枚举完整性测试 = `packages/subagent-core/src/execution/domain/__tests__/subagent-types.test.ts` / `packages/subagent-core/src/shared/__tests__/run-vocabulary.test.ts`）：
 
 1. **record 事件流 append-only**，历史不可改写——派生层禁止反写事实源（失败事实只追加进回合级 `errors: ErrorFact[]`，`lastError` 由「最后一个非空回合失败」派生，`applyTurnEnd` 不清空）
 2. **回合成败判定只产自引擎收尾边沿**（看见 stopReason / exitCode / 引擎 error 事件的层）——最后一条 assistant 消息停因 ∈ {error, aborted} 或存在未消费引擎 error 事件 → 回合失败；`agent_settled` 是 run 结束信号不是成功证据，不构成任何置成功依据；aborted 三源判别（用户/run 取消 → user.cancelled；turn 预算耗尽 → harness.turn_budget_exhausted；其余引擎异常 → engine.*），禁止把中止一律记失败
-3. **回合落定只存事实**（引擎停因原值 + FailureCause + 结果正文），推断词只派生不存储——「completed」这类「没报错=成功」的推断只允许作为展示层派生词（引擎停因 = stop 且无失败分类 → 派生「正常收尾」）；被接管回合（promptDisposition=handled）无停因、构造性不满足派生判据，不产生假成功
+3. **回合落定只存事实**（引擎停因原值 + FailureCause + 结果摘要 ≤200 字），推断词只派生不存储——「completed」这类「没报错=成功」的推断只允许作为展示层派生词（引擎停因 = stop 且无失败分类 → 派生「正常收尾」）；被接管回合（promptDisposition=handled）无停因、构造性不满足派生判据，不产生假成功
 4. **派生视图只读事实源**（manifest / 通知文案 / list 字段 / 展示词 / renderer 失败红点判据全部消费回合落定事实字段，禁止自建成败推断）
 5. **债权结清状态如实**（SettlementReason 封闭五值 completed/failed/cancelled/lost/no_result，fail-visible——词表外解析缺省 unknown，「遇未知按成功」的 fail-open 方向废除）；run 终局如实吸收成员交付（partially_succeeded 入 RunOutcome 值域，一半失败不再显示 done）
+6. **结果语义（Subagent.result）**：`result` 只取 v2 终态条目全文（末 user 后窗口，唯一实现 = `@zhushanwen/session-core` facet `readResultWindow(foldTranscript(entries))`，与 `session_read(result)` 及冷重建 `reconstructFromFile` 同源）；轮终 `resultSummary` 摘要只经 `lastTurn.result`，不冒充 `result`
 
 ## subagent 组交付域（subagent-domain-redesign，2026-12）
 > 机制纪律：组**不是聚合根**——是派发者维度上的派生投影：成员集合 ← 事件流 `subagent-created.groupId`（无组注册表文件、无组级状态）；落定态 ← 成员两态（running/idle）；交付历史 ← 主 session entries 的 `subagent-group-notify` 账本（port 确认式送达，幂等键判重）。实现 = `packages/subagent-core/src/execution/domain/group-types.ts`（纯判据叶子）+ `notify/group-tracker.ts`（边沿事实累积表）+ `notify/group-delivery.ts`（交付执行）；声明域机检 = `scripts/check-subagent-group-contract.mjs`（登记表即 SSOT）。
@@ -177,9 +179,9 @@ subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织�
 due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`；skip 按成员豁免（`interrupted-by-parent` 不贡献事实，其余成员同边照常判定；restart 族与用户 cancel 不跳——重启显式上报、取消组仍交付）。账本读时序：全成员落定的廉价存在性判定挡在账本读前（未全员落定的边沿零 IO）。
 
 ## 消息投递域
-> 机制纪律：投递规则单点在内核 `packages/session-delivery/`（条目状态机 / 判重 / 送达凭据 / `DeliveryStore` 端口，零 pi 依赖零 fs 知识），两个薄适配只做端点能力——runtime 文本投递（`packages/runtime/src/services/session/session-delivery-registry.ts`）与 pi 内通知投递（`extensions/shared/delivery-port/`）。统一语言词条（投递承诺 / 送达判据 / 投递记录 / 落定）见 [CONTEXT.md](CONTEXT.md)「统一投递」节。
+> 机制纪律：投递规则单点在内核 `packages/session-delivery/`（条目状态机 / 判重 / 送达凭据 / `DeliveryStore` 端口，零 pi 依赖零 fs 知识），两个薄适配只做端点能力——runtime 文本投递（`packages/runtime/src/services/session/session-delivery-registry.ts`）与 pi 内通知投递（`extensions/universal/notify/src/delivery-port/`）。**四态投影唯一状态机** = `@zhushanwen/session-core` facet 的 `projectDeliveryState` + `factsFrom*` 转移（`packages/session-core/src/facet/delivery-projection.ts`）：主会话 outbox 写侧与子代理 chat 承诺队列（`packages/subagent-core/src/execution/service/chat-delivery-queue.ts`）共用同一台机，`attempted` 一经 true 单调不回退（deferral/retry/resend 均保持）。统一语言词条（投递承诺 / 送达判据 / 投递记录 / 落定）见 [CONTEXT.md](CONTEXT.md)「统一投递」节。
 
-**聚合根：收件箱（Inbox）**，身份 = 目标 sessionId，职责 = 收话（受理并作出承诺）、运话（合批派发，忙则排队不打断）、对账（重启后逐条裁决，缺则补）。存储投影 = `delivery-records/` 的 per-target 分文件（聚合边界的序列化形态，不是存储决策）。投递承诺身份 = `deliveryId`，生命周期 = 五态 `queued / delivering / delivered / failed / cancelled`（`DeliveryEntryState`；状态不入盘，由投递记录行重建）。
+**聚合根：收件箱（Inbox）**，身份 = 目标 sessionId，职责 = 收话（受理并作出承诺）、运话（合批派发，忙则排队不打断）、对账（重启后逐条裁决，缺则补）。存储投影 = `delivery-records/` 的 per-target 分文件（聚合边界的序列化形态，不是存储决策）。投递承诺身份 = `deliveryId`，生命周期 = 五态 `queued / delivering / delivered / failed / cancelled`（`DeliveryEntryState`；状态不入盘，由投递记录行重建）。**与本节上方「四态投影唯一状态机」的分工**：五态是历史 `delivery-records/` 承诺记录域（`deliveryId` 通知投递语义）的概念生命周期；四态（`queued/delivering/delivered/failed`）是消息队列 / 投递条目的 wire 派生投影（内核条目两态 `pending/delivered` + outbox / 子代理 JSONL 的 attempted·lastError 事实）——两者不是同一通道，不构成两套状态机。
 
 不变量（全部可核对，违反即缺陷）：
 
@@ -204,7 +206,7 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 - 扩展通道（setWidget）无清单声明，写入点统一盖印 `composer.tray`（API 即声明）；静态信息（标题/图标）取声明、动态信息（角标/状态/进度）取 views.update 载荷可选 meta，托盘按钮渲染单一兜底链 = 声明 title ?? meta.title ?? viewId
 
 ## 模型路由域（provider-aggregation，2026-11）
-> 机制纪律：领域规则的实现单点分两侧——配置权威读写单点在 runtime（providers.json 顶层 routes 键，`packages/runtime/src/services/provider-extras-store.ts`，写侧唯一写点、复用既有文件锁与原子写）；条件求值纯函数单点在 pi 路由扩展（`extensions/universal/provider-aggregation/src/router.ts`，route 回调在 pi 会话进程）。runtime 目录注入器与 pi 侧注册器都是路由配置的派生视图，任一侧不得自行发明、修改或缓存路由条目语义。决策登记 [ADR-0192](adr/decisions.md)～[ADR-0195](adr/decisions.md)。
+> 机制纪律：领域规则的实现单点分两侧——配置权威读写单点在 runtime（providers.json 顶层 routes 键，`packages/runtime/src/services/provider-extras-store.ts`，写侧唯一写点、复用既有文件锁与原子写）；条件求值纯函数单点在 pi 路由扩展（`extensions/universal/provider/src/aggregation/router.ts`，route 回调在 pi 会话进程）。runtime 目录注入器与 pi 侧注册器都是路由配置的派生视图，任一侧不得自行发明、修改或缓存路由条目语义。决策登记 [ADR-0192](adr/decisions.md)～[ADR-0195](adr/decisions.md)。
 
 概念：**模型路由**（aggregation model）= 把若干已配置 provider 的指定模型登记为一个路由条目，作为一个普通模型出现在模型选择器与会话绑定链中；**端点**（member）= 路由条目内引用的一个 provider+模型渠道（可带条件）；**路由规则** = 端点有序条件求值——mode 为 schema 必填持久化路由字段（simple=依次兜底/advanced=按条件分流，D12；原「模式由数据推导」条款已随实装废除），初始默认 advanced、可随时切换且条件保留；simple 模式跳过全部条件判断（直接取第一个端点）， burnt 软避让作为选择层偏好仍先生效（终局失败且 pi 重试预算用尽的端点先避让、再取兜底端点）；advanced 模式逐端点求值取第一个条件全满足者；切换不丢条件（simple 下条件不参与求值但保留显示）。重试语义（D6 修订方案 B）：reason=retry 求值透传上一失败端点（不复查条件，pi 的重试预算真正打到上游），终局失败且预算用尽 → burnt → 下一回合 failover 到候选端点。条件求值是纯函数：同输入（路由配置 + 额度快照 + 墙钟 + 终局观察消息 + 链内失败计数 + pi 重试预算）必同输出；时间窗区间起点对齐半小时边界、本地时区语义；specialDates 覆盖周表（exclude 全天除外 / include 仅指定区间判窗内）。
 
@@ -239,3 +241,57 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 4. **顺序契约**：`CommentService` per-session mutation 队列（Promise 链 + 同步占位）串行化 execute / onDeliveryReceipt / onTurnEnded；存储写同序。
 5. **孤儿是 UI 态不是线程态**：线程所属 ArtifactKey 不在清单 → 面板按差集派生 `orphan: true` 分组；provider 清单失败 → `orphan: 'unknown'`；不新增线程状态、不建持久实体。
 6. **anchoring 只读派生**：锚点 `match ∈ anchored/stale/lost` 由渲染器解析；`outdated = baseRevision !== currentRevision` 由宿主当场派生；四态呈现 = match × outdated 笛卡尔组合（只读计算，不是状态机）。
+
+## 产物发布域（artifact 基础层链，阶段 5 登记落盘 2026-12-29）
+
+**聚合根：ArtifactItem**，存储 = `<dataDir>/ext-sessions/<sessionId>/artifacts/`（manifest sidecar + artifact 文件）。**唯一发布写口 = runtime `ArtifactRepository.publishArtifact`**（`packages/runtime/src/services/artifact/artifact-repository.ts`）：canvas 与 plan 两条发布链共用（触发三处 = `artifact_register` marker / artifact publish marker / canvas export，均汇入本口），扩展侧无第二个写点（契约客户端 `callArtifactMarker` 经 ARTIFACT_MARKER select 通道往返）。发布链同时写**确定性 entry 内容**（`persistEntryContent`：tmp+rename 原子写、逐段 lstat 拒符号链接写穿）与 **manifest sidecar**（`persistManifest` = 最后提交点）；agent 手写产物仍走 pi write 工具（非发布链，两写方语义不重叠）。门面工具 = `@zhushanwen/pi-host-bridge` artifact 子开关（deferred exposure：`artifact_register` / `artifact_present` / `artifact_comments_list` / `artifact_comment_respond`）。
+
+字段与不变量（全部可核对）：
+
+1. **`origin?` additive 来源标注**：`{kind:'manual'|'plan'|'canvas'|'import', refId?}`（`ArtifactManifest`/`ArtifactRef` 可选字段）——来源区分靠 origin，**`providerId` 词表三值但生产恒 `file`**（artifact-as-base 裁决：provider 词表不扩、来源不新建 provider）
+2. **确定性 entry 重发布等价**：`plan/<slugDir>/<fileName>` / `canvas/<canvasId>/<name>.md` 重发布时 `artifactId` 稳定、`revision` 随内容递增、评论线程保留（`baseRevision` 标旧版）——manifest sidecar 最后提交点是唯一权威
+3. **评论不改 revision**：CommentThread 与 ArtifactItem 两独立聚合、独立存储（见评审线程域）
+4. **非 GUI 宿主显式拒绝**：`exposure:'deferred'` 是通用初始工具表精简（经 `tool_search` 或 `--tools` 激活后对 GUI 与非 GUI 宿主同样可见，**不是宿主拒绝门**）；非 GUI 的实际拒绝面 = `execute` 前置 `isTaijiGuiHost` 门抛 `[unsupported_capability]` 前缀错误（工具报错通道只有 message，code 以文案前缀承载，与 session-core 端口错误同构；独立 pi 1.8.0 实测经 `--tools` 激活后调用 `artifact_register` 返回该错误码，不进入 select）
+5. **PlanDocMeta → ArtifactItem 关联**：经 `artifactId` 单向引用（项目草稿 → 发布快照 `artifacts/plan/<slugDir>/<fileName>`，PR-4）
+
+## 会话身份来源（Session.origin，Slice A / 阶段 1–2 登记补齐 2026-12-29）
+
+`SessionOrigin` 六变体：`direct` / `agent` / `fork` / `handoff` / `btw` / `subagent`（codec 单源 `packages/session-core/src/facet/session-origin.ts`）。不变量：
+
+1. `origin.subagent` 只含 `kind:'subagent'`、无 `subagentId`；会话与子代理身份关联固定为 `Subagent.sessionId → Session.id` 单向引用，改 `sessionId` 不需同步改 `origin`
+2. 唯一物理权威 = `<sessionFile>.meta.json` 的 `origin` 键（`{version:1, origin}` 封套）：一旦落盘，旧字段（header.parentSession / `.handoff.json` / `.agent.json` / surface）一律不再判型
+3. `meta.json.origin` 存在但非法（corrupt，`classifySessionOriginEnvelope === 'corrupt'`）→ 显式写端点（create/restore/fork/new-turn）与 `ensureSessionOrigin` 抛 `InvalidSessionOriginMetaError`（fail-visible，不 fallback 猜测、不覆写；消息携 `<path>.meta.json` 与恢复动作）；**扫描读路径（`buildScannedMeta`）降级**——corrupt origin 或回填写盘失败 → warn + 保留会话（origin 用 `deriveLegacyOrigin` 推导、`originSource='fallback'`），不抛 scanFail 丢会话；fallback 服务存量缺键并产出惰性回填计划（写盘由调用方执行，codec 侧 `applyOriginBackfill`）
+4. 未知 schema 版本（`origin.version` 非 1，opaque 封套）→ 前向兼容降级：`readSessionOrigin` 按 legacy facts 读（`source='fallback'`、`backfill=null` 不回写，绝不覆写未知版本封套）；**写端点（create/restore/fork/new-turn）对 opaque 封套不校验不覆写（仅 corrupt fail-visible）**——读写两侧同用 `classifySessionOriginEnvelope` 单判据，写端点遇 opaque 放行不抛
+
+## session 读端口 harness 能力声明（W5，阶段 6 登记落盘 2026-12-29）
+
+跨 harness 活读端口契约 = `packages/session-core/src/port.ts`（`SessionPort` + `./port` export）。**harness 能力声明**（`SessionCapabilities.actions` + rename 支持）是会话侧维度：pi harness 全 action 支持，zcode harness 只读子集（find/workflow 显式 `unsupported_capability` 结构化拒绝，`unsupportedCapabilityError` 附 recover 指引）。**与宿主能力正交**：`isTaijiGuiHost`（宿主侧，是否 taiji GUI 可编排）≠ harness 能力（会话侧，读/改名）——session-manager 9 个宿主编排工具的门用前者，`session_read` 的 action 门用后者。`doctor` 属宿主层 action，不进 harness 能力面。zcode `SessionRef` 字段解析归属：`file` 装 sqlite 库路径、`anchor` 装 `sa-` 路由 id（与 `Session.transcript.engineSessionRef` 同名不同形，语义对齐）。
+
+## 模型小注登记（阶段 1–9 累计 · 现状层/目标层，2026-12-29 MF-1 主载体落盘）
+
+> 本节是领域模型落地阶段 1–9「模型需补登记」的**仓内权威载体**（现状层 = 代码已对齐事实；目标层 = 代码尚待实装的目标能力，不含文档编辑动作）。工作区 `views/领域模型.md` §7 为本地副本；实施模型 A 的模型级小注已回写数据源（`v2_data.py`：UserMessage attempted 双语义 / Subagent result↔lastTurn.result 口径 / ArtifactItem providerId 恒 file + 重发布评论线程保留；包域 `data/packages/pi-{provider,permission}.json`：RoutingPolicy 别名 / AccessPolicy 真名映射），规模不变（A 7/10/7/11）、双 gate 0 problems。
+
+**已由上方既有节承载的登记**（索引）：`Session.origin` 权威（「会话身份来源」节）· 产物发布域五条（「产物发布域」节）· harness 能力声明与 ref 解析归属（「session 读端口」节）· 评论线程状态机（「评审线程域」节）· 投递四态/attempted 单调（「消息投递域」节）。
+
+**卡名 ↔ 源码真名映射表**（机器可核对锚点 = 各包卡 json `invariants` 尾注）：`RoutingPolicy`=`AggregationRoute`（代码类型别名）· `AccessPolicy`=`PermissionConfig` · `ApprovalRule`=`Rule` · `ClassifierPolicy`=`ClassifierConfig` · `ProblemCanvas`=`CanvasState` · `SubagentTurnFact`=事件层全量 + 内存 9 字段子集双层 · `goal·ScheduledTask` 契约 SSOT 在 extension-protocol `extensions/scheduler/types.ts`（pi-goal 是唯一写者非契约所有者）· `subagentwf·patchFile` 是 worktree 端口瞬态返回值（不进卡/持久 codec）。
+
+**其余小注（未入既有节部分，两列）**：
+
+| 条目 | 现状层 | 目标层 |
+|---|---|---|
+| UserMessage.delivery · attempted | 历史事实单调（已回写 option-a 数据源）；「当前是否在通道」另看通道条目当前态 | 无 |
+| Subagent · result | v2 终态条目全文（末 user 后窗口）；`lastTurn.result` 是轮终摘要（≤200 字）非 legacy fallback（已回写 option-a 数据源） | 无 |
+| ExtensionManagement · 子开关三语义 | 缺失=全开 / 损坏=抛错 / 写失败上抛（代码单源 `readExtensionFeatures` + 测试） | C 宿主扩展域 v5 全景卡不回写（部署机制不属领域核心，裁决留痕） |
+| ExtensionFeatureSwitch | 模型数据无此 VO（option-c.json 全卡核对零命中）；实现侧类型无消费者 | 无 |
+| 人机澄清（FormQuestion/FormAnswers） | 已实装，wire 在 extension-protocol `ui-form/`，一次性无状态机 | 包适配层 VO 不入 A 卡（补卡改 10 卡规模，留待用户裁决） |
+| goal · GoalLink/suspension | 无（paused 单态不区分暂停方）；cancelReason 扁平可选字段已落（阶段 9 MF-3） | GoalLink{source,suspension,reasons}（依赖 Plan 修订机制实装） |
+| goal · Plan 卡 | PlanState 平铺（领域 5 值 + idle 哨兵，wire 8 值冻结透传） | Plan{id,docs,batch.revisions,goalId,steps,criteria} 聚合 |
+| goal · TodoBoard | TodoSessionState 三态自由条目 + 编号单调（auto-GC 已退役） | TodoBoard 快照 + BatchCursor 四态机 + 批次物化 |
+| notify · discarded / collect 世代 / 四窄端口 | 第 8 态缺失、recordedAt 最新回填、13 直连 import（P0 代码债） | PendingClaim 8 态 + p_gen 分世 + 四端口（已入 [todo/phase9-code-backlog.md](todo/phase9-code-backlog.md)） |
+| permission · 审计端口/questionId/AbortSignal | 零实装（paths.ts getSessionLogsDir 已就位） | D50 三项能力（已入 todo 台账） |
+| provider · route() 收口族 | 闭包层四段；recoveredProviders 零实现；resolveEgress 内联 | ObserveInput/ObserveResult/RouteOutput 三件套 + 跨聚合清除（已入 todo 台账） |
+| subagentwf · 读侧三投影 | arbiter/extractor/store-rebuild 并存，缺省口径分歧 | core projectSubagent 单源（已入 todo 台账） |
+| smart-context · 指纹/观测 | 无 policyFingerprint、无 lastFailure | 指纹变化清零双计数 + 观测字段（行为裁决待确认，已入 todo 台账） |
+| Host Bridge · 反向通道/通道状态机/HOST_DIALOG_METHOD_FRAME | 7 条反向通道、unconfigured/connecting/ready/degraded、方法帧单源表（代码实装） | 传输适配带不入领域卡（C1 决议） |
+| canvas · root.confirmed | 独立写入字段 + 渲染 3 文件直读 | 投影合并 converged（领域态 Omit，已入 todo 台账） |
+| 全包 · 行号锚点 | MVP 文档源码行号/合包前路径降级为参考，不作硬一致判据 | 无 |

@@ -111,7 +111,7 @@ import { ArrowDown } from '@lucide/vue'
 import { Virtualizer, type VirtualizerHandle } from 'virtua/vue'
 import { ChatViewDepsKey, TruncatedHistoryBar, Turn, SystemNotice, BashOutputBlock } from '@taiji/ui'
 import type { ChatViewDeps } from '@taiji/ui'
-import { renderKey, toRenderItemsIncremental } from '@taiji/core/domain/chat'
+import { excludeDeliveryQueueMessages, getDeliveryProjectionRef, renderKey, toRenderItemsIncremental } from '@taiji/core/domain/chat'
 import { renderMarkdownSegments } from '@taiji/ui/features/chat/markdown'
 import {
   createIncrementalRenderCache,
@@ -131,7 +131,12 @@ const { t } = useI18n()
 
 // ── 数据派生（turn 分组——core 纯函数，与 ui ChatView 同源）────────────────
 
-const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
+const messages = computed<Message[]>(() =>
+  excludeDeliveryQueueMessages(
+    chatStore.getMessages(props.sessionId),
+    getDeliveryProjectionRef().value.get(props.sessionId),
+  ),
+)
 const changesetEnv = createChangesetMarkdownEnv(messages)
 // [W1-G5 M1 + E5] per-session TurnRenderCache 分区（工厂与双守卫绑定实现见首普通块）
 const turnCaches = createTurnCacheRegistry()

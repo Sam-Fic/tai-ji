@@ -88,6 +88,7 @@ export default {
   // 未命中码回退操作级通用模板 + runtime message）
   error: {
     generating: '归档失败：会话正在生成中（archive_generating）。请等待生成完成后再归档',
+    held: '归档失败：会话还有未结束的后台任务（archive_held）。请等待后台任务结束，或先结束后台任务再归档',
     alreadyArchived: '归档失败：该会话已有归档记录（archive_already_archived）。请先在归档列表恢复或彻底删除该条，再归档',
     restoreConflict: '恢复失败：原路径已存在同名会话文件（archive_restore_conflict）。请先处理该同名会话（删除或归档它），再恢复本条',
     corrupted: '恢复失败：归档数据校验失败（archive_corrupted）。压缩包已损坏无法恢复；归档原件保留，可提交问题反馈',

@@ -7,20 +7,20 @@
         "pkg": "pi-coding-agent",
         "distPath": "dist/cli/args.js",
         "symbol": "--model 选项定义",
-        "note": ":245 help 文案自述 'Model pattern or ID'（pattern 语义声明）【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": ":337 help 文案自述 'Model pattern or ID'（pattern 语义声明）【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/model-resolver.js",
         "symbol": "findExactModelReferenceMatch / tryMatchModel / resolveCliModel",
-        "note": "resolveCliModel :291-463（内嵌 tryMatchModel 自 :104 起）；findExactModelReferenceMatch :69-95（toLowerCase 全等 + length===1 才放行）；localeCompare 取最大 :120/:125【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": "resolveCliModel :311 起；findExactModelReferenceMatch :109（:157 raw = pool.filter(model.id.toLowerCase() === lowerText) 全等 + 唯一候选放行）；模糊匹配取最大 :212-213（:212 const aliases = ranked.filter(isAlias)；:213 [...(aliases.length > 0 ? aliases : ranked)].sort(b.id.localeCompare(a.id))[0]——alias 分桶优先否则全集，降序取首）【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-02",
@@ -37,7 +37,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-03",
@@ -54,7 +54,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-04",
@@ -71,7 +71,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-05",
@@ -88,7 +88,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-06",
@@ -105,7 +105,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-07",
@@ -122,7 +122,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-08",
@@ -139,7 +139,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-09",
@@ -156,7 +156,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-10",
@@ -179,7 +179,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-11",
@@ -196,7 +196,7 @@
       "type": "observe",
       "note": "运行时防御：切片 1 孪生检查（start 同步期拒单）+ U5 能力注册表对账 drift 日志；pi 升级时人工复核 models-store 刷新行为（file mtime/checkedAt）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-12",
@@ -213,7 +213,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-13",
@@ -230,7 +230,7 @@
       "type": "observe",
       "note": "处置建议已在 troubleshooting 观察项 #1（taiji 侧不依赖挂起窗口的信号语义；runtime 无 TUI 交互侧）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-14",
@@ -245,9 +245,9 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "既有兜底已生效（troubleshooting 观察项 #2；taiji 侧 SessionScanner.listAll 合并内存 Map 显示，读取代码必须处理文件不存在）。消费方：base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者喂 hasWaitableActiveWork）——首写门前条目只留内存 = 磁盘账整体缺位与内存账同超集方向（「内存账恒为磁盘账超集」断言的第三形态承重分支，见 PS-17 消费方注记）"
+      "note": "既有兜底已生效（troubleshooting 观察项 #2；taiji 侧 SessionScanner.listAll 合并内存 Map 显示，读取代码必须处理文件不存在）。消费方：base-tools（enhance 子域） sleep-poll-guard 判定面 Source ②（bash-tool.ts:846 读者喂 hasWaitableActiveWork）——首写门前条目只留内存 = 磁盘账整体缺位与内存账同超集方向（「内存账恒为磁盘账超集」断言的第三形态承重分支，见 PS-17 消费方注记）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-15",
@@ -264,7 +264,7 @@
       "type": "observe",
       "note": "pi 升级 PR 必查两项：exports 是否移除 ./compat、changelog 是否提及迁移完成——checklist 并入 C-proc-08 报错文案（U8 登记）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-16",
@@ -281,7 +281,7 @@
       "type": "observe",
       "note": "待产品裁决（troubleshooting 观察项 #5）；裁决前 fork 链路不依赖 entry model_change 终态"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-17",
@@ -296,9 +296,9 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方：sw delivery-port 投递日志的『跨重启不丢』限定语义 = OS 崩溃/断电窗口（无 fsync 的真实残余风险），进程强杀不丢已 append entry；base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者 → hasWaitableActiveWork）的「内存账在同进程恒为磁盘账超集（appendEntry 同步入账先于 persist）」断言本体锚——理由与失效条件登记于 extensions/universal/base-tool-enhance/src/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）与 docs/architecture/session-readers-census.md §3 bash-tool.ts 读者行，其 pi 升级重验依赖本注记。pi 升级时重验：_appendEntry 是否引入异步 flush/debounce"
+      "note": "消费方：sw delivery-port 投递日志的『跨重启不丢』限定语义 = OS 崩溃/断电窗口（无 fsync 的真实残余风险），进程强杀不丢已 append entry；base-tools（enhance 子域） sleep-poll-guard 判定面 Source ②（bash-tool.ts:846 读者 → hasWaitableActiveWork）的「内存账在同进程恒为磁盘账超集（appendEntry 同步入账先于 persist）」断言本体锚——理由与失效条件登记于 extensions/universal/base-tools/src/enhance/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）与 docs/architecture/session-readers-census.md §3 bash-tool.ts 读者行，其 pi 升级重验依赖本注记。pi 升级时重验：_appendEntry 是否引入异步 flush/debounce"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-18",
@@ -321,7 +321,7 @@
       "type": "observe",
       "note": "sw 子进程单写者不变量（extensions/universal/subagent-workflow session-runner.ts 的 buildSpawnArgs / runSpawn 注释）的 pi 侧机制依据；resume/续聊冷路径须先确认旧进程已死（resumesInFlight 检查）。pi 升级时重验：compaction 是否仍 append-only、_rewriteFile 触发范围是否仍限于加载期"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-19",
@@ -344,7 +344,7 @@
       "type": "observe",
       "note": "扩展侧磁盘保留的承重依据（W1 介质归位后口径，ADR-0094）：pi 不清理则 taiji 自担——运行日志/record 事件文件经统一保留维护轮清理（fold 终态资格判据 + 默认 30 天保留窗口，state 快照成对删、manifest 永不随裁；cap=50 计数裁剪已废除）。pi 升级时重验：SessionManager 是否新增自动清理/retention"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-20",
@@ -373,7 +373,7 @@
       "type": "observe",
       "note": "共同承重机制：structured-output loop-gate 的 tool_execution_end 计数通道选型（参数层失败只经 tool_execution_end 可观测）+ workflow 变体 execute 透传不做第二校验（D2 单一校验权威 = 本链）+ subagent tool schema pattern/maxLength 运行时强制（工具层检查定位为 defense-in-depth）。探针锚点：structured-output cross-package-contract.test.ts ③ 真实 SDK 冒烟对 SW schema 跑 validateToolArguments。pi 升级时重验：校验是否仍在 beforeToolCall/execute 之前、immediate 分支是否仍 emitToolExecutionEnd、错误消息格式（Received arguments: 回显）是否稳定"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-21",
@@ -408,7 +408,7 @@
       "type": "observe",
       "note": "承重：subagent-workflow U3「ASP 单点注入、删 task 后缀」（agent-opts-resolver.ts formatSchemaInstruction 与 session-runner.ts runSpawn 头注引用本条）——若 pi 升级后不再把注册工具 parameters 下发进请求体，模型将失去 schema 展示侧，structured-output 指令链断裂且 ASP 的 {value} 包装契约失去对位；PS-20 的 observe 检查只覆盖校验链不覆盖展示侧。pi 升级时重验：convertTools 是否仍原样映射 tool.parameters、state.tools 是否仍随流式调用上下文下发。观察记录：bcadf4c22 live-verification（structured-output 全链实测，schema 经工具定义对模型生效）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-22",
@@ -425,7 +425,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-23",
@@ -442,7 +442,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-24",
@@ -465,7 +465,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-25",
@@ -518,7 +518,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-26",
@@ -553,7 +553,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-27",
@@ -576,7 +576,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-28",
@@ -599,7 +599,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-29",
@@ -622,7 +622,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-30",
@@ -643,9 +643,9 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/shared/ext-guards/src/__tests__/pi-semantics-stale-ctx-wording.test.ts"
+      "test": "extensions/shared/ext-kit/src/guards/__tests__/pi-semantics-stale-ctx-wording.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-31",
@@ -662,7 +662,7 @@
       "type": "observe",
       "note": "消费方：runtime rpc-client 删 --session-dir（U16）后，pi 的 session 根解析完全落在链的缺省分支，链顺序是该改造行为等价性的前提。pi 升级时重验：main.js 三级 ?? 链顺序与 expandTildePath 语义是否漂移"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-32",
@@ -685,7 +685,7 @@
       "type": "observe",
       "note": "消费方：session-reader index.ts 信号采集以可选链 ctx?.sessionManager?.getSessionDir?.() 读 [live] 根（ctx === undefined 时降级，u3）。pi 升级时重验：ExtensionContext 是否仍无条件携带 sessionManager、ReadonlySessionManager Pick 是否仍含 getSessionDir"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-33",
@@ -708,7 +708,7 @@
       "type": "observe",
       "note": "消费方：session-reader roots.ts 的 [live] 根识别（根本身 vs encodeCwd 子目录剥层）与 P-6（RPC 模式 getSessionDir() 实跑值）依赖此双形态语义。pi 升级时重验：create 三目分支与实例 getSessionDir 是否仍无再派生"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-34",
@@ -737,7 +737,7 @@
       "type": "observe",
       "note": "消费方：session-reader 四根标签（[live] 剥层 / [default]）与 taiji 方案 B 布局对齐（U15 SSOT 改值）以本构造式为基准；数据目录下全部 <encoded-cwd> 形态子目录须与本编码式一致才能被 pi 原生 listAll 枚举。pi 升级时重验：编码式（分隔符集合与 -- 包裹）与 sessions 挂载层是否漂移"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-35",
@@ -754,7 +754,7 @@
       "type": "observe",
       "note": "消费方：方案 B（taiji 数据布局与 pi 同构）成立前提之一——托管数据目录内 settings.json 的 sessionDir 恒空，pi 才走默认派生（PS-34）；该字段被清除时方走默认派生（无写入方应设置它）。pi 升级时重验：getSessionDir 是否仍直读 settings.sessionDir 且无副作用、是否新增 sessionDir 写入路径"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-36",
@@ -771,7 +771,7 @@
       "type": "observe",
       "note": "消费方：session-reader [env] 根信号读该变量定位托管 session 根（方案 B 先行路径不注入，U4 仅退路；纯 pi 用户手工设置同变量生效）。pi 升级时重验：dist/config.js 的 ENV_SESSION_DIR 模板与 APP_NAME 默认值是否漂移"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-37",
@@ -788,7 +788,7 @@
       "type": "observe",
       "note": "消费方：rename-session first-prompt 谓词（pure.ts countUserMessages，设计 rename-session-three-modes.md D2）——message_end(user) handler 内 entries 计数 === 0 ⇔ 本条即 session 首条 user；顺序反转则首 turn 标题生成停触发（首条被判非首条）。单测 TC-M1/M3（index.test.ts）以 entries 空/含 user 编码该契约（mock 不验证 pi 侧真实顺序）。pi 升级时重验：_emitExtensionEvent 与 appendMessage 的相对顺序"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-38",
@@ -811,7 +811,7 @@
       "type": "observe",
       "note": "消费方：taiji 经 get_available_models（PS-10 读侧）拿到的可用模型清单由该巡检快照承载——oauth 凭据临近过期的 provider 刷新失败时该轮快照不更新，清单滞后属 pi 侧行为非 taiji 缓存失真（cache-governance 审计 A-1 登记的 pi 语义断言依赖）。pi 升级时重验：resolveProviderAuth 调用点是否补 catch、Promise.all 是否改 allSettled 化部分成功、availabilityError 记录后是否有自动重试收敛"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-39",
@@ -828,7 +828,7 @@
       "type": "observe",
       "note": "消费方：taiji 读 pi 模型状态（get_state 的 model 字段等，PS-10 读侧同族）遇未初始化窗口拿到的是 unknown 占位而非空值——按对象真值判定会误判「已有模型」。pi 升级时重验：占位字段集与 ?? 兜底位置是否漂移（如改回 undefined 或新增独立 hasModel 标志）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-40",
@@ -845,7 +845,7 @@
       "type": "observe",
       "note": "消费方：packages/runtime/src/services/plugin-service/api/session-api.ts readEntries 的 sinceEntryId 游标读通道（getEntries(since)，session-readers-census §4.1 末行登记的插件派生视图生成点；since 游标有效性依赖「compact 是 append-only → since 不会因 compact 失效」——原 P0 历史侧消费方随 turn-boundary-index 退役，历史读取改走索引窗口不经 since 游标）+ cache-governance 批 3 extractLatestModelFromJsonl 尾扫（U7/U8 落地后生效）。pi 升级时重验与 PS-18 同点：_rewriteFile 触发范围是否仍限加载期、是否新增删除/改写路径——PS-18 登记 pi 侧机制，本条登记 taiji 消费侧前提，pi bump 双条同验【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-41",
@@ -868,7 +868,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-42",
@@ -878,49 +878,49 @@
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/model-runtime.js",
         "symbol": "ModelRuntime.refresh",
-        "note": "`:501-513` 首行 ModelConfig.load(modelsPath)；`:505-511` providers 分支 recompose / 否则 rebuildProviders；`:512-540` models.refresh({...options, allowNetwork: options.allowNetwork ?? modelNetworkEnabled}) + queueAvailabilityRefresh + return {aborted, errors}【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": ":636 起 refresh：:638 signal = this.withLifetime(options.signal)（1.12.0 起入参经运行时生命周期包装，queueAvailabilityRefresh(signal) 收派生 signal）；随后 ModelConfig.load(modelsPath) 重读磁盘、rebuildProviders()/recomposeProvider(providerId) 按新配置重组、updateModelSnapshot() 刷快照；末段 queueAvailabilityRefresh + return {aborted, errors}【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-ai",
         "distPath": "dist/models.js",
         "symbol": "runProviderRefreshPhase / refresh",
-        "note": "`:122-132` 本地相位；`:133-163` refresh 主体：`if (!allowNetwork || signal.aborted) return;`（`:157-158`）在任何凭据解析/网络动作之前【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": ":185 const allowNetwork = options.allowNetwork ?? true；:191 refreshable 过滤（provider.refreshModels !== undefined）；:205 本地相位 runProviderRefreshPhase(provider, storedCredential, false, undefined, generation, signal) 在 :208 `if (!allowNetwork || signal.aborted) return` 早退之前——allowNetwork:false 的 refresh 也会真实调用钩子一次【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/model-registry.js",
         "symbol": "refresh / getError",
-        "note": "`:12-14` refresh 直通 runtime（**返回体不含 getError**）；`:15-17` getError 独立方法 delegate 到同一 runtime【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": ":12-14 refresh 直通 runtime（返回体不含 getError）；:15-17 getError 独立方法 delegate 到同一 runtime【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-43",
-    "claim": "`ModelConfig.load` 对两种「配置不可用」形态的差异化语义（taiji 坏配置可见性链的前提）：① **文件缺失（ENOENT）→ 返回合法空 config 且无 error**（等价于「无 override」）；② 解析失败 / 违反 TypeBox schema → 返回**空 config + error 全文**（含 `Failed to parse models.json: …` 与 `Invalid models.json schema:\\n  - <字段路径>: <消息>`），即整个文件的 provider 全部失效——注意 `ModelDefinitionSchema.id` 是**必填** `Type.String({minLength:1})`，id 缺失/空串的模型项会让**整个** models.json 被拒",
+    "claim": "`ModelConfig.load` 对两种「配置不可用」形态的差异化语义（taiji 坏配置可见性链的前提）：① **文件缺失（ENOENT）→ 返回合法空 config 且无 error**（等价于「无 override」）；② 解析失败 / 违反 TypeBox schema → 返回**空 config + error 全文**（含 `Failed to parse models.json: …` 与 `Invalid models.json schema:\\n  - <字段路径>: <消息>`），即整个文件的 provider 全部失效——注意模型定义的 `id` 是**必填** `Type.String({minLength:1})`（1.12.0 起定义在共享对象 ModelIdentityFields，经展开进入 Chat/Image/Classifier 三个类型 schema，ModelDefinitionSchema = 三者的 Type.Union），id 缺失/空串的模型项会让**整个** models.json 被拒",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/model-config.js",
         "symbol": "ModelConfig.load",
-        "note": "`:212-244`：ENOENT → `new ModelConfig(new Map())` 无 error；parse/schema 失败 → 空 Map + `this.error`（错误串保留供 getError）【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": "static async load：ENOENT → new ModelConfig(new Map()) 无 error；parse/schema 失败 → 空 config + error 全文（Failed to parse models.json / Invalid models.json schema 两类文案）【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/model-config.js",
-        "symbol": "ModelDefinitionSchema",
-        "note": "`:136-150`：`id: Type.String({minLength: 1})` 非 Optional；`name/api/baseUrl` Optional 但 minLength 1；`:178` `models: Type.Optional(Type.Array(ModelDefinitionSchema))`【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "symbol": "ModelIdentityFields / ModelDefinitionSchema（1.12.0 拆分形态）",
+        "note": ":42-45 ModelIdentityFields（:43 id: Type.String({minLength:1, description:...}) 必填非 Optional；name Optional）；:59/:73/:80 Chat/Image/Classifier 三 schema 各自展开 ...ModelIdentityFields；:88-92 ModelDefinitionSchema = Type.Union([Chat, Image, Classifier])；:144 models: Type.Optional(Type.Array(ModelDefinitionSchema))【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-44",
@@ -949,7 +949,7 @@
       "type": "probe",
       "test": "packages/zcode-session-source/src/__tests__/pi-reader-invariant.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-45",
@@ -966,7 +966,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-46",
@@ -989,7 +989,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-47",
@@ -1042,7 +1042,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-48",
@@ -1059,7 +1059,7 @@
       "type": "observe",
       "note": "消费方：structured-output workflow-hook RETRY_REMINDER_CUSTOM_TYPE 注释 / decisions.md ADR-0068 语义① / extension-conventions「Event handler 消息注入」三处引用本条。pi 升级时重验：case \"custom\" 是否仍无条件 role:\"user\"——若引入 display/其它条件门控，custom 注入的 LLM 可见性语义变化，三处消费方同审"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-49",
@@ -1076,7 +1076,7 @@
       "type": "observe",
       "note": "消费方：packages/runtime/src/services/session/event-interpreter.ts OccupancySettleWindow 头注（CP6，scheduler-trigger-inversion §11 CP6）——arm（dispatcher 在 prompt resolve 后武装 2s 短窗）/ cancel（agent_start、turn_start 到达即取消）语义整体承重于「纯命令零 turn 事件」；命令 handler 自身经 ctx sendMessage 开轮属命令副作用，产生的 turn 事件会 cancel 短窗，语义不冲突。pi 升级时重验：handled 分支是否仍早退于 agent 轮启动、preflightResult 回调时序是否变化——若命令路径开始产 turn 事件，CP6 的「窗口内无 turn 事件 ⇔ 纯命令」判据失效，须复审收敛设计"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-50",
@@ -1105,7 +1105,7 @@
       "type": "observe",
       "note": "taiji 现无消费方（scheduler ack 已退役）——本条作为 pi 原生行为边界登记保留。pi 升级时重验三断言：registerProvider 是否仍无条件删 native 层（若改为保留/合并 native 条目，覆写不再顶掉第三方注册）；unregisterProvider 是否仍两层同删无恢复；getRegisteredProviderIds 是否仍两层并集（若改为仅扩展层，扩展层视角漏看 native 层注册）——任一漂移须复审「覆写即顶掉」边界的成立前提"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-51",
@@ -1134,7 +1134,7 @@
       "type": "observe",
       "note": "消费方：packages/runtime/src/services/session/btw-fork-exec.ts forkViaCliPi（握手交付序列、get_state 帧解析、退出码 0 门槛）头注 + btw-service.ts inspectSourceState JSDoc（header-only 更严一档）。pi 升级重验三断言：① forkFrom 是否仍先同步 writeFileSync(header) 后同步 appendFileSync 循环（改异步/流式即漂移——「回应 = 写完」失效）；② createSessionManager 是否仍在 runRpcMode 之前完成 --fork、get_state 是否仍在 :345-361 以 success 帧回带 sessionFile（帧形状或时机漂移 = 宿主握手失败、回落 no-source）；③ stdin 'end' 是否仍触发 shutdown 且退出码 0。进程级漂移有 durable 探针：btw-lifecycle.test.ts「真实 pi 进程级握手探针」（集成门控 TAIJI_TEST_INTEGRATION=1，真 pi 二进制走 forkViaCliPi 全链，断言回应交付 + exit 0 + fork 文件前缀逐条等于源——issue #80 验收 8）；forkFrom 直驱行为（逐字节等价 / throw / header-only 快照）有 btw-pi-fork-semantics describe（默认档）。写序时序本身无独立时序探针（时序断言探针化成本高，靠锚点行号复审）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-52",
@@ -1151,7 +1151,7 @@
       "type": "observe",
       "note": "消费方：packages/runtime/src/infra/pi/pi-paths.ts isPiSessionId JSDoc + packages/zcode-session-source/src/normalize.ts 头注（两处均带锚点行号）。漂移形态 = pi 放宽/收紧字符集时 taiji 侧 fail-fast 响亮拒绝（getBtwThreadDir throw / normalizeZcodeSessionId throw），非静默错路由。pi 升级重验：比对 assertValidSessionId 正则字面量与 taiji 侧 PI_SESSION_ID_PATTERN 是否仍逐字符一致"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-53",
@@ -1168,7 +1168,7 @@
       "type": "observe",
       "note": "消费方：packages/subagent-core/src/orchestration/resume-run.ts extractAssistantTextContent JSDoc（带锚点行号）。漂移形态 = pi 改 content 块词表（新增块类型/更名 text 块）时提取口径漏收新正文形态——档 1 判档退化为档 2 重派（多花一次生成，功能不阻断）。pi 升级重验：比对 types.d.ts 三 Message 接口的 content 联合类型是否仍为上述形态"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-56",
@@ -1185,7 +1185,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-57",
@@ -1208,7 +1208,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-58",
@@ -1237,7 +1237,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-59",
@@ -1254,7 +1254,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-67",
@@ -1287,9 +1287,9 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/shared/exec-skills/src/__tests__/exec-skills.test.ts"
+      "test": "extensions/universal/goal/src/plan/exec-skills/__tests__/exec-skills.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-68",
@@ -1312,11 +1312,11 @@
       "type": "observe",
       "note": "消费方：extensions/universal/subagent-workflow/src/workflow-events.ts session_tree handler 注释（不作废依据）与 session_shutdown reload 分支（真替换形态作废机制）；行为证据 = workflow-events.test.ts session_tree 用例（invalidatePiBinding 不被调 + 在途 run 照常 terminate）。pi 升级时重验：session_tree 发射点是否仍唯一（navigateTree）且未引入 teardown/invalidate；SessionShutdownReason 是否新增成员；switchSession 是否仍走 teardownCurrent(\"resume\") + session_start(reason:\"resume\")（改道即替换触发词表与 workflow-events 注释需重审）；tree 导航是否改为触发 session_start——任一变化即 subagent-workflow 的绑定生命周期判定需重审"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-69",
-    "claim": "CLI --model 模式串的档位后缀（'id:level'）严格解析：非法后缀 = 解析失败报错。parseModelPattern 对无法识别的 :level 后缀按 allowInvalidThinkingLevelFallback 分叉——缺省（?? true，仅 scope/模糊匹配模式走）剥后缀按前缀递归匹配并 warn；严格模式（false）把非法后缀按模型 id 一部分处理，返回 model:undefined → resolveCliModel 各 fallback 全部落空，收敛为 error 'Model ... not found' → main.js 打印 Error 后 process.exit(1)（子进程退出码 1）。pi-subagent-cli spawn 链 thinkingLevel 原样透传进 --model 后缀（无白名单收窄）正依赖此语义：非法档位显式失败（spawn run 失败可见）而非静默降级为「没指定」。pi 升级时重验：:185 缺省值是否仍 ?? true、:383/:419 严格调用点是否仍传 false——若 CLI 链改用缺省放宽，非法档位将从显式失败静默变为剥后缀降级",
+    "claim": "CLI --model 模式串的档位后缀（'id:level'）严格解析：非法后缀 = 解析失败报错。parseModelPattern 对无法识别的 :level 后缀按 allowInvalidThinkingLevelFallback 分叉——缺省（?? true，仅 scope/模糊匹配模式走）剥后缀按前缀递归匹配并 warn；严格模式（false）把非法后缀按模型 id 一部分处理，返回 model:undefined → resolveCliModel 各 fallback 全部落空，收敛为 error 'Model ... not found' → main.js 打印 Error 后 process.exit(1)（子进程退出码 1）。task pi spawn 链（subagent-core pi runner）thinkingLevel 原样透传进 --model 后缀（无白名单收窄）正依赖此语义：非法档位显式失败（spawn run 失败可见）而非静默降级为「没指定」。pi 升级时重验：:185 缺省值是否仍 ?? true、:383/:419 严格调用点是否仍传 false——若 CLI 链改用缺省放宽，非法档位将从显式失败静默变为剥后缀降级",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -1333,9 +1333,9 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方 = pi-subagent-cli spawn 链：packages/pi-subagent-cli/src/spawn-runner.ts runSpawnOnce 档位透传注释（[pi 锚点] 块）+ packages/pi-rpc/src/spawn-args.ts buildPiSubagentSpawnArgs（:222-227 --model 后缀改写）。pi 升级时人工重验 model-resolver.js :185 缺省值与 :383/:419 严格实参；无独立单测探针——非法后缀的承重行为是真实 CLI 子进程报错退出（e2e 面），单测层直调 resolveCliModel 需 stub modelRuntime，收益低【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+      "note": "消费方 = task pi spawn 链：packages/subagent-core/src/execution/pi/runner/spawn-runner.ts resolveThinkingLevel 档位透传 + packages/pi-rpc/src/spawn-args.ts buildPiSubagentSpawnArgs（--model 后缀改写）。pi 升级时人工重验 model-resolver.js :185 缺省值与 :383/:419 严格实参；无独立单测探针——非法后缀的承重行为是真实 CLI 子进程报错退出（e2e 面），单测层直调 resolveCliModel 需 stub modelRuntime，收益低【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-60",
@@ -1364,7 +1364,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-61",
@@ -1387,7 +1387,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-62",
@@ -1416,7 +1416,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-63",
@@ -1433,7 +1433,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-64",
@@ -1456,7 +1456,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-65",
@@ -1479,7 +1479,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-66",
@@ -1502,7 +1502,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-70",
@@ -1519,7 +1519,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-71",
@@ -1536,7 +1536,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-72",
@@ -1553,7 +1553,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-73",
@@ -1576,7 +1576,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-utils.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-74",
@@ -1605,11 +1605,11 @@
       "type": "observe",
       "note": "消费方：packages/runtime/src/services/session/session-lifecycle.ts applyRestoreAbortConvergence docblock 与 packages/runtime/src/services/session/event-interpreter.ts UserStoppedGate 头注（两处符号名 + 行号锚回指本条）。无独立单测探针——no-op 断言的关键部分是真实 pi 子进程的 RPC 语义（e2e 面），单测层直调需真实 AgentSession 实例、探 mock 不探实装收益低（同 PS-69 先例），靠锚点符号名复审。pi 升级时重验：abort() 是否仍纯可选链掐点组合、waitForIdle 是否仍 isIdle 早退、是否新增有状态副作用（置位标志/记录/通知）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-75",
-    "claim": "setModel 凭据门控失败词形封闭：checkAuth 不过恒抛模板串 `No API key for ${provider}/${id}`，该错误经 rpc-mode 外层 catch 以 response success:false + error 原文到达子进程 stdout——pi-subagent-cli classifySetModelFailure 以 startsWith(\"No API key\") 分型 credential-missing（packages/pi-subagent-cli/src/control-responses.ts:149）。词形漂移 = 该分型错位落 readback-failed 残余兜底型，宿主凭据缺失处置链（校验型失败不写覆盖记账、§7.5 凭据行）失效",
+    "claim": "setModel 凭据门控失败词形封闭：checkAuth 不过恒抛模板串 `No API key for ${provider}/${id}`，该错误经 rpc-mode 外层 catch 以 response success:false + error 原文到达子进程 stdout——pi runner 的 classifySetModelFailure 以 startsWith(\"No API key\") 分型 credential-missing（packages/subagent-core/src/execution/pi/runner/control-responses.ts classifySetModelFailure）。词形漂移 = 该分型错位落 readback-failed 残余兜底型，宿主凭据缺失处置链（校验型失败不写覆盖记账、§7.5 凭据行）失效",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -1620,9 +1620,9 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方：pi-subagent-cli setModel 转发错误三型封闭映射 classifySetModelFailure（control-responses.ts:146-151，头注回指本条）——`Model not found`（快照型，PS-41）与 `No API key`（凭据型）两前缀之外的残余消息按 readback-failed 归类。pi 升级时重验：agent-session.js setModel 的 throw 词形是否仍为 `No API key for <provider>/<id>`（grep dist）；词形变化须同步改 classifySetModelFailure 的分型前缀"
+      "note": "消费方：pi runner setModel 转发错误三型封闭映射 classifySetModelFailure（packages/subagent-core/src/execution/pi/runner/control-responses.ts）——`Model not found`（快照型，PS-41）与 `No API key`（凭据型）两前缀之外的残余消息按 readback-failed 归类。pi 升级时重验：agent-session.js setModel 的 throw 词形是否仍为 `No API key for <provider>/<id>`（grep dist）；词形变化须同步改 classifySetModelFailure 的分型前缀"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-76",
@@ -1645,7 +1645,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-77",
@@ -1662,7 +1662,7 @@
       "type": "observe",
       "note": "消费方：model-switch 设计 §9 文件地图「最近生效值」派生读取（仅 pi 成员执行，runtime subagent 详情载荷组装路径）。pi 升级时重验：sdk.js createAgentSession 的 !hasExistingSession 分支是否仍首条写 model_change（grep dist/core/sdk.js appendModelChange）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-78",
@@ -1691,7 +1691,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-79",
@@ -1712,9 +1712,9 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/plan/src/__tests__/tool-bundle.test.ts"
+      "test": "extensions/universal/goal/src/plan/__tests__/tool-bundle.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-80",
@@ -1731,11 +1731,11 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-81",
-    "claim": "prompt response 是唯一成功回执：pi-coding-agent `modes/rpc/rpc-mode.js` `case \"prompt\"` 中 `success(id, \"prompt\", { disposition })` 的唯一发送点在 `session.prompt(...)` 的 `preflightResult` 回调内（回调先置 `preflightSucceeded = true`），`.catch` 仅在 `!preflightSucceeded` 时 `output(error(id, \"prompt\", e.message))`——已受理后的异常不改写回执形状；`core/agent-session.js` 的 `prompt(text, options)` 预检调用点全集 = `handled`（扩展命令接管 / input handler 短路，2 处）/ `queued`（流式中排队）/ `started`（起轮前，先于 `_runAgentPrompt`），三态均表示 pi 已受理，不是失败分型。taiji 消费方 = `packages/pi-subagent-cli/src/prompt-ack.ts`（零输出看门狗只等 prompt response；stdout 活性只取消计时器不结算，disposition 收窄值域与三态语义整体承重于本断言）",
+    "claim": "prompt response 是唯一成功回执：pi-coding-agent `modes/rpc/rpc-mode.js` `case \"prompt\"` 中 `success(id, \"prompt\", { disposition })` 的唯一发送点在 `session.prompt(...)` 的 `preflightResult` 回调内（回调先置 `preflightSucceeded = true`），`.catch` 仅在 `!preflightSucceeded` 时 `output(error(id, \"prompt\", e.message))`——已受理后的异常不改写回执形状；`core/agent-session.js` 的 `prompt(text, options)` 预检调用点全集 = `handled`（扩展命令接管 / input handler 短路，2 处）/ `queued`（流式中排队）/ `started`（起轮前，先于 `_runAgentPrompt`），三态均表示 pi 已受理，不是失败分型。taiji 消费方 = `packages/subagent-core/src/execution/pi/runner/prompt-ack.ts`（零输出看门狗只等 prompt response；stdout 活性只取消计时器不结算，disposition 收窄值域与三态语义整体承重于本断言）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -1754,7 +1754,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-82",
@@ -1781,9 +1781,9 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-83",
@@ -1798,32 +1798,32 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-84",
-    "claim": "前提 3（extension 层映射替换 + 逐模型结构校验）：pi 1.0.0 的 extension 层注册的 models 数组就是该 provider 的最终可见集合（applyExtension 对 config.models 做 map 替换，不与内置层合并——只注 diff 会把该 provider 全部既有模型挤出视图）；注册时逐个模型定义做结构校验，缺 api/baseUrl 抛错。但抛错条件是「四级兜底全空」：extensionModelFromDefinition 的 api/baseUrl 依次取 定义自带 → provider 级 config → findExtensionModelDefaults 兜底（同 id → 同 api → openai-completions → 该 provider 首个同类型模型），仅当该 provider 无任何同类型基线模型时才抛。设计 R3 因此不依赖 pi 兜底——overlay-only 新模型经兜底继承到的 api/baseUrl 语义未经上游目录声明，取保守档只认同 id 继承",
+    "claim": "前提 3（extension 层映射替换 + 逐模型结构校验）：pi 1.12.0 的 extension 层注册的 models 数组就是该 provider 的最终可见集合（applyExtension 对 config.models 做 map 替换，不与内置层合并——只注 diff 会把该 provider 全部既有模型挤出视图）；注册时逐个模型定义做结构校验，缺 api/baseUrl 抛错。但抛错条件是「四级兜底全空」：extensionModelFromDefinition 的 api 依次取 定义自带 → provider 级 config（1.12.0 起仅 chat 类型——image/classifier 不再继承 provider 级 api，改由同类型同 id 被替换模型或定义自带给）→ findModelDefaults 兜底（1.12.0 改名，原 findExtensionModelDefaults；签名带 type 维度，候选按类型过滤：同 id → 同 api → openai-completions（仅 chat）→ candidates[0]），仅当该 provider 无任何同类型基线模型时才抛。设计 R3 因此不依赖 pi 兜底——overlay-only 新模型经兜底继承到的 api/baseUrl 语义未经上游目录声明，取保守档只认同 id 继承",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/provider-composer.js",
-        "symbol": "applyExtension / extensionModelFromDefinition / findExtensionModelDefaults / validateExtensionProvider",
-        "note": ":171 applyExtension；:177 return config.models.map((definition) => extensionModelFromDefinition(...))（map 替换，非 concat）；:175 无 models 时走 baseUrl 覆盖或原样返回；:111 findExtensionModelDefaults（四级兜底：同 id → 同 api → openai-completions → candidates[0]）；:119 extensionModelFromDefinition；:121-124 api 缺失抛错（no \"api\" specified）；:126-128 baseUrl 缺失抛错（\"baseUrl\" is required when defining custom models）；:130/:133/:135 return { ...definition, api, provider: providerId, baseUrl, headers: undefined }（Model 对象超集属性经展开保留，headers 被硬置 undefined）；:325 validateExtensionProvider（含 streamSimple 无 api 的 provider 级校验）【行号锚基于 pi@1.0.0 实装实测】"
+        "symbol": "applyExtension / extensionModelFromDefinition / findModelDefaults / validateExtensionProvider",
+        "note": ":289 applyExtension；:295 return config.models.map((definition) => extensionModelFromDefinition(...))（map 替换，非 concat）；:291 无 models 时走 baseUrl 覆盖或原样返回；:224 findModelDefaults(models, type, modelId, api)（四级兜底：同 id → 同 api → openai-completions（仅 chat）→ candidates[0]，候选按 isModelType 过滤）；:231 extensionModelFromDefinition；:234-235 api 取值链 定义自带 → config.api（仅 chat）→ defaults；:236 缺失抛错（no \"api\" specified. Set it at model level or provider level）；:241 baseUrl 缺失抛错（\"baseUrl\" is required when defining custom models）；:246-250 return { ...definition, api, provider: providerId, baseUrl, headers: undefined }（Model 对象超集属性经展开保留，headers 被硬置 undefined）；:448 validateExtensionProvider（含 streamSimple 无 api 的 provider 级校验）【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/model-runtime.js",
         "symbol": "composeProvider / compositionErrors / getError",
-        "note": ":151-168 composeProvider（:160 composeModelProvider 合成；:165 compositionErrors.set 记录 per-provider 组合错误并回退 base）；:330-341 getError（拼接 config 错误 + compositionErrors + availabilityError——运行中窗口的归因通道）【行号锚基于 pi@1.0.0 实装实测】"
+        "note": ":162-179 composeProvider（composeModelProvider 合成；:176 compositionErrors.set 记录 per-provider 组合错误并回退 base）；:356-366 getError（拼接 config 错误 + compositionErrors + availabilityError——运行中窗口的归因通道）【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-85",
@@ -1832,15 +1832,21 @@
       {
         "pkg": "pi-ai",
         "distPath": "dist/providers/all.js",
-        "symbol": "getBuiltinProviders / getBuiltinModels / getBuiltinModelDataGeneratedAt",
-        "note": ":59 getBuiltinProviders（Object.keys(MODELS)）；:63-66 getBuiltinModelDataGeneratedAt（:64 Date.parse(modelDataManifest.generatedAt)，NaN → undefined）；:67-70 getBuiltinModels(provider)（Object.values(MODELS[provider] ?? {})，未知 provider 返回空数组）。注意：三个导出在 pi-ai 的 providers/all 子路径，主入口 @earendil-works/pi-ai 不导出它们（实测主入口三符号均为 undefined）【行号锚基于 pi@1.0.0 实装实测】"
+        "symbol": "getBuiltinProviders / getBuiltinModels / getBuiltinModelDataGeneratedAt（re-export）",
+        "note": ":61 getBuiltinProviders（Object.keys(MODELS)，1.12.0 = 44 个，含 catalog-only 的 google-ai-ultra）；:64 getBuiltinModels(provider)（Object.values(MODELS[provider] ?? {})，未知 provider 返回空数组）；:48 export { getBuiltinModelDataGeneratedAt } from \"./model-data-generated-at.js\"（1.12.0 起实装拆独立模块，all.js 保留 re-export，导入面不变）。注意：导出在 pi-ai 的 providers/all 子路径，主入口 @earendil-works/pi-ai 不导出它们（实测主入口三符号均为 undefined）【行号锚基于 pi@1.12.0 实装实测】"
+      },
+      {
+        "pkg": "pi-ai",
+        "distPath": "dist/providers/model-data-generated-at.js",
+        "symbol": "getBuiltinModelDataGeneratedAt（1.12.0 新落点）",
+        "note": ":6-8 实装：const generatedAt = Date.parse(modelDataManifest.generatedAt)（读编译期 manifest，NaN → undefined）；同进程多次读取稳定【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-86",
@@ -1855,9 +1861,9 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/sdk-contract.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/sdk-contract.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-87",
@@ -1867,26 +1873,26 @@
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/extensions/types.d.ts",
         "symbol": "ProviderConfig.refreshModels（声明不含 undefined）",
-        "note": ":1403 refreshModels?(context: RefreshModelsContext): Promise<ProviderModelConfig[]>（pi 声明不收 undefined；扩展侧宽一档声明 + 显式断言挂载的依据，类型定义在 instances-bridge.ts 的 RefreshModelsFn）【行号锚基于 pi@1.0.0 实装实测】"
+        "note": ":1539 refreshModels?(context: RefreshModelsContext): Promise<ProviderModelConfig[]>（pi 声明不收 undefined；扩展侧宽一档声明 + 显式断言挂载的依据，类型定义在 instances-bridge.ts 的 RefreshModelsFn）【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/provider-composer.js",
         "symbol": "composeProvider 合成 refreshModels 包装的 falsy 发布分支",
-        "note": ":384 refreshModels: base?.refreshModels || extension?.refreshModels || extension?.oauth?.modifyModels（合成条件）；:389 refreshed = await extension.refreshModels(context)；:395 if (refreshed) {（falsy 不进，全文件唯一）；:397 发布分支 applyExtension(providerId, applyModelsJson(...), { ...extension, models: refreshed })——falsy 时 publish.update 只落 extensionOAuthCredential，注册表保留当前注入【行号锚基于 pi@1.0.0 实装实测】"
+        "note": ":529 refreshModels: base?.refreshModels || extension?.refreshModels || extension?.oauth?.modifyModels（合成条件）；:534 refreshed = await extension.refreshModels(context)；:540 if (refreshed) {（falsy 不进）；:542 发布分支 applyExtension(providerId, applyModelsJson(providerId, getAllProviderModels(base), config, extension), { ...extension, models: refreshed })（1.12.0 起 applyModelsJson 多传第 4 参 extension 供 checkApiType 读扩展实现表；falsy 时 publish.update 只落 extensionOAuthCredential，注册表保留当前注入）【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-ai",
         "distPath": "dist/models.js",
         "symbol": "ModelsStore.refresh / runProviderRefreshPhase（钩子的零网络调用路径）",
-        "note": ":181 refreshable 过滤（provider.refreshModels !== undefined）；:195 await this.runProviderRefreshPhase(provider, storedCredential, false, undefined, generation, signal)（在 !allowNetwork 早退 :198 之前——allowNetwork:false 的 refresh 也会真实调用钩子一次）；:163-171 runProviderRefreshPhase 内 :165 await provider.refreshModels({ credential, stored, publish, allowNetwork, force, signal })【行号锚基于 pi@1.0.0 实装实测】"
+        "note": ":191 refreshable 过滤（provider.refreshModels !== undefined）；:205 await this.runProviderRefreshPhase(provider, storedCredential, false, undefined, generation, signal)（在 :208 !allowNetwork 早退之前——allowNetwork:false 的 refresh 也会真实调用钩子一次）；:174 runProviderRefreshPhase 内 await provider.refreshModels({ credential, stored, publish, allowNetwork, force, signal })【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-88",
@@ -1919,9 +1925,9 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-registry.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-89",
@@ -1944,30 +1950,36 @@
       "type": "observe",
       "note": "消费方：subagent-workflow 转收起工具注册断言注释（extensions/universal/subagent-workflow/src/interface/tool/subagent-tool.ts / tool-workflow.ts）。pi 升级时重验：grep dist/core/agent-session.js '_toolPromptSnippets = new Map'（是否仍全量构建、无 exposure 过滤）+ grep dist/core/system-prompt.js 'visibleTools'（是否仍按激活集 ∩ snippet 过滤）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-90",
-    "claim": "tool_search 检索语料含工具名、候选含非活跃 deferred：检索文档由 createToolSearchDocument 生成——语料 = 工具名原文 + 下划线转空格变体 + description + schema 参数名/描述 + namespace 三字段，按工具名检索可命中；候选集 = getAllTools() 中 exposure ∈ {codemode, deferred} 且不在当前激活集（deferred 注册即入候选、激活后退场），Okapi BM25 排名（同分保持文档序）取 limit。「workflow_run 常驻 description 指名引用 workflow_control → 按名检索即达」是高置信经验（名字原文在语料）而非构造性保证——排名受其他候选得分与 limit 影响，发现链路承诺不得写「必然首位命中」（ADR-0136 2026-10-23 补记发现链路的 pi 行为前提）",
+    "claim": "tool_search 检索语料含工具名、候选含非活跃 deferred：1.12.0 起 createToolSearchDocument 已删除，语料构建与排名整体迁入 pi-codemode——tool_search 的 searchAndLoad 组装 catalog {tools:[{name,description,inputSchema,namespace}], namespaces} 交 searchCatalog（BM25 Okapi k1=1.2/b=0.75 三字段：name（NAME_WEIGHT=3）/ text（= description + schema 参数名/描述，toolSearchText）/ namespaceText 0.5），tokenize 按下划线/驼峰拆词（workflow_control → workflow control，同族 dev_radius 匹配 dev-radius），按工具名检索可命中且**精确名查询（normalizeName 全等或 __ 后缀）构造性排第一**（排序键 exact → covered → score，同分保持文档序）——ADR-0136「workflow_run 常驻 description 指名引用 workflow_control → 按名检索即达」由经验升级为构造性（前提仍是该工具在候选池 + limit ≥ 1）。候选集 = getAllTools() 中 exposure ∈ {codemode, deferred}（isSearchable）且不在当前激活集（deferred 注册即入候选、激活后退场）且 isMcpInputSchemaDeclarable(parameters)（1.12.0 新增：schema 属性名 provider 不收的工具被排除，只能被脚本直调不能声明给模型）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/extensions/tool-search/tool.js",
-        "symbol": "createToolSearchDocument（检索语料构建）",
-        "note": ":84-89 —— :85 parts = [tool.name, tool.name.replaceAll(\"_\", \" \"), tool.description] 起始，后续并入 schemaText（参数名/描述）与 namespace 三字段【行号锚基于 pi@1.0.0 实装实测】"
+        "symbol": "isSearchable / searchAndLoad（候选集过滤 + 激活）",
+        "note": ":20-22 isSearchable = exposure === 'codemode' || 'deferred'；:27-46 searchAndLoad——:31-33 candidates = getAllTools().filter(isSearchable && !active.includes(name) && isMcpInputSchemaDeclarable(parameters))（非活跃 deferred 全入候选；1.12.0 新增 isMcpInputSchemaDeclarable 过滤，实装在 @earendil-works/pi-mcp dist/input-schema.js :19-36）；:35-42 组装 catalog 交 searchCatalog；:38-39 命中经 setActiveTools([...active, ...matches])（transcript 记录，跨 /tree/resume/fork）【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/extensions/tool-search/tool.js",
-        "symbol": "isSearchable / searchAndLoad（候选集过滤 + BM25 排名）",
-        "note": ":140-142 isSearchable = exposure === 'codemode' || 'deferred'；:147-151 searchAndLoad —— :149 candidates = getAllTools().filter(isSearchable && !active.includes(name))（非活跃 deferred 全入候选），:151 new Bm25Ranker().rank(query, documents, limit)【行号锚基于 pi@1.0.0 实装实测】"
+        "symbol": "createToolSearchToolDefinition（1.12.0 导出面）",
+        "note": "createToolSearchDocument 已删除；tool_search 工具定义导出为 createToolSearchToolDefinition（extensions/tool-search/index.js :11 registerTool 挂载，exposure 'model-only'）【行号锚基于 pi@1.12.0 实装实测】"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/extensions/tool-search/tool.js",
+        "symbol": "→ pi-codemode 语料与排名（跨包锚点）",
+        "note": "语料构建在 @earendil-works/pi-codemode：dist/discovery.js :226-241 searchCatalog（documents = {name, text: toolSearchText(tool), namespaceText}）；dist/ranking.js :154-158 toolSearchText（text = description + schema 参数名/描述，名字独立成 name 字段不再拼进 text）；:20-58 rankDocuments（BM25 三字段 + exact-first 排序）【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方：workflow_run 常驻 description 指名引用 workflow_control 的发现链路断言（extensions/universal/subagent-workflow/src/interface/tool/tool-workflow.ts 注册注释 + docs/adr/decisions.md ADR-0136 2026-10-23 补记）。pi 升级时重验：grep dist/extensions/tool-search/tool.js 'parts = \\[tool.name'（语料是否仍含工具名）+ grep 'isSearchable'（候选是否仍含 deferred）"
+      "note": "消费方：workflow_run 常驻 description 指名引用 workflow_control 的发现链路断言（extensions/universal/subagent-workflow/src/interface/tool/tool-workflow.ts 注册注释 + docs/adr/decisions.md ADR-0136 补记）。pi 升级时重验（1.12.0 口径）：grep dist/extensions/tool-search/tool.js 'isSearchable'（候选仍含 codemode|deferred）+ grep 'isMcpInputSchemaDeclarable'（新过滤在场）+ 在 node_modules/@earendil-works/pi-codemode grep -n 'export function toolSearchText' dist/ranking.js 与 'exact'（精确名查询排首）；createToolSearchDocument 符号已删除，勿再按旧名 grep"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-91",
@@ -1988,9 +2000,9 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方（C-ext-05 direct 常驻全集，2026-10-23 ADR-0136 重划终态）：goal_control（extensions/universal/goal）、schedule / schedule_control（extensions/universal/scheduler）、compact_context（extensions/universal/smart-context）、create_managed_session（extensions/universal/session-manager，direct 档经 registerSessionTool 条件展开不写字段）、plan（extensions/universal/plan）、workflow-script / subagent_batch（extensions/universal/subagent-workflow）的注册断言与 JSDoc 注释。与 PS-79 分工：PS-79 登记 ToolExposure 五档分级与 setActiveTools 声明语义，本条登记「缺字段 = direct 缺省」本身。pi 升级时重验：grep dist/core/agent-session.js '_getToolExposure'（?? 兜底值是否仍为 direct）+ types.d.ts exposure 注释 Default 值是否漂移；2026-12 暴露重划新增 direct：send_to_session / read_session_history / set_session_model（session-manager）、subagent_message / subagent_set_model（subagent-workflow）。"
+      "note": "消费方（C-ext-05 direct 常驻全集，2026-10-23 ADR-0136 重划终态）：goal_control（extensions/universal/goal）、schedule / schedule_control（extensions/universal/goal/src/scheduler）、compact_context（extensions/universal/smart-context）、create_managed_session（extensions/universal/session，direct 档经 registerSessionTool 条件展开不写字段）、plan（extensions/universal/goal/src/plan）、workflow-script / subagent_batch（extensions/universal/subagent-workflow）的注册断言与 JSDoc 注释。与 PS-79 分工：PS-79 登记 ToolExposure 五档分级与 setActiveTools 声明语义，本条登记「缺字段 = direct 缺省」本身。pi 升级时重验：grep dist/core/agent-session.js '_getToolExposure'（?? 兜底值是否仍为 direct）+ types.d.ts exposure 注释 Default 值是否漂移；2026-12 暴露重划新增 direct：send_to_session / read_session_history / set_session_model（session-manager）、subagent_message / subagent_set_model（subagent-workflow）。"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-92",
@@ -2013,7 +2025,7 @@
       "type": "observe",
       "note": "消费方：packages/runtime/src/infra/pi/session-header-version.ts 的 MAX_KNOWN_SESSION_HEADER_VERSION = 3（高于已知最高版本的未知 header 告警计数，模块头注锚本条；解析入口 session-file-utils parseSessionHeader 宽松解析、版本未知不拒读）。pi 升级时重验：grep dist/core/session-manager.js 'CURRENT_SESSION_VERSION'（常量值是否仍为 3、header 构造点是否仍统一引用）+ migrateToCurrentVersion 是否仍兼容 v1/v2 在档历史文件"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-93",
@@ -2036,7 +2048,7 @@
       "type": "observe",
       "note": "taiji 消费方 = PingProbe 探测链（event-interpreter-ping.ts pingPi → rpc-client probeState；pi-stall-detection D1 观测超时）。pi 升级时重验：grep dist/modes/rpc/rpc-mode.js 'get_state' 分支是否仍为纯同步字段读取（无 await / 无 IO / 无 hook）+ 分发链是否新增可拦截点；慢尾形态出现则 PING_OBSERVE_TIMEOUT_MS 按实测重新校准并复审确定性判定前提"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-94",
@@ -2053,7 +2065,7 @@
       "type": "observe",
       "note": "taiji 消费方 = message-dispatcher abort 升级链（await client.abort() 施加有界等待，窗满自动升级 forceQuitSession——pi-stall-detection U2/D2①）。pi 升级时重验：grep dist/core/agent-session.js 'async abort'（收尾序列是否仍以 await waitForIdle 结尾）与 'async waitForIdle'（isIdle 快路径是否保留）；若 abort 改为即时回执（不等收尾），升级窗语义需重审"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-95",
@@ -2070,7 +2082,7 @@
       "type": "observe",
       "note": "taiji 消费方 = 第 2 层静默判定矩阵在途信号行（静默判定矩阵，pi-stall-detection D3/U4 W2）与 T 覆盖公式的 MCP 配置分量（自愈窗实际生效值超界降级，AS13）。pi 升级时重验：grep dist/extensions/mcp/runtime.js 'DEFAULT_TIMEOUT_SECONDS'（默认值是否仍 60）+ 'entry.config.timeout'（条目级覆盖表达式是否保留）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-96",
@@ -2099,7 +2111,7 @@
       "type": "observe",
       "note": "taiji 消费方 = 第 2 层判死降级判定（RL14 禁用分支 + AS13 超界降级，pi-stall-detection D3/U4 W2）与 packages/runtime/src/services/llm-retry-config-helper.ts（provider.timeoutMs 合法域 1-600000、未设跟随全局）。pi 升级时重验：grep dist/core/http-dispatcher.js 'DEFAULT_HTTP_IDLE_TIMEOUT_MS'（是否仍 300_000）+ dist/core/sdk.js '2147483647'（0=禁用替换语义是否保留）+ settings-manager.js 'getHttpIdleTimeoutMs'（缺省链是否保留）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-97",
@@ -2114,9 +2126,9 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "taiji 消费方 = 三域对账补投判据的磁盘事实源（base-tool-enhance background/pending-reconcile.ts、session-manager notify-reconcile.ts 的 readSessionFileEntries + packages/subagent-core execution/notify/notify-reconcile.ts 的 readSessionEntriesFromFile，各文件头「判据事实源磁盘化」段）。反向消费方 = base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者 → hasWaitableActiveWork）：有意内存口径非磁盘化——幽灵内存 pending register 在该判定面最坏后果只是有界误拦（命中即零等待拒收 sleep 命令、判定方向宁放行），反方向磁盘化不成立（unregister 落盘失败的幽灵会以磁盘事实跨进程复活，workflow/subagent 债权无 unregister 补写对账通道）；理由与失效条件见 extensions/universal/base-tool-enhance/src/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）。pi 升级时重验：grep dist/core/session-manager.js '_appendEntry'（内存 push 是否仍先于 _persist、persist 抛错是否仍无回滚）+ '_persist'（no-persist / 未 flush 早退分支是否保留；若改为 persist 成功后才入内存账或失败回滚，幽灵态消失——磁盘化读侧可简化，保留向后兼容无害）"
+      "note": "taiji 消费方 = 三域对账补投判据的磁盘事实源（base-tools（enhance 子域） src/enhance/background/pending-reconcile.ts、session-manager notify-reconcile.ts 的 readSessionFileEntries + packages/subagent-core execution/notify/notify-reconcile.ts 的 readSessionEntriesFromFile，各文件头「判据事实源磁盘化」段）。反向消费方 = base-tools（enhance 子域） sleep-poll-guard 判定面 Source ②（bash-tool.ts:846 读者 → hasWaitableActiveWork）：有意内存口径非磁盘化——幽灵内存 pending register 在该判定面最坏后果只是有界误拦（命中即零等待拒收 sleep 命令、判定方向宁放行），反方向磁盘化不成立（unregister 落盘失败的幽灵会以磁盘事实跨进程复活，workflow/subagent 债权无 unregister 补写对账通道）；理由与失效条件见 extensions/universal/base-tools/src/enhance/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）。pi 升级时重验：grep dist/core/session-manager.js '_appendEntry'（内存 push 是否仍先于 _persist、persist 抛错是否仍无回滚）+ '_persist'（no-persist / 未 flush 早退分支是否保留；若改为 persist 成功后才入内存账或失败回滚，幽灵态消失——磁盘化读侧可简化，保留向后兼容无害）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-98",
@@ -2133,11 +2145,11 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-99",
-    "claim": "虚拟模型注册语义两断言（taiji provider-aggregation 扩展的路由注册通路）：① registerVirtualModel 幂等替换——同 provider+id 重复注册覆盖旧定义（:696 models.set 覆盖），id 与该 provider 物理模型冲突恒抛 `conflicts with a physical model`（:692-693），纯虚拟 provider 注入 {type:\"api_key\",source:\"virtual\"} auth 占位使 session restore 在 refresh 落地前即判 configured（:698-703）；② 启动时序——扩展经 ctx（agent-session.js :2762-2768 委派 _modelRuntime）发起的注册挂 runtime.pendingVirtualModelRegistrations 队列，createAgentSessionServices 内统一 flush（逐条 registerVirtualModel 后清空队列 + refresh({allowNetwork:false})），该 flush 先于 main.js createRuntime 后段的 resolveModelScope / buildSessionOptions（--model/--models 经 resolveCliModel 消费同一 modelRuntime）——CLI --model 引用虚拟路由 id 时注册必已生效",
+    "claim": "虚拟模型注册语义两断言（taiji provider（aggregation 子域）的路由注册通路）：① registerVirtualModel 幂等替换——同 provider+id 重复注册覆盖旧定义（:696 models.set 覆盖），id 与该 provider 物理模型冲突恒抛 `conflicts with a physical model`（:692-693），纯虚拟 provider 注入 {type:\"api_key\",source:\"virtual\"} auth 占位使 session restore 在 refresh 落地前即判 configured（:698-703）；② 启动时序——扩展经 ctx（agent-session.js :2762-2768 委派 _modelRuntime）发起的注册挂 runtime.pendingVirtualModelRegistrations 队列，createAgentSessionServices 内统一 flush（逐条 registerVirtualModel 后清空队列 + refresh({allowNetwork:false})），该 flush 先于 main.js createRuntime 后段的 resolveModelScope / buildSessionOptions（--model/--models 经 resolveCliModel 消费同一 modelRuntime）——CLI --model 引用虚拟路由 id 时注册必已生效",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2168,7 +2180,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-100",
@@ -2197,7 +2209,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-101",
@@ -2220,11 +2232,11 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-102",
-    "claim": "pi 重试预算缺省值（taiji @zhushanwen/pi-provider-aggregation 的影子副本锚）：getRetrySettings 的 maxRetries 缺省 3（`this.settings.retry?.maxRetries ?? 3`），getRetryEnabled 的 enabled 缺省 true（`this.settings.retry?.enabled ?? true`——重试默认开启）。taiji 侧 DEFAULT_MAX_RETRIES=3 与 readMaxRetries 的 enabled===false→0（重试停用 = 零次重试）是这两个缺省值的影子副本，直接决定 provider-aggregation「链内失败计数 ≥ 预算 → burnt → 下一轮 failover」的阈值——pi 升级若改缺省值、或 taiji 影子副本漂移，用户侧表现为 failover 时机静默偏移（重试次数感知不变、实际换端点时机变），故探针双断言（dist 缺省值 + 影子副本对拍）",
+    "claim": "pi 重试预算缺省值（taiji @zhushanwen/pi-provider（aggregation 子域）的影子副本锚）：getRetrySettings 的 maxRetries 缺省 3（`this.settings.retry?.maxRetries ?? 3`），getRetryEnabled 的 enabled 缺省 true（`this.settings.retry?.enabled ?? true`——重试默认开启）。taiji 侧 DEFAULT_MAX_RETRIES=3 与 readMaxRetries 的 enabled===false→0（重试停用 = 零次重试）是这两个缺省值的影子副本，直接决定 provider-aggregation「链内失败计数 ≥ 预算 → burnt → 下一轮 failover」的阈值——pi 升级若改缺省值、或 taiji 影子副本漂移，用户侧表现为 failover 时机静默偏移（重试次数感知不变、实际换端点时机变），故探针双断言（dist 缺省值 + 影子副本对拍）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2243,7 +2255,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-103",
@@ -2278,7 +2290,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-104",
@@ -2295,7 +2307,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-105",
@@ -2312,7 +2324,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-106",
@@ -2329,7 +2341,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-107",
@@ -2346,7 +2358,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-110",
@@ -2363,7 +2375,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-108",
@@ -2386,7 +2398,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-109",
@@ -2415,7 +2427,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-111",
@@ -2438,7 +2450,7 @@
       "type": "observe",
       "note": "消费方：runtime 尾读器经文件行确认 model_change（tail-reader-model-baseline.test.ts 锁基线透传），实时侧无任何 model_change 事件帧通道。pi 升级时重验：agent-session.js setModel 体内是否新增事件 emit（grep 'emit' 于 :2150 附近函数体）；出现即触发 claim 失效复核"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-112",
@@ -2453,9 +2465,9 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "生产消费方已生效：provider-aggregation quota-watch hint 注入（src/index.ts pi.sendMessage(message, { triggerTurn: false })）依赖同帧 append 语义（hint 条目与同帧 route 求值有序）；单测探针不可达（需起真 pi 进程），e2e 探针族已在该真机链路消费同语义（run-arm / run-reconcile 断言唤醒 custom_message 条目落盘计数，pi bump 门禁 = docs/testing/e2e-map.json E2E-QWATCH-01）"
+      "note": "生产消费方已生效：provider（aggregation 子域）quota-watch hint 注入（src/aggregation/index.ts pi.sendMessage(message, { triggerTurn: false })）依赖同帧 append 语义（hint 条目与同帧 route 求值有序）；单测探针不可达（需起真 pi 进程），e2e 探针族已在该真机链路消费同语义（run-arm / run-reconcile 断言唤醒 custom_message 条目落盘计数，pi bump 门禁 = docs/testing/e2e-map.json E2E-QWATCH-01）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-113",
@@ -2472,7 +2484,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-114",
@@ -2489,7 +2501,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-115",
@@ -2506,7 +2518,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-116",
@@ -2516,13 +2528,13 @@
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/model-runtime.js",
         "symbol": "ModelRuntime.create / refresh / registerProvider / registerNativeProvider",
-        "note": ":88-95 内置 provider 逐个 withRemoteCatalog（openrouter 走 withPersonalizedCatalog）；:601-627 refresh 首行 ModelConfig.load + rebuildProviders + models.refresh + updateModelSnapshot；:676-693 registerProvider（写 extensionProviders，validateExtensionProvider 校验）；:646-649 registerNativeProvider（写 nativeExtensionProviders 并 delete 同 id extension 项）"
+        "note": ":88-101 内置 provider 逐个包装（1.12.0 形态：:92 ...builtinProviderCatalog.builtinProviders() 数组展开（额外并入 app 自备 client 的 googleAiUltraProvider(PI_GOOGLE_AI_ULTRA_CLIENT)）+ 统一 .map——:93-94 radius 直通例外；:95-98 openrouter 走 withPersonalizedCatalog；:101 其余 withRemoteCatalog）；:636-… refresh 首行 ModelConfig.load + rebuildProviders + models.refresh + updateModelSnapshot；:719 registerProvider 的 validateExtensionProvider 调用点；registerNativeProvider 写 nativeExtensionProviders 并 delete 同 id extension 项【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/remote-catalog-provider.js",
         "symbol": "withRemoteCatalog / isNewer / remoteModels / requestCatalog",
-        "note": ":76-145 withRemoteCatalog（:80 getModels 只合并 chat 段、:81 getAllModels 合并全类型、:83 refreshModelsAuth='configured'、:139 网络条目经 remoteModels 过滤后才 publish({persist,update})）；:50-55 isNewer 严格大于比较 + remoteModels 不新时返回空数组；:63-74 requestCatalog 请求 /api/models/providers/<id>?types=chat,image,classifier 并经 fetchWithRetry 走全局 fetch【行号锚基于 pi@1.8.0 实装实测】"
+        "note": ":76-… withRemoteCatalog（:80 getModels 只合并 chat 段、:81 getAllModels 合并全类型、:84 refreshModelsAuth='configured'；网络条目经 isNewer 过滤后才 publish({persist,update})）；:50-54 isNewer 严格大于比较 + remoteModels 不新时返回空数组；:63-… requestCatalog 请求 /api/models/providers/<id>?types=chat,image,classifier 并经 fetchWithRetry 走全局 fetch【行号锚基于 pi@1.12.0 实装实测】"
       },
       {
         "pkg": "pi-ai",
@@ -2540,14 +2552,14 @@
         "pkg": "pi-coding-agent",
         "distPath": "dist/main.js",
         "symbol": "RPC 模式启动后台目录刷新",
-        "note": ":854-861 appMode==='rpc' 且非 offline 时 void modelRuntime.refresh({signal})（AbortController 15s）；:743 buildSessionOptions 晚于 :673 createAgentSessionServices 的 pending 注册 flush"
+        "note": ":857 起 appMode === 'rpc' 且非 offline 时后台目录刷新（modelRuntime.refresh，AbortController 超时上限）；buildSessionOptions 晚于 createAgentSessionServices 的 pending 注册 flush【行号锚基于 pi@1.12.0 实装实测】"
       }
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-builtin-catalog.test.ts"
+      "test": "extensions/universal/provider/src/live-sync/__tests__/pi-semantics-builtin-catalog.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-117",
@@ -2570,7 +2582,7 @@
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-118",
@@ -2599,7 +2611,7 @@
       "type": "observe",
       "note": "taiji 侧剥体行为由 pi-semantics-bundle-1.test.ts「taiji 标记身份面单源对齐」用例锁定（marker-context-filter 窄镜像源码重建剥除正则 + 行为断言）；pi 侧 invoke 面（emitContext 两阶段/错误继续）无静态探针——pi 升级时人工复核 runner.js emitContext 与 agent-loop transformContext 接线，探针断言归 l7-tests-and-probes 补"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-119",
@@ -2623,11 +2635,11 @@
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts",
       "note": "镜像对拍探针：infra/pi/prompt-template.ts 的 parseCommandArgs / substituteArgs 逐输入对拍 node_modules 实装 dist/core/prompt-templates.js（pi 升级改占位符词表或引号解析即红）；/skill: 展开格式 golden 另见 pi-semantics-skill-expansion-golden.test.ts（PS-24）"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   },
   {
     "id": "PS-120",
-    "claim": "pi RPC 模式把 session 事件全量原样转发 stdout：rpc-mode rebindSession 内 session.subscribe((event) => output(toJsonEvent(event)))——订阅先于 bindExtensions（session_start 处理器 append 的 entry 事件也达客户端）；toJsonEvent 对非 message_update 事件原样透传。扩展 appendEntry（ExtensionContext API）同步 appendCustomEntry 落盘后 _emit({type:'entry_appended', entry})——因此扩展写的 custom entry（含 pending:register/unregister）以 entry_appended 事件形态出现在引擎侧 stdout pump 可消费的事件流上。taiji 消费：pi-subagent-cli 引擎收割门（pending-hold）以 entry_appended(pending:register/unregister) 维护 bash 后台任务在册集合，裁决 agent_settled 后是否挂起收割——该转发语义是收割门正确性承重面，pi 升级若改变 RPC 转发词表/过滤（如过滤 custom entry 或 entry_appended 事件）则挂起门静默失效（退化为旧「settle 即收割」行为，通知丢失回归）",
+    "claim": "pi RPC 模式把 session 事件全量原样转发 stdout：rpc-mode rebindSession 内 session.subscribe((event) => output(toJsonEvent(event)))——订阅先于 bindExtensions（session_start 处理器 append 的 entry 事件也达客户端）；toJsonEvent 对非 message_update 事件原样透传。扩展 appendEntry（ExtensionContext API）同步 appendCustomEntry 落盘后 _emit({type:'entry_appended', entry})——因此扩展写的 custom entry（含 pending:register/unregister）以 entry_appended 事件形态出现在引擎侧 stdout pump 可消费的事件流上。taiji 消费：pi runner 收割门（spawn-run-pump pending-hold）以 entry_appended(pending:register/unregister) 维护 bash 后台任务在册集合，裁决 agent_settled 后是否挂起收割——该转发语义是收割门正确性承重面，pi 升级若改变 RPC 转发词表/过滤（如过滤 custom entry 或 entry_appended 事件）则挂起门静默失效（退化为旧「settle 即收割」行为，通知丢失回归）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2638,8 +2650,8 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "收割门承重面观察位：pi-subagent-cli spawn-run-pump applyPendingEntryEvent 消费 entry_appended(pending:*) 维护 bashPendingTaskIds（单测 run-spawn.test.ts pending-hold 组锁定事件→集合→收割门全链）；pi 升级若改变 RPC stdout 转发词表（过滤 custom entry 或 entry_appended 事件），挂起门静默失效退化为旧 settle 即收割行为——升级重验项 = protocol-bin-e2e + run-spawn pending-hold 组"
+      "note": "收割门承重面观察位：subagent-core spawn-run-pump applyPendingEntryEvent 消费 entry_appended(pending:*) 维护 bashPendingTaskIds（单测 packages/subagent-core/src/execution/__tests__/pending-hold-session-projection.test.ts 的 case-r3-04 pending-hold 投影门组）；pi 升级若改变 RPC stdout 转发词表（过滤 custom entry 或 entry_appended 事件），挂起门静默失效退化为旧 settle 即收割行为——升级重验项 = pending-hold 相关测试组"
     },
-    "verifiedWith": "1.8.0"
+    "verifiedWith": "1.12.0"
   }
 ]

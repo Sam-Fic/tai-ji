@@ -1068,7 +1068,7 @@ describe('rename-session-ext-config 写锁（D1e 跨进程锁）', () => {
 
   it('锁内重读最新：外部持锁写方（模拟 extension）写的字段不被本次 RMW 覆盖', () => {
     setRenameModel('p1/m1')
-    // 模拟 pi-rename-session extension 持同一把锁写 enabled/maxTitleLength
+    // 模拟 pi-session 改名子扩展 持同一把锁写 enabled/maxTitleLength
     //（llm-shared saveConfig 约定的 lockfile 路径 = 目标文件 + '.lock'）
     const release = lockfile.lockSync(configPath(), { realpath: false })
     try {

@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it } from "vitest";
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "check-global-slot-keys.mjs");
 const CORE_SLOTS = "packages/subagent-core/src/shared/global-slots.ts";
-const SDK_SLOTS = "packages/subagent-engine-sdk/src/global-slots.ts";
 
 const tempDirs = [];
 function makeTree(files) {
@@ -30,7 +29,6 @@ function run(root) {
 }
 
 const CORE_OK = `export const GLOBAL_SLOT_KEYS = {\n  engineRegistry: "@zhushanwen/subagent-core.engineRegistry",\n} as const;\n`;
-const SDK_OK = `export const ENGINE_SDK_SLOT_KEYS = {\n  loggerSink: "@zhushanwen/subagent-engine-sdk.logger-sink",\n} as const;\n`;
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
@@ -40,12 +38,11 @@ describe("check-global-slot-keys", () => {
   it("合规树 → exit 0，键计数正确", () => {
     const root = makeTree({
       [CORE_SLOTS]: CORE_OK,
-      [SDK_SLOTS]: SDK_OK,
       "packages/subagent-core/src/consumer.ts": 'import { GLOBAL_SLOT_KEYS } from "./shared/global-slots.ts";\nconst k = Symbol.for(GLOBAL_SLOT_KEYS.engineRegistry);\nexport { k };\n',
     });
     const res = run(root);
     expect(res.status).toBe(0);
-    expect(res.stdout).toContain("2 个槽键");
+    expect(res.stdout).toContain("1 个槽键");
   });
 
   it("声明文件外出现 Symbol.for 字面量 → exit 1", () => {
@@ -67,21 +64,9 @@ describe("check-global-slot-keys", () => {
     expect(res.stderr).toContain("前缀越界");
   });
 
-  it("跨声明文件重复键 → exit 1", () => {
-    const root = makeTree({
-      [CORE_SLOTS]: CORE_OK,
-      [SDK_SLOTS]: 'export const ENGINE_SDK_SLOT_KEYS = {\n  dup: "@zhushanwen/subagent-core.engineRegistry",\n} as const;\n',
-    });
-    const res = run(root);
-    // 前缀越界 + 重复两条都应报出（重复判定依赖首个声明文件已被登记）
-    expect(res.status).toBe(1);
-    expect(res.stderr).toContain("前缀越界");
-  });
-
   it("注释中的示例字面量不误伤", () => {
     const root = makeTree({
       [CORE_SLOTS]: `// 机制：globalThis[Symbol.for("@zhushanwen/example.x")]\n${CORE_OK}`,
-      [SDK_SLOTS]: SDK_OK,
     });
     expect(run(root).status).toBe(0);
   });

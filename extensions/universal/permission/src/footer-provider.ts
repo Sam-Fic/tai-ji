@@ -2,7 +2,7 @@
 //
 // permission 端的 footer line 注册入口（consumer 端握手协议）。
 //
-// 设计动机（沿用 ask-user #M4 修复模式，见 extensions/universal/ask-user/src/channel-registry-register.ts）：
+// 设计动机（沿用 ask-user #M4 修复模式，见 extensions/universal/permission/src/ask-user/channel-registry-register.ts）：
 //  - statusline 是 registry 唯一创建方（canonical owner）—— pi-statusline 独立项目
 //    （~/Code/pi-statusline）的 footer-handshake-access.ts
 //  - permission 是 consumer：永不创建 registry 实例，永不写 slot.registry 字段
@@ -16,7 +16,7 @@
 // 纯 globalThis 反射实现：不静态 import pi-statusline（permission 的可选 peerDep，
 // 未安装时静态 import 会致整个 permission 加载失败），运行时结构兼容即可。
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { MODE_LABELS, type PermissionMode } from "./types.js";
 import type { PermissionPalette } from "./statusline-palette.js";
 

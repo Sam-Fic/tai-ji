@@ -15,13 +15,19 @@
  *     isCurlHttpStatusError，仅替换 upgradeFetch）——禁止真实网络请求
  *   - proxy-config：vi.spyOn（对齐 release-checker-proxy.test.ts 先例）
  *
+ * mock 路径必须落 runtime 真实模块（source-resolver 经 main shell re-export 自
+ * runtime，其内部 import 的是 runtime 同层 download/proxy-config 与
+ * download/upgrade-fetch——mock main 侧同名文件打不到该模块实例）。
+ *
  * 运行：cd apps/electron/main && npx vitest run test/source-resolver.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import * as proxyConfig from '../update/proxy-config.js'
+import * as proxyConfig from '../../../../packages/runtime/src/services/update/download/proxy-config.js'
 
-vi.mock('../update/upgrade-fetch.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../update/upgrade-fetch.js')>()
+vi.mock('../../../../packages/runtime/src/services/update/download/upgrade-fetch.js', async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import('../../../../packages/runtime/src/services/update/download/upgrade-fetch.js')
+  >()
   // 仅替换 upgradeFetch 入口；CurlFetchError / isCurlHttpStatusError 保持真实实现
   return { ...actual, upgradeFetch: vi.fn() }
 })
@@ -32,8 +38,8 @@ import {
   getLastProbeOutcome,
   type SourceOrder,
 } from '../update/source-resolver.js'
-import { upgradeFetch, CurlFetchError } from '../update/upgrade-fetch.js'
-import type { UpgradeFetchResult } from '../update/upgrade-fetch.js'
+import { upgradeFetch, CurlFetchError } from '../../../../packages/runtime/src/services/update/download/upgrade-fetch.js'
+import type { UpgradeFetchResult } from '../../../../packages/runtime/src/services/update/download/upgrade-fetch.js'
 import { RELEASE_SOURCE_HOSTS } from '../update/release-sources.js'
 
 const upgradeFetchMock = vi.mocked(upgradeFetch)

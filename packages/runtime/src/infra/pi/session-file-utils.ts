@@ -5,13 +5,31 @@
  * 从 pi-config-bridge.ts 提取以控制文件行数（pi-config-bridge 已删除）。
  */
 
-import { existsSync, readFileSync, statSync, readdirSync, unlinkSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, readdirSync, unlinkSync, writeFileSync, renameSync } from 'node:fs'
 // 首行字节原语（session-reader-shared-core 场景 6：runtime sync 副本收敛基座单点，
 // 本文件 readFirstJsonlLine 改为其 sync 形态的薄包装，见该函数注释）。
-import { readFirstJsonlLineSync } from '@zhushanwen/session-core'
+import {
+  InvalidSessionOriginMetaError,
+  applyOriginBackfill,
+  buildManagedSessionFacet,
+  classifySessionOriginEnvelope,
+  deriveLegacyOrigin,
+  encodeSessionOrigin,
+  parseSessionOrigin,
+  readFirstJsonlLineSync,
+  readSessionOrigin,
+} from '@zhushanwen/session-core'
+import type {
+  LegacyOriginFacts,
+  SessionOrigin,
+  SessionOriginCodec,
+  SessionOriginReadResult,
+} from '@zhushanwen/session-core'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { parseJsonlWarnOnMalformed, readTailEntries } from '../../utils/jsonl.js'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
+// 子代理会话路径谓词（共享单源，约束登记 C-ext-21）：与 rename-session 拡展嗅探同源
+import { isSubagentSessionFilePath } from '@taiji/shared/session-store-paths'
 // 活跃路径裁剪纯函数（message-revoke U6a 交付的导出 SSOT——runtime 派生读者按 census §4.1
 // 复用，不自含重复实现）
 import { computeActivePathEntries } from './session-entry-mapper.js'
@@ -236,13 +254,142 @@ const VALID_SESSION_OUTCOMES = ['done', 'error', 'stopped'] as const
  * @param outcome 终态：done（正常完成）/ error（LLM 出错）/ stopped（用户 abort/进程崩溃）
  * @param reason 可选人类可读原因（error 的 errorMessage / stopped 的 abort reason）
  */
+/** 读 `.meta.json` 对象（不存在 / 解析失败 / 非对象 → 空对象：读失败按无旧值处理）。 */
+function readMetaSidecarObject(filePath: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(readFileSync(filePath + '.meta.json', 'utf-8')) as unknown
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    return {}
+  } catch {
+    return {}
+  }
+}
+
+/** origin 键非法的统一构造（S-2-2，C-proc-21）：带 `<path>.meta.json` 与恢复动作。 */
+function invalidOriginMetaError(filePath: string): InvalidSessionOriginMetaError {
+  return new InvalidSessionOriginMetaError(`${filePath}.meta.json`)
+}
+
+/**
+ * Slice A：meta.json additive origin 键惰性回填（唯一写点，用户裁决 PR-2「允许（仅此两处）」）。
+ *
+ * - meta 已有合法 origin → 不写，返回 source='meta'；
+ * - meta.origin 未知版本（opaque 封套）→ 不写，返回 source='fallback'/backfill=null（与读侧同判）；
+ * - meta.origin 非法（corrupt）→ 抛 InvalidSessionOriginMetaError（fail-visible，不覆写）；
+ * - 缺键 → 按 fallback 推导并只新增 `origin` 键写回（旧键全保留），写后缓存失效
+ *   （与 persistSessionEnd 同一纪律），返回 source='meta'；
+ * - JSONL 不存在 → 不创建 sidecar（规则 #6）；
+ * - 写失败 → 显式上抛（设施错误）。
+ */
+/**
+ * origin 写盘唯一原语（PR-R2-1 扩权后仍是同一 additive `origin` 键 / 同一 codec）：
+ * - meta 已有合法 v1 origin → 不覆写（幂等，返回 false）；
+ * - meta.origin 为未知版本 opaque 封套（前向兼容事实，与读侧同判）→ 原样保留不覆写（返回 false）；
+ * - origin 键在场但非法（corrupt）→ 抛 InvalidSessionOriginMetaError（fail-visible，不覆写）；
+ * - 缺键 → 读-合-写只新增 `origin` 键（旧键逐字节保留）+ 缓存失效，返回 true。
+ * 不检查 JSONL 存在性（创建期 origin 写点先于 pi 首次 flush，见 persistCreatedOrigin）。
+ */
+function writeOriginCodecIfAbsent(filePath: string, codec: SessionOriginCodec): boolean {
+  // 写前 codec 校验（S-3）：非法 codec（如 handoff 空 sourceSessionId）不得落盘——
+  // 否则下次扫描 readSessionOrigin 抛 InvalidSessionOriginMetaError 被计 scanFail，
+  // 会话从列表静默消失。
+  if (parseSessionOrigin(codec) === null) throw invalidOriginMetaError(filePath)
+  const meta = readMetaSidecarObject(filePath)
+  if (Object.prototype.hasOwnProperty.call(meta, 'origin')) {
+    if (classifySessionOriginEnvelope(meta.origin) === 'corrupt') throw invalidOriginMetaError(filePath)
+    return false
+  }
+  const merged = applyOriginBackfill(meta, codec)
+  // 创建期写点先于 pi 首次 flush：cwd 分组目录/线目录可能尚未由 pi 建出（pi 只在
+  // 首次 _persist 时 mkdir），写 sidecar 前补齐父目录（sidecar 不触碰 .jsonl 本体）。
+  mkdirSync(dirname(filePath), { recursive: true })
+  atomicWrite(filePath + '.meta.json', JSON.stringify(merged), `meta-${Date.now()}`)
+  sessionMetaCache.delete(filePath)
+  invalidateScanDirCache()
+  return true
+}
+
+export function ensureSessionOrigin(filePath: string, legacy: LegacyOriginFacts): SessionOriginReadResult {
+  if (!filePath || !existsSync(filePath)) return readSessionOrigin({}, legacy)
+  const meta = readMetaSidecarObject(filePath)
+  let result: SessionOriginReadResult
+  try {
+    result = readSessionOrigin(meta, legacy)
+  } catch (e) {
+    // 读侧抛错无路径知识（facet 只持 meta 对象）——写入口重抛带 `<path>.meta.json`（C-proc-21）。
+    if (e instanceof InvalidSessionOriginMetaError) throw invalidOriginMetaError(filePath)
+    throw e
+  }
+  if (result.source === 'meta' || result.backfill === null) return result
+  writeOriginCodecIfAbsent(filePath, result.backfill)
+  return { origin: result.origin, source: 'meta', backfill: null }
+}
+
+/**
+ * 创建期 origin 一次性写盘（W2）：JSONL 尚未落盘也写（与 `.preset/.project/.agent.json`
+ * 同形态的 sidecar，不触碰 `.jsonl` 本体——不违反规则 #6）。已有合法/未知版本（opaque）
+ * origin 不覆写；真损坏（corrupt）fail-visible；写盘失败上抛（PR-R2-2 硬失败，不静默、不补偿猜测）。
+ */
+export function persistCreatedOrigin(filePath: string, origin: SessionOrigin): void {
+  if (!filePath) throw new Error('persistCreatedOrigin: filePath is required')
+  writeOriginCodecIfAbsent(filePath, encodeSessionOrigin(origin))
+}
+
+const OUTCOME_META_KEYS = ['type', 'outcome', 'reason', 'timestamp'] as const
+
+/**
+ * 清终态键保 origin（W6，PR-R2-5 (a)）：三处「清终态」写点（新回合受理 / restore / fork）
+ * 共用的小原语。只删 `type/outcome/reason/timestamp`，`origin` 与未知键逐字节保留；
+ * 删空（只剩终态键）则移除 sidecar（与原「无终态 sidecar」形态等价）。origin 键真损坏
+ * （corrupt）时 fail-visible（抛错，不静默丢弃）；未知版本（opaque）封套原样保留不抛。
+ * sidecar 不存在 = no-op（进行中会话常态）。
+ */
+export function clearSessionOutcomeFields(filePath: string): void {
+  if (!filePath) return
+  let raw: string
+  try {
+    raw = readFileSync(filePath + '.meta.json', 'utf-8')
+  } catch {
+    return
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw) as unknown
+  } catch {
+    // S-4：损坏 JSON 保持文件不动（留痕跳过）——不整份删除（避免连未知键一并丢），
+    // 与「origin 键非法 fail-visible」同口径留痕。
+    console.warn(`[session-file-utils] clearSessionOutcomeFields skipped: corrupt meta sidecar: ${filePath}.meta.json`)
+    return
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    console.warn(`[session-file-utils] clearSessionOutcomeFields skipped: meta sidecar is not an object: ${filePath}.meta.json`)
+    return
+  }
+  const meta: Record<string, unknown> = { ...(parsed as Record<string, unknown>) }
+  // S-2-2：未知版本 opaque 封套是前向兼容事实（与读侧 fallback 同判）——不校验不抛，
+  // 只删终态键，封套原样逐字节保留（origin 键不在 OUTCOME_META_KEYS 内）；仅真损坏态 fail-visible。
+  if (Object.prototype.hasOwnProperty.call(meta, 'origin') && classifySessionOriginEnvelope(meta.origin) === 'corrupt') {
+    throw invalidOriginMetaError(filePath)
+  }
+  for (const key of OUTCOME_META_KEYS) delete meta[key]
+  if (Object.keys(meta).length === 0) {
+    try { unlinkSync(filePath + '.meta.json') } catch { void 0 }
+  } else {
+    atomicWrite(filePath + '.meta.json', JSON.stringify(meta), `meta-${Date.now()}`)
+  }
+  sessionMetaCache.delete(filePath)
+  invalidateScanDirCache()
+}
+
 export function persistSessionEnd(filePath: string, outcome: SessionOutcome, reason?: string): void {
   if (!filePath) return
   if (!existsSync(filePath)) {
     // 文件不存在（pi 延迟写入窗口 / 首 turn 前崩溃）：绝不创建文件，直接跳过。
     return
   }
-  const meta = { type: 'session_end', outcome, reason, timestamp: new Date().toISOString() }
+  const meta = { ...readMetaSidecarObject(filePath), type: 'session_end', outcome, reason, timestamp: new Date().toISOString() }
   try {
     // 原子写（tmpfile + rename）：与 sidecar 家族各写点一致，防止并发读读到半写的 sidecar。
     // （[HISTORICAL] 原注释参照 patchSessionCwd——该直写函数已随 W11 删除。）
@@ -570,8 +717,8 @@ export function extractLatestModelFromJsonl(filePath: string): { modelId: string
 
 // model_change 显式热切尾读提取器（extractLatestModelChangeFromJsonl）已拆出至
 // './session-model-tail-read.ts'（dmg-r1-5 下沉 infra 同批，max-lines 预算 + 一文件
-// 一概念，先例同 residue-cleanup 族）；消费方 = services 层 subagent-engine-history
-// 薄委托（readPiSessionLatestModelChange），读者归类 census §6 N16。
+// 一概念，先例同 residue-cleanup 族）；消费方 = services 层 session-records.ts
+// recordRecentEffectiveModel（薄调用），读者归类 census §6 N16。
 
 // ── 文件操作 ─────────────────────────────────────────────────
 
@@ -767,6 +914,10 @@ export interface ScannedSessionMeta extends ModelBindingFields {
   name: string | null
   /** W3 三读合一：outcome 随 meta 一起提取，scannedToSummary 直接取不再独立读文件（消除第 3 次全量读）。 */
   outcome: SessionOutcome | null
+  /** Slice A / R2：唯一权威身份来源（meta.origin 在场即认它；缺键走 fallback 推导）。 */
+  origin: SessionOrigin
+  /** origin 读侧溯源（不落盘、不上 wire；惰性回填成功后为 'meta'）。 */
+  originSource: 'meta' | 'fallback'
   lastModified: number
   size: number
   /** 父 session 血缘键（FR-3，从 header 提取）。 */
@@ -913,7 +1064,47 @@ function buildScannedMeta(
   const projectId = readProjectBinding(filePath)
   // 第六读：agent binding sidecar（agent-managed-session），同批次提取进 meta.spawnSource / parentAgentSessionId。
   const agentBinding = readAgentBinding(filePath)
+  // Slice A / R2 读侧 origin 接入：buildManagedSessionFacet 为唯一 facet 构造入口；
+  // meta.origin 唯一权威，缺键走 fallback + 惰性回填（写后缓存失效）。
+  // 扫描是发现路径：origin 派生降级为辅助——meta.origin 非法（或在回填写盘失败时）
+  // 不得抛 scanFail 把会话从列表丢成零痕迹（降级为 legacy 推导 + originSource='fallback'
+  // 显式标注未知）。显式写端点（create/restore/fork）仍 fail-fast 抛
+  // InvalidSessionOriginMetaError。
+  const legacy: LegacyOriginFacts = {
+    isSubagentSession: isSubagentSessionFilePath(filePath),
+    spawnSource: agentBinding?.spawnSource,
+    parentSession: header.parentSession,
+  }
+  let origin: SessionOrigin
+  let originSource: 'meta' | 'fallback'
+  try {
+    const facet = buildManagedSessionFacet({
+      id: header.id,
+      meta: readMetaSidecarObject(filePath),
+      legacy,
+    })
+    origin = facet.origin
+    originSource = facet.originSource
+  } catch (e) {
+    // 降级策略（MF-1-5）：扫描是只读发现路径，origin 派生降级为辅助——非法 meta.origin
+    // 不得抛 scanFail 把会话从列表丢成零痕迹；用 legacy 推导 + fallback 溯源并留痕。
+    console.warn(`[session-file-utils] scan origin degraded to legacy fallback: ${filePath}`, e)
+    origin = deriveLegacyOrigin(legacy)
+    originSource = 'fallback'
+  }
+  if (originSource === 'fallback') {
+    try {
+      // S-5：回填成功才报 meta（文件消失等未写盘形态保留 fallback 溯源）。
+      originSource = ensureSessionOrigin(filePath, legacy).source
+    } catch (e) {
+      // 降级策略（MF-1-5）：回填写盘失败（权限/磁盘）不阻断发现——保留 legacy 推导与
+      // fallback 溯源（§4 ⑤ 登记语义）；显式写端点仍 fail-fast。
+      console.warn(`[session-file-utils] scan origin backfill failed (kept fallback): ${filePath}`, e)
+    }
+  }
   return {
+    origin,
+    originSource,
     id: header.id,
     filePath,
     cwd: header.cwd,

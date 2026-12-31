@@ -15,7 +15,6 @@ import type { SubagentState, SubagentModelSource } from "../domain/subagent-mode
 import type { SubagentManifest } from "./manifest-store.ts";
 import type { SubagentEventFoldState, SubagentEventInput } from "./subagent-events.ts";
 import type { SubagentView } from "../assembly/types.ts";
-import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 
 // ============================================================
 // [W1 / U2a] v2 条目构造族 + v2 定界扫描 + 收编组装（纯函数族）
@@ -60,8 +59,6 @@ export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态�
   /** 派发期模型来源（record.modelSource 同域；缺席 = 存量/未知）。 */
   modelSource?: SubagentModelSource;
   thinkingLevel: string | undefined;
-  engine?: string;
-  engineHandle?: SubagentView["engineHandle"];
   sessionFile?: string;
   result?: string;
 }
@@ -82,8 +79,6 @@ export function settledEntrySourceOf(record: SubagentState): SettledEntrySource 
     model: record.model,
     modelSource: record.modelSource,
     thinkingLevel: record.thinkingLevel,
-    engine: record.engine,
-    engineHandle: record.engineHandle,
     sessionFile: record.sessionFile,
     result: record.result,
   };
@@ -105,8 +100,6 @@ export function toSettledEntryData(source: SettledEntrySource, endedAt: number):
     model: source.model,
     ...(source.modelSource !== undefined ? { modelSource: source.modelSource } : {}),
     thinkingLevel: source.thinkingLevel,
-    ...(source.engine !== undefined ? { engine: source.engine } : {}),
-    ...(source.engineHandle !== undefined ? { engineHandle: source.engineHandle } : {}),
     ...(source.sessionFile !== undefined ? { sessionFile: source.sessionFile } : {}),
     ...(source.result !== undefined ? { result: source.result } : {}),
   };
@@ -213,8 +206,6 @@ export function buildAdoptedSettledEntry(
     totalTokens: fold.turnReceipt?.totalTokens ?? 0,
     model: undefined,
     thinkingLevel: undefined,
-    ...(anchor?.engine !== undefined ? { engine: anchor.engine } : {}),
-    ...(anchor?.engineHandle !== undefined ? { engineHandle: anchor.engineHandle } : {}),
     ...(anchor?.sessionFile !== undefined && anchor.sessionFile !== "" ? { sessionFile: anchor.sessionFile } : {}),
   };
 }
@@ -265,8 +256,6 @@ function adoptedAnchorFields(anchor: SubagentEventFoldState["anchor"]): Partial<
   if (anchor === undefined) return {};
   return {
     ...(anchor.sessionFile !== undefined && anchor.sessionFile !== "" ? { sessionFile: anchor.sessionFile } : {}),
-    ...(anchor.engine !== undefined ? { engine: anchor.engine } : {}),
-    ...(anchor.engineHandle !== undefined ? { engineHandle: anchor.engineHandle } : {}),
   };
 }
 
@@ -335,15 +324,9 @@ export function buildAdoptedManifestProjection(
  */
 export function anchorFieldsOf(record: SubagentState): {
   sessionFile?: string;
-  engine: string;
-  engineHandle?: SubagentState["engineHandle"];
 } {
   return {
     ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
-    // 写侧同源裁决：损坏子代理（有锚无 engine）不得被写成 engine='pi'——那是把
-    // 读数损坏固化成合法词形；正常 pi 子代理仍按缺省写 pi。
-    engine: resolveEngineRouteId(record, record.id),
-    ...(record.engineHandle !== undefined ? { engineHandle: record.engineHandle } : {}),
   };
 }
 
@@ -356,9 +339,7 @@ export function anchorFieldsOf(record: SubagentState): {
  * 忽略——签名只比新形状归一值）。
  */
 export function anchorSignatureOf(record: SubagentState): string {
-  const normEngine = record.engine ?? "pi";
-  const normHandle = record.engineHandle ?? { sessionRef: {} };
-  return JSON.stringify([record.sessionFile ?? "", normEngine, normHandle]);
+  return JSON.stringify([record.sessionFile ?? ""]);
 }
 
 /** subagent-created 事件载荷（register 写点——D3 表行 1 身份域全量）。 */

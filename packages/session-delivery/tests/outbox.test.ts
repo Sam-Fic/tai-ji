@@ -9,6 +9,7 @@ import {
   createEmptyOutboxState,
   markAttempted,
   markDeliveredSlot,
+  markLastError,
   removePending,
   takeStartupPlan,
   upsertPending,
@@ -64,6 +65,22 @@ describe('outbox 持久形状', () => {
     const s = upsertPending(createEmptyOutboxState(), mk(id1, 1))
     expect(/"(rev|ok|discard|settled|tombstone|records|terminal)"/.test(JSON.stringify(s))).toBe(false)
   })
+
+  it('facts 驱动后 attempted 单调：markLastError 不改 attempted，重试受理后不回退', () => {
+    let s = upsertPending(createEmptyOutboxState(), mk(id1, 1))
+    s = markAttempted(s, id1)
+    s = markLastError(s, id1, 'pi rejected')
+    expect(s.pending[0]!.attempted).toBe(true)
+    expect(s.pending[0]!.lastError).toBe('pi rejected')
+    // 重试受理：清 lastError，attempted 仍 true
+    s = markAttempted(s, id1)
+    expect(s.pending[0]!.attempted).toBe(true)
+    expect(s.pending[0]!.lastError).toBeUndefined()
+    // 从未 attempted 的失败条目：attempted 保持 false（可走未入队分支）
+    const fresh = markLastError(upsertPending(createEmptyOutboxState(), mk(id2, 2)), id2, 'persist failed')
+    expect(fresh.pending[0]!.attempted).toBe(false)
+    expect(fresh.pending[0]!.lastError).toBe('persist failed')
+  })
 })
 
 describe('takeStartupPlan 启动单槽校验', () => {
@@ -85,6 +102,8 @@ describe('takeStartupPlan 启动单槽校验', () => {
     expect(plan.resend.map((m) => m.messageId)).toEqual([id1, id2]) // createdAt 升序
     expect(plan.resend[0]!.attempted).toBe(true) // 槽复活置真
     expect(plan.resend[1]!.attempted).toBe(false) // pending 记录原样保留
+    // 槽复活经 attemptedFacts：lastError 清（旧失败不随重发外泄）
+    expect(plan.resend[0]!.lastError).toBeUndefined()
   })
 
   it('unknown：原样保留记 deferred（等下一事件边沿，无时间窗）', () => {

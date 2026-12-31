@@ -105,6 +105,20 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, homedir: () => (rpcSuiteMode.value === 'rpc' ? '/mock/home' : actual.homedir()) }
 })
 
+// W0 子开关派生快照（spawn 前 fail-visible 写 <dataDir>/extension-features.json）：rpc suite 的
+// 数据目录是 /mock/home 假路径（fs-guard 白名单外），真写会在 start() 内被 guard 拦截 → spawn
+// 拒绝。快照文件语义有专属覆盖（extension-features-file.test.ts 真实现 + tmp 注入），本 suite
+// 只锁 spawn 装配面——rpc 模式置 no-op；default 模式（holder 通道等）保持真实现（数据目录已
+// 由 global-setup 落 tmp 白名单）。
+vi.mock('../extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      rpcSuiteMode.value === 'rpc' ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
+})
+
 // 本 bundle 只测 direct spawn 形态：宿主注入的 holder socket env 会把带 sessionId 的
 // spawn 引到 holder 形态（tee 真盘写入），与 mock 拦截面冲突——rpc suite 强制 direct。
 vi.mock('../holder-process.js', async (importOriginal) => {

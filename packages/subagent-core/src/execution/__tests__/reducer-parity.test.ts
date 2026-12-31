@@ -23,8 +23,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createReplayRecord,
   updateFromEvent as sdkUpdateFromEvent,
-} from "@zhushanwen/subagent-engine-sdk";
-import type { ReplayRecordView } from "@zhushanwen/subagent-engine-sdk";
+} from "../persistence/agent-event-reducer.ts";
+import type { ReplayRecordView } from "../persistence/agent-event-reducer.ts";
 
 import type { SubagentState } from "../domain/subagent-model.ts";
 import type { AgentEvent, AgentUsage, Turn } from "../assembly/types.ts";

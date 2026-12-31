@@ -59,7 +59,7 @@ async function main() {
     agentDir: dirs.agentDir,
     dataDir: dirs.dataDir,
     label: 'b21',
-    extensions: [join(repoRoot(), 'extensions/universal/session-manager')],
+    extensions: [join(repoRoot(), 'extensions/universal/session')],
   })
   pi.onUiRequest(markerResponder)
 

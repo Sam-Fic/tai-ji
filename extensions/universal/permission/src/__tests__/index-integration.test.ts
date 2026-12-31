@@ -28,8 +28,8 @@ const { spyMigrateLegacyConfig } = vi.hoisted(() => ({
 	spyMigrateLegacyConfig: vi.fn(),
 }));
 
-vi.mock("@zhushanwen/pi-llm-shared", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@zhushanwen/pi-llm-shared")>();
+vi.mock("@zhushanwen/pi-ext-kit/config", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@zhushanwen/pi-ext-kit/config")>();
 	spyMigrateLegacyConfig.mockImplementation((agentDir: string, oldRel: string, newRel: string) =>
 		actual.migrateLegacyConfig(agentDir, oldRel, newRel));
 	return { ...actual, migrateLegacyConfig: spyMigrateLegacyConfig };

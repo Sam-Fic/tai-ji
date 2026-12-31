@@ -80,12 +80,12 @@ export const STATIC_IO_WHITELIST = {
 }
 
 const IMPORT_SPECIFIER_PATTERNS = [
-  /\bfrom\s*['"]([^'"]+)['"]/g,
-  /\bimport\s*['"]([^'"]+)['"]/g,
-  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-  /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  /\bfrom\s*[\x27\x22]([^'"]+)[\x27\x22]/g,
+  /\bimport\s*[\x27\x22]([^'"]+)[\x27\x22]/g,
+  /\bimport\s*\(\s*[\x27\x22]([^'"]+)[\x27\x22]\s*\)/g,
+  /\brequire\s*\(\s*[\x27\x22]([^'"]+)[\x27\x22]\s*\)/g,
 ]
-const MOCK_SPECIFIER_PATTERNS = [/\bvi\.(?:mock|doMock)\s*\(\s*['"]([^'"]+)['"]/g]
+const MOCK_SPECIFIER_PATTERNS = [/\bvi\.(?:mock|doMock)\s*\(\s*[\x27\x22]([^'"]+)[\x27\x22]/g]
 
 function collectSpecifiersByPatterns(code, patterns) {
   const specs = new Set()
@@ -154,6 +154,16 @@ export const ISOLATED_IMPL_WHITELIST = {
   'packages/runtime/src/infra/git-executor.ts': 'git 执行器基础设施，真测经上层服务间接覆盖，当前无测试直接 import',
   'packages/runtime/src/services/git/git-change-trigger.ts': 'git 变更触发器，有 mock 型测试覆盖，无真测 import',
   'packages/runtime/src/services/ports/shell-runner.ts': 'shell-runner 端口接口 + isolation 依赖形态，真测经上层间接覆盖',
+  // ── update/pi 域（l1-update-download 自 main update/ 整迁）：fs/tar 触达是文件落盘域本质，
+  // pi 下载链无真测（网络面属真实环境），行为面由 C-RTU-2 探针真机断言；download 域实现已
+  // 经 download-asset.test.ts / preloaded.test.ts 的 @real-impl 注解覆盖，不在本表 ──
+  'packages/runtime/src/services/update/pi/pi-runtime-cache.ts': 'pi 包 SRI 安装（tar 解压+回执落盘），下载链由探针覆盖',
+  'packages/runtime/src/services/update/pi/read-regular-file.ts': 'FIFO 防挂死 lstat 前置读，防护形态同 main 侧原实现',
+  // ── update/state 域（l1-update-state）：autocheck.ts 的 setTimeout 是 ADR-0190 白名单④产品功能定时
+  // （30s 首查 + 15min 周期）的默认 AutoCheckTimer 实现，调度推进经注入 timer 承载，
+  // mock 型默认档 autocheck.test.ts 直接覆盖，无真进程/真 IO 形态；update-state.ts /
+  // disk-facts.ts 已由 update-state.test.ts 的 @real-impl 注解覆盖，不在本表 ──
+  'packages/runtime/src/services/update/state/autocheck.ts': '产品定时白名单④默认 timer 实现（30s 首查+15min 周期），注入 timer 承载调度，mock 默认档测试覆盖',
 }
 
 function isDirPrefix(impl) {

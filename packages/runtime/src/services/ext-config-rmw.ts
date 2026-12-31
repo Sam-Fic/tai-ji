@@ -8,7 +8,7 @@
  * 反向依赖兄弟域的内部 helper（模块边界破坏）；复制两份则锁协议双源、漂移只是时间
  * 问题。故抽本模块作为唯一实现点。
  *
- * 契约对齐源：extension 侧 extensions/shared/llm-shared 的 loadConfig/saveConfig
+ * 契约对齐源：extension 侧 extensions/shared/ext-kit/src/config 的 loadConfig/saveConfig
  * （JSON 2 空格缩进 + 尾换行 + tmp 带 pid+随机段 + lockfile = 目标文件自身 + '.lock'）。
  */
 import { dirname } from 'node:path'

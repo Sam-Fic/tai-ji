@@ -28,7 +28,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { THINKING_ORDER } from "@zhushanwen/subagent-core";
 import { WorkflowOpError, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow";
 import type { WorkflowService } from "@zhushanwen/subagent-core/workflow";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import type { WorkflowModelParams } from "./model-params.ts";
 import { ID_PREVIEW_LENGTH } from "../interface/format/id-preview.ts";
@@ -37,8 +37,8 @@ import { assertNotAborted, renderTextResult } from "../interface/tool/tool-share
 const logger = getLogger("workflow-next-tools");
 
 /** workflow_control 动作词表（status/list 只读 + ops 四变更操作，§5 操作表）。 */
-const CONTROL_ACTIONS = ["status", "list", "stop", "discard", "resume", "setModel"] as const;
-type ControlAction = (typeof CONTROL_ACTIONS)[number];
+export const CONTROL_ACTIONS = ["status", "list", "stop", "discard", "resume", "setModel"] as const;
+export type ControlAction = (typeof CONTROL_ACTIONS)[number];
 
 /**
  * run 派生视图（形状单源 = @taiji/shared/workflow-next 的 WorkflowRunView，经引擎
@@ -280,6 +280,55 @@ const WorkflowControlParams = Type.Object({
 });
 
 /**
+ * workflow_control 执行内核（工具面与 Host Bridge 方法共用，同一 WorkflowService）。
+ * 返回结构化数据：list → {runs}；其余动作 → WorkflowRunView。失败 throw WorkflowOpError。
+ * onModelResolved：档位展开产出后即回调（内核成功/下游抛错两路都带得回 tierTrail，
+ * 供工具侧在下游失败时前置溯源行 C-P1）。
+ */
+export async function runWorkflowControlAction(
+	deps: WorkflowNextDomainDeps,
+	params: { action: ControlAction; runId?: string; model?: string; thinkingLevel?: string },
+	onModelResolved?: (tierTrail: string | undefined) => void,
+): Promise<unknown> {
+	const service = deps.getService();
+	const mainSessionId = deps.getMainSessionId();
+	const action = params.action;
+	if (action !== "setModel" && (params.model !== undefined || params.thinkingLevel !== undefined)) {
+		throw new WorkflowOpError(
+			"invalid_params",
+			`model / thinkingLevel apply to action=setModel only (got action=${action}); nothing was changed`,
+		);
+	}
+	if (action === "list") {
+		const views = await service.list(mainSessionId);
+		return { runs: views };
+	}
+	const runId = requireRunId(params.runId, action);
+	if (action === "status") {
+		return service.status(mainSessionId, runId);
+	}
+	if (action === "setModel") {
+		if (params.model === undefined) {
+			throw new WorkflowOpError("invalid_params", 'action=setModel requires the model parameter (provider/modelId or tier id)');
+		}
+		const resolved = deps.resolveModel({
+			model: params.model,
+			...(params.thinkingLevel !== undefined ? { thinkingLevel: params.thinkingLevel } : {}),
+		});
+		if (resolved.model === undefined) {
+			throw new WorkflowOpError("invalid_params", "model is required for setModel");
+		}
+		onModelResolved?.(resolved.tierTrail);
+		return service.setModel(mainSessionId, runId, resolved.model);
+	}
+	return action === "stop"
+		? service.stop(mainSessionId, runId)
+		: action === "discard"
+			? service.discard(mainSessionId, runId)
+			: service.resume(mainSessionId, runId);
+}
+
+/**
  * 注册 workflow_control（deferred 暴露）。所有动词经 deps 注入的 WorkflowService
  * 转发；runId 预校验在工具侧（早失败 + 统一错误 JSON），服务侧再校验一次（§7）。
  */
@@ -296,52 +345,22 @@ export function registerWorkflowControlTool(pi: ExtensionAPI, deps: WorkflowNext
 		renderResult: renderTextResult,
 		async execute(_toolCallId, params, signal, _onUpdate, _ctx: ExtensionToolContext) {
 			assertNotAborted(signal);
-			// 溯源行提升到 try 外（catch 消费；仅 setModel 分支解析产出非 none）。
+			// 溯源行提升到 try 外（catch 消费；仅 setModel 分支解析产出非 undefined）。内核
+			// 解析档位后经 onModelResolved 回调把 tierTrail 交回，下游失败也能前置溯源行。
 			let tierTrail: string | undefined;
 			try {
-				const service = deps.getService();
-				const mainSessionId = deps.getMainSessionId();
-				const action: ControlAction = params.action;
-				if (action !== "setModel" && (params.model !== undefined || params.thinkingLevel !== undefined)) {
-					throw new WorkflowOpError(
-						"invalid_params",
-						`model / thinkingLevel apply to action=setModel only (got action=${action}); nothing was changed`,
-					);
-				}
-				if (action === "list") {
-					const views = await service.list(mainSessionId);
-					return textResult(JSON.stringify({ runs: views }, null, VIEW_JSON_INDENT), {
+				const result = await runWorkflowControlAction(deps, params, (trail) => {
+					tierTrail = trail;
+				});
+				if (params.action === "list") {
+					const views = (result as { runs: WorkflowRunView[] }).runs;
+					return textResult(JSON.stringify(result, null, VIEW_JSON_INDENT), {
 						action: "list",
 						count: views.length,
 					});
 				}
-				const runId = requireRunId(params.runId, action);
-				if (action === "status") {
-					const view = await service.status(mainSessionId, runId);
-					return textResult(viewJson(view), { action, runId, status: view.status });
-				}
-				if (action === "setModel") {
-					if (params.model === undefined) {
-						throw new WorkflowOpError("invalid_params", 'action=setModel requires the model parameter (provider/modelId or tier id)');
-					}
-					const resolved = deps.resolveModel({
-						model: params.model,
-						...(params.thinkingLevel !== undefined ? { thinkingLevel: params.thinkingLevel } : {}),
-					});
-					tierTrail = resolved.tierTrail;
-					if (resolved.model === undefined) {
-						throw new WorkflowOpError("invalid_params", "model is required for setModel");
-					}
-					const view = await service.setModel(mainSessionId, runId, resolved.model);
-					return textResult(viewJson(view), { action, runId, status: view.status });
-				}
-				const view =
-					action === "stop"
-						? await service.stop(mainSessionId, runId)
-						: action === "discard"
-							? await service.discard(mainSessionId, runId)
-							: await service.resume(mainSessionId, runId);
-				return textResult(viewJson(view), { action, runId, status: view.status });
+				const view = result as WorkflowRunView;
+				return textResult(viewJson(view), { action: params.action, runId: params.runId, status: view.status });
 			} catch (err) {
 				logger.warn("[workflow-next] workflow_control rejected", {
 					action: params.action,

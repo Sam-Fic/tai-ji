@@ -81,7 +81,7 @@ vi.mock(
 // ── import 被测模块（模块图静态加载一次，beforeEach 显式重置模块级状态） ──
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-guards";
+import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-kit/guards";
 import { IDENTITY_CUSTOM_TYPE } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir, resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
 // 保留窗口 env 通道仅测试消费，深路径直取（对齐 retention 测试先例）
@@ -221,7 +221,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(fakeService.recoverManifestTmpFiles).toHaveBeenCalledTimes(1);
     // 装配结果回传：sessionId/lastEngine（absent → 归一 'pi'）+ SAR 委托目标在场
     expect(result.sessionId).toBe("session-svc-1");
-    expect(result.lastEngine).toBe("pi");
+    expect("lastEngine" in result).toBe(false);
     expect(result.runner).toBeDefined();
   });
 

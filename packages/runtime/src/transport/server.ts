@@ -12,7 +12,7 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, PendingUiTerminationReason, ServerMessage, ServerMessageType, SkillCacheScope } from '@taiji/shared'
-import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PENDING_UI_TERMINATION_REASONS, isSubagentVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
+import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PENDING_UI_TERMINATION_REASONS, isSubagentVirtualId, VID_RPC_REJECTED_CODE, UPDATE_PROGRESS_FRAME_TYPE, UPDATE_ERROR_FRAME_TYPE, UPDATE_INSTALL_FRAME_TYPE, isUpdateErrorSnapshot } from '@taiji/shared'
 import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/extension-protocol'
 import type { ISessionService, IConfigService, IModelService, IMessageBroker, IExtensionService, IPluginService, IAuthService, SubagentModelSwitchGateway } from '../interfaces.js'
 
@@ -39,10 +39,12 @@ import type { MessageManageService } from '../services/session/message-manage-se
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import type { PendingUIRequest, PendingUIRequestResolved } from '../services/extension-timeout-manager.js'
+import type { HostDialogBundle, HostDialogQueue } from '../services/host-dialog-queue.js'
 import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHandler } from './connection-manager.js'
 import type { ArtifactService } from '../services/artifact-service.js'
 import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
 import type { FileArtifactProvider } from '../services/artifact/providers/file-artifact-provider.js'
+import type { ArtifactRepository } from '../services/artifact/artifact-repository.js'
 import type { CommentService } from '../services/comment/comment-service.js'
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
@@ -52,6 +54,7 @@ import { SessionManagerHandler } from './session-manager-handler.js'
 import { countUndeliveredFromDeliveryLog } from './session-manager-notify-bridge.js'
 // problem-solve-canvas U3：canvas 装配（CanvasService 构造封装在 canvas-assembly.ts）
 import { assembleCanvas } from './canvas-assembly.js'
+import type { CanvasExportPublisher } from '../services/canvas/canvas-service.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
 import {
   assembleRoutableHandlers,
@@ -59,6 +62,10 @@ import {
   type RoutableHandlers,
   type RouteHandler,
 } from './server-routes.js'
+import {
+  registerTransportHostBridgeMethods,
+  type HostBridgeMethodRegistrar,
+} from './host-bridge-methods.js'
 // BtwRoutingDeps（btw-question M2-b / B1 授权）：组合根构造 BtwService 后经 optional.btw 注入。
 import type { BtwRoutingDeps } from './btw-message-handler.js'
 import type { MessageHandlerContext, ErrorDetails } from './message-context.js'
@@ -76,6 +83,13 @@ import type { GenStatsService } from '../services/session/gen-stats-service.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
 import type { ITerminalService } from '../services/ports/terminal-service.js'
 import type { QuotaService } from '../services/quota-service.js'
+// 统一升级域 l2（update RPC 门面）：UpdateMessageHandler 在 setServices 链内恒装配
+//（handles 进中央分发表），orchestrator 实例由组合根在 update 域装配段（server.start 之后
+// 才存在）经 attachUpdateOrchestrator 后置绑定。type-only import services（transport 不以值
+// 导入碰 services 模块槽，runtime-layering §2）。
+import { UpdateMessageHandler } from './update-message-handler.js'
+import type { UpdateOrchestratorApi } from '../services/update/orchestrator.js'
+import type { UpdateStateApi } from '../services/update/state/update-state.js'
 // AggregationQuotaRefresher（provider-aggregation D3/U4，M2）：额度供给编排实例。
 // type-only：实例由组合根构造（deps 注入 quotaService/configService/sessionService），
 // 经 setServices optional 注入两处 ctx 钩子触发点（①routes 保存/删除 ②绑定路由）。
@@ -96,13 +110,6 @@ import { warnOnce } from '../utils/warn-once.js'
  */
 export interface RuntimeServerOptionalServices {
   extension?: IExtensionService
-  /** provider 变更后的 zcode 镜像同步（write-through，ADR-0142 镜像架构）：settings 域
-   *  provider 变更成功后由 provider-message-handler 调用；组合根经
-   *  createZcodeProviderMirrorSync 接 runZcodeProviderStartupSync（与启动同步同源同实现
-   *  ——同一判定链，镜像天然对账）。缺省 undefined = 不镜像。
-   *  命名说明（有意不统一）：本键是装配面服务名，按引擎镜像职责命名（zcode 专属）；
-   *  handler ctx 侧同义字段为 providersMutatedSync，按触发语义命名（不绑引擎实现）。 */
-  zcodeProviderMirrorSync?: () => Promise<void>
   plugin?: IPluginService
   git?: GitService
   file?: FileService
@@ -139,6 +146,11 @@ export interface RuntimeServerOptionalServices {
   /** artifacts + preview + comment 基建：provider 注册表 / file provider / comment service（组合根注入）。 */
   artifactRegistry?: ArtifactProviderRegistry
   fileArtifactProvider?: FileArtifactProvider
+  /**
+   * 产物发布唯一写口（组合根注入共享实例；与 canvas 导出共用同一实例）。缺席时
+   * artifactFeatureHandler 不装配（不再由 transport 本地兜底构造）。
+   */
+  artifactRepository?: ArtifactRepository
   commentService?: CommentService
   handoff?: HandoffService
   preset?: PresetService
@@ -219,6 +231,13 @@ export interface RuntimeServerOptionalServices {
    * workflow_next_unsupported 防御分支（存量测试装配缺省）。
    */
   workflowNext?: WorkflowNextRpcPort
+  /**
+   * C1 对话框域装配件（挂起 UI 单表 + bridge dialog 串行队列，成对实例）：组合根经
+   * createHostDialogBundle() 构造后注入（runtime-layering §2：transport 不 value import
+   * 状态ful services 类，实例由组合根注入）。缺省 = 不装配 bridge 队列（bridge dialog
+   * 编排路径 fail-fast 报错）；生产组合根恒注入。
+   */
+  hostDialog?: HostDialogBundle
 }
 
 /**
@@ -253,7 +272,6 @@ export class RuntimeServer implements IMessageBroker {
   private handoffService?: HandoffService
   /** W4：skillRegistry（可选，landing 全局/项目 skill 缓存源） */
   private skillRegistry?: SkillRegistry
-  private zcodeProviderMirrorSync?: () => Promise<void>
   /** 导入 pi 会话服务（import-session U2）：可选，setServices 注入后经 sessionHandler ctx 触达。 */
   private importService?: ImportService
   /** 生成指标服务（composer-gen-stats u3）：可选，setServices 注入后经 sessionHandler ctx 触达。 */
@@ -276,6 +294,36 @@ export class RuntimeServer implements IMessageBroker {
   // initialized and each handler receives an explicit context object rather than
   // the `as unknown as XxxHandlerContext` cast the field-initializer needed.
   private extensionTimeoutMgr = new ExtensionTimeoutManager()
+  /**
+   * C1 对话框域注入件（optional.hostDialog）：bridge dialog 串行队列 + 配对的挂起 UI
+   * 单表（队列的跨队列互斥数据源 = 同一 manager 实例，故成对注入；注入时覆盖本地
+   * 缺省 manager，两者不混用）。
+   */
+  private hostDialog?: HostDialogBundle
+  /**
+   * bridge dialog 串行队列（C1 对话框域）：每 rootSessionId 一条；跨队列互斥数据源 =
+   * 同一挂起单表（旧链 marker 请求计入），摘除边沿事件驱动解除等待（无轮询）。
+   */
+  private get dialogQueue(): HostDialogQueue {
+    const bundle = this.hostDialog
+    if (bundle === undefined) {
+      throw new Error(
+        'RuntimeServer: C1 对话框域未装配——setServices optional.hostDialog 传 createHostDialogBundle()（transport 不兜底构造 HostDialogQueue）',
+      )
+    }
+    return bundle.dialogQueue
+  }
+  /** bridge dialog 的 requestId → origin 映射（MF-5 断连收尸按 origin 批量取消）。 */
+  private readonly bridgeDialogOrigins = new Map<string, string>()
+  // ── MF-10 双向互斥（旧链侧）：旧链 dialog 展示期占位与挂起登记 ──
+  /** 旧链已展示 dialog 的占位 release（requestId → release 闭包；摘除口释放）。 */
+  private readonly legacyDialogReleases = new Map<string, () => void>()
+  /** session 级占位索引（clearForSession / invalidate 批量释放用）。 */
+  private readonly legacyDialogReleasesBySession = new Map<string, Set<string>>()
+  /** bridge busy 期间挂起的旧链 dialog（等 root 空闲边沿后登记广播；不进挂起单表防互等死锁）。 */
+  private readonly deferredLegacyDialogs = new Map<string, Array<{ requestId: string; method: string; payload: Record<string, unknown> }>>()
+  /** root-free 订阅句柄（挂起队列空时退订）。 */
+  private readonly offRootFreeHandlers = new Map<string, () => void>()
   private settingsHandler!: SettingsMessageHandler
   private sessionHandler!: SessionMessageHandler
   private routableHandlers!: RoutableHandlers
@@ -284,6 +332,8 @@ export class RuntimeServer implements IMessageBroker {
   private canvasHandler!: CanvasMessageHandler
   /** 产物归属服务（remote-host-parity E2）：optional.artifact 注入（见 RuntimeServerOptionalServices.artifact）。 */
   private artifactService?: ArtifactService
+  /** 产物发布唯一写口：optional.artifactRepository 注入（canvas 导出发布共用）。 */
+  private artifactRepository?: ArtifactRepository
   /** 产物端点票据的 ws→连接标识映射（WeakMap：随连接对象消亡，无需显式删）。 */
   private readonly artifactConnectionIds = new WeakMap<WsType, string>()
   /** 产物端点连接标识序号（artifactConnectionIdOf 的分配器）。 */
@@ -297,6 +347,9 @@ export class RuntimeServer implements IMessageBroker {
    * 注意：handler 内部的 switch 保留——它们提供编译期类型收窄 + 含真实领域逻辑。
    */
   private routes!: Map<ClientMessageType, RouteHandler>
+
+  /** update 域 RPC 门面（assembleUpdateHandler 装配；orchestrator 后置经 attachUpdateOrchestrator）。 */
+  private updateHandler: UpdateMessageHandler | null = null
 
   constructor(port: number, projectRoot?: string, authToken: string | null = null, options: RuntimeServerOptions = {}) {
     this.projectRoot = projectRoot ?? process.cwd()
@@ -344,14 +397,20 @@ export class RuntimeServer implements IMessageBroker {
     this.createBroker(optional.appInfo, optional.replyGuardResolver)
     this.assembleHandlers(optional)
     this.routes = this.buildRoutes()
+    this.assembleUpdateHandler()
   }
 
   /** 阶段 1：核心 service 字段装配（含 D6a onSessionDestroyed 汇聚清理注册）。 */
   private assignServices(session: ISessionService, config: IConfigService, model: IModelService, optional: RuntimeServerOptionalServices): void {
     // genStats（composer-gen-stats D4）：恢复路径 RPC 路由依赖（sessionHandler ctx 读
     // this.genStatsService）；其余可选服务由 assembleOptionalHandlers 按域自行解构。
-    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, summaryPublisher, artifact } = optional
-    this.zcodeProviderMirrorSync = zcodeProviderMirrorSync
+    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, archive, summaryPublisher, artifact, artifactRepository, hostDialog } = optional
+    // C1 对话框域：成对注入（队列互斥数据源与挂起单表同实例）；未注入时 bridge 队列
+    // 路径 fail-fast（见 dialogQueue getter）。
+    if (hostDialog !== undefined) {
+      this.hostDialog = hostDialog
+      this.extensionTimeoutMgr = hostDialog.extensionTimeoutMgr
+    }
     this.gitService = git
     this.fileService = file
     this.handoffService = handoff
@@ -386,6 +445,7 @@ export class RuntimeServer implements IMessageBroker {
     this.skillRegistry = skillRegistry
     this.importService = importService
     this.artifactService = artifact
+    this.artifactRepository = artifactRepository
     if (extension) this.extensionService = extension
     if (plugin) this.pluginService = plugin
     //（wave:perf-w09 接口收敛）plugin.setMessageBus 的 wire 已归位组合根（index.ts，
@@ -469,9 +529,6 @@ export class RuntimeServer implements IMessageBroker {
       nextPushId: () => this.broker.nextPushId(),
       broadcast: (msg) => this.broker.broadcast(msg),
       broadcastProviderList: () => this.broker.broadcastProviderList(),
-      providersMutatedSync: this.zcodeProviderMirrorSync
-        ? () => this.zcodeProviderMirrorSync!()
-        : undefined,
       // 触发点①②（provider-aggregation D3/U4，M2）：routes 保存/删除与绑定路由的额度
       // 按需刷新编排。可选注入（组合根构造 AggregationQuotaRefresher 经 setServices 传入；
       // 缺省 undefined = no-op——存量测试装配零行为）。编排内部自捕获错误 fire-and-forget，
@@ -548,6 +605,7 @@ export class RuntimeServer implements IMessageBroker {
       messageBus: this.messageBus,
       extensionTimeoutMgr: this.extensionTimeoutMgr,
       clearExtensionTimeout: (requestId) => this.clearExtensionTimeout(requestId),
+      takePendingUiRequest: (requestId) => this.takePendingUiRequest(requestId),
       publishUiRequestsResolved: (sessionId, requestIds, reason) => this.publishUiRequestsResolved(sessionId, requestIds, reason),
       nextPushId: () => this.broker.nextPushId(),
       broadcast: (msg) => this.broker.broadcast(msg),
@@ -637,11 +695,19 @@ export class RuntimeServer implements IMessageBroker {
   }
 
   private assembleCanvasHandler(messaging: MessageHandlerContext): void {
+    const repo = this.artifactRepository
+    const publishArtifact = repo === undefined
+      ? undefined
+      : async (input: Parameters<CanvasExportPublisher>[0]): ReturnType<CanvasExportPublisher> => {
+        const res = await repo.publishArtifact(input)
+        return res.ok ? { ok: true, ref: res.ref } : { ok: false, error: res.error }
+      }
     this.canvasHandler = assembleCanvas({
       messaging,
       sessionService: this.sessionService,
       broadcast: (msg) => this.broker.broadcast(msg),
       nextPushId: () => this.broker.nextPushId(),
+      ...(publishArtifact !== undefined ? { publishArtifact } : {}),
     }).canvasHandler
   }
 
@@ -652,6 +718,55 @@ export class RuntimeServer implements IMessageBroker {
       sessionHandler: this.sessionHandler,
       canvasHandler: this.canvasHandler,
       routable: this.routableHandlers,
+    })
+  }
+
+  /**
+   * update 域 RPC 门面装配（统一升级域 l2-update-rpc）：4 条 update.* 路由进中央分发表
+   * （handler.handles 展开 + 重复注册 fail-fast，与 buildServerRoutes 同语义）。
+   *
+   * orchestrator 不经 setServices optional 注入：update 域实例（bridge/state/orchestrator）
+   * 在组合根 server.start() 之后的 update 域装配段才创建（B1 通道依赖 process IPC 就绪），
+   * optional 注入通道时序不可达。handler 恒装配 + 后置绑定（对齐 subagentModelSwitchGateway
+   * 先例：缺席时 case 内回 UPDATE_UNWIRED 可操作错误，不落 unknown_type）；启动窗口（listen
+   * 后到组合根 attach 前）内 update.* 同样回 UPDATE_UNWIRED。
+   */
+  private assembleUpdateHandler(): void {
+    const handler = new UpdateMessageHandler(this.createMessaging())
+    for (const type of handler.handles) {
+      if (this.routes.has(type)) {
+        throw new Error(`[server] duplicate route registration: ${type} — handler handles lists must be disjoint`)
+      }
+      this.routes.set(type, (msg, ws) => handler.handleUpdateMessage(msg, ws))
+    }
+    this.updateHandler = handler
+  }
+
+  /**
+   * update 域编排实例后置绑定（统一升级域 l2-update-rpc；组合根 update 域装配段调用）：
+   * ① orchestrator 交给 handler（update.* 4 RPC 出口）；② 广播接线——state 域 progress/error
+   * 事件订阅 → broker 全员广播（update.progress / update.error 帧，payload 无 sessionId，
+   * 桌面 renderer 与移动端是直连 runtime 的平级 WS 客户端，双端同见）。progress 帧透传
+   * state 事件实参（与 status 快照下载中阶段同源推进）；error 帧在 onError 边沿重读快照
+   * （UpdateErrorSnapshot 需要完整快照形状），快照非 error 态不发帧（UI 跟随事实，不造错误帧）。
+   */
+  attachUpdateOrchestrator(facility: { orchestrator: UpdateOrchestratorApi; state: UpdateStateApi }): void {
+    if (!this.updateHandler) {
+      throw new Error('[server] update handler not assembled (setServices must run before attachUpdateOrchestrator)')
+    }
+    this.updateHandler.attachOrchestrator(facility.orchestrator, (payload) => {
+      const msg: ServerMessage = { type: UPDATE_INSTALL_FRAME_TYPE, id: this.broker.nextPushId(), payload }
+      this.broker.broadcast(msg)
+    })
+    facility.state.onProgress((frame) => {
+      const msg: ServerMessage = { type: UPDATE_PROGRESS_FRAME_TYPE, id: this.broker.nextPushId(), payload: frame }
+      this.broker.broadcast(msg)
+    })
+    facility.state.onError(() => {
+      const snapshot = facility.orchestrator.getSnapshot()
+      if (!isUpdateErrorSnapshot(snapshot)) return
+      const msg: ServerMessage = { type: UPDATE_ERROR_FRAME_TYPE, id: this.broker.nextPushId(), payload: snapshot }
+      this.broker.broadcast(msg)
     })
   }
 
@@ -751,13 +866,91 @@ export class RuntimeServer implements IMessageBroker {
   // per-notify 异常隔离在 publisher 内，不影响挂起表本体语义。publisher 未注入（测试装
   // 配）= no-op。
 
-  registerExtensionTimeout(sessionId: string, requestId: string, method: string, payload: Record<string, unknown>): void {
+  registerExtensionTimeout(sessionId: string, requestId: string, method: string, payload: Record<string, unknown>): boolean {
+    // MF-10 双向互斥：bridge busy（current / 待弹项 / 外部占位）→ 旧链 dialog 挂起，
+    // 不广播不登记（防同 root 双框），返回 true 供 interpreter 跳过 adapter 帧。
+    // 挂起项不进挂起单表——进了会被 pendingCountOf 挡住 bridge pump，而挂起项自身又
+    // 在等 bridge 空闲，双方互等死锁；改在 server 内 root 级队列等待，onRootFree 边沿
+    //（事件驱动，无 timer）后登记 + 补投帧。
+    if (this.dialogQueue.busyOf(sessionId)) {
+      this.deferLegacyDialog(sessionId, { requestId, method, payload })
+      return true
+    }
+    this.doRegisterLegacyDialog(sessionId, requestId, method, payload)
+    return false
+  }
+
+  /**
+   * 旧链 dialog 登记 + 占位（互斥闸内的登记点；帧发布分两路：正常路径帧由 event-adapter
+   * 的 dialogRequestEvents ② 发（本函数不 publish）；挂起补投路径帧由本函数 publish）。
+   */
+  private doRegisterLegacyDialog(sessionId: string, requestId: string, method: string, payload: Record<string, unknown>, options?: { publish?: boolean }): void {
+    // 原子占位先于登记：bridge pump 的 current 判定含外部占位，占位后 bridge 不会在旧链
+    // 展示期 pop 新项（对称不变量：同一 root 的已展示集合大小 ≤ 1，不分来源）。
+    const release = this.dialogQueue.occupyExternal(sessionId, requestId)
+    this.legacyDialogReleases.set(requestId, release)
+    let ids = this.legacyDialogReleasesBySession.get(sessionId)
+    if (ids === undefined) {
+      ids = new Set()
+      this.legacyDialogReleasesBySession.set(sessionId, ids)
+    }
+    ids.add(requestId)
     // 挂起单表登记（D-B2-2：session 跟踪 + pending 缓存合一 entry，一次登记）：
     // 交互式 UI 请求无超时（2026-07-16 取消），block 等待用户决策，session 结束由
     // clearExtensionTimeoutsForSession 统一清理；缓存的 pending 请求在 session 重新
     // 激活时推送
     this.extensionTimeoutMgr.registerRequest(sessionId, requestId, method, payload)
     this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
+    if (options?.publish === true && this.messageBus) {
+      this.messageBus.publish(sessionId, {
+        type: 'extension.dialog' as ServerMessageType,
+        id: this.broker.nextPushId(),
+        payload: payload as never,
+      })
+    }
+  }
+
+  /** 旧链 dialog 挂起登记（bridge busy 期间；onRootFree 边沿驱动补投）。 */
+  private deferLegacyDialog(
+    sessionId: string,
+    entry: { requestId: string; method: string; payload: Record<string, unknown> },
+  ): void {
+    let queue = this.deferredLegacyDialogs.get(sessionId)
+    if (queue === undefined) {
+      queue = []
+      this.deferredLegacyDialogs.set(sessionId, queue)
+    }
+    queue.push(entry)
+    if (!this.offRootFreeHandlers.has(sessionId)) {
+      const off = this.dialogQueue.onRootFree(sessionId, () => this.flushDeferredLegacyDialogs(sessionId))
+      this.offRootFreeHandlers.set(sessionId, off)
+    }
+  }
+
+  /** root 空闲边沿：逐条补投挂起旧链 dialog（每条补投即重新占位；余项由摘除边沿驱动）。 */
+  private flushDeferredLegacyDialogs(sessionId: string): void {
+    const queue = this.deferredLegacyDialogs.get(sessionId)
+    if (queue === undefined || queue.length === 0) return
+    const entry = queue.shift()
+    if (entry === undefined) return
+    if (queue.length === 0) this.deferredLegacyDialogs.delete(sessionId)
+    // 补投 = 登记 + 占位 + 帧发布（正常路径的 adapter 帧已跳过，见 registerExtensionTimeout 返回值）。
+    this.doRegisterLegacyDialog(sessionId, entry.requestId, entry.method, entry.payload, { publish: true })
+    if (queue.length === 0) {
+      this.offRootFreeHandlers.get(sessionId)?.()
+      this.offRootFreeHandlers.delete(sessionId)
+    }
+  }
+
+  /** 摘除口的占位释放（幂等；未知 requestId no-op——bridge 登记无占位）。 */
+  private releaseLegacyDialogHold(sessionId: string | undefined, requestId: string): void {
+    const release = this.legacyDialogReleases.get(requestId)
+    if (release === undefined) return
+    this.legacyDialogReleases.delete(requestId)
+    release()
+    if (sessionId !== undefined) {
+      this.legacyDialogReleasesBySession.get(sessionId)?.delete(requestId)
+    }
   }
 
   /** 摘除命中与否（挂起表 miss = false）——respond 路径据此判「未知/已终结 requestId」。 */
@@ -765,14 +958,112 @@ export class RuntimeServer implements IMessageBroker {
     const removed = this.extensionTimeoutMgr.removeRequest(requestId)
     // N2 respond 口：摘除命中才发（miss = 幂等重复应答，计数未变）。
     if (removed !== undefined) {
+      this.releaseLegacyDialogHold(removed.sessionId, requestId)
       this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
     }
     return removed !== undefined
   }
 
+  /**
+   * 摘除挂起请求并取回完整 entry（C1 对话框域）：respond 路径据 respond 钩子分流回投
+   * 通道（钩子在 = bridge 登记回填，无钩子 = stdin 通道 sendExtensionUiResponse）。
+   * miss = undefined（handler 据此回 unknownRequest 错）。
+   */
+  takePendingUiRequest(requestId: string): PendingUIRequest | undefined {
+    const removed = this.extensionTimeoutMgr.removeRequest(requestId)
+    if (removed !== undefined) {
+      this.releaseLegacyDialogHold(removed.sessionId, requestId)
+      this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
+    }
+    return removed
+  }
+
+  /**
+   * 按 requestId 取消 bridge dialog（MF-5：队列 current 取消 / 断连收尸的统一结算口）：
+   * 摘挂起单表 → respond(null)（bridge call 取消语义回填）→ 失效帧（两壳同步收起）→
+   * 摘要计数同步。miss（已应答/已终结）= false 幂等。
+   */
+  cancelBridgeDialogById(requestId: string): boolean {
+    const removed = this.extensionTimeoutMgr.removeRequest(requestId)
+    this.bridgeDialogOrigins.delete(requestId)
+    if (removed === undefined) return false
+    if (typeof removed.respond === 'function') removed.respond(null)
+    this.publishUiRequestsResolved(removed.sessionId, [requestId], PENDING_UI_TERMINATION_REASONS.turnAborted)
+    this.summaryPublisher?.notifySessionChanged(removed.sessionId, 'pending-ui')
+    return true
+  }
+
+  /**
+   * 按来源批量取消 bridge dialog（MF-5 断连收尸）：连接断开/撤销时收尸该来源的全部
+   * 挂起 bridge dialog（current/queued 均由队列与挂起表联动结算），并推进队列。
+   */
+  cancelBridgeDialogsByOrigin(origin: string): number {
+    const ids = [...this.bridgeDialogOrigins.entries()].filter(([, o]) => o === origin).map(([id]) => id)
+    // 顺序契约：先经队列 cancelItem（current 项走 onCurrentCancelled → settle reject——
+    // 队列 promise 以 cancelled 结算），再对剩余挂起表项补 respond(null)。若先 respond
+    // 会把 present() 的 promise resolve(null)（成功形态）抢在 reject 之前——调用方收到
+    // 「取消被当成功」的错误终态。
+    this.dialogQueue.cancelByOrigin(origin)
+    let cancelled = 0
+    for (const id of ids) {
+      if (this.cancelBridgeDialogById(id)) cancelled += 1
+    }
+    return cancelled
+  }
+
+  /**
+   * Host Bridge dialog 请求登记 + dialog 帧广播（C1 对话框域）：与 marker 通道同一挂起
+   * 单表（不形成第二套 pending 表）；respond 钩子由 bridge 侧封装传入（作答/终结均经
+   * 钩子回填 bridge call）。登记后广播 extension.dialog 帧（前端渲染对话框/审批条/表单，
+   * payload = 变体键 + 方法参数，形状契约见 shared protocol extension.dialog）。
+   */
+  registerBridgeDialog(
+    sessionId: string,
+    requestId: string,
+    method: string,
+    payload: Record<string, unknown>,
+    respond: (value: unknown) => void,
+    origin?: string,
+  ): void {
+    this.extensionTimeoutMgr.registerRequest(sessionId, requestId, method, payload, respond)
+    if (origin !== undefined) this.bridgeDialogOrigins.set(requestId, origin)
+    this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
+    if (this.messageBus) {
+      this.messageBus.publish(sessionId, {
+        type: 'extension.dialog' as ServerMessageType,
+        id: this.broker.nextPushId(),
+        payload: payload as never,
+      })
+    }
+  }
+
   clearExtensionTimeoutsForSession(sessionId: string): void {
     this.extensionTimeoutMgr.clearForSession(sessionId)
+    this.releaseLegacyDialogHoldsForSession(sessionId)
+    this.dropDeferredLegacyDialogs(sessionId)
     this.summaryPublisher?.notifySessionChanged(sessionId, 'pending-ui')
+  }
+
+  /** session 级占位批量释放（clearForSession 不返回清单，按 server 侧索引释放）。 */
+  private releaseLegacyDialogHoldsForSession(sessionId: string): void {
+    const ids = this.legacyDialogReleasesBySession.get(sessionId)
+    if (ids === undefined) return
+    for (const id of [...ids]) {
+      const release = this.legacyDialogReleases.get(id)
+      this.legacyDialogReleases.delete(id)
+      release?.()
+    }
+    this.legacyDialogReleasesBySession.delete(sessionId)
+  }
+
+  /**
+   * 挂起中的旧链 dialog 随 session 终结丢弃（从未广播无帧可发；pi 侧 promise 已随
+   * turn/session 事实收敛）。
+   */
+  private dropDeferredLegacyDialogs(sessionId: string): void {
+    this.deferredLegacyDialogs.delete(sessionId)
+    this.offRootFreeHandlers.get(sessionId)?.()
+    this.offRootFreeHandlers.delete(sessionId)
   }
 
   /**
@@ -825,8 +1116,15 @@ export class RuntimeServer implements IMessageBroker {
    * （两壳移除本屏对应审批条/表单）。返回被摘清单（空清单两者均不发——常态 abort 无挂起）。
    */
   invalidatePendingUiRequests(sessionId: string, reason: PendingUiTerminationReason): PendingUIRequestResolved[] {
+    // MF-10：会话级失效时丢弃互斥挂起的旧链 dialog（deferred 补投语义只服务于
+    // 「等待展示」，root 被终结 = 挂起项作废，失效后不再补投弹框）。
+    this.deferredLegacyDialogs.delete(sessionId)
+    this.offRootFreeHandlers.get(sessionId)?.()
+    this.offRootFreeHandlers.delete(sessionId)
     const invalidated = this.extensionTimeoutMgr.invalidatePendingForSession(sessionId)
     if (invalidated.length > 0) {
+      // 旧链占位释放（MF-10 双向互斥）：挂起表摘除即旧链展示终结，root 让位给 bridge 队列。
+      this.releaseLegacyDialogHoldsForSession(sessionId)
       // 失效信令闭环（askuser-float 根治）：非 respond 终结时向发起方 pi 回投 cancelled
       // 应答，settle pi 侧 dialog promise。细节见 deliverCancellationToHostPi。
       this.deliverCancellationToHostPi(sessionId, invalidated, reason)
@@ -863,9 +1161,18 @@ export class RuntimeServer implements IMessageBroker {
    */
   private deliverCancellationToHostPi(sessionId: string, invalidated: PendingUIRequestResolved[], reason: PendingUiTerminationReason): void {
     const client = this.sessionService.getRpcClient(sessionId)
-    if (!client) return
     let undelivered = 0
     for (const req of invalidated) {
+      // C1 对话框域回投分流：respond 钩子在 = bridge 登记的 dialog（作答/终结均经钩子
+      // 回填 bridge call result，value=null = 取消缺省语义，pi 侧工具按取消处理）；
+      // 无钩子 = stdin 通道请求，走既有 sendExtensionUiResponse。
+      if (typeof req.respond === 'function') {
+        req.respond(null)
+        continue
+      }
+      // client 缺席 = 进程已死（promise 已随进程终结），非错误形态：静默跳过不 warn
+      //（原契约不变；bridge 钩子回填不依赖 client 在场）。
+      if (!client) continue
       if (!client.sendExtensionUiResponse(req.requestId, null, req.method)) undelivered++
     }
     if (undelivered > 0) {
@@ -901,6 +1208,24 @@ export class RuntimeServer implements IMessageBroker {
 
   handleCanvasRequest(requestId: string, sessionId: string, action: CanvasMarkerAction | '__malformed__', params: Record<string, unknown>): void {
     this.canvasHandler.handle(requestId, sessionId, action, params)
+  }
+
+  /**
+   * Host Bridge 方法登记（C1 分域迁移）：把 transport 层 handler 接到 runtime 的
+   * MethodRouter（组合根在 setServices 之后调用；返回整批反登记函数）。
+   */
+  registerHostBridgeMethods(registrar: HostBridgeMethodRegistrar): () => void {
+    return registerTransportHostBridgeMethods(registrar, {
+      ...(this.routableHandlers?.artifactFeatureHandler !== undefined
+        ? { artifactFeatureHandler: this.routableHandlers.artifactFeatureHandler }
+        : {}),
+      ...(this.canvasHandler !== undefined ? { canvasHandler: this.canvasHandler } : {}),
+      ...(this.sessionManagerHandler !== undefined ? { sessionManagerHandler: this.sessionManagerHandler } : {}),
+      registerBridgeDialog: (sessionId, requestId, method, payload, respond, origin) =>
+        this.registerBridgeDialog(sessionId, requestId, method, payload, respond, origin),
+      dialogQueue: this.dialogQueue,
+      cancelBridgeDialog: (requestId) => this.cancelBridgeDialogById(requestId),
+    })
   }
 
   /** artifact marker 请求处理入口（由 EventAdapter 旁路 fire-and-forget 调）。 */

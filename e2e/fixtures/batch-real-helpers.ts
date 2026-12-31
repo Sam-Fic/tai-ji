@@ -15,7 +15,7 @@
  *
  * 凭证播种纪律：只读源目录，写侧恒为临时 dataDir（不触碰真实数据目录）。
  */
-import { execFileSync, execSync } from 'node:child_process'
+import { execSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -308,28 +308,26 @@ export function countMemberSleeperProcesses(sleepS: number, tag: string): { coun
   return { count: lines.length, lines }
 }
 
-/** count-engine-shell-processes.mjs JSON 原语（薄壳计数/快照两形态的共用执行步；不可读时抛错——
+/** pi task 子进程快照（argv 含 `subagents/sessions` 会话目录段；ps 不可读降级空集——
  *  降级语义由调用方决定）。 */
-export function engineShellProcessSnapshot(): { count: number; processes: { pid: number; command: string }[] } {
-  const out = execFileSync(
-    process.execPath,
-    [path.join(REPO_ROOT, 'scripts', 'count-engine-shell-processes.mjs')],
-    { encoding: 'utf8', timeout: 10_000 },
-  )
-  return JSON.parse(out) as { count: number; processes: { pid: number; command: string }[] }
-}
-
-/** 引擎宿主薄壳计数（'pi-subagent-cli' / '/engines/' 特征并集）。特征串权威单源 =
- *  scripts/count-engine-shell-processes.mjs；ps/脚本不可读降级 -1 哨兵。基线差分由调用方做
- *  （zcode 常驻单例与测试进程 cmdline 噪声被基线吸收）。 */
-export function countEngineShellProcesses(tag: string): { count: number; lines: string[] } {
+export function piTaskProcessSnapshot(): { count: number; processes: { pid: number; command: string }[] } {
+  let out = ''
   try {
-    const parsed = engineShellProcessSnapshot()
-    return { count: parsed.count, lines: parsed.processes.map((p) => `${p.pid} ${p.command}`) }
+    out = execSync('ps -eo pid=,command=', { encoding: 'utf8', timeout: 10_000 })
   } catch (err) {
-    console.warn(`[${tag}] 引擎宿主计数不可读（降级 -1 哨兵）：${String(err)}`)
-    return { count: -1, lines: [] }
+    console.warn(`[pi-task-proc] ps 不可读（进程核对降级为空集）：${String(err)}`)
+    return { count: 0, processes: [] }
   }
+  const processes = out.split('\n').flatMap((line) => {
+    const trimmed = line.trim()
+    const sep = trimmed.indexOf(' ')
+    if (sep <= 0) return []
+    const pid = Number.parseInt(trimmed.slice(0, sep), 10)
+    if (!Number.isFinite(pid)) return []
+    const command = trimmed.slice(sep + 1).trim()
+    return command.includes('subagents/sessions') ? [{ pid, command }] : []
+  })
+  return { count: processes.length, processes }
 }
 
 /** 真机 app 就绪三连（窗口标题 / runtime 端口 / extensions resolver）。返回 runtime 端口。 */

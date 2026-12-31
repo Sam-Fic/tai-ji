@@ -63,6 +63,12 @@ export interface ChatViewDeps {
   /** session 是否有「正在提交直发」的 pendingSend 瞬时态（chat store 派生视图，UserBubble
    *  submitEdit 双发锁消费——D3：防 send 与 editAndResend 并发覆盖 pendingDirectSends） */
   isPendingSend: (sessionId: string) => boolean
+  /**
+   * session 是否处于自动重试中（chat store retryStates 派生视图；auto-retry-aggregate
+   * 方案 A：过程卡卡头在 retryCount>0 段上的 warn「重试中」胶囊数据源）。optional，同
+   * speakStateOf 族：未 provide（测试 mock 壳）时卡头不渲染重试中胶囊，其余不受影响。
+   */
+  isRetrying?: (sessionId: string) => boolean
   /** 取 session 的相对资源解析基准目录（session cwd，与工厂内 resourceBaseDir env 装配
    *  同源同层查询）。MarkdownRenderer ④路相对链接点击的 props 缺省 fallback——设计
    *  markdown-html-sanitize-render D4 双通道矩阵：props 覆盖优先（drawer 文件目录语义），

@@ -30,10 +30,10 @@
  *  - subagent-workflow 额外含 workflows/ + agents/
  *    （内置 workflow 脚本与内置 10 角色资产，u1-staged 起源在 packages/subagent-core/，
  *    见下方 WORKFLOW_DIR_PACKAGES / AGENTS_DIR_PACKAGES 常量注释）
- *  - plan 额外含 templates/（内置计划模板 .md，<available-plans> 清单注入与
+ *  - goal（W3 合并包，承载原 plan）额外含 templates/（内置计划模板 .md，<available-plans> 清单注入与
  *    select-template 数据源，登记与缺失后果见 scripts/lib/staged-asset-dirs.mjs
  *    登记表注释）
- *  - base-tool-enhance 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
+ *  - base-tools 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
  *    随拷贝保留，登记与缺失后果见同一登记表注释）
  *
  * external 边界权威源：pi binary virtualModules 实测（真机加载探针：pi -ne --mode rpc
@@ -56,7 +56,7 @@
  * Usage: node scripts/bundle-extensions.mjs
  */
 import { build } from "esbuild";
-import { readFile, writeFile, copyFile, cp, mkdir, stat, rm, chmod, readdir } from "node:fs/promises";
+import { readFile, writeFile, copyFile, cp, mkdir, stat, rm, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,10 +87,6 @@ const STAGED_ROOT = join(REPO_ROOT, "apps/electron/resources/extensions/@zhushan
  * 拷贝，chunk 随目录自然入包，无需单独登记。
  */
 const SHARED_CHUNK_DIR = "_shared";
-/** 引擎包 staged 根（W9，设计 §3.7 Electron 打包态：apps/electron/resources/engines/<id>/）。 */
-const ENGINES_STAGED_ROOT = join(REPO_ROOT, "apps/electron/resources/engines");
-/** 引擎包源码目录前缀（packages/ 下，设计 §3.7「引擎包落位 packages/」）。 */
-const PACKAGES_DIR = join(REPO_ROOT, "packages");
 
 /**
  * pi 运行时 virtualModules — external（pi 进程注入，staged 不自带）。
@@ -103,17 +99,7 @@ const EXTERNAL = [
 	"typebox/*",
 	"@sinclair/typebox",
 	"@sinclair/typebox/*",
-	// W9 边界（设计 §3.7 external 边界加引擎包）：引擎 CLI 包是「被 spawn 的独立进程」，
-	// 不是可链接库——extension bundle 静态 import 它们属打包配置回归，external 化使
-	// 任何误 import 在 staged 运行期报 Cannot find module（fail-fast）而非静默内联。
-	"@zhushanwen/pi-subagent-cli",
-	"@zhushanwen/zcode-subagent-cli",
-	// undici 按宿主运行时解析（不内联）：内联 npm undici 7.28.0 副本曾在打包版 pi
-	// （Bun）下 fetch 读 chunked 流式响应体永不产块（2026-10-22 事故，LLM SSE 请求
-	// 挂死 20 分钟）。external 后 Node 宿主解析 node_modules npm 副本、Bun 宿主解析
-	// 二进制内置副本（探针指纹实测：49 导出、无 Socks5ProxyAgent、fetch + ProxyAgent
-	// + Agent(family:4) 流式均正常）。消费方 network-proxy 的能力差异处理见其
-	// dispatcher.ts 头注副本策略段。
+	
 	"undici",
 ];
 
@@ -125,10 +111,6 @@ const EXTERNAL = [
  * external，打包版引擎启动即 ERR_MODULE_NOT_FOUND（Cannot find package 'typebox'），
  * 表现为 subagent 引擎 pi 全程启动失败。因此引擎包必须内联 typebox。
  */
-const ENGINE_EXTERNAL = EXTERNAL.filter(
-	(m) => m !== "typebox" && !m.startsWith("typebox/") && !m.startsWith("@sinclair/typebox"),
-);
-
 /** 包名 @zhushanwen/pi-<x> → 源码目录 extensions/<group>/<x>/（group = taiji | universal，见 docs/extensions/extension-conventions.md 分组约定） */
 function srcDirFor(pkgName) {
 	const short = pkgName.replace(/^@zhushanwen\/pi-/, "");
@@ -198,13 +180,13 @@ const QUOTA_WATCH_CLI_ENTRY = join(
 	REPO_ROOT,
 	"extensions",
 	"universal",
-	"provider-aggregation",
+	"provider",
 	"src",
 	"quota-watch",
 	"cli",
 	"cli-main.ts",
 );
-const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider-aggregation", "quota-watch-cli.js");
+const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider", "quota-watch-cli.js");
 
 const SUBAGENT_CORE_WORKFLOWS_DIR = join(REPO_ROOT, "packages", "subagent-core", "workflows");
 const WORKFLOW_DIR_PACKAGES = new Set(["subagent-workflow"]);
@@ -293,14 +275,14 @@ async function copyTemplatesDir(srcDir, outDir, extraAssets) {
 	const src = join(srcDir, "templates");
 	if (!existsSync(src)) {
 		throw new Error(
-			`templates dir missing: ${src}（plan 包内置模板资产缺失 = 打包配置回归）`,
+			`templates dir missing: ${src}（goal 包内置模板资产缺失 = 打包配置回归）`,
 		);
 	}
 	await cp(src, join(outDir, "templates"), { recursive: true });
 	extraAssets.push("templates/");
 }
 
-// base-tool-enhance 可执行脚本目录：bin/taiji-fg-wrap 整目录拷到 staged 包根（bundle
+// base-tools（原 base-tool-enhance）可执行脚本目录：bin/taiji-fg-wrap 整目录拷到 staged 包根（bundle
 // 形态路径探测由 bash-tool.ts resolveFgWrapScriptPath 同级 existsSync 完成）。与
 // templates 性质差异 = 可执行脚本：node fs.cp 底层 copyFile 保留源文件 mode，包装脚本
 // 的 0755 可执行位随拷贝携带（builtin-ext-bundle.test.mjs 有可执行位断言钉住——丢位
@@ -310,7 +292,7 @@ async function copyBinDir(srcDir, outDir, extraAssets) {
 	const src = join(srcDir, "bin");
 	if (!existsSync(src)) {
 		throw new Error(
-			`bin dir missing: ${src}（base-tool-enhance 包包装脚本资产缺失 = 打包配置回归）`,
+			`bin dir missing: ${src}（base-tools 包包装脚本资产缺失 = 打包配置回归）`,
 		);
 	}
 	await cp(src, join(outDir, "bin"), { recursive: true });
@@ -421,6 +403,11 @@ async function bundleAllExtensions() {
 			target: "node18",
 			sourcemap: true,
 			keepNames: true,
+			// 压缩 JS 文本（pi loader 的 jiti 冷缓存瓶颈 = Babel 转换产物文本，体积减半即
+			// 转换开销减半；keepNames 保留函数/类名防 constructor.name/stack 依赖断裂。
+			// 实测 23 包 + _shared 3.87→1.92 MiB，冷/热启动 RSS -9%、ready -6%~10%，
+			// 功能核对 get_commands=33 / todo 成功 / extensionErrors=0）。
+			minify: true,
 			external: EXTERNAL,
 			outdir: STAGED_ROOT,
 			chunkNames: `${SHARED_CHUNK_DIR}/chunk-[hash]`,
@@ -449,7 +436,7 @@ async function bundleAllExtensions() {
  */
 async function bundleQuotaWatchCli() {
 	console.log("");
-	console.log("=== bundle quota-watch CLI (provider-aggregation bundled watcher) ===");
+	console.log("=== bundle quota-watch CLI (pi-provider bundled watcher) ===");
 	const result = await build({
 		entryPoints: [QUOTA_WATCH_CLI_ENTRY],
 		bundle: true,
@@ -525,8 +512,6 @@ async function main() {
 	await rm(STAGED_ROOT, { recursive: true, force: true });
 	await mkdir(STAGED_ROOT, { recursive: true });
 
-	await rm(ENGINES_STAGED_ROOT, { recursive: true, force: true });
-	await mkdir(ENGINES_STAGED_ROOT, { recursive: true });
 
 	console.log("=== bundle-extensions: esbuild multi-entry build with shared chunks ===");
 	console.log(`staged root: ${STAGED_ROOT}`);
@@ -578,7 +563,6 @@ async function main() {
 
 	await bundleQuotaWatchCli();
 
-	await bundleEngines();
 
 	// C-ext-31 门禁：pi 子树 bundle 禁含 @taiji/shared 的 C-proc-26 准入检查代码——
 	// 打包态 pi/引擎进程没有 TAIJI_AGENT_PACKAGED，该检查进入 bundle 即 subagent 全灭
@@ -588,86 +572,11 @@ async function main() {
 	// verify-staged-extensions.mjs --engines-dir 逐平台产物再拦一道。
 	// 接线由 scripts/__tests__/builtin-ext-bundle.test.mjs 源码文本断言锁定。
 	assertNoPiEnvAdmissionGuard(
-		await collectPiEnvAdmissionGuardViolations([STAGED_ROOT, ENGINES_STAGED_ROOT]),
+		await collectPiEnvAdmissionGuardViolations([STAGED_ROOT]),
 		"[bundle-extensions] staged bundle 门禁红灯：",
 	);
 	console.log(`  pi-env admission guard: ✓ clean（C-ext-31）`);
 }
 
-/**
- * W9 引擎包 staging（设计 §3.7 Electron 打包态）：packages/*-subagent-cli（带
- * taiji.subagentEngine manifest 的包，动态发现不枚举）bundle 成自包含
- * apps/electron/resources/engines/<id>/：
- *  - index.js（src/main.ts bundle，SDK 等 value dep 全部 inline；带 node shebang +
- *    chmod 0755——发现器 canExecute 检查 + 独立安装形态直接可执行）
- *  - package.json（manifest 原样保留 + bin 改指 ./index.js；源码 package.json 不动）
- * electron-builder.yml extraResources 增该目录（resources/engines → engines）；
- * runtime 侧 engine-roots.ts 推导该位置并经 env TAIJI_AGENT_ENGINE_ROOTS 显式注入
- * （绝对路径，不 cwd 探测——防用户 repo 预置同名目录冒充）。
- */
-async function bundleEngines() {
-	console.log("");
-	console.log("=== bundle engines: subagent CLI packages ===");
-	const enginePkgs = [];
-	for (const entry of await readdir(PACKAGES_DIR, { withFileTypes: true })) {
-		if (!entry.isDirectory()) continue;
-		const pkgJson = join(PACKAGES_DIR, entry.name, "package.json");
-		if (!existsSync(pkgJson)) continue;
-		const pkg = JSON.parse(await readFile(pkgJson, "utf8"));
-		if (pkg["taiji"]?.["subagentEngine"]?.id) {
-			enginePkgs.push({ srcDir: join(PACKAGES_DIR, entry.name), pkg });
-		}
-	}
-	if (enginePkgs.length === 0) {
-		throw new Error(
-			"no engine packages found under packages/ (expected packages/*-subagent-cli with taiji.subagentEngine manifest — W5/W7 deliverables missing = packaging regression)",
-		);
-	}
-
-	for (const { srcDir, pkg } of enginePkgs) {
-		const manifest = pkg["taiji"]["subagentEngine"];
-		const id = manifest.id;
-		const entry = join(srcDir, "src", "main.ts");
-		if (!existsSync(entry)) {
-			throw new Error(`engine entry not found: ${entry}（引擎包缺 src/main.ts）`);
-		}
-		const outDir = join(ENGINES_STAGED_ROOT, id);
-		await mkdir(outDir, { recursive: true });
-		const result = await build({
-			entryPoints: [entry],
-			bundle: true,
-			format: "esm",
-			platform: "node",
-			target: "node22",
-			sourcemap: true,
-			keepNames: true,
-			external: ENGINE_EXTERNAL,
-			outfile: join(outDir, "index.js"),
-			banner: { js: "#!/usr/bin/env node" },
-			logLevel: "warning",
-		});
-		await chmod(join(outDir, "index.js"), 0o755);
-
-		// staged manifest：bin 解析目标改指 bundle 产物；manifest 其余字段原样
-		//（发现器只读 manifest 不执行——安全立场见设计 §3.7）。
-		const staged = {
-			name: pkg.name,
-			version: pkg.version,
-			type: "module",
-			bin: { [manifest.bin]: "./index.js" },
-			"taiji": { subagentEngine: manifest },
-		};
-		await writeFile(
-			join(outDir, "package.json"),
-			JSON.stringify(staged, null, 2) + "\n",
-			"utf8",
-		);
-
-		const jsStat = await stat(join(outDir, "index.js"));
-		const warn = result.warnings.length ? ` (${result.warnings.length} warnings)` : "";
-		console.log(`  ${id}: index.js ${fmtSize(jsStat.size)} (bin ${manifest.bin})${warn}`);
-	}
-	console.log(`  staged root: ${ENGINES_STAGED_ROOT}`);
-}
 
 main();

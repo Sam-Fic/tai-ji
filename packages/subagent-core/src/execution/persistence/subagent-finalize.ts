@@ -23,11 +23,11 @@ import { bestEffort, bestEffortPiCall } from "../assembly/best-effort.ts";
 // [subagent-observability u3] 回合结束事实字段类型（FailureCause 权威 = SDK 协议词表家址；
 // TURN_TERMINAL_STOP_REASONS = 回合结束停因写入值域锚）。
 import { TURN_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
-import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
-import type { AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
+import type { AgentUsageTotal, FailureCause } from "../pi/types.ts";
 import { completeLegacyClosed } from "./subagent-execution.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { SubagentStore } from "./subagent-store.ts";
+import type { SubagentTurnWriteGate } from "./subagent-store-turns.ts";
 // [B2 反查原语共享] findSessionFileBySubagentIdentity 本体已提为 session-file-lookup
 // 共享模块（store 读侧惰性反查回填同源消费）——本文件只保留终态链序言接线。
 import { findSessionFileBySubagentIdentity } from "./session-file-lookup.ts";
@@ -240,7 +240,7 @@ export type SubagentTurnSettlementOutcome =
   | {
       kind: "success";
       content: string;
-      engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
+      stopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
       promptDisposition?: "started" | "queued" | "handled";
       usage?: AgentUsageTotal;
       retryAttempts?: number;
@@ -250,7 +250,7 @@ export type SubagentTurnSettlementOutcome =
   | {
       kind: "failed";
       reason: string;
-      engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
+      stopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
       failure?: FailureCause;
       promptDisposition?: "started" | "queued" | "handled";
       usage?: AgentUsageTotal;
@@ -280,16 +280,18 @@ export async function settleTurnToIdle(
   deps: FinalizeDeps,
   record: SubagentState,
   outcome: SubagentTurnSettlementOutcome,
-): Promise<void> {
+  gate?: SubagentTurnWriteGate,
+): Promise<boolean> {
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportSessionTransition entry 上报；⑩ stopReason
   // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，
   // session-reader manifest 直读主路径数据源），见 subagent-store.settleTurn 方法头）。
-  // 返回 false = 子代理不在 store 内存（debug 留痕，无副作用）——两构造性调用点
-  //（Continuation 回合末分流 / settleOneShotTurn SP-5）的子代理均在内存，false 即
-  // 调用方 bug，留痕足够。
-  deps.store.settleTurn(record.id, outcome);
+  // 返回值 = store.settleTurn 的布尔结论：false = 未落定（record 不在内存 / CAS 拒绝 /
+  // pending-hold 挂起）——调用方必须据此跳过完成通知等收尾副作用（MF-3：held 是回合
+  // 未落定，result / turnIndex / turn-ended 事件 / 通知均不发生）。
+  const settled = deps.store.settleTurn(record.id, outcome, gate);
 
   // [W4 发射点②] pending 注销（进程已死，从活跃后代差集移除）已随 U5 收尾进
   // settleTurn 簿记⑧——SubagentService 构造点经 setPendingUnregister 注入
   // notifyHost.emitPendingUnregister，本编排层不再双轨重复发射。
+  return settled;
 }

@@ -16,8 +16,17 @@
  * 纯数据 + 纯函数，零外部依赖（仅同包 state-machine 契约——词表与 coerceState 判定），与 state-machine.ts（纯契约模块）
  * 刻意分文件——legacy 读取规则有自己的退役时钟，不混入长期契约范围。
  */
-import { PLAN_MACHINE } from './state-machine'
 import type { PlanLifecycleState } from './state-machine'
+import { PLAN_LIFECYCLE_STATES } from './state-machine'
+import type { PlanDocMeta } from '../../core/types'
+
+/**
+ * wire 视图值域 = 完整 8 值冻结词表（MF-1 修后口径）：本函数是 wire 层读侧，`revising`
+ * / `dispatching` 原样透传（旧会话升级不丢状态；wire 读侧不收窄——8→5 领域收窄只在
+ * pi-goal `applyPlanStateEntry` 域边界，goal E3 恢复按 wire 原值分流）；wire→领域
+ * 映射点仅在写侧域内，禁止在跨层共享 wire reader 内收窄。
+ */
+export type PlanLifecycleStateRead = PlanLifecycleState
 
 /**
  * plan-state entry 的 customType（pi appendEntry custom entry 判别键）。磁盘形态冻结：
@@ -38,9 +47,13 @@ export const PLAN_STATE_CUSTOM_TYPE = 'plan-state'
 export function readLifecycleState(
   data: { state?: unknown; reviewState?: unknown },
   isActive: boolean,
-): PlanLifecycleState {
-  const coerced = PLAN_MACHINE.coerceState(data.state)
-  if (coerced !== null) return coerced
+): PlanLifecycleStateRead {
+  const raw = data.state
+  if (typeof raw === 'string' && (PLAN_LIFECYCLE_STATES as readonly string[]).includes(raw)) {
+    // wire 层原样透传（含 revising/dispatching 旧值）；includes 词表守卫是运行时白名单，
+    // TS 不随 includes 收窄，此处 cast 安全（raw 已验为词表成员）。
+    return raw as PlanLifecycleStateRead
+  }
   if (data.reviewState === 'awaiting') return 'reviewing'
   if (data.reviewState === 'revising') return 'revising'
   return isActive ? 'planning' : 'idle'
@@ -56,4 +69,28 @@ export function readResumeHint(
 ): 'resubmit' | undefined {
   if (data.resumeHint === 'resubmit') return 'resubmit'
   return data.reviewStateSource === 'resubmit' ? 'resubmit' : undefined
+}
+
+/**
+ * plan-state entry 的 docs 读取（读方①②共用单源）：逐项白名单重建 PlanDocMeta。
+ * 规则：fileName/absPath 非 string 丢弃；sourceSkill 非 string 归 ''；version 非 number 归 1；
+ * artifactId 仅 string 且非空时透传（缺失不落键——旧 entry 输出四字段与旧读侧逐字同构）。
+ */
+export function readPlanDocMetas(input: unknown): PlanDocMeta[] {
+  if (!Array.isArray(input)) return []
+  const out: PlanDocMeta[] = []
+  for (const item of input) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const d = item as Record<string, unknown>
+    if (typeof d.fileName !== 'string' || typeof d.absPath !== 'string') continue
+    const meta: PlanDocMeta = {
+      fileName: d.fileName,
+      absPath: d.absPath,
+      sourceSkill: typeof d.sourceSkill === 'string' ? d.sourceSkill : '',
+      version: typeof d.version === 'number' ? d.version : 1,
+    }
+    if (typeof d.artifactId === 'string' && d.artifactId !== '') meta.artifactId = d.artifactId
+    out.push(meta)
+  }
+  return out
 }

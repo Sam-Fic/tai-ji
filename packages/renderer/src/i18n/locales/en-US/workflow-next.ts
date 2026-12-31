@@ -47,6 +47,30 @@ export default {
       tree: 'Session tree collapsed',
       owner_process_exited: 'Owner process exited',
     },
+    /** Detail view mode switch aria-label (blueprint DAG default; falls back to list without topology) */
+    viewModeAria: 'Step view mode',
+
+    /** Segmented view options */
+    viewDag: 'DAG',
+    viewList: 'List',
+
+    /** DAG canvas zoom (fit-width baseline + wheel/buttons) */
+    dagZoomIn: 'Zoom in',
+    dagZoomOut: 'Zoom out',
+    dagFit: 'Fit to window',
+    dagBackToFit: 'Back to overview',
+    dagZoomHint: 'Scroll to zoom · drag to pan',
+
+    /** DAG call-point card and stage copy */
+    dagCallPointPlaceholder: 'Not triggered · 0 instances',
+    dagCallPointUntriggered: 'Not triggered',
+    dagCallPointInstances: '{n} instances',
+    dagCallPointFailed: '{n} failed',
+    dagClusterStageSub: 'Stage {order} · {count} call points',
+    dagClusterStageScript: 'Stage {order} · script only',
+    dagDefaultPhase: 'Default phase',
+    dagNoCallPoints: 'This run script has no static call points',
+    dagNoCallPointsHint: 'Pure gate scripts have no agent/effect calls to draw',
     /** Operation button labels (vocabulary = WORKFLOW_RUN_ACTIONS four values) */
     op: {
       stop: 'Stop',

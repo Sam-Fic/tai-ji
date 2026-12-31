@@ -34,7 +34,7 @@ import { performance } from "node:perf_hooks";
 import { SubagentStore } from "@zhushanwen/subagent-core";
 import { INDEX_FILENAME } from "@zhushanwen/subagent-core/execution/persistence/sessions-index.ts";
 import type { SubagentView } from "@zhushanwen/subagent-core";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 const DEFAULT_WORKERS = 3;
 const DEFAULT_ITERS = 20;

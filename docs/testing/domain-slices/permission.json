@@ -1,14 +1,16 @@
 {
   "name": "permission",
-  "summary": "工具审批权限（extensions/universal/permission 整包 + ui 审批弹窗 PermissionRequestDialog + shared plugin-permission-map；runtime 无专属放行测试）",
+  "summary": "工具审批权限（extensions/universal/permission 整包，含 W7 并入的 ask-user 子上下文：ask_user 工具 + 统一提问表单协议 + ui 审批弹窗 PermissionRequestDialog + shared plugin-permission-map；runtime 无专属放行测试）",
   "layers": [
     "extension",
     "ui",
-    "shared"
+    "shared",
+    "protocol"
   ],
   "scope": {
     "extension": [
-      "extensions/universal/permission/**"
+      "extensions/universal/permission/**",
+      "extensions/universal/permission/src/ask-user/**"
     ],
     "ui": [
       "packages/ui/src/extension-host/PermissionRequestDialog.vue",
@@ -17,11 +19,16 @@
     ],
     "shared": [
       "packages/shared/src/plugin-permission-map.ts"
+    ],
+    "protocol": [
+      "packages/extension-protocol/src/extensions/ask-user/**"
     ]
   },
   "tests": [
     "extensions/universal/permission/**",
-    "packages/ui/src/extension-host/__tests__/PermissionRequestDialog.test.ts"
+    "packages/ui/src/extension-host/__tests__/PermissionRequestDialog.test.ts",
+    "extensions/universal/permission/src/ask-user/**",
+    "packages/extension-protocol/src/extensions/ask-user/**"
   ],
   "sharedBy": {},
   "contracts": [],

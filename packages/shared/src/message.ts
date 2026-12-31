@@ -524,7 +524,7 @@ export type BackgroundBashEndReason = 'natural' | 'timeout'
 /**
  * background-bash 完成通知的结构化 details（D1 schema）。
  *
- * 生产端：extensions/universal/base-tool-enhance/src/background/notify.ts（后台任务退出
+ * 生产端：extensions/universal/base-tools/src/enhance/background/notify.ts（后台任务退出
  * 事件检测终态 → pi.sendMessage(customType:"background-bash") 时附 details）。content 模板字符串
  * 保持原文（triggerTurn:true 的载荷给 LLM 接力），结构化字段只服务渲染。
  */
@@ -750,7 +750,7 @@ export interface QuotaWatchFinishedNotify {
 /**
  * 防御性解析 customType:"quota-watch:finished" 的 details → 完成通知三态。
  *
- * 生产端：extensions/universal/provider-aggregation/src/quota-watch/deliver.ts
+ * 生产端：extensions/universal/provider/src/quota-watch/deliver.ts
  * buildWatchDetails（details = {sessionId, providerId, reason, untilMs, expectedResetAt,
  * fiveHour}，契约 = contracts/quota-watch__finished）。
  *
@@ -1086,4 +1086,18 @@ export interface Message {
    * 不参与「live ≡ reload」等价性断言。
    */
   liveOnly?: boolean
+  /**
+   * 已被 pi 恢复机制省略的中间失败标记（auto-retry-aggregate 方案 A）。
+   *
+   * pi 自动重试链路（_prepareRetry）对失败 attempt 落盘的 error message entry 追加
+   * context_edit{targetId, replacement:null}（toolResult 同理）——该失败已被 pi 从模型
+   * 上下文省略并将自动重试，不是终态失败。reducer（applyEntry case 'context_edit'）
+   * 把匹配的 error assistant Message 打上本标记；error 原文保留在 error 字段供详情
+   * 查看。渲染层（expandAssistantBlocks）据此产 retry 过程块而非 error text 块——
+   * 红字正文块不再切断过程段，中间失败尝试并入过程聚合卡（成功不留痕、展开可追溯）。
+   * 终态失败（重试耗尽 / 不可重试）无 context_edit → 无本标记 → 保持 error 红行。
+   * live（尾读确认帧喂 reducer）与 reload（mapSessionEntries 透传 context_edit）
+   * 两链共用同一标记点，live ≡ reload。
+   */
+  retryOmitted?: boolean
 }

@@ -8,19 +8,22 @@
 //   - TUI 只读子代理/Details 快照，永不持有可变引用
 
 import type { GuiRenderResult } from "@zhushanwen/extension-protocol";
-// [§2.3/§2.4] SDK 契约类型：本文件仍直接使用的只有 WorktreeHandle（SubagentView 等
-// 剩余族的字段）；Turn / ToolCall / AgentUsageTotal / AgentFailureKind 随子代理聚合与
-// SubagentResult 迁入 execution/domain/subagent-model.ts，由那里直接从 SDK 取——本文件对它们
-// 仅保留 re-export（见下方 SDK re-export 块）。
-import type { WorktreeHandle } from "@zhushanwen/subagent-engine-sdk";
+
 import type { ModelInfo } from "./model-resolver.ts";
 
 // [§2.4/D2] 领域词汇与聚合的权威路径 = execution/domain/（本文件不再 re-export）
-import type { SubagentStatus, SubagentOrigin, SubagentClosedReason, TurnOutcome, SubagentProjectedOutcome, SubagentStopReason } from "../domain/subagent-types.ts";
+import type { SubagentStatus, SubagentOrigin, SubagentClosedReason, TurnOutcome, SubagentProjectedOutcome, SubagentStopReason, TURN_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
 // [subagent-model-switch §6.2] SubagentView.modelOverride 的载荷类型（与
 // SubagentState.modelOverride 同源——领域词汇权威在 domain/subagent-model.ts）。
 import type { ModelOverride, SubagentModelSource } from "../domain/subagent-model.ts";
-import type { FailureCause, AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
+import type { FailureCause, AgentUsageTotal } from "../pi/types.ts";
+
+export interface WorktreeHandle { // oe-exempt:20261229:framework:worktree 句柄值对象（原 SDK 契约类型收口，单实现常态）
+  readonly path: string;
+  readonly branch: string;
+  readonly baseCommit: string;
+  readonly mainCwd: string;
+}
 
 
 
@@ -65,28 +68,12 @@ import type { FailureCause, AgentUsageTotal } from "@zhushanwen/subagent-engine-
 // ============================================================
 // Agent 事件流（Core → 子代理的唯一更新驱动）
 // ============================================================
-
-// [S4 簇 3 收编] 事件流契约类型单源化（type-only）：AgentEvent / AgentUsage /
-// AgentUsageTotal / ToolCallResult / ToolCall / InternalToolCall / Turn 的本地定义
-// 已删除，自 @zhushanwen/subagent-engine-sdk re-export（SDK protocol/contract-types.ts
-// 是类型闭包 SSOT，core 反向 re-export 保上层消费方——import 方路径零改动；
-// shared/agent-event.ts 转发层链条保持）。结构等价由 protocol-closure.test.ts
-// 断言族检查。
 //
-// AgentEvent 语义锚定（SDK 侧注释指向本处的对照权威源，勿删）：
+// AgentEvent 语义锚定：
 //   - Pi session.subscribe 上报的事件。Runtime 把它喂给 updateFromEvent。
 //   - 设计：AgentEvent 携带 updateFromEvent 收尾进子代理所需的**全部数据**——
 //     tool_end 带 result（供 turn.toolCalls 存完整 ToolCall），无需翻译层旁路累积。
-//
-//   ACP 词汇对照（D11 注记级校准，零行为变更；新引擎实现者按本表对齐语义）：
-//     text_delta / thinking_delta ↔ ACP content blocks（text / thinking）
-//     tool_start / tool_end      ↔ ACP tool_call / tool_call_update
-//     turn_end / message_end     ↔ ACP prompt turn 终态（stop_reason + usage）
-//     compaction                 ↔ ACP session/compaction
-//     activity                   ↔ 无 ACP 对应（协议内生活性信号：reducer no-op、
-//                                 不落运行日志，仅供无进展守护刷新判活）
-//   本协议以 pi 为语义锚点（D3）——命名不迁移，对照表仅保证未来 AcpEngine 适配器
-//   与跨引擎 trace 映射的翻译成本最低。
+//   本协议以 pi 为语义锚点——命名不迁移。
 export type {
   AgentEvent,
   AgentUsage,
@@ -95,7 +82,7 @@ export type {
   ToolCall,
   ToolCallResult,
   Turn,
-} from "@zhushanwen/subagent-engine-sdk";
+} from "../pi/types.ts";
 
 /**
  * eventLog 条目（getEventLog 派生产出的元素）。所有字段 readonly。
@@ -144,10 +131,7 @@ export interface DisplayItem {
 // 本 section 先声明 SubagentState 的组成值对象（WorktreeHandle / AliveClaim /
 // PatchResult 等），SubagentState 本体及其文档注释在 section 末尾。
 
-// [S4 簇 3 收编] WorktreeHandle 本地定义已删除，自 SDK re-export（原为结构等价
-// 副本，单源化后 SDK contract-types 是唯一定义点；「仅 worktree:true 时持有、
-// Object.freeze 检查不可变」的语义注释见消费方 worktree-manager）。
-export type { WorktreeHandle } from "@zhushanwen/subagent-engine-sdk";
+
 
 
 /** git diff patch 结果。 */
@@ -300,18 +284,6 @@ export interface ExecuteOptions {
    * （G3：originFields × groupId 双收在 createRegisteredRecord fail-fast）。
    */
   groupId?: string;
-  // [collect 退役] 原 collect 字段（sync 批通知路由选项，U1 foundation）已随批机制
-  // 整体删除——批量派发的并行聚合通道是 subagent_start 的 group 组追加机制
-  // （subagent-domain-redesign M3：subagent_batch 已退役），完成通知恒为逐条 async
-  // 投递。pi 对未知字段静默放行，存量调用形态的 collect 值不进本选项。
-  /**
-   * 实际执行引擎 id（P4 路由留痕）：pi 引擎由 PiEngine.run 在还原 opts 时写入；
-   * 缺省（历史调用方不设）= pi 派生视图。createRegisteredRecord 读入子代理 identity。
-   */
-  engine?: string;
-  // 注：fork 深度不从外部传入（曾暴露 parentForkDepth，改用 ALS 后 execute 内部从调用链派生，
-  // 公开字段成为死字段误导调用方，已移除）。深度限制检查见 session-runner.ts 内部 RunOptions.parentForkDepth
-  // （与历史残留的 types.ts RunOptions 同名不同 interface——后者已删除）。
 }
 
 /**
@@ -400,9 +372,8 @@ export interface SubagentListItem {
  * 侧（renderer lastTurn 展示通道）暂不承载，出现透传需求时 shared 同批加字段。
  */
 export interface SubagentLastTurnView {
-  /** 引擎停因原值（string 跨进程契约；undefined = 无停因——被接管回合）。 */
-  engineStopReason?: string;
-  /** 失败分类（收尾边沿一次产出）。undefined = 无失败发生。 */
+  /** 回合停因引擎原值（值域 = TURN_TERMINAL_STOP_REASONS；legacy completed/failed 不经本通道）。 */
+  stopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
   failure?: FailureCause;
   /** pi 接管三态（handled = 被接管——引擎未执行）。undefined = 无 disposition 事实。 */
   promptDisposition?: "started" | "queued" | "handled";
@@ -713,56 +684,7 @@ export interface SubagentView {
    */
   /** fork 模式下的 worktree handle。 */
   worktreeHandle?: WorktreeHandle;
-  /**
-   * 实际执行引擎 id（P4 路由留痕）。缺省 = pi 派生视图（存量子代理零迁移）；
-   * GUI 警告条/引擎标记的数据源之一。
-   */
-  engine?: string;
-  /**
-   * 引擎自描述定位符（U1：EngineHandleData 的持久化消费方子集，引擎无关——
-   * sessionRef 整体透传不枚举内部键）。read 降级链①级的数据源（runtime
-   * subagent-engine-history）；缺省 = pi（走 JSONL 直读链）。
-   * [引擎运行日志退役] eventsPath 字段删除。
-   */
-  engineHandle?: { sessionRef: Record<string, string> };
-  // [modeless 波3·已删除字段] collectMode 快照派生视图随字段消亡删除（读侧丢弃，
-  // 存量 entry 残留键零迁移）。
-  // [B4 已删除字段] batchFinalized（离开批终局标记）派生视图随退役删除：无写点、
-  // 存量标注不再反查上浮；旧 entry 残留键读侧自然忽略（读容忍位 = subagent-model.ts）。
 }
-
-// ============================================================
-// 配置（global + session）
-// ============================================================
-
-/**
- * 全局配置（~/.pi/agent/subagents/config.json）。
- *
- * 模型解析已退化为「主 agent model 优先，仅 override 时查 registry」——
- * 不再有 category/fallback/yolo 字段。并发上限已删除（用户裁决：子代理并发不限制），
- * 旧 config.json 中的 maxConcurrent / categories / fallback 等字段读取时忽略。
- * [collect 退役] 原 collectSync 节随 sync 批机制删除，残留键读取时忽略（零迁移）。
- */
-export interface SubagentsGlobalConfig {
-  version: number;
-  /**
-   * 全局默认执行引擎（D9 三层优先级的最底层：调用参数 > agent frontmatter > 本值）。
-   * 缺省 'pi'（P4 路由层 DEFAULT_ENGINE_ID）。加载期只做类型校验，注册表校验归路由层。
-   */
-  defaultEngine?: string;
-  /**
-   * 每引擎默认模型偏好（engine-provider-unification D5：键 = engineId，
-   * 值 = 模型全 ref，zcode 形态 `providerId/modelId`）。写入时校验 ref ∈ 引擎
-   * 模型清单；加载期只做形态校验（沿 defaultEngine 同判，注册表校验归消费层）。
-   * 派发消费走派发时点直读（D6，见 config.ts readEngineDefaults），不经
-   * ModelConfigService 进程缓存。
-   */
-  engineDefaults?: Record<string, string>;
-}
-
-// ============================================================
-// 只读快照（TUI 消费，永不 mutate）
-// ============================================================
 
 /**
  * 子代理的只读视图。store.snapshot() 返回。

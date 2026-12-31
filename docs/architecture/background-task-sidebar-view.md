@@ -59,7 +59,7 @@ AI 继续干别的；测试在后台跑
 
 | 数据范围 | 位置 | 新鲜度 | 缺陷（对 UI 而言） |
 |---|---|---|---|
-| pi 进程内单例表 | `extensions/universal/base-tool-enhance/src/background/task-store.ts:42`（模块级 Map，无订阅 API；:16-29 为 D6-en 不变量注释块） | 实时 | 不出进程；他进程/重启前的任务不在表内 |
+| pi 进程内单例表 | `extensions/universal/base-tools/src/enhance/background/task-store.ts:42`（模块级 Map，无订阅 API；:16-29 为 D6-en 不变量注释块） | 实时 | 不出进程；他进程/重启前的任务不在表内 |
 | registry.json | `<piAgentDir>/base-tool-enhance/<sessionId>/registry.json`（extension 侧统一写入口 `registry.ts:179`；runtime reaper 写 orphaned `background-task-reaper.ts:308`；两侧共用 `<registry.json>.lock` proper-lockfile 磁盘协议，跨进程互斥已核实） | 每次状态迁移原子写（tmp+rename，锁内 RMW） | **无变更广播**——reader 需自行发现变化 |
 | outputFile | `<...>/<sessionId>/<task_id>.log`（子进程持 fd 直写，`spawn-background.ts:150`） | 实时（可随时 tail；`output-tail.ts:34-74` 字节窗口从文件末尾读） | stdout/stderr 混流无标记 |
 | 完成通知 | `pi.sendMessage` customType `background-bash`（`notify.ts:155-163`，携结构化 details：命令/exit/耗时）→ `message.customStart` → 对话流 SystemNotice 结构化行（命令 mono + 「后台」chip + exit/耗时 meta；无 details 的旧数据落 content 原文兜底行） | exit 边沿 | 仍只落对话流（一次性边沿通知，非可查询状态）；kill 路径不发（`notify.ts:146`） |
@@ -295,7 +295,7 @@ pi 进程（每 session 一个）                     runtime（Node sidecar） 
 - `packages/core/src/domain/drawer/types.ts`、`packages/ui/src/features/drawer/DrawerPanel.vue`、`packages/renderer/src/components/workspace/PanelContainer.vue`（drawer 4 点）
 - `packages/renderer/src/lib/background-task-bucket.ts`（新，D10 分桶 SSOT——**现行**，消费方为托盘 bash 面板）、`packages/renderer/src/composables/features/sidebar/useBackgroundTasks.ts`（**现行**）+ `useBackgroundTaskBucketFilter.ts`（**已随 2026-09-16 视图退役删除**，同语义由托盘 bash 面板自持）、`packages/renderer/src/components/extension/BackgroundTaskListView.vue`（含内联筛选槽——**已随 2026-09-16 视图退役删除**，形态迁托盘）、`.../BackgroundTaskDetailPanel.vue`（**现行**）
 - `packages/ui/src/extension-host/L2TabBar.vue` + `l2-tab-item.ts`（badge 支持，D4 ④——**已随 2026-09-16 视图退役删除**）
-- `extensions/universal/base-tool-enhance/src/background/exit-collector.ts`（D6-en intent 读回）、`.../background/spawn-background.ts`（armBackgroundTimeout 加固，R3-S1）、`.../background/task-store.ts`（不变量注释登记落点）
+- `extensions/universal/base-tools/src/enhance/background/exit-collector.ts`（D6-en intent 读回）、`.../background/spawn-background.ts`（armBackgroundTimeout 加固，R3-S1）、`.../background/task-store.ts`（不变量注释登记落点）
 - i18n locales、`docs/architecture/feature-map.md`（原 `docs/feature-map/`，已并入）
 
 **待验证检查点（设计阶段无法确定，留实施期）**：

@@ -91,20 +91,12 @@ function resolveSubagentError(
 }
 
 /**
- * [projectV2Subagent 拆分] result 供源（W1 轮终粒度裁决：subagent-turn-ended 携带
- * result 摘要锚，承接 v1 U8b 轮终 result 显示信号）：轮终回执晚于终局面（settled
- * 已被 reopened / turn-started 清除，或 turnReceipt.seq 更新）时轮终摘要胜出——
- * 否则终局面优先（v2 终态条目全文是 D1 唯一全文落点，摘要锚兜底）。
+ * [projectV2Subagent 拆分] result 供源：[domain-model r4] `Subagent.result` 只取 v2 终态
+ * 条目全文（唯一全文落点）；200 字轮终 `resultSummary` 不再冒充 result（摘要只经
+ * `lastTurn.result` 透出）。轮终未 settled 时 result = undefined。
  */
-function resolveSubagentResult(
-  settled: SubagentEventFoldState['settled'],
-  turnReceipt: SubagentEventFoldState['turnReceipt'],
-  settledEntry: SubagentSettledEntryData | undefined,
-): string | undefined {
-  if (turnReceipt !== undefined && (settled === undefined || turnReceipt.seq > settled.seq)) {
-    return turnReceipt.resultSummary ?? settledEntry?.result ?? settled?.resultSummary
-  }
-  return settledEntry?.result ?? settled?.resultSummary
+function resolveSubagentResult(settledEntry: SubagentSettledEntryData | undefined): string | undefined {
+  return settledEntry?.result
 }
 
 /**
@@ -134,14 +126,8 @@ function resolveSubagentBinding(
   anchor: SubagentEventFoldState['anchor'],
   settledEntry: SubagentSettledEntryData | undefined,
 ) {
-  const handle = anchor?.engineHandle ?? settledEntry?.engineHandle
   return {
     sessionFile: anchor?.sessionFile ?? settledEntry?.sessionFile ?? null,
-    engine: anchor?.engine ?? settledEntry?.engine,
-    engineHandle:
-      handle === undefined
-        ? undefined
-        : { sessionRef: handle.sessionRef },
   }
 }
 
@@ -216,9 +202,7 @@ export function projectV2Subagent(
     // [M1] 组身份随 fold 投影透出（身份域 = created 事件；entry-only 兜底路径 fold 缺席 →
     // undefined = 不成组，旧语义零迁移）。
     groupId: fold?.identity?.groupId,
-    engine: binding.engine,
-    engineHandle: binding.engineHandle,
-    result: resolveSubagentResult(settled, turnReceipt, settledEntry),
+    result: resolveSubagentResult(settledEntry),
     // [subagent-observability u3 F4] 轮回执事实 wire 透传（缺字段则红点判据走迁移期回落）。
     lastTurn: resolveSubagentLastTurn(turnReceipt),
   }

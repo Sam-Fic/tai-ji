@@ -86,7 +86,7 @@ jobs:
       # 与 scripts/prepare-pi-resources.sh 默认值对齐，避免 CI 打包内置旧 pi。
       # 该值受 scripts/check-pi-sync.mjs S1 检查（pre-commit 按路径触发 + ci.yml invariants），
       # 与根 package.json 声明不一致时会被拦截。
-      PI_VERSION: '1.8.0'
+      PI_VERSION: '1.12.0'
       TAIJI_PI_PREDOWNLOAD: ${{ inputs.pi-predownload }}
 
     steps:
@@ -151,15 +151,6 @@ jobs:
       - name: Preflight check
         shell: bash
         run: bash scripts/preflight-check.sh --ci
-
-      # 引擎包边界检查（W9，与 pre-commit / ci.yml invariants 同源直调）：引擎包
-      # （packages/subagent-engine-* + pi/zcode-subagent-cli）不得依赖/导入 core
-      # 内部路径 + DoD#2 断言——打包链上同源拦截，防本地 hook 被绕过（D7 通则）。
-      - name: Engine package boundary guards (W9)
-        shell: bash
-        run: |
-          node .githooks/check-engine-sdk-boundary.mjs
-          node scripts/check-engine-package-boundary.mjs
 
       # 内置 provider catalog 由构建期脚本从 pi-ai 提取（git 跟踪的 JSON 是构建快照）。
       # 根 package.json 的 prebuild 只在根 `pnpm run build` 时触发；本 workflow 直接
@@ -315,16 +306,27 @@ jobs:
         run: find dist/builder-output -type f 2>/dev/null || echo 'No output directory'
 
       - name: Resolve pi platform anchors
+        # 仅发布构建（upload-artifacts=true）解析锚定：平台包按 app 版本发布（pi-bolt-bundled
+        # 每次 release 重建），PR CI 的 dir-only 构建版本号尚未发布 → 必然 404，且不产出
+        # 可下载产物、不消费锚定。发布路径保留 404 fail-fast（常量与 registry 不一致即红）。
+        if: inputs.upload-artifacts
         shell: bash
         run: |
           # 锚定版本取应用实际打包的共享常量，不取 node_modules 的 pi 版本：
           # 首启下载按该常量请求平台包，常量与 registry 不一致时必须在这里 404 失败。
           PI_VERSION=$(node --input-type=module -e "import { PI_VERSION } from './packages/shared/src/pi-distribution.ts'; console.log(PI_VERSION)")
-          node scripts/pi-dist/registry-anchor.mjs "$PI_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
+          PACKAGE_VERSION=$(node -p "require('./apps/electron/package.json').version")
+          node scripts/pi-dist/registry-anchor.mjs "$PACKAGE_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
 
       - name: Generate manifest
         shell: bash
-        run: bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} --pi-assets .run/pi-dist/pi-assets.json
+        run: |
+          # --pi-assets 仅在上一步（发布构建）产出了锚定文件时传入；PR CI 不消费锚定。
+          if [ -f .run/pi-dist/pi-assets.json ]; then
+            bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} --pi-assets .run/pi-dist/pi-assets.json
+          else
+            bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }}
+          fi
         # --platform <mac|win|linux>：输出 manifest-<platform>.json（三平台并行构建各自命名，
         # 避免 release.yml 的 download-artifact merge-multiple 同名覆盖。release.yml 用 jq 合并）。
         # --pi-assets：pi 分发锚定（piVersion / piAssets 并入 manifest 顶层），release.yml 合并后

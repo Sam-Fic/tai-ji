@@ -44,7 +44,6 @@ function makeMember(id: string, runId: string): SubagentState {
     task: "调研",
     slug: "research",
     startedAt: 1000,
-    engine: "zcode",
     origin: "workflow",
     parentRunId: runId,
   });

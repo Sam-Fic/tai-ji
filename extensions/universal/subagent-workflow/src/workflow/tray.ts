@@ -26,8 +26,8 @@ import {
 	type HostContainerAction,
 } from "@zhushanwen/extension-protocol";
 import type { GuiComponentProps } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { guardStaleCtx, toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { guardStaleCtx, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { t, readUiLocale, type UiLocale } from "../i18n.ts";
 import { buildDualSegmentTrayWidget } from "../interface/gui/tray-widget-dual-segment.ts";

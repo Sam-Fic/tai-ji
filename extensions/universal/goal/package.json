@@ -1,21 +1,27 @@
 {
   "name": "@zhushanwen/pi-goal",
   "version": "0.18.7",
-  "description": "Codex-style /goal command for Pi — persistent goal-driven autonomous loop with evidence-based completion, token budget, agent-reported blocking, and steering templates.",
+  "description": "Goal-driven autonomous loop with plan mode, todo list and scheduled tasks",
   "type": "module",
-  "main": "src/index.ts",
+  "main": "index.ts",
   "taiji": {
     "role": "universal"
   },
   "pi": {
     "extensions": [
       "./index.ts"
+    ],
+    "skills": [
+      "./skills"
     ]
   },
   "keywords": [
     "pi-package",
     "extension",
     "goal",
+    "plan",
+    "todo",
+    "scheduler",
     "autonomous",
     "loop"
   ],
@@ -26,21 +32,17 @@
     "directory": "extensions/universal/goal"
   },
   "files": [
+    "index.ts",
     "src/",
-    "index.ts"
+    "skills/",
+    "templates/",
+    "scripts/"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0",
-    "@zhushanwen/pi-pending-notifications": "workspace:*",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0",
     "typebox": "1.3.27"
-  },
-  "dependencies": {
-    "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*",
-    "@zhushanwen/pi-session-path": "workspace:*",
-    "@zhushanwen/state-machine": "workspace:*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-tui": {
@@ -50,11 +52,19 @@
       "optional": true
     }
   },
+  "dependencies": {
+    "@zhushanwen/extension-protocol": "workspace:*",
+    "@zhushanwen/pi-ext-kit": "workspace:*",
+    "@zhushanwen/pi-notify": "workspace:*",
+    "@zhushanwen/state-machine": "workspace:*",
+    "croner": "^9.0.0"
+  },
   "scripts": {
     "typecheck": "npx tsc --noEmit",
     "test": "vitest run --pool=threads"
   },
   "devDependencies": {
+    "@earendil-works/pi-tui": "^1.12.0",
     "@fast-check/vitest": "^0.4.1",
     "@vitest/coverage-v8": "^4.1.12",
     "fast-check": "^4.9.0",

@@ -4,7 +4,7 @@
  * GUI 提问交互已迁移统一表单协议（ui-form 模块的 uiFormInteract + UI_FORM_MARKER，
  * 设计 ui-presentation-protocol D3）——askUserInteract 传输 helper 随之退役，不保留
  * deprecated 别名；AskUserQuestion↔FormQuestion 的归一职责下沉 ask-user 包内 adapter
- * （extensions/universal/ask-user/src/form-adapter.ts）。
+ * （extensions/universal/permission/src/ask-user/form-adapter.ts）。
  *
  * 本模块保留 answers 解码 helper（getAskUserAnswer / getAskUserOther）：FormAnswers 的
  * choice/text 部分与 AskUserAnswers 逐字兼容（键位规则：key = header ?? question，

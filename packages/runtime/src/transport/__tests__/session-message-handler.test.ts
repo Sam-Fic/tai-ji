@@ -1793,13 +1793,13 @@ describe('SessionMessageHandler — error envelope 回归', () => {
   describe('session.getSubagents — batchInProgress 透传（U1-lite D10）', () => {
     it('getSubagents reply payload 携带 batchInProgress（机制半边透传，呈现半边归 u-m2）', async () => {
       const { cap, handler } = makeHandler({
-        getSubagents: vi.fn().mockResolvedValue({ records: [], oversize: false, found: true, batchInProgress: false }),
+        getSubagents: vi.fn().mockResolvedValue({ records: [], found: true, batchInProgress: false }),
       })
       await handler.handleSessionMessage(msg('session.getSubagents', { sessionId: 's1' }), WS)
       expect(cap.replies[0]).toMatchObject({
         id: 'm1',
         type: 'session.subagents',
-        payload: { sessionId: 's1', subagents: [], oversize: false, found: true, batchInProgress: false },
+        payload: { sessionId: 's1', subagents: [], found: true, batchInProgress: false },
       })
     })
   })

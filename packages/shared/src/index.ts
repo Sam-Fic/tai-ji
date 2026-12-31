@@ -55,9 +55,6 @@ export type {
   // subagent.setModel 应答族：chat 两型判别 union（形状 SSOT = protocol.ts 具名类型段）
   SubagentSetModelReply, SubagentChatSetModelReply,
   SubagentSetModelEffectiveReply, SubagentSetModelRecordedReply,
-  // 引擎默认模型族（engine-provider-unification D5）：setSubagentEngineDefaultModel 的
-  // reply 具名类型 + per-engine 模型清单条目（core api 域 / settings UI 跨包具名消费）
-  SubagentEngineDefaultModelMutationReply, SubagentEngineModelInfo,
   // 插件清单域（provider-plugin-access U5）：v2-plugins 清单条目 + listAvailable / catalog
   // reply 具名类型（runtime plugin-catalog service ↔ core plugin 域跨包具名消费）
   // ProviderInstancesCorruption = provider-instances 设计 R6：实例文件降级态定位信息（config.providers 帧
@@ -144,7 +141,7 @@ export { parseBgNotifyDetails, parseCrossSessionSendDetails, COMPLETE_NOTIFY_CUS
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
   PiModelChangeEntry, PiCustomEntry, PiLabelEntry, PiCompactionEntry, PiBranchSummaryEntry,
-  PiCustomMessageEntry, PiToolCallEntryForm,
+  PiCustomMessageEntry, PiToolCallEntryForm, PiContextEditEntry,
 } from './pi-entry'
 export type { Segment } from './segments'
 export { segmentsToText, textToSegments, segmentsToPrompt, normalizeContent, normalizeSegmentOrder, needsBoundarySpace } from './segments'
@@ -383,10 +380,12 @@ export type {
   McpServerStatusBadge,
 } from './mcp'
 export * from './extension'
+export * from './extension-features'
+export * from './extension-aliases'
 export * from './git'
 export * from './plugin'
 
-export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, LIST_DIR_MAX_ENTRIES, ARTIFACT_TICKET_TTL_MS, ARTIFACT_MAX_RESPONSE_BYTES, HTML_CACHE_DOMAIN, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB, FILE_READ_BINARY_MAX_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
+export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, LIST_DIR_MAX_ENTRIES, ARTIFACT_TICKET_TTL_MS, ARTIFACT_MAX_RESPONSE_BYTES, HTML_CACHE_DOMAIN, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB, FILE_READ_BINARY_MAX_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
 
 export type { ProviderApiType } from './constants'
 // 崩溃韧性共享契约 SSOT（实施计划 u-foundation：
@@ -547,8 +546,8 @@ export {
   isDefaultProjectOf,
   normalizeProjectState,
 } from './project'
-// [subagent-observability §3.3.3⑤] FailureCause 族 = sdk 权威的 type-only re-export
-// （subagent.ts 内转出口；wire 载体 = Subagent.lastTurn.failure，renderer 红点
+// [subagent-observability §3.3.3⑤] FailureCause 族 = type-only re-export（定义单源
+// = subagent.ts；wire 载体 = Subagent.lastTurn.failure，renderer 红点
 // 判据与 u8 测试的数据源）。SubagentLastTurn = 轮回执事实快照契约（F4）。
 export type {
   Subagent,
@@ -681,6 +680,11 @@ export {
 export type { UpdateSource, UpdateSourcePref, CompatDecision, CompatFace, CompatChainLink, CompatAnchor, CompatEntry, CompatEntrySkipped, CompatManifest, CompatVerdictSummary, CompatibleRestartCapability, PiGuidance, PiInterruptionLabel, LatestReleaseInfo, ReleaseAsset, UpdateStage, UpdateState, IProxyConfig, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResultStatus, LaunchResult, UpdateCheckResult, UpdateInstallResult } from './update'
 export { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel, releaseChangesPi } from './update'
 export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
+export type { UpdatePhase, UpdateTransitionEvent, UpdateProgress, UpdateErrorInfo, UpdateProgressFrame, UpdateActionReceipt, UpdateStatusSnapshotBase, UpdateStatusSnapshot, UpdateErrorSnapshot, UpdateCheckRequestPayload } from './update-domain'
+export { UPDATE_STATUS_FRAME_TYPE, UPDATE_CHECK_FRAME_TYPE, UPDATE_DOWNLOAD_FRAME_TYPE, UPDATE_INSTALL_FRAME_TYPE, UPDATE_CLIENT_FRAME_TYPES, UPDATE_PROGRESS_FRAME_TYPE, UPDATE_ERROR_FRAME_TYPE, UPDATE_SERVER_FRAME_TYPES, UPDATE_PHASES, UPDATE_TRANSITION_EVENTS, UPDATE_PHASE_TRANSITIONS, UPDATE_PROGRESS_PHASES, applyUpdatePhaseTransition, isUpdateProgress, isUpdateStatusSnapshot, isUpdateErrorSnapshot, isUpdateProgressFrame, isUpdateActionReceipt, isUpdateCheckRequestPayload, isUpdateRpcRequestPayload } from './update-domain'
+export type { B1UpdateMessageType, B1UpdateFrameDirection, B1UpdateAction, B1UpdateOutcome, B1UpdateResultRefKind, B1UpdateResultRef, B1UpdateCheckRequest, B1UpdateDownloadRequest, B1UpdateInstallRequest, B1UpdateInstallAccepted, B1UpdateProgressFrame, B1UpdateResultFrame, B1UpdateProxyHint, B1UpdateMessage } from './update-b1-ipc'
+export { B1_UPDATE_CHECK_REQUEST_TYPE, B1_UPDATE_DOWNLOAD_REQUEST_TYPE, B1_UPDATE_INSTALL_REQUEST_TYPE, B1_UPDATE_INSTALL_ACCEPTED_TYPE, B1_UPDATE_RESULT_TYPE, B1_UPDATE_PROGRESS_TYPE, B1_UPDATE_PROXY_HINT_TYPE, B1_UPDATE_MESSAGE_TYPES, B1_UPDATE_FRAME_DIRECTIONS, B1_MAIN_TO_RUNTIME_MESSAGE_TYPES, B1_RUNTIME_TO_MAIN_MESSAGE_TYPES, B1_UPDATE_ACTIONS, B1_RESULT_ACTION_DIRECTIONS, B1_UPDATE_OUTCOMES, B1_UPDATE_RESULT_REF_KINDS, isB1UpdateCheckResult, isB1UpdateResultRef, isB1UpdateCheckRequest, isB1UpdateDownloadRequest, isB1UpdateInstallRequest, isB1UpdateInstallAccepted, isB1UpdateProgressFrame, isB1UpdateProxyHint, isB1UpdateResultFrame, isB1UpdateMessage } from './update-b1-ipc'
+export { UPDATE_CHANNEL_SEMANTICS } from './ipc-channels'
 // 用量统计类型（W1 数据层）
 export type { UsageMetrics } from './usage-stats'
 // 用量账本域出口（行格式五型 + 来源/引擎词表 + 分析 RPC 形状 + 分位口径；runtime 与 renderer 同源）
@@ -778,7 +782,7 @@ export {
   deriveFsSemantics,
   deriveCompatRestartCapabilities,
 } from './fs-semantics'
-export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName, extractPiDist } from './pi-distribution'
+export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName, extractPiDist, TAIJI_EXTENSIONS_ROOT_ENV } from './pi-distribution'
 export type { PiPlatform, PiArch, PiAssetAnchor, PiAssets } from './pi-distribution'
 // 日志内插值压平（runtime / renderer 同口径单源，P4-2 / P5-6）：用户可控字符串进 console 前必过
 export { sanitizeLogValue } from './log-sanitize'

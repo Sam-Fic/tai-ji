@@ -21,7 +21,7 @@
 import { readFileSync } from "node:fs";
 
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { CallLLMResult } from "@zhushanwen/pi-llm-shared";
+import type { CallLLMResult } from "@zhushanwen/pi-ext-kit/llm";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ClassifierConfig, ToolInvocationContext } from "../../types.js";

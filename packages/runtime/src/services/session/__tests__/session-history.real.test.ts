@@ -42,6 +42,8 @@ function createMockSessionStore(mainSessionFile: string, mainSessionId: string, 
     lastModified: Date.now(),
     size: 0,
     outcome: null,
+    origin: { kind: 'direct' },
+    originSource: 'meta',
   }
   return {
     scanSessions: () => [meta],
@@ -154,6 +156,8 @@ function createMockSessionStore_m2(mainSessionFile: string, mainSessionId: strin
     lastModified: Date.now(),
     size: 0,
     outcome: null,
+    origin: { kind: 'direct' },
+    originSource: 'meta',
   }
   return {
     scanSessions: () => [meta],
@@ -313,7 +317,7 @@ describe('SessionService.getSubagents', () => {
 
     const subagents = await svc.getSubagents(MAIN_SESSION_ID)
     expect(subagents.records).toHaveLength(1)
-    expect(subagents.oversize).toBe(false)
+    expect('oversize' in subagents).toBe(false)
     // [待裁决项 4] 会话在册 → found=true（正常路径，含空列表时的真实空语义）
     expect(subagents.found).toBe(true)
     expect(subagents.records[0].subagentId).toBe('bg-test-1-111')

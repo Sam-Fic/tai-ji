@@ -96,7 +96,7 @@ const globalStubs = {
   ForkNotice: { name: 'ForkNotice', template: '<div />' },
   Button: { name: 'Button', template: '<button><slot /></button>' },
   // composer 通道行为有专属单测（subagent-composer-lane.test.ts）——本文件只断言
-  // SubagentTab 的挂载门（chatCapable），壳体 stub 掉避免拖入 composer 全依赖树。
+  // SubagentTab 的挂载门（虚拟 id 判据），壳体 stub 掉避免拖入 composer 全依赖树。
   Composer: { name: 'Composer', template: '<div data-testid="composer-stub" />' },
 }
 
@@ -352,63 +352,91 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     }
   })
 
-  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见；subagentId 过滤', async () => {
-    // done record：无接入拉取（避免拉取响应 found:false 把降级位覆盖回 false——拉取快照是权威源）
+  it('[subagent-live-stream-resync] resync 帧（主 sid 路由）→ chatStore.resyncSubagentStream 被调（清中间态 + 历史重拉）；subagentId 过滤', async () => {
+    // done record：无接入拉取（零基线，resync 调用次数只来自测试驱动帧）
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
+    vi.mocked(sessionApi.getSubagentStreamState).mockResolvedValue({
+      found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true,
+    })
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     try {
       await settle(wrapper)
+      vi.mocked(sessionApi.getSubagentStreamState).mockClear()
+      vi.mocked(sessionApi.getSubagentHistory).mockClear()
 
-      // 生产路由按 payload.sessionId = 主 sid 走主键订阅；双键共用同一 handler 函数对象——
-      // 断言主键注册点与虚拟分区键是同一函数（接线不漂移），经 handler 直接驱动。
       const handler = streamHandler()
-      const mainCall = vi.mocked(events.on).mock.calls.findLast(([key]) => key === MAIN_SID)
-      expect(mainCall?.[1]).toBe(handler)
+      const chatStore = useChatStore()
+      const resyncSpy = vi.spyOn(chatStore, 'resyncSubagentStream')
+      // open 加载已拉过一次历史：基线计数须在驱动帧前记录（否则重拉不发生的断言也能过）
+      const historyCallsBefore = vi.mocked(sessionApi.getSubagentHistory).mock.calls.length
 
-      const bar = () => wrapper.find('[data-testid="subagent-stream-degraded"]')
-      expect(bar().exists()).toBe(false)
-
-      // subagentId 过滤：非本子代理的降级帧不分派（降级位保持 false）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: 'sub-other' } })
+      // subagentId 过滤：非本子代理的 resync 帧不分派
+      handler({ type: 'session.subagentStreamResync', payload: { sessionId: MAIN_SID, subagentId: 'sub-other', gapFromSeq: 0, gapToSeq: 0 } })
       await settle(wrapper)
-      expect(bar().exists()).toBe(false)
+      expect(resyncSpy).not.toHaveBeenCalled()
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore)
 
-      // 命中本子代理：一次性信号直写降级位 → 提示条可见（无任何 chunk/拉取参与）。
-      // 本文件用真实 i18n（非 key 回显桩）——断言 zh-CN 实文（i18n key 锚见 SubagentTab.degraded.test.ts）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: SUB_ID } })
+      // 命中本子代理：清中间态 + 历史重拉（空洞经客户端补读收敛，ADR-0122 ③）
+      handler({ type: 'session.subagentStreamResync', payload: { sessionId: MAIN_SID, subagentId: SUB_ID, gapFromSeq: 3, gapToSeq: 3 } })
       await settle(wrapper)
-      expect(bar().exists()).toBe(true)
-      expect(bar().text()).toContain('实时流已降级')
+      expect(resyncSpy).toHaveBeenCalledWith(VIRTUAL_ID, SUB_ID)
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore + 1) // 重拉同一数据链（+1）
+      expect(sessionApi.getSubagentHistory).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
     } finally {
       wrapper.unmount()
     }
   })
 
-  it('无重复面板头（G9/F18）：不渲染引擎徽标；只读行身份带引擎缺省 pi', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: undefined })])
+  it('tee 放弃推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 主动拉快照 + 历史重拉，不渲染降级提示条；subagentId 过滤', async () => {
+    // done record：无接入拉取；放弃帧到来后 applyDegradedFrame 主动触发 getSubagentStreamState
+    // + resyncSubagentStream 历史重拉。放弃态无 UI 呈现（横幅已随 subagent-live-stream-resync
+    // 删除）：内容以落盘为准，重拉落盘历史即恢复。
+    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
+    vi.mocked(sessionApi.getSubagentStreamState).mockResolvedValue({
+      found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true,
+    })
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
-    await settle(wrapper)
-    expect(wrapper.find('[data-testid="subagent-engine-badge"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
-    const readonly = wrapper.find('[data-testid="drawer-subagent-readonly-text"]')
-    expect(readonly.exists()).toBe(true)
-    expect(readonly.text()).toContain('pi')
-    expect(readonly.text()).toContain('general-purpose')
-    wrapper.unmount()
+    try {
+      await settle(wrapper)
+      vi.mocked(sessionApi.getSubagentStreamState).mockClear()
+      vi.mocked(sessionApi.getSubagentHistory).mockClear()
+
+      const handler = streamHandler()
+      const chatStore = useChatStore()
+      const resyncSpy = vi.spyOn(chatStore, 'resyncSubagentStream')
+      const historyCallsBefore = vi.mocked(sessionApi.getSubagentHistory).mock.calls.length
+
+      // subagentId 过滤：非本子代理的放弃帧不分派
+      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: 'sub-other' } })
+      await settle(wrapper)
+      expect(resyncSpy).not.toHaveBeenCalled()
+      expect(sessionApi.getSubagentStreamState).not.toHaveBeenCalled()
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore)
+
+      // 命中本子代理：主动拉快照 + 历史重拉；放弃态无提示条
+      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: SUB_ID } })
+      await settle(wrapper)
+      expect(sessionApi.getSubagentStreamState).toHaveBeenCalledWith(MAIN_SID, SUB_ID)
+      expect(resyncSpy).toHaveBeenCalledWith(VIRTUAL_ID, SUB_ID)
+      expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(historyCallsBefore + 1)
+      expect(sessionApi.getSubagentHistory).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
+      expect(wrapper.find('[data-testid="subagent-stream-degraded"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
-  it('无重复面板头：engine=zcode → 只读行身份显示 zcode（头部 badge 已删）', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: 'zcode' })])
+  it('无重复面板头（G9/F18）：不渲染面板头', async () => {
+    useSubagentStore().applyRecords(MAIN_SID, [makeRecord()])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     await settle(wrapper)
-    expect(wrapper.find('[data-testid="subagent-engine-badge"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="drawer-subagent-readonly-text"]').text()).toContain('zcode')
+    expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -428,10 +456,11 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  it('停因词：轮回执已写的轮终（running + stopReason=failed，迁移期回落值）→ 有值即渲染', async () => {
+  it('停因词：轮终失败回落值（stopReason=failed）+ 已停实例 → 有值即渲染原文', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'running',
+        closedReason: 'gc',
         stopReason: 'failed',
         result: 'round did not complete: boom',
       }),
@@ -463,10 +492,11 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
 
   // ── 轮回执事实展示（subagent-observability §3.4 u8：lastTurn.failure + 被接管标注）──
 
-  it('轮回执失败分类：lastTurn.failure 在场 → 标题栏渲染 class.kind 点拼（danger 色档）', async () => {
+  it('轮回执失败分类：lastTurn.failure 在场 → 已停诊断行渲染 class.kind 点拼（danger 色档）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'idle',
+        closedReason: 'gc',
         lastTurn: {
           engineStopReason: 'error',
           failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', raw: 'rpm 101/100' },
@@ -488,6 +518,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'idle',
+        closedReason: 'user-close',
         lastTurn: {
           engineStopReason: 'aborted',
           failure: { class: 'user', kind: 'cancelled', retryable: false, raw: 'user aborted' },
@@ -507,7 +538,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
 
   it('被接管（promptDisposition=handled）→ handled 标注渲染；lastTurn 缺省 → 两元素均不渲染', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ status: 'idle', lastTurn: { promptDisposition: 'handled' } }),
+      makeRecord({ status: 'idle', closedReason: 'gc', lastTurn: { promptDisposition: 'handled' } }),
     ])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
@@ -519,7 +550,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
 
     // lastTurn 通道缺省（u3 runtime 产出前恒 undefined）→ 均不占位
     const wrapper2 = mountTab()
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle' })])
+    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle', closedReason: 'gc' })])
     await settle(wrapper2)
     expect(wrapper2.find('[data-testid="subagent-lastround-handled"]').exists()).toBe(false)
     expect(wrapper2.find('[data-testid="subagent-lastround-failure"]').exists()).toBe(false)
@@ -534,7 +565,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
   })
 })
 
-describe('SubagentTab U4：zcode 终态渲染 + 运行中 coarse 提示', () => {
+describe('SubagentTab U4：终态渲染 + 流式订阅', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -547,35 +578,19 @@ describe('SubagentTab U4：zcode 终态渲染 + 运行中 coarse 提示', () => 
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord()])
   })
 
-  it('running + engine=zcode → coarse 提示条渲染（文案含引擎名与「不支持实时流」）', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: 'zcode' })])
+  it('running → 恒订阅流式行为', async () => {
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     await settle(wrapper)
-    const hint = wrapper.find('[data-testid="subagent-coarse-hint"]')
-    expect(hint.exists()).toBe(true)
-    expect(hint.text()).toContain('zcode')
-    expect(hint.text()).toContain('不支持实时流')
-    wrapper.unmount()
-  })
-
-  it('running + 无 engine（pi）→ 无提示条，恒订阅流式行为不变', async () => {
-    // makeRecord 默认 status running（pi 真在跑场景）
-    vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(wrapper.find('[data-testid="subagent-coarse-hint"]').exists()).toBe(false)
-    // pi 流式通路照旧：stream_delta 双键订阅已注册
     expect(events.on).toHaveBeenCalledWith(MAIN_SID, expect.any(Function))
     expect(events.on).toHaveBeenCalledWith(VIRTUAL_ID, expect.any(Function))
     wrapper.unmount()
   })
 
-  it('sessionFile=null + engine=zcode → 仍发起 getSubagentHistory RPC，无空态短路', async () => {
+  it('sessionFile=null → 仍发起 getSubagentHistory RPC，无空态短路', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: 'zcode', sessionFile: null, status: 'done', endedAt: 2000 }),
+      makeRecord({ sessionFile: null, status: 'done', endedAt: 2000 }),
     ])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
@@ -588,8 +603,8 @@ describe('SubagentTab U4：zcode 终态渲染 + 运行中 coarse 提示', () => 
     wrapper.unmount()
   })
 
-  it('历史返回 zcode Message[]（含 toolCalls 的 assistant turn）→ 正常渲染消息列表', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: 'zcode', status: 'done' })])
+  it('历史返回含 toolCalls 的 assistant turn → 正常渲染消息列表', async () => {
+    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([
       { id: 'zc-u1', role: 'user', content: '分析仓库', status: 'complete', timestamp: 1000 },
       {
@@ -621,41 +636,9 @@ describe('SubagentTab U4：zcode 终态渲染 + 运行中 coarse 提示', () => 
     wrapper.unmount()
   })
 
-  it('RPC 失败 + engine=zcode 有 result → 错误面板内展示 outcome 摘要（不白屏）', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: 'zcode', status: 'done', result: '最终结论：一切正常', endedAt: 2000 }),
-    ])
-    vi.mocked(sessionApi.getSubagentHistory).mockRejectedValue(new Error('rpc timeout'))
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(wrapper.find('[data-testid="drawer-subagent-error"]').exists()).toBe(true)
-    const summary = wrapper.find('[data-testid="subagent-outcome-summary"]')
-    expect(summary.exists()).toBe(true)
-    expect(summary.text()).toContain('最终结论：一切正常')
-    wrapper.unmount()
-  })
-
-  it('RPC 返回空结果 + engine=zcode 有 result → 客户端 outcome 兜底派生视图渲染（不白屏）', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: 'zcode', status: 'done', result: '兜底摘要文本', endedAt: 2000 }),
-    ])
-    vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    const turns = wrapper.findAll('[data-testid="turn-stub"]')
-    expect(turns.length).toBeGreaterThanOrEqual(1)
-    expect(turns[0]?.text()).toContain('do something')
-    expect(turns[0]?.text()).toContain('兜底摘要文本')
-    expect(wrapper.find('[data-testid="drawer-subagent-error"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('RPC 返回空结果 + pi record → seed task 用户气泡（1 turn），不注入兜底派生视图', async () => {
-    // drawer-blank-fix T5 预期翻转（旧断言：0 turn「行为不变」）：u2 seed 生效后，pi 空历史
-    // 种入 record.task 用户气泡（分区 1 turn），杜绝首开白屏；pi 仍不走 outcome 兜底派生视图。
+  it('RPC 返回空结果 → seed task 用户气泡（1 turn）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done', result: 'pi 轮终结果' })])
+    useChatStore().setMessages(VIRTUAL_ID, [])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
@@ -663,136 +646,12 @@ describe('SubagentTab U4：zcode 终态渲染 + 运行中 coarse 提示', () => 
     const turns = wrapper.findAll('[data-testid="turn-stub"]')
     expect(turns.length).toBe(1)
     expect(turns[0]?.text()).toContain('do something')
-    expect(wrapper.find('[data-testid="subagent-outcome-summary"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
 
-/**
- * 非 pi 终态回填桥（status watch，D2）：运行中打开的 tab 在子代理跨越 running→终态 时经 loadSubagentData 重新拉取一次，
- * 对话流自动收敛到完整内容。四检查反例（pi 零变化 / vid 切换 / 已终态不二拉）同组守护。
- */
-describe('SubagentTab 非 pi 终态回填（status watch，D2）', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    vi.clearAllMocks()
-    _resetDrawerForTest()
-    bindDrawerSessionId(ref(MAIN_SID))
-    // [subagent-detail-tabs] tab 分区键 = focusedSessionId（与 drawer 选中态分区同 sid）
-    usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
-    vi.stubGlobal('ResizeObserver', NoopResizeObserver)
-    HTMLElement.prototype.scrollTo = vi.fn()
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: 'zcode' })])
-  })
 
-  it('非 pi running→done 推送 → fetchAndInject 第 2 次拉取 + coarse hint 消失 + 终态内容出现', async () => {
-    vi.mocked(sessionApi.getSubagentHistory)
-      // 首次拉取：运行中空历史（窗口 B 形态，task seed 兜底）
-      .mockResolvedValueOnce([])
-      // 回填拉取：终态完整对话
-      .mockResolvedValueOnce([
-        { id: 'ref-u1', role: 'user', content: 'do something', status: 'complete', timestamp: 1000 },
-        { id: 'ref-a1', role: 'assistant', content: '终态完整产出', status: 'complete', timestamp: 2000 },
-      ] as Message[])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-
-    // 运行中形态：coarse hint 在场，首次拉取 1 次
-    expect(wrapper.find('[data-testid="subagent-coarse-hint"]').exists()).toBe(true)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(1)
-
-    // 终态推送（applyRecords → currentRecord status 跨越 running→done）
-    useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: 'zcode', status: 'done', result: '终态完整产出', endedAt: 2000 }),
-    ])
-    await settle(wrapper)
-
-    // 回填拉取触发第 2 次（同参数）
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(2)
-    expect(sessionApi.getSubagentHistory).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
-    // 黑盒 DOM：coarse hint 消失 + 终态内容出现在消息流
-    expect(wrapper.find('[data-testid="subagent-coarse-hint"]').exists()).toBe(false)
-    const turns = wrapper.findAll('[data-testid="turn-stub"]')
-    expect(turns.length).toBeGreaterThanOrEqual(1)
-    expect(turns[0]?.text()).toContain('do something')
-    expect(turns[0]?.text()).toContain('终态完整产出')
-    wrapper.unmount()
-  })
-
-  it('pi record（engine 缺省）同样推送 running→done → fetchAndInject 仍 1 次（零变化守护）', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ engine: undefined })])
-    vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(1)
-
-    useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: undefined, status: 'done', result: 'pi 结果', endedAt: 2000 }),
-    ])
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
-  })
-
-  it('vid 切换：停留 B 期间推 A 终态 → 不为 A 触发加载；切回 A → vid watch 首次拉取兜底', async () => {
-    const SUB_ID_B = 'sub-tab-2'
-    const VIRTUAL_ID_B = subagentVirtualId(MAIN_SID, SUB_ID_B)
-    const recordA = makeRecord({ engine: 'zcode' })
-    useSubagentStore().applyRecords(MAIN_SID, [
-      recordA,
-      makeRecord({ subagentId: SUB_ID_B, engine: 'zcode' }),
-    ])
-    vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(1)
-
-    // 切到 B：vid watch 首次拉取 B（第 2 次，参数 B）
-    openSubagent({ virtualId: VIRTUAL_ID_B })
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(2)
-    expect(sessionApi.getSubagentHistory).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID_B)
-
-    // 停留 B 期间 A 终态推送：status watch 的 vid 检查跳过（A 非 current vid，源变化即切换检查拦截）
-    useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: 'zcode', status: 'done', result: 'A 结果', endedAt: 3000 }),
-      makeRecord({ subagentId: SUB_ID_B, engine: 'zcode' }),
-    ])
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(2)
-
-    // 切回 A：vid watch 首次拉取兜底（非 status watch）
-    openSubagent({ virtualId: VIRTUAL_ID })
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(3)
-    expect(sessionApi.getSubagentHistory).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
-    wrapper.unmount()
-  })
-
-  it('打开时已终态 → 首次拉取后推子代理（status 不变 done→done）→ 不二次加载', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: 'zcode', status: 'done', result: '结果', endedAt: 2000 }),
-    ])
-    vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(1)
-
-    // runtime 全量帧重推（status 无跨越）
-    useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ engine: 'zcode', status: 'done', result: '结果', endedAt: 2000 }),
-    ])
-    await settle(wrapper)
-    expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
-  })
-})
-
-describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-18）', () => {
+describe('subagent composer 挂载门（subagent-composer 2026-10-18）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -804,8 +663,8 @@ describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
   })
 
-  it('chatCapable=true：挂 composer 带（.composer-band 同壳）+ 只读提示行消失', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle', chatCapable: true })])
+  it('有效 vid：挂 composer 带（.composer-band 同壳）', async () => {
+    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle' })])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     await settle(wrapper)
@@ -813,32 +672,14 @@ describe('subagent composer 挂载门（chatCapable，subagent-composer 2026-10-
     expect(band.exists()).toBe(true)
     expect(band.classes()).toContain('composer-band')
     expect(wrapper.find('[data-testid="composer-stub"]').exists()).toBe(true)
-    // 未停止实例不渲染已停诊断行（G9/F21：仅已停 chatCapable 实例可见）
+    // 未停止实例不渲染已停诊断行（G9/F21：仅已停实例可见）
     expect(wrapper.find('[data-testid="drawer-subagent-stopped-diagnostics"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('chatCapable 缺省（未刷新旧帧语义 = 不支持）：不挂带，回退只读提示', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle' })])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(wrapper.find('[data-testid="drawer-subagent-composer-band"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('chatCapable=false（引擎声明不支持）：不挂带', async () => {
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle', chatCapable: false })])
-    openSubagent({ virtualId: VIRTUAL_ID })
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(wrapper.find('[data-testid="drawer-subagent-composer-band"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
   it('已停止实例（F21）：仍挂 composer 带（发送门在 lane.send 拒绝并弹 err toast「该子代理已停止」）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ status: 'idle', chatCapable: true, stopReason: 'cancelled' }),
+      makeRecord({ status: 'idle', stopReason: 'cancelled' }),
     ])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
@@ -905,7 +746,7 @@ describe('subagent composer 通道', () => {
 
   it('已停止实例（F21）：发送被拒 → err toast「该子代理已停止」且不触达 RPC', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ status: 'idle', chatCapable: true, stopReason: 'cancelled' }),
+      makeRecord({ status: 'idle', stopReason: 'cancelled' }),
     ])
     const lane = useSubagentComposerLane(computed(() => VID))
     await expect(lane.send([{ type: 'text', text: 'x' }])).resolves.toBe(false)

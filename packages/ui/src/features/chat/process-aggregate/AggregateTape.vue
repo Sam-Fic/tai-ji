@@ -18,6 +18,7 @@
       :segment="segment"
       :expanded="open"
       :live="live"
+      :retrying="retrying"
       @toggle="emit('toggle')"
     >
       <template #right>
@@ -51,6 +52,7 @@
           :segment="segment"
           :session-id="sessionId"
           :live="live"
+          :retrying="retrying"
           :expanded-thinking="openThinking"
           @toggle-thinking="toggleThinking"
         />
@@ -85,6 +87,9 @@ const props = defineProps<{
   open: boolean
   /** 所属 session（透传思考行与详情抽屉） */
   sessionId?: string | null
+  /** [auto-retry-aggregate] session 自动重试中（ProcessAggregateBlock 经 deps 读入）：
+   *  卡头 warn 胶囊「重试中」与 retry 行 warn 图标的数据源；缺省 false */
+  retrying?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -94,6 +99,8 @@ const emit = defineEmits<{
 const windowRef = ref<HTMLElement | null>(null)
 const live = computed(() => props.live)
 const segment = computed(() => props.segment)
+/** session 重试中（props 透传的稳定引用，供卡头/行读取） */
+const retrying = computed(() => props.retrying === true)
 
 /**
  * 密度门控（mobile-ui-next Wave-D，G17）：卡面方向反转——desktop 维持 --bg-input 凹陷档

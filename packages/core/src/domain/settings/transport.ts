@@ -272,8 +272,6 @@ export interface SettingsTransport {
   getUsageAnalysis(filter: UsageAnalysisFilter): Promise<UsageAnalysisResult>
   /** 清除用量账本（不可撤销；调用方须先做用户确认） */
   clearUsageLedger(): Promise<{ clearedAt: number }>
-  /** 子代理引擎清单 + 当前默认引擎 + per-engine 模型清单/默认模型偏好（D5 扩展，两键 optional） */
-  getSubagentEngineConfig(): Promise<ServerMessageMap['session.subagentEngineConfig']>
 
   // ── coding-plan 额度 ──
   /** 读缓存不发起请求（无缓存返回 { data: null, lastFetchAt: null }） */
@@ -386,17 +384,6 @@ export interface SettingsTransport {
   /** codemode 开关（ok:false = settings.json 损坏拒入，error + corruption 同源错误态；两态信封不 reject） */
   setCodemodeEnabled(enabled: boolean): Promise<CodemodeSetEnabledResult>
 
-  // ── 子代理引擎 ──
-  /** 设置全局默认子代理引擎（写 config.json，新 session 生效） */
-  setSubagentDefaultEngine(engineId: string): Promise<{ engineId: string }>
-  /**
-   * 设置 per-engine 默认模型偏好（engine-provider-unification D5：写 config.json
-   * engineDefaults 键，runtime 写入前校验 modelRef ∈ 该引擎模型清单；reply = engineId/modelRef 回显）。
-   */
-  setSubagentEngineDefaultModel(
-    engineId: string,
-    modelRef: string,
-  ): Promise<ServerMessageMap['session.subagentEngineDefaultModelSet']>
 
   // ── OAuth ──
   /** 启动 OAuth flow（device/callback；started=false + error = 启动失败） */
@@ -423,6 +410,8 @@ export interface SettingsTransport {
   // ── 扩展 ──
   /** 切换扩展启用/禁用（reply 携带最新扩展列表快照） */
   toggleExtension(name: string, enabled: boolean): Promise<{ extensions: ExtensionInfo[] }>
+  /** 切换某包的子开关（`npm:<pkg>#<featureId>` 键）；reply 携带最新扩展列表快照 */
+  toggleExtensionFeature(name: string, featureId: string, enabled: boolean): Promise<{ extensions: ExtensionInfo[] }>
   /** npm 包名直装（单步） */
   installExtension(source: string): Promise<void>
   uninstallExtension(name: string): Promise<void>

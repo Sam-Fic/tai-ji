@@ -6,7 +6,7 @@
  * models[].enabled 转化的 modelStates），models.json 只留 pi schema 内字段——
  * pi 升级收紧 schema 时 taiji 配置零迁移风险（provider-config-quota 架构 G3/D4）。
  *
- * 并发安全：读-改-写全程统一 mkdir 锁 @zhushanwen/pi-file-lock/core（与 auth-storage.ts
+ * 并发安全：读-改-写全程统一 mkdir 锁 @zhushanwen/pi-ext-kit/file-lock/core（与 auth-storage.ts
  * 的 AuthStorage 同模式、磁盘协议与 pi 内嵌锁兼容——pi 侧/多实例并发写 providers.json
  * 时 RMW 后写者基于陈旧读覆盖先写者）；
  * 写走 atomicWrite（tmp + rename）。损坏容错复用 quarantineCorruptFile（rename 为
@@ -106,7 +106,7 @@ const JSON_INDENT = 2
 const SCHEMA_SNIPPET_MAX = 120
 
 /**
- * 跨进程写锁：锁协议（统一 mkdir 锁 @zhushanwen/pi-file-lock/core 参数，单次取锁）
+ * 跨进程写锁：锁协议（统一 mkdir 锁 @zhushanwen/pi-ext-kit/file-lock/core 参数，单次取锁）
  * 单点在 utils/file-lock.ts 的 withFileLockAsync（与 AuthStorage 同模式，磁盘协议与
  * pi 内嵌锁兼容同一把锁）——pi 侧/多实例并发写 providers.json 时 RMW 后写者基于陈旧读
  * 覆盖先写者。锁冲突即拒绝：取不到锁的写请求收到 ELOCKED 错误、零文件变更，不排队、

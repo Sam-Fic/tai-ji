@@ -1,6 +1,8 @@
-# goal
+# @zhushanwen/pi-goal
 
-Codex 风格的 `/goal` 命令 — 持久目标追踪：`goal_control` 工具创建/完成/阻塞目标，完成需逐条对照 successCriteria 的证据验证，仅 token 维度预算。
+W3 合并包（goal + plan + todo + scheduler + exec-skills）。`goal_control` 工具创建/完成/阻塞目标（完成需逐条对照 successCriteria 的证据验证，仅 token 维度预算）；同包内还提供 plan 模式（`plan` 工具 / `/plan`）、todo 列表（`todo` 工具 / `/todos`）与定时任务（`schedule` / `schedule_control` 工具 / `/schedule`）。
+
+子开关（`mandatory-extensions.json` features，默认全开）：`plan` / `todo` / `scheduler`；goal 本体恒开（整包启停由 `npm:@zhushanwen/pi-goal` 控制）。
 
 ## 功能
 
@@ -47,9 +49,14 @@ pi install npm:@zhushanwen/pi-goal
 
 ```
 goal/
-├── index.ts            # 入口 — re-export src/index.ts
+├── index.ts            # 合并根工厂（goal 恒开 + plan/todo/scheduler 按子开关 gating）
+├── package.json        # @zhushanwen/pi-goal（pi.skills=./skills；含 templates/）
+├── skills/             # plan-ext-config / scheduler-ext-config
+├── templates/          # 内置计划模板（plan 子扩展）
+├── scripts/            # e2e-scheduler-s4.sh
 └── src/
-    ├── index.ts        # 工厂入口（注册 command/tool/events + goalInit slot，全部委托 adapters）
+    ├── index.ts        # goal 工厂入口（注册 command/tool/events + no-ask slot，全部委托 adapters）
+    ├── bridge.ts       # 包内 goal 桥 createGoalBridge（原 GOAL_INIT_SLOT_KEY 退役，plan 直调）
     ├── commands.ts     # /goal 命令参数解析（识别 --tokens / --criteria flag）
     ├── constants.ts    # 语义常量
     ├── ports.ts        # Pi 能力抽象（Persistence/Ui/Messaging/Session）
@@ -59,5 +66,8 @@ goal/
     ├── engine/         # 零 Pi 依赖的纯状态机（goal/budget/types/liveness）
     ├── adapters/       # Pi 桥接（goal-control-adapter / command-adapter / ports /
     │                   #   success-criteria + event-handlers/）
-    └── projection/     # 渲染（widget / prompts / gui）
+    ├── projection/     # 渲染（widget / prompts / gui）
+    ├── plan/           # plan 模式（8 态审批状态机；含 exec-skills/ 收编目录）
+    ├── todo/           # todo 列表（寄生 toolResult details 回放，刻意无状态机）
+    └── scheduler/      # 定时任务调度（ScheduledTask / 到期 steer 派发）
 ```

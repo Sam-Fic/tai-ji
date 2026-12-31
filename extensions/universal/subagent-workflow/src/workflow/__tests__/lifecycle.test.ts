@@ -23,7 +23,7 @@ const loggerSpies = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => loggerSpies,
 }));
 
@@ -77,8 +77,6 @@ import {
   setupWorkflowNextLifecycle,
   type WorkflowNextLifecycleDeps,
 } from "../lifecycle.ts";
-import { deleteLastEngineBaseline, getLastEngineBaseline } from "../engine-baseline-state.ts";
-import type { SessionLifecycleResult } from "../../session-lifecycle.ts";
 
 const SID = "06b0d1a2-3c4d-4e5f-8a9b-1c2d3e4f5a6b";
 /** 不存在的 pid（远超 macOS/Linux pid 上限；kill 判死 → dead）。 */
@@ -159,7 +157,6 @@ let tempDir = "";
 
 beforeEach(() => {
   _resetWorkflowNextAssemblyForTest();
-  deleteLastEngineBaseline(SID);
   coreState.service = {
     dispose: vi.fn(),
     invalidatePiBinding: vi.fn(),
@@ -173,7 +170,6 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetWorkflowNextAssemblyForTest();
-  deleteLastEngineBaseline(SID);
   delete process.env.TAIJI_AGENT_DATA_DIR;
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   vi.restoreAllMocks();
@@ -371,7 +367,7 @@ describe("终局通知对账（agent_settled / session_start 边沿）", () => {
   });
 });
 
-describe("hooks / lastEngine 基线播种与清理", () => {
+describe("hooks 与 session_start 装配边沿", () => {
   it("deps.hooks 注册进槽；agent_settled 边沿调度表面重推", async () => {
     const scheduleTrayPush = vi.fn();
     const { handlers } = setupHarness({ deps: { assembleSession: async () => undefined, hooks: { scheduleTrayPush } } });
@@ -401,35 +397,40 @@ describe("hooks / lastEngine 基线播种与清理", () => {
     expect(boundAtPush[0]).toBe(SID);
   });
 
-  it("session_start 用装配结果 result.sessionId + result.lastEngine 播种基线；reload shutdown 保留，非 reload shutdown 删除", async () => {
+  it("session_start 绑定 mainSessionId 取自 ctx.sessionManager 而非装配结果 sessionId（单引擎不维护引擎基线）", async () => {
     const { ctx } = makeCtx();
-    const result = {
-      sessionId: SID,
-      lastEngine: "zcode",
-      ctx,
-    } as unknown as SessionLifecycleResult;
-    const assembleSession = vi.fn(async () => result);
-    const { handlers } = setupHarness({ deps: { assembleSession } });
+    const scheduleTrayPush = vi.fn();
+    const assembleSession = vi.fn(async () => ({ sessionId: "other-session", ctx }) as never);
+    const { handlers } = setupHarness({ deps: { assembleSession, hooks: { scheduleTrayPush } } });
 
     await fire(handlers, "session_start", { reason: "start" }, ctx);
-    expect(getLastEngineBaseline(SID)).toBe("zcode");
-
-    await fire(handlers, "session_shutdown", { reason: "reload" }, ctx);
-    expect(getLastEngineBaseline(SID)).toBe("zcode");
+    expect(assembleSession).toHaveBeenCalledWith(expect.anything(), ctx, "start");
+    expect(requireMainSessionId()).toBe(SID);
+    expect(scheduleTrayPush).toHaveBeenCalledTimes(1);
+    expect(publisherSpies.attach).toHaveBeenCalledWith(ctx);
 
     await fire(handlers, "session_shutdown", { reason: "exit" }, ctx);
-    expect(getLastEngineBaseline(SID)).toBeUndefined();
+    expect(() => requireMainSessionId()).toThrow(/root session id not bound/);
   });
 
-  it("装配结果 lastEngine 为 undefined 或 result 为 void → 不写入基线", async () => {
-    const { ctx } = makeCtx();
-    const noEngine = { sessionId: SID, ctx } as unknown as SessionLifecycleResult;
-    const { handlers } = setupHarness({ deps: { assembleSession: async () => noEngine } });
-    await fire(handlers, "session_start", { reason: "start" }, ctx);
-    expect(getLastEngineBaseline(SID)).toBeUndefined();
+  it("装配抛错 → 记 warn 并继续绑定 mainSessionId 与挂 publisher，但跳过 runs 目录探活", async () => {
+    const runId = generateWorkflowRunId();
+    writeRunCreated(runId, { pid: DEAD_PID, pidStartTimeSec: 1 });
+    const scheduleTrayPush = vi.fn();
+    const assembleSession = vi.fn(async () => {
+      throw new Error("assemble boom");
+    });
+    const { handlers } = setupHarness({ deps: { assembleSession, hooks: { scheduleTrayPush } } });
+    const { ctx, notify } = makeCtx();
 
-    const { handlers: voidHandlers } = setupHarness({ deps: { assembleSession: async () => undefined } });
-    await fire(voidHandlers, "session_start", { reason: "start" }, ctx);
-    expect(getLastEngineBaseline(SID)).toBeUndefined();
+    await fire(handlers, "session_start", { reason: "start" }, ctx);
+    expect(loggerSpies.warn).toHaveBeenCalledWith(
+      expect.stringContaining("session service assembly failed"),
+      expect.objectContaining({ reason: "assemble boom" }),
+    );
+    expect(requireMainSessionId()).toBe(SID);
+    expect(scheduleTrayPush).toHaveBeenCalledTimes(1);
+    expect(publisherSpies.attach).toHaveBeenCalledWith(ctx);
+    expect(notify).not.toHaveBeenCalled();
   });
 });

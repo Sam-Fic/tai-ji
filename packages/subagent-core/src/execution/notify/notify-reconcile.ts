@@ -471,7 +471,7 @@ export function collectDeliveryLogGenerations(entries: readonly unknown[]): Deli
  * 空跑，下一对账边沿重查）。
  *
  * 读错误 warn 口径（收编回合口径对齐）：extensions 域同构读原语
- * readSessionFileEntries（@zhushanwen/pi-delivery-port delivery-log-read.ts
+ * readSessionFileEntries（@zhushanwen/pi-notify/delivery-port delivery-log-read.ts
  * 单源）对读错误 warn + []（warn 即修复信号——静默空跑会把磁盘事实不可得伪装成
  * 「无条目」，沿幽灵态吞补投且无留痕）；本域受 core ← extensions 依赖方向红线
  * 不能反向共享该实现（文件头），读错误静默 catch 与 extensions 域 warn 口径的

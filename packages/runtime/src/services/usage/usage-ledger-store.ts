@@ -36,6 +36,16 @@ export const LEDGER_FILE_NAME = 'ledger.jsonl'
 export const CURSORS_FILE_NAME = 'cursors.json'
 
 /**
+ * 游标提取器格式版本：提取器新增 m 行字段（如 `tx` 正文字符数）时 +1。
+ *
+ * 为什么版本挂在游标上而不是升 `LEDGER_ROW_VERSION`：新读侧仍能读旧行（可选字段
+ * 缺省 = 未观测），无需拒读旧账本；而游标版本落后意味着「已入账行缺新字段」，
+ * 需要在下次入账时对该文件做一次**世代 +1 的全文件重解**（新世代行键不撞旧键，
+ * 聚合只取最大世代故不双计，已删除源文件不在扫描清单内、旧世代继续保留）。
+ */
+export const LEDGER_EXTRACTOR_VERSION = 1
+
+/**
  * 单个源文件的入账游标。
  *
  * `g` 世代号是「真追加」与「文件被原地重写」的判别结果：重写（尾哈希不匹配）
@@ -64,6 +74,8 @@ export interface LedgerCursor { // oe-exempt:20261202:framework:账本契约类�
   callOwners?: Array<[string, string]>
   /** 本源标识（跨进程判断「该游标属于哪个源」，用于文件消失时正确剪除）。 */
   source?: UsageSource
+  /** 写入本游标的提取器版本（见 {@link LEDGER_EXTRACTOR_VERSION}）；缺失 = 旧版游标需全量重解一次。 */
+  ev?: number
 }
 
 /** 游标表：键 = fk（源文件相对路径 16-hex sha256）。 */
@@ -361,6 +373,7 @@ function buildValidatedCursor(c: ValidatedCursorCore): LedgerCursor {
     ...(c.owner && typeof c.owner === 'object' ? { owner: c.owner as LedgerCursor['owner'] } : {}),
     ...(Array.isArray(c.callOwners) ? { callOwners: c.callOwners as LedgerCursor['callOwners'] } : {}),
     ...(typeof c.source === 'string' ? { source: c.source as UsageSource } : {}),
+    ...(typeof c.ev === 'number' && Number.isInteger(c.ev) && c.ev >= 1 ? { ev: c.ev } : {}),
   }
 }
 

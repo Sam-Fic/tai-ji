@@ -45,7 +45,7 @@ const STAGED_INDEX = join(
   'resources',
   'extensions',
   '@zhushanwen',
-  'pi-session-reader',
+  'pi-session',
   'index.js',
 )
 const REBUILD = process.argv.includes('--rebuild')

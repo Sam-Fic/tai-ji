@@ -49,7 +49,7 @@ import {
 import {
   _resetCoreSpawnedChildrenMirrorForTest,
   coreSpawnedChildrenMirror,
-} from "../engine/host/spawned-children.ts";
+} from "../pi/process/spawned-children.ts";
 
 // ── 类型助手 ────────────────────────────────────────────────
 // UiRequest 最小形状（method + id）。dialog 类：select/confirm/input/editor。

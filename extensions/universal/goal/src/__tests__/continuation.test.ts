@@ -88,7 +88,6 @@ function makeHarness(): FakeHarness {
 function makeRunningState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState {
 	return {
 		...createGoalState("test objective"),
-		timeStartedAt: 0, // 关闭时间累计口径（本文件不断言耗时）
 		...overrides,
 	};
 }
@@ -109,14 +108,13 @@ function notifyTexts(h: FakeHarness, level?: string): string[] {
 	return h.ctxCalls.filter((c) => c.kind === "notify" && (!level || c.level === level)).map((c) => c.text!);
 }
 
-/** 模拟一个 turn 结束：tokenDelta 注入 + agent_end */
+/** 模拟一个 turn 结束：会话内存 usage 注入 tokenDelta + agent_end */
 async function runTurn(
 	h: FakeHarness,
 	session: GoalSession,
 	opts: { tokenDelta: number },
 ): Promise<void> {
-	const state = session.state!;
-	state.tokensUsed += opts.tokenDelta;
+	session.usage.cumulative += opts.tokenDelta;
 	await handleAgentEnd(h.pi, session, h.ctx);
 }
 
@@ -313,7 +311,6 @@ function makeNoProgressHarness(): NoProgressFakeHarness {
 function makeState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState {
 	return {
 		...createGoalState("test objective"),
-		timeStartedAt: 0,
 		...overrides,
 	};
 }
@@ -335,8 +332,7 @@ async function runNoProgressTurn(
 	session: GoalSession,
 	opts: { tokenDelta: number; withToolCall: boolean },
 ): Promise<void> {
-	const state = session.state!;
-	state.tokensUsed += opts.tokenDelta;
+	session.usage.cumulative += opts.tokenDelta;
 	await handleAgentEnd(h.pi, session, h.ctx, {
 		type: "agent_end",
 		messages: assistantTurn(opts.withToolCall),
@@ -429,7 +425,7 @@ describe("计数方向（toolCall 重置 / 零 toolCall 递增）", () => {
 		const h = makeNoProgressHarness();
 		const session = createGoalSession();
 		session.state = makeState({ noAsk: true });
-		session.state.tokensUsed += 200;
+		session.usage.cumulative += 200;
 
 		await handleAgentEnd(h.pi, session, h.ctx);
 		expect(session.state.noProgressTurns).toBe(1);
@@ -534,22 +530,8 @@ describe("defer 轮与空 turn 不计入无进展", () => {
 
 // ── f. resume / 进入托管重置 ─────────────────────────
 
-/** 最小 ServicePorts（resumeToActiveState 无预算时仅可能触 persistence） */
-function makePorts(h: NoProgressFakeHarness): unknown {
-	return {
-		persistence: {
-			appendState: (s: unknown) => h.calls.push({ kind: "appendState", payload: s }),
-			appendHistory: (e: unknown) => h.calls.push({ kind: "appendHistory", payload: e }),
-		},
-		ui: { notify: () => {}, setWidget: () => {}, setStatus: () => {} },
-		messaging: { sendContextMessage: () => {}, triggerTurn: () => {} },
-		session: {},
-	};
-}
-
 describe("计数 episode 重置", () => {
 	it("resumeToActiveState（blocked，counter=3）→ 计数归零（resume 后至少再给一轮完整 continuation）", () => {
-		const h = makeNoProgressHarness();
 		const session = createGoalSession();
 		session.state = makeState({
 			noAsk: true,
@@ -558,9 +540,7 @@ describe("计数 episode 重置", () => {
 			lastBlockerReason: "auto-stopped",
 		});
 
-		expect(
-			resumeToActiveState(session, makePorts(h) as Parameters<typeof resumeToActiveState>[1]),
-		).toBe(true);
+		resumeToActiveState(session);
 		expect(session.state!.status).toBe("active");
 		expect(session.state!.noProgressTurns).toBe(0);
 	});

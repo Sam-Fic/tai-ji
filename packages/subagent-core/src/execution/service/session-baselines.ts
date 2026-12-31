@@ -28,8 +28,7 @@ import { getLogger } from "../../core/logger.ts";
 
 import type { ExtensionMode } from "../assembly/host-mode.ts";
 import type { DialogGlobalQueue, UiRequestHandler } from "../ui/dialog-queue.ts";
-import { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
-import { syncHostUiRequestEndpoint } from "../engine/host/host-ui-endpoint.ts";
+import { ExecutionNestingContext } from "../pi/process/nesting-guard.ts";
 import type { PiLike } from "../notify/notify-host.ts";
 import type { StreamSink } from "../assembly/stream-sink.ts";
 import { UiRequestObservability } from "../ui/ui-request-observability.ts";
@@ -39,7 +38,7 @@ import { ENV_SELF_SUBAGENT_ID } from "./service-constants.ts";
 // [session-store-layout-inversion D2/D3] workflow 域 run 状态目录的进程级锚：分区键
 // = mainSessionId（initSession 建立后绑定，/new /resume 换 session 时覆写）。
 import { setPiWorkflowMainSessionId } from "../assembly/workflow-state-root.ts";
-import { SUBAGENT_IDENTITY_ENV } from "@zhushanwen/subagent-engine-sdk";
+import { SUBAGENT_IDENTITY_ENV } from "../pi/process/identity-env.ts";
 
 const logger = getLogger("subagents");
 
@@ -320,9 +319,6 @@ export class SessionBaselines {
     this._uiObservability.setMode(init.mode);
     if (init.uiRequestHandler !== undefined) {
       this.uiRequestHandler = init.uiRequestHandler ?? undefined;
-      // [W6 R3 MF-A] session 级覆盖同步进壳侧应答端登记（三态：null = 显式清空 = headless
-      // 设计内不注入——缺失态记为 headless 让 reverse-router 走 debug 而非 warn；undefined 不入此分支）。
-      syncHostUiRequestEndpoint(init.uiRequestHandler);
     }
     // SR-4：注入 L2 dialog 队列（child close 清理路径）。undefined 时 buildSessionRunnerContext
     // 透传 undefined，session-runner onClose 跳过 L2 清理（仅清 L1，保留旧行为）。
@@ -410,18 +406,12 @@ export class SessionBaselines {
     this.uiRequestHandler = disposedUiRequestStub;
   }
 
-  /**
-   * [§1.4 (a)] 显式作废 pi 句柄绑定（可用性旗标翻假 + 同步作废 SubagentStore 的句柄快照）。
-   *
-   * 两个调用点（语义都是「pi 会话替换已发生或即将发生，旧句柄不再可信」）：
-   *   - dispose（quit/new/resume/fork 的 session_shutdown 链）：壳 dispose 编排末尾调用；
-   *   - reload 分支（workflow-events session_shutdown reason=reload）：reload 有意跳过
-   *     dispose（在途 run 交给 reload 后 adoption 接管），但旧句柄的可用性判定必须作废
-   *     ——作废的是句柄可用性，不是在途 run 的纳管。
-   *
-   * 不递增代际（代际只在 initSession 注入时递增）；不抛错（调用方无需围栏）。
-   * 此后 `pi` getter 返回 null（debug 留痕一次），下一次 initSession 注入新代际句柄恢复。
-   */
+  
+  currentUiRequestHandler(): UiRequestHandler | undefined {
+    return this.uiRequestHandler;
+  }
+
+  
   invalidatePiBinding(reason: string): void {
     if (this._pi === null) return; // 从未注入：无可作废（headless / 纯内存测试形态）
     if (!this._piUsable) return; // 已作废：幂等（不重复留痕）

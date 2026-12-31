@@ -1,4 +1,4 @@
-/** @real-impl src/infra/crash-log.ts, src/infra/logger.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/process-manager.ts, src/infra/subagent-control/outbound-queue.ts, src/infra/subagent-control/pid-file.ts, src/interfaces.ts, src/services/ports/pi-engine.ts, src/services/session/session-service.ts */
+/** @real-impl src/infra/crash-log.ts, src/infra/logger.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/process-manager.ts, src/interfaces.ts, src/services/ports/pi-engine.ts, src/services/session/session-service.ts */
 /**
  * 运行日志单例 / 崩溃取证 / 崩溃日志生命周期事件接线（真实 IO，gated）。
  *
@@ -99,6 +99,18 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
     RUN_CHECKPOINT_FILENAME: 'runtime-checkpoint.json',
     RUN_CHECKPOINT_FAILED_PREFIX: 'runtime-checkpoint-failed-',
     RUN_CHECKPOINT_FAILED_RETENTION: 3,
+  }
+})
+
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// 本文件假数据目录 /mock/home/.taiji 在 fs-guard 白名单外，真写 mkdir ENOENT 被转译成
+// 「pi 未安装」（part5/part3/part4 同族）。快照语义有专属覆盖（extension-features-file.test.ts），
+// 本文件只锁日志生命周期接线——置 no-op（读 fallback 声明文件亦在 tmp 白名单内，无副作用）。
+vi.mock('../pi/extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../pi/extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: () => undefined,
   }
 })
 

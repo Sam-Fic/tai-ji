@@ -22,13 +22,14 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { discoverResources, isTargetFile } from "@zhushanwen/subagent-core";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { EXTENSIONS_ROOT_ENV } from "@zhushanwen/pi-ext-kit/guards";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // pi 宿主协作件 mock：本文件只跑发现链，日志侧给可调用桩（回退分支会走 debug）。
 vi.mock("@earendil-works/pi-coding-agent", () => ({
   getAgentDir: () => process.env.PI_CODING_AGENT_DIR ?? "/mock/agent-dir",
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
@@ -109,6 +110,48 @@ describe("B′：staged/bundle 形态的 core 资产发现根", () => {
     const { scopeDir, moduleUrl } = makeStagedLayout();
     expect(builtinWorkflowsRoot(moduleUrl)).toBe(join(scopeDir, "pi-subagent-workflow", "workflows"));
     expect(existsSync(join(scopeDir, "pi-subagent-workflow", "workflows", "review-fix-loop.js"))).toBe(true);
+  });
+});
+
+describe("env 资源根 override（TAIJI_EXTENSIONS_ROOT，Pi-Bolt AOT 资源根）：命中优先于 resolve/staged 回退", () => {
+  let savedEnv: string | undefined;
+
+  beforeEach(() => {
+    savedEnv = process.env[EXTENSIONS_ROOT_ENV];
+  });
+
+  afterEach(() => {
+    if (savedEnv === undefined) delete process.env[EXTENSIONS_ROOT_ENV];
+    else process.env[EXTENSIONS_ROOT_ENV] = savedEnv;
+  });
+
+  it("env root 下 pi-subagent-workflow/workflows 在场 → corePackageNpmRoot 直返 env root（dev 环境 resolve 本可成功也优先 env——命中优先锁）", () => {
+    const { scopeDir, moduleUrl } = makeStagedLayout();
+    process.env[EXTENSIONS_ROOT_ENV] = scopeDir;
+
+    expect(corePackageNpmRoot(moduleUrl)).toBe(scopeDir);
+    // 默认参（import.meta.url 锚）同样命中——agentDirKindRoots 的无参消费点
+    expect(corePackageNpmRoot()).toBe(scopeDir);
+    // npm 槽根语义衔接：builtinWorkflowsRoot 用 <root>/pi-subagent-workflow/workflows
+    expect(builtinWorkflowsRoot(moduleUrl)).toBe(join(scopeDir, "pi-subagent-workflow", "workflows"));
+  });
+
+  it("env root 下 pi-subagent-workflow/agents 在场（仅 agents）→ 同样命中", () => {
+    const root = makeTmp("ext-root-agents-");
+    mkdirSync(join(root, "pi-subagent-workflow", "agents"), { recursive: true });
+    process.env[EXTENSIONS_ROOT_ENV] = root;
+
+    expect(corePackageNpmRoot(pathToFileURL(join(root, "pi-subagent-workflow", "index.js")).href)).toBe(root);
+  });
+
+  it("env root 无 pi-subagent-workflow 子目录 → 不命中，回退现链（dev workspace resolve，含 subagent-core）", () => {
+    const bareRoot = makeTmp("ext-root-bare-");
+    process.env[EXTENSIONS_ROOT_ENV] = bareRoot;
+
+    const root = corePackageNpmRoot();
+    expect(root).toBeDefined();
+    expect(root).not.toBe(bareRoot);
+    expect(readdirSync(root as string)).toContain("subagent-core");
   });
 });
 

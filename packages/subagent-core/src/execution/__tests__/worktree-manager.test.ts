@@ -70,11 +70,13 @@ import * as path from "node:path";
 
 import { isProcessAlive } from "../persistence/alive-store.ts";
 import { encodeCwd } from "@taiji/shared/paths";
-import { WorktreeManager, addWorktreeWithStaleRecovery, type WorktreeGitRunner, type WorktreeRebuildOutcome } from "../worktree/worktree-manager.ts";
+import { WorktreeManager, addWorktreeWithStaleRecovery, stripGitRepoEnv, GIT_REPO_REDIRECT_ENV_KEYS, type WorktreeGitRunner, type WorktreeRebuildOutcome } from "../worktree/worktree-manager.ts";
 import { createWorktreeCapability, type WorktreeCapabilityDeps } from "../worktree/worktree-capability.ts";
 
-// 被测链路（gitRunAsync）调用四参形态（file, args, options, callback）；vi.mocked
-// 直接包 execFile 会推导到无 options 重载，显式绑定四参签名
+
+const stripLeadingGitC = (args: readonly string[]): readonly string[] =>
+  args[0] === "-C" ? args.slice(2) : args;
+
 const mockExecFile = vi.mocked(
   execFile as unknown as (
     file: string,
@@ -98,7 +100,7 @@ type ExecFileResult = {
 function setupExecFile(impl?: (args: readonly string[]) => ExecFileResult): void {
   mockExecFile.mockImplementation(
     (_cmd: string, args: readonly string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
-      const r = impl ? impl(args) : { stdout: "" };
+      const r = impl ? impl(stripLeadingGitC(args)) : { stdout: "" };
       if (r.err) cb(r.err, r.stdout ?? "", r.stderr ?? "");
       else cb(null, r.stdout ?? "", r.stderr ?? "");
     },
@@ -195,8 +197,8 @@ describe("WorktreeManager", () => {
       // async create：同步 throw 变 rejected promise
       await expect(mgr.create(MAIN_CWD, RECORD_ID)).rejects.toThrow(DirtyWorktreeError);
       expect(mockAdd).not.toHaveBeenCalled();
-      // allSettled 并行：两条读命令都发起（rev-parse 结果在脏树时被丢弃）
-      const cmds = mockExecFile.mock.calls.map((c) => `${c[1]?.[0]} ${c[1]?.[1] ?? ""}`);
+      
+      const cmds = mockExecFile.mock.calls.map((c) => `${stripLeadingGitC(c[1] ?? [])[0]} ${stripLeadingGitC(c[1] ?? [])[1] ?? ""}`);
       expect(cmds).toContain("status --porcelain");
       expect(cmds).toContain("rev-parse HEAD");
     });
@@ -269,6 +271,7 @@ describe("WorktreeManager", () => {
       let addCount = 0;
       mockExecFile.mockImplementation(
         (_cmd: string, args: readonly string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+          args = stripLeadingGitC(args);
           const isAdd = args[0] === "worktree" && args[1] === "add";
           if (isAdd) {
             // 只对写命令（worktree add）计并发——读命令（status/rev-parse）无锁可并行是设计预期
@@ -323,7 +326,7 @@ describe("WorktreeManager", () => {
       expect(handle.branch).toBe(`pi-sub-${RECORD_ID}`);
       expect(mockAdd).toHaveBeenCalledTimes(1);
       const recoveryCmds = mockExecFile.mock.calls
-        .map((c) => c[1] as readonly string[])
+        .map((c) => stripLeadingGitC(c[1] as readonly string[]))
         .filter((args) => args[0] === "worktree" || args[0] === "branch")
         .map((args) => args.join(" "));
       expect(recoveryCmds).toEqual([
@@ -334,7 +337,7 @@ describe("WorktreeManager", () => {
       ]);
       // `-b` 新建形态的删分支前置判据：残留分支存在（rev-parse --verify 成功）
       const verifyCalls = mockExecFile.mock.calls.filter(
-        (c) => (c[1] as readonly string[])[0] === "rev-parse" && (c[1] as readonly string[])[1] === "--verify",
+        (c) => stripLeadingGitC(c[1] as readonly string[])[0] === "rev-parse" && stripLeadingGitC(c[1] as readonly string[])[1] === "--verify",
       );
       expect(verifyCalls).toHaveLength(1);
     });
@@ -349,13 +352,13 @@ describe("WorktreeManager", () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["worktree", "remove", "--force", handle.path],
+        ["-C", MAIN_CWD, "worktree", "remove", "--force", handle.path],
         expect.objectContaining({ cwd: MAIN_CWD }),
         expect.anything(),
       );
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["branch", "-D", handle.branch],
+        ["-C", MAIN_CWD, "branch", "-D", handle.branch],
         expect.objectContaining({ cwd: MAIN_CWD }),
         expect.anything(),
       );
@@ -378,7 +381,7 @@ describe("WorktreeManager", () => {
       // branch -D 仍被调用
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["branch", "-D", handle.branch],
+        ["-C", MAIN_CWD, "branch", "-D", handle.branch],
         expect.anything(),
         expect.anything(),
       );
@@ -395,13 +398,13 @@ describe("WorktreeManager", () => {
       // worktree remove 照常（释放 checkout 隔离）
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["worktree", "remove", "--force", handle.path],
+        ["-C", MAIN_CWD, "worktree", "remove", "--force", handle.path],
         expect.objectContaining({ cwd: MAIN_CWD }),
         expect.anything(),
       );
       // 分支保留（reconstruct 按 `pi-sub-<subagentId>` 命名约定重建的依据）
       const branchDeletes = mockExecFile.mock.calls.filter(
-        (c) => (c[1] as readonly string[])[0] === "branch" && (c[1] as readonly string[])[1] === "-D",
+        (c) => stripLeadingGitC(c[1] as readonly string[])[0] === "branch" && stripLeadingGitC(c[1] as readonly string[])[1] === "-D",
       );
       expect(branchDeletes).toHaveLength(0);
       // 注册表条目照常移除（分支存活但无 checkout——对账器方向二只扫 tmpdir 物理目录，不触碰）
@@ -420,10 +423,10 @@ describe("WorktreeManager", () => {
 
       expect(result.failed).toBe(false);
       expect(result.written).toBe(true);
-      expect(mockExecFile).toHaveBeenCalledWith("git", ["add", "-A"], expect.anything(), expect.anything());
+      expect(mockExecFile).toHaveBeenCalledWith("git", ["-C", handle.path, "add", "-A"], expect.anything(), expect.anything());
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["diff", "--cached", BASE_COMMIT],
+        ["-C", handle.path, "diff", "--cached", BASE_COMMIT],
         expect.anything(),
         expect.anything(),
       );
@@ -502,6 +505,7 @@ describe("WorktreeManager", () => {
       // 异步完成 cb：若队列失效，后继命令的 impl 入口会先于前驱 cb 到达 → active=2
       mockExecFile.mockImplementation(
         (_cmd: string, args: readonly string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+          args = stripLeadingGitC(args);
           active++;
           maxActive = Math.max(maxActive, active);
           setTimeout(() => {
@@ -519,7 +523,7 @@ describe("WorktreeManager", () => {
 
       // 同 repo 6 条写命令（3×(remove+branch -D)）全部执行（无饥饿）
       const writeCalls = mockExecFile.mock.calls.filter(
-        (c) => (c[1]?.[0] === "worktree" && c[1]?.[1] === "remove") || (c[1]?.[0] === "branch" && c[1]?.[1] === "-D"),
+        (c) => (stripLeadingGitC(c[1] ?? [])[0] === "worktree" && stripLeadingGitC(c[1] ?? [])[1] === "remove") || (stripLeadingGitC(c[1] ?? [])[0] === "branch" && stripLeadingGitC(c[1] ?? [])[1] === "-D"),
       );
       expect(writeCalls).toHaveLength(6);
       // 队列生效：任何时刻至多 1 条写命令在途
@@ -544,7 +548,7 @@ describe("WorktreeManager", () => {
 
       // h2 的 remove 正常执行（第 2 次），h1/h2 的 branch -D 各自执行
       expect(removeCount).toBe(2);
-      const branchCalls = mockExecFile.mock.calls.filter((c) => c[1]?.[0] === "branch" && c[1]?.[1] === "-D");
+      const branchCalls = mockExecFile.mock.calls.filter((c) => stripLeadingGitC(c[1] ?? [])[0] === "branch" && stripLeadingGitC(c[1] ?? [])[1] === "-D");
       expect(branchCalls).toHaveLength(2);
       // 两个注册表条目都移除（各自 cleanup 尾部执行）
       expect(mockRemove).toHaveBeenCalledWith("pi-sub-fail-1");
@@ -577,9 +581,9 @@ describe("WorktreeManager", () => {
       if (outcome.kind === "degrade-reopen") {
         expect(outcome.reason).toContain("patch backup file is gone");
       }
-      // 零副作用：整条链只发出「分支存在性」这一条只读命令即返回——无 worktree add /
-      // 无 worktree prune / 无 baseCommit 解析（rev-parse <branch>）
-      const gitCmds = mockExecFile.mock.calls.map((c) => (c[1] as readonly string[]).join(" "));
+      
+      
+      const gitCmds = mockExecFile.mock.calls.map((c) => stripLeadingGitC(c[1] as readonly string[]).join(" "));
       expect(gitCmds).toEqual([`rev-parse --verify pi-sub-${RECORD_ID}`]);
       expect(fs.rmSync).not.toHaveBeenCalled();
       expect(mockAdd).not.toHaveBeenCalled();
@@ -610,7 +614,7 @@ describe("WorktreeManager", () => {
       expect(outcome.kind).toBe("rebuilt");
       expect(mockAdd).toHaveBeenCalledTimes(1);
       const relevant = mockExecFile.mock.calls
-        .map((c) => (c[1] as readonly string[]).join(" "))
+        .map((c) => stripLeadingGitC(c[1] as readonly string[]).join(" "))
         .filter((s) => s.startsWith("worktree") || s.startsWith("branch"));
       expect(relevant).toEqual([
         `worktree add ${expectedCreatePath(RECORD_ID)} pi-sub-${RECORD_ID}`,
@@ -619,7 +623,7 @@ describe("WorktreeManager", () => {
       ]);
       // 既有分支是重建依据（deleteStaleBranch=false）——恢复链绝不发 branch -D
       const branchCalls = mockExecFile.mock.calls.filter(
-        (c) => (c[1] as readonly string[])[0] === "branch",
+        (c) => stripLeadingGitC(c[1] as readonly string[])[0] === "branch",
       );
       expect(branchCalls).toHaveLength(0);
     });
@@ -820,13 +824,13 @@ describe("WorktreeManager", () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["worktree", "remove", "--force", expect.any(String)],
+        ["-C", MAIN_CWD, "worktree", "remove", "--force", expect.any(String)],
         expect.objectContaining({ cwd: MAIN_CWD }),
         expect.anything(),
       );
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["branch", "-D", "pi-sub-dead"],
+        ["-C", MAIN_CWD, "branch", "-D", "pi-sub-dead"],
         expect.objectContaining({ cwd: MAIN_CWD }),
         expect.anything(),
       );
@@ -848,7 +852,7 @@ describe("WorktreeManager", () => {
       await mgr.scan();
 
       const removeCalls = mockExecFile.mock.calls.filter(
-        (c) => c[1]?.[0] === "worktree" && c[1]?.[1] === "remove",
+        (c) => stripLeadingGitC(c[1] ?? [])[0] === "worktree" && stripLeadingGitC(c[1] ?? [])[1] === "remove",
       );
       expect(removeCalls).toHaveLength(0);
       expect(mockRemove).not.toHaveBeenCalled();
@@ -864,7 +868,7 @@ describe("WorktreeManager", () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["branch", "-D", "pi-sub-crash"],
+        ["-C", MAIN_CWD, "branch", "-D", "pi-sub-crash"],
         expect.anything(),
         expect.anything(),
       );
@@ -878,7 +882,7 @@ describe("WorktreeManager", () => {
       await mgr.scan();
 
       const removeCalls = mockExecFile.mock.calls.filter(
-        (c) => c[1]?.[0] === "worktree" && c[1]?.[1] === "remove",
+        (c) => stripLeadingGitC(c[1] ?? [])[0] === "worktree" && stripLeadingGitC(c[1] ?? [])[1] === "remove",
       );
       expect(removeCalls).toHaveLength(0);
     });
@@ -892,7 +896,7 @@ describe("WorktreeManager", () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         "git",
-        ["branch", "-D", "pi-sub-spawn-crash"],
+        ["-C", MAIN_CWD, "branch", "-D", "pi-sub-spawn-crash"],
         expect.anything(),
         expect.anything(),
       );
@@ -938,7 +942,7 @@ describe("WorktreeManager", () => {
 
       // branch -D 仍被调用（两次 git 调用各自独立）
       const branchDeleteCalls = mockExecFile.mock.calls.filter(
-        (c) => c[1]?.[0] === "branch" && c[1]?.[1] === "-D",
+        (c) => stripLeadingGitC(c[1] ?? [])[0] === "branch" && stripLeadingGitC(c[1] ?? [])[1] === "-D",
       );
       expect(branchDeleteCalls).toHaveLength(1);
       expect(mockRemove).toHaveBeenCalledWith("pi-sub-stubborn");
@@ -1089,5 +1093,52 @@ describe("worktree capability 三口挂点", () => {
     calls.length = 0;
     await expect(cap.release("s1")).resolves.toBeUndefined();
     expect(calls).toEqual(["collectPatch", "cleanup"]);
+  });
+});
+
+
+describe("WorktreeManager gitRunAsync GIT_* 环境污染隔离（纯 mock execFile）", () => {
+  it("所有 git 调用前置 -C opts.cwd 且 env 剥除全部重定向键（保留 PATH 与 GIT_AUTHOR_*），幂等去重已有 -C", async () => {
+    mockExecFile.mockClear();
+    registryEntries.length = 0;
+    setupCleanTree();
+    const savedEnv = { ...process.env };
+    try {
+      for (const key of GIT_REPO_REDIRECT_ENV_KEYS) process.env[key] = `/injected-victim/${key}`;
+      process.env.GIT_CONFIG_KEY_0 = "core.bare";
+      process.env.GIT_CONFIG_VALUE_0 = "true";
+      process.env.GIT_CONFIG_PARAMETERS = "'core.bare'=true";
+      process.env.GIT_AUTHOR_NAME = "KeepAuthor";
+
+      const mgr = new WorktreeManager(AGENT_DIR);
+      await mgr.create(MAIN_CWD, RECORD_ID);
+
+      expect(mockExecFile.mock.calls.length).toBeGreaterThan(0);
+      for (const call of mockExecFile.mock.calls) {
+        const args = call[1] as readonly string[];
+        expect(args.slice(0, 2)).toEqual(["-C", MAIN_CWD]);
+        expect(args.filter((a) => a === "-C")).toHaveLength(1);
+        const opts = call[2] as { cwd: string; env: Record<string, string> };
+        expect(opts.cwd).toBe(MAIN_CWD);
+        for (const key of GIT_REPO_REDIRECT_ENV_KEYS) expect(opts.env[key]).toBeUndefined();
+        expect(opts.env.GIT_CONFIG_KEY_0).toBeUndefined();
+        expect(opts.env.GIT_CONFIG_VALUE_0).toBeUndefined();
+        expect(opts.env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+        expect(opts.env.GIT_AUTHOR_NAME).toBe("KeepAuthor");
+        expect(opts.env.PATH).toBe(savedEnv.PATH);
+      }
+
+      const stripped = stripGitRepoEnv(process.env);
+      expect(stripped.GIT_DIR).toBeUndefined();
+      expect(stripped.GIT_CONFIG_KEY_99).toBeUndefined();
+      expect(stripped.PATH).toBe(savedEnv.PATH);
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in savedEnv)) delete process.env[key];
+      }
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v !== undefined) process.env[k] = v;
+      }
+    }
   });
 });

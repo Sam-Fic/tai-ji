@@ -293,6 +293,12 @@ export const UPDATE_PROGRESS = 'update:progress' as const
 /** 升级错误推送（main → renderer；payload UpdateErrorPayload）。 */
 export const UPDATE_ERROR = 'update:error' as const
 
+export const UPDATE_CHANNEL_SEMANTICS = {
+  wsDomain: 'WS update 域（update.status/check/download/install 四 RPC + update.progress/update.error 广播）= 升级所连 app：移动端→服务端、桌面直连→本机、桌面 remote→服务端',
+  ipcPlane: 'update:* IPC 通道族 = remote 态本机升级：renderer → 本机 main（check/download 经 B1 委托 runtime、install 走本地执行器）',
+  b1Channel: 'B1 Node IPC 通道（runtime-ready 同通道扩展）= main ↔ runtime 升级消息族（check/download 委托、install 请求/受理凭据/终态回执/进度事件），契约 SSOT = shared/update-b1-ipc.ts',
+} as const
+
 // ── remote-access 族（设置面板连接信息）──────────────────────────────────────
 
 /** 读取远程访问配置 + LAN 地址候选（invoke）。 */

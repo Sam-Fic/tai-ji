@@ -4,7 +4,7 @@
 
 | 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 | 资源 |
 |---|---|---|---|---|---|---|---|---|
-| T1 | 端到端主干：隔离 dev 实例 + 种子会话（含工具调用/思考/多 provider/subagent/zcode 四类来源）→ 打开统计页 → 分析区块呈现每模型调用数、工具细分、思考长度/次数、中位数与最大最小值、来源筛选（主会话/subagent/workflow/zcode） | npx tsx scripts/usage-ledger/probe-regressions.mjs | exit:0;contains:regressions-ok | trunk | | 真机 | | dev-instance |
+| T1 | 端到端主干：隔离 dev 实例 + 种子会话（含工具调用/思考/多 provider，来源覆盖 main / subagent / workflow 三源）→ 打开统计页 → 分析区块呈现每模型调用数、工具细分、思考长度/次数、中位数与最大最小值、来源筛选（main / subagent / workflow） | npx tsx scripts/usage-ledger/probe-regressions.mjs | exit:0;contains:regressions-ok | trunk | | 真机 | | dev-instance |
 | T3 | 删除会话后统计保留（R3 主场景）：本 case 自建种子会话（合成 JSONL 注入隔离 data dir，不依赖 T1 残留状态）→ 经真机删除该会话 → 重开统计页 → 对应用量数字不回退 | npx tsx scripts/usage-ledger/probe-ingest-main.mjs | exit:0;contains:generation-ok;contains:persisted | UI 消费 | 独占 | 真机 | | dev-instance |
 | T4 | 重启等价：本 case 自建种子会话 → 重启 runtime → 重开统计页 → 数字与重启前一致（账本重建）且 rebuild 耗时有界（种子规模 < 5s） | npx tsx scripts/usage-ledger/probe-cursor-corrupt.mjs | exit:0;contains:no-double-count | UI 消费 | 独占 | 真机 | | dev-instance |
 | T2 | 清除统计入口（含确认）：执行清除 → 账本两文件（ledger.jsonl 与 cursors.json） 删除 + 零态 + 已删会话数据不复活 + 二次点击幂等 | npx tsx scripts/usage-ledger/probe-clear.mjs | exit:0;contains:cleared;contains:idempotent-ok | UI 消费 | T3 | 真机 | | dev-instance |
@@ -20,15 +20,14 @@
 | B10 | 重建等价：同一账本 rebuild 态 ≡ 增量累积态（聚合结果深度相等，G5 依赖） | npx tsx scripts/usage-ledger/probe-regressions.mjs | exit:0;contains:regressions-ok | 提取单源 | | 轻量 | | |
 | B12 | 单飞互斥：并发两次 usage.getAnalysis 只触发一次扫描（② 并发证据处置） | npx tsx scripts/usage-ledger/probe-single-flight.mjs | exit:0;contains:single-flight-ok | 入账链路 | | 轻量 | | |
 | B13 | 阴性静态扫描：新增 usage 服务文件无 fs.watch/chokidar/setInterval 常驻入账通道（G7 拉取驱动，e2e 证不了「没有」） | node scripts/usage-ledger/static-no-poll.mjs | exit:0 | 入账链路 | | 轻量 | | |
-| B14 | subagent 会话入账（G9）：合成 `subagents/*/sessions/*.jsonl` + `subagents 目录下的 records 记录文件` 夹具 → 入账后记录带 src=s-sub-pi / eng=pi / run=父 workflow runId；与主会话事件不双计；record 缺失时归属诚实回退 | npx tsx scripts/usage-ledger/probe-sources.mjs | exit:0;contains:subagent-ingested | 入账链路 | | 轻量 | | |
-| B15 | zcode 库只读入账（G9）：合成 zcode sqlite（turn_usage/tool_usage）→ 映射为 m/t 记录、usage 六字段与 dy 时长正确；库只读打开（写尝试被拒）；库缺失/损坏 → 空源 + 计数，不崩不平移 | npx tsx scripts/usage-ledger/probe-zcode-rowid.mjs | exit:0;contains:zcode-rowid-ok | 入账链路 | | 轻量 | | |
-| B16 | 来源分组与筛选（G9 可见面）：四类来源各自计数与令牌数正确；sources 过滤后仅返回所选来源的分组；perSource 汇总与 groups 分项求和一致 | npx tsx scripts/usage-ledger/probe-source-grouping.mjs | exit:0;contains:perSource-ok | 聚合与 RPC | | 轻量 | | |
+| B14 | subagent 会话入账（G9）：合成 `subagents/*/sessions/*.jsonl` + `subagents 目录下的 records 记录文件` 夹具 → 入账后记录带 src=subagent / eng=pi / run=父 workflow runId；与主会话事件不双计；record 缺失时归属诚实回退 | npx tsx scripts/usage-ledger/probe-sources.mjs | exit:0;contains:subagent-ingested | 入账链路 | | 轻量 | | |
+| B16 | 来源分组与筛选（G9 可见面）：三类来源（main / subagent / workflow）各自计数与令牌数正确；sources 过滤后仅返回所选来源的分组；perSource 汇总与 groups 分项求和一致 | npx tsx scripts/usage-ledger/probe-source-grouping.mjs | exit:0;contains:perSource-ok | 聚合与 RPC | | 轻量 | | |
 | C1 | 清除契约 RPC 级：清除后两文件不存在 + 内存零态 + 存活会话回填后已删会话差值不回填（状态转移表第 1/2 行，轻量替代的 T2 真机路径由 T2 finish 重跑兜底） | npx tsx scripts/usage-ledger/probe-clear.mjs | exit:0;contains:cleared | 聚合与 RPC | | 轻量 | | |
 | C2 | 清除幂等：清除进行中重复调用/并发双击 → 二次清除成功或 no-op，不抛未捕获错误（状态转移表第 7 行） | npx tsx scripts/usage-ledger/probe-clear.mjs | exit:0;contains:idempotent-ok | 聚合与 RPC | | 轻量 | | |
 
 ## 覆盖与门禁登记
 
-- 目标清单对账：G1→B1/B10，G2→T3/B6，G3→B9，G4→B1/B7/T1，G5→T4/B10，G6→B8，G7→B13，G8→B8，**G9→B14/B15/B16**，G10→不可机验（root gate 文档核对）。无目标缺落点。
+- 目标清单对账：G1→B1/B10，G2→T3/B6，G3→B9，G4→B1/B7/T1，G5→T4/B10，G6→B8，G7→B13，G8→B8，**G9→B14/B16**，G10→不可机验（root gate 文档核对）。无目标缺落点。
 - D2 义务：本目录 fact-check.md 的「外部接口核实表」每条记录必须映射到至少一条本表 case（D2 落盘时在 fact-check 加映射列）；未映射 = case 覆盖缺口。
 - 既有验证入口复用，不叠第二套门禁：pi 词汇边界（check_pi_type_leak）、测试禁触真实数据目录（vitest guard 工厂）、慢用例门禁（check-slow-tests，B9 注意 >2s 红）、e2e-map 防漏登记（pre-commit --staged）均由项目既有 pre-commit/CI 段自动执行，不另立 case。
 - T 系 case 资源键 dev-instance：verify-taiji 同 worktree 实例编排（共享实例串行）；T4 标独占（重启动作与并发 case 冲突）。

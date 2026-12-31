@@ -1,18 +1,269 @@
 // @vitest-environment jsdom
+// 并簇降装载成本：cjk-emphasis / streaming-parity 两文件并入本文件（断言原样迁移）
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import MarkdownIt from 'markdown-it'
+import markdownItKatex from 'markdown-it-katex'
 import { defineComponent, h, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import type { ChatViewDeps } from '@taiji/ui'
-import MarkdownIt from 'markdown-it'
 import { createMockDeps } from '../helpers'
+import { cjkEmphasisPlugin } from '../../markdown-cjk-emphasis'
+import type { CjkEmphasisOptions } from '../../markdown-cjk-emphasis'
 import type { LinkTarget } from '../../links/types'
 import { buildMarkdownDocTree } from '../../markdown-doc-tree'
 import { createFileReferenceService } from '../../links/file-reference-service'
+import type { MarkdownSegment } from '../../markdown-types'
 
 const fakeCodeToHtml = vi.fn((code: string) => `<pre class="shiki"><code>${code}</code></pre>`)
+vi.mock('shiki/core', () => ({
+  createHighlighterCore: vi.fn(() =>
+    Promise.resolve({
+      codeToHtml: fakeCodeToHtml,
+      getLoadedLanguages: () => ['typescript', 'javascript', 'vue'],
+    }),
+  ),
+}))
 
+import { renderMarkdown } from '../../markdown'
+
+function makeMd(options?: CjkEmphasisOptions): MarkdownIt {
+  const md = new MarkdownIt({ html: true, linkify: false })
+  md.use(cjkEmphasisPlugin, options)
+  return md
+}
+
+function parseHtml(html: string): HTMLElement {
+  const el = document.createElement('div')
+  el.innerHTML = html
+  return el
+}
+
+describe('cjkEmphasisPlugin：全角/CJK 标点前闭合', () => {
+  it('**注意：**内容 → strong 闭合', () => {
+    expect(makeMd().render('**注意：**内容').trim()).toBe('<p><strong>注意：</strong>内容</p>')
+  })
+
+  it('**事件中间件（waterfall）**实现 → strong 闭合', () => {
+    expect(makeMd().render('**事件中间件（waterfall）**实现').trim()).toBe(
+      '<p><strong>事件中间件（waterfall）</strong>实现</p>',
+    )
+  })
+
+  it('**句号。**后续 → strong 闭合', () => {
+    expect(makeMd().render('**句号。**后续').trim()).toBe('<p><strong>句号。</strong>后续</p>')
+  })
+
+  it('同段多个 CJK 强调均闭合', () => {
+    const html = makeMd().render('**第一：**甲 **第二：**乙')
+    expect(html).toContain('<strong>第一：</strong>')
+    expect(html).toContain('<strong>第二：</strong>')
+  })
+})
+
+describe('cjkEmphasisPlugin：ASCII 标点不误触发', () => {
+  it('**Warning!**继续 → 不闭合（保持字面）', () => {
+    const html = makeMd().render('**Warning!**继续')
+    expect(html).not.toContain('<strong>')
+    expect(html).toContain('**Warning!**继续')
+  })
+
+  it('**warning.**继续 → 不闭合（ASCII 句号不在集合）', () => {
+    expect(makeMd().render('**warning.**继续')).not.toContain('<strong>')
+  })
+
+  it('自定义 closingPrecedingPunctuation 可解除该约束', () => {
+    const md = makeMd({ closingPrecedingPunctuation: new Set(['!']) })
+    expect(md.render('**Warning!**继续')).toContain('<strong>Warning!</strong>')
+  })
+})
+
+describe('cjkEmphasisPlugin：代码 / 转义 / 数学内不误触发', () => {
+  it('行内代码内保持字面', () => {
+    const html = makeMd().render('`**注意：**内容`')
+    expect(html).not.toContain('<strong>')
+    expect(html).toContain('<code>**注意：**内容</code>')
+  })
+
+  it('转义定界符保持字面', () => {
+    expect(makeMd().render('\\*\\*注意：\\*\\*内容')).not.toContain('<strong>')
+  })
+
+  it('数学块与行内公式内不触发强调', () => {
+    const md = new MarkdownIt({ html: true, linkify: false }).use(markdownItKatex)
+    md.use(cjkEmphasisPlugin)
+    expect(md.render('$a **注意：** b$')).not.toContain('<strong>')
+    expect(md.render('$$\n**注意：**\n$$')).not.toContain('<strong>')
+  })
+})
+
+describe('cjkEmphasisPlugin：普通强调与链接边界不回归', () => {
+  it('**url**（说明）→ strong + 全角括号在 strong 外', () => {
+    const html = makeMd().render('**https://example.com/a**（说明）').trim()
+    expect(html).toBe('<p><strong>https://example.com/a</strong>（说明）</p>')
+  })
+
+  it('普通 ASCII 边界强调（**bold**text）仍正常', () => {
+    expect(makeMd().render('**bold**text')).toContain('<strong>bold</strong>')
+  })
+})
+
+describe('markdown.ts 注册 CJK 强调后的端到端渲染', () => {
+  it('**注意：**内容 → strong 闭合', async () => {
+    expect(await renderMarkdown('**注意：**内容')).toContain('<strong>注意：</strong>内容')
+  })
+
+  it('CJK 强调与裸 URL 链接共存', async () => {
+    const root = parseHtml(await renderMarkdown('见 **注意：**内容 与 https://example.com/a'))
+    const strong = root.querySelector('strong')
+    expect(strong?.textContent).toBe('注意：')
+    const a = root.querySelector('a')
+    expect(a?.textContent).toBe('https://example.com/a')
+  })
+
+  it('**https://example.com/a**（说明）→ strong 内链接，全角括号在外', async () => {
+    const root = parseHtml(await renderMarkdown('**https://example.com/a**（说明）'))
+    const strong = root.querySelector('strong')
+    expect(strong?.querySelector('a')?.textContent).toBe('https://example.com/a')
+    expect(strong?.nextSibling?.textContent).toBe('（说明）')
+  })
+
+  it('**事件中间件（waterfall）**实现 → strong 闭合', async () => {
+    const root = parseHtml(await renderMarkdown('**事件中间件（waterfall）**实现'))
+    const strong = root.querySelector('strong')
+    expect(strong?.textContent).toBe('事件中间件（waterfall）')
+    expect(strong?.nextSibling?.textContent).toBe('实现')
+  })
+})
+
+// merged from streaming-parity.test.ts
+function segsToHtml(segs: readonly MarkdownSegment[]): string {
+  return segs
+    .map((s) => {
+      if (s.type === 'text') return s.content
+      if (s.type === 'mermaid') return `<div class="md-mermaid" data-source="${s.content}"></div>`
+      if (s.type === 'html-preview') {
+        return `<div class="md-html-preview" data-path="${s.content}"></div>`
+      }
+      return `<div class="md-streaming-fence" data-lang="${s.lang ?? ''}"></div>`
+    })
+    .join('')
+}
+
+function normalizeHtml(html: string): string {
+  return html
+    .replace(/>\s+</g, '><')
+    .replace(/\n+</g, '<')
+    .trim()
+}
+
+async function streamToEnd(
+  m: typeof import('../../markdown-incremental'),
+  content: string,
+  chunkSize: number,
+): Promise<MarkdownSegment[]> {
+  const cache = m.createIncrementalRenderCache()
+  for (let end = chunkSize; end < content.length; end += chunkSize) {
+    await m.renderIncremental(content.slice(0, end), cache)
+  }
+  const last = await m.renderIncremental(content, cache, undefined, { finalizeOpenFence: true })
+  return [...last.prefixSegments, ...last.tailSegments]
+}
+
+async function expectStreamingParity(content: string, chunkSize: number): Promise<void> {
+  const m = await freshModule()
+  const streamed = await streamToEnd(m, content, chunkSize)
+  const full = await m.renderMarkdownSegments(content)
+  expect(normalizeHtml(segsToHtml(streamed)), content).toBe(normalizeHtml(segsToHtml(full)))
+}
+
+describe('streaming-parity：流式最终结果 ≡ 一次性渲染', () => {
+  it('强调 + 裸 URL + 全角标点（逐字符流式）', async () => {
+    await expectStreamingParity('**粗体**与 **注意：**内容 和 https://example.com/a，下一句', 1)
+  })
+
+  it('CJK 强调边界（逐字符流式）', async () => {
+    await expectStreamingParity('**句号。**后续 与 **事件中间件（waterfall）**实现', 1)
+  })
+
+  it('链接 + 列表 + 表格 + 代码块（分块流式）', async () => {
+    const content = [
+      '段落 https://example.com/a',
+      '',
+      '- 项一',
+      '- 项二',
+      '',
+      '| a | b |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '',
+      '```ts',
+      'const a = 1',
+      '```',
+      '',
+      '结尾 **粗体**',
+    ].join('\n')
+    await expectStreamingParity(content, 5)
+  })
+
+  it('mermaid 段在流式与一次性渲染中一致', async () => {
+    await expectStreamingParity('intro\n\n```mermaid\ngraph LR\nA-->B\n```', 3)
+  })
+
+  it('流式未结束 fence 的最终渲染与一次性渲染一致', async () => {
+    await expectStreamingParity('intro\n\n```ts\nconst a = 1', 4)
+  })
+})
+
+describe('streaming-parity：streaming-fence 占位与 finalize', () => {
+  it('未结束代码 fence：流式期占位段，finalize 后转完整代码块且与一次性渲染等价', async () => {
+    const m = await freshModule()
+    const content = 'intro\n\n```ts\nconst a = 1'
+    const cache = m.createIncrementalRenderCache()
+
+    const streaming = await m.renderIncremental(content, cache, undefined, {
+      finalizeOpenFence: false,
+    })
+    const streamingSegs = [...streaming.prefixSegments, ...streaming.tailSegments]
+    const fenceSeg = streamingSegs.find((s) => s.type === 'streaming-fence')
+    expect(fenceSeg).toBeDefined()
+    expect(fenceSeg?.lang).toBe('ts')
+    expect(fenceSeg?.mermaid).toBe(false)
+
+    const finalized = await m.renderIncremental(content, cache, undefined, {
+      finalizeOpenFence: true,
+    })
+    const finalSegs = [...finalized.prefixSegments, ...finalized.tailSegments]
+    expect(finalSegs.some((s) => s.type === 'streaming-fence')).toBe(false)
+
+    const full = await m.renderMarkdownSegments(content)
+    expect(normalizeHtml(segsToHtml(finalSegs))).toBe(normalizeHtml(segsToHtml(full)))
+  })
+
+  it('未结束 mermaid fence：占位段标记 mermaid=true', async () => {
+    const m = await freshModule()
+    const cache = m.createIncrementalRenderCache()
+    const result = await m.renderIncremental('intro\n\n```mermaid\ngraph LR', cache, undefined, {
+      finalizeOpenFence: false,
+    })
+    const segs = [...result.prefixSegments, ...result.tailSegments]
+    const fenceSeg = segs.find((s) => s.type === 'streaming-fence')
+    expect(fenceSeg).toBeDefined()
+    expect(fenceSeg?.lang).toBe('mermaid')
+    expect(fenceSeg?.mermaid).toBe(true)
+  })
+})
+
+describe('streaming-parity：增量轴保留', () => {
+  it('findStableBoundary 仍按已完成块判定稳定边界', async () => {
+    const m = await freshModule()
+    expect(m.findStableBoundary('para one.\n\npara two')).toBe(11)
+  })
+})
+
+// merged from renderer-integration.test.ts（原 renderer-integration 主体）
 async function freshModule(): Promise<
   typeof import('../../markdown-incremental') & typeof import('../../markdown')
 > {

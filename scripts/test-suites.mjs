@@ -33,7 +33,6 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-thinking-levels.test.mjs',
   'scripts/__tests__/check-ci-vitest-targets.test.mjs',
   'scripts/__tests__/check-doc-symbol-drift.test.mjs',
-  'scripts/__tests__/check-guide-contract-projection.test.mjs',
   'scripts/__tests__/check-infra-services-import.test.mjs',
   'scripts/__tests__/check-workflow-scripts.test.mjs',
   'scripts/__tests__/verify-scheduler-e2e.test.mjs',
@@ -59,11 +58,11 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-pi-subtree-shared-imports.test.mjs',
   'scripts/__tests__/probe-registry.test.mjs',
   'scripts/__tests__/check-repo-literal.test.mjs',
+  'scripts/__tests__/check-subagent-core-closure.test.mjs',
   // 以下四个为 2026-10-26 收编的原「零执行点」测试（此前不在任何 CI 步骤/本地门禁）
   'scripts/__tests__/quality-gates.test.mjs',
   'scripts/__tests__/check-test-extremes.test.mjs',
   'scripts/__tests__/cross-branch-overlap.test.mjs',
-  'scripts/__tests__/zcode-session-db-cleanup.test.mjs',
   'scripts/__tests__/check-test-suite-wiring.test.mjs',
   // 以下五个为 dev 线 wave3 新增守卫（域切片/慢用例/junit 守恒/结果聚合/域触发选择器），
   // main 的 SUITES 登记处引入时补录，顺序与 ci.yml scripts guards run 行一致
@@ -117,6 +116,13 @@ const SCRIPTS_GUARD_FILES = [
   // 日志级别词表 SSOT 对拍检查单测（branch-review G5：四处比对面各自漂移红 + 缺声明红 +
   // 集合顺序无关绿；--root fixture；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/check-log-level-ssot.test.mjs',
+  'scripts/__tests__/check-extension-features.test.mjs',
+  // vitest 防线挂载机器检查单测（扫包根 vitest*.config.* 全量 + taijiTestConfig 工厂挂载断言；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-vitest-guard.test.mjs',
+  'scripts/__tests__/cache-probe.test.mjs',
+  // chat-enter 入场动画登记门禁自测（透明帧滞留防再发，install-hooks.sh 挂载点同文件族）；
+  // ci.yml scripts guards run 行需同步追加本文件
+  'scripts/__tests__/check-chat-entrance-registry.test.mjs',
 ]
 
 /**

@@ -5,7 +5,7 @@
 //
 // 语言归属原则（与 scheduler / plan 同源）：跨边界只走数据——renderer 是语言权威，进程只读
 // 派生态。locale 读取（readUiLocale）与词典模板渲染机制（t / dictionaryKeys，回落链
-// 当前 locale → en-US → 键名）下沉在 `@zhushanwen/pi-llm-shared` 单一实现（ui-locale /
+// 当前 locale → en-US → 键名）下沉在 `@zhushanwen/pi-ext-kit/llm` 单一实现（ui-locale /
 // ui-dictionary），本模块只持有词典数据并经 createUiDictionary 消费机制。
 // locale 读取时机 = 每次渲染时读（t 内部 readUiLocale 后回落），与 scheduler widget 臂
 // 同款——界面语言切换后下一次推送即生效。
@@ -13,9 +13,9 @@
 // 为什么 widget 构造函数收显式 locale 实参而非内部读：widget 树构造是纯函数（入参出参），
 // locale 作为显示决定因素显式入形参，单测可按 locale 精确断言、不依赖进程环境。
 
-import { DEFAULT_UI_LOCALE, readUiLocale } from '@zhushanwen/pi-llm-shared/ui-locale'
-import { createUiDictionary } from '@zhushanwen/pi-llm-shared/ui-dictionary'
-import type { UiLocale } from '@zhushanwen/pi-llm-shared/ui-locale'
+import { DEFAULT_UI_LOCALE, readUiLocale } from '@zhushanwen/pi-ext-kit/llm/ui-locale'
+import { createUiDictionary } from '@zhushanwen/pi-ext-kit/llm/ui-dictionary'
+import type { UiLocale } from '@zhushanwen/pi-ext-kit/llm/ui-locale'
 
 export type { UiLocale }
 export { DEFAULT_UI_LOCALE, readUiLocale }

@@ -30,7 +30,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => loggerMock,
   setPiHandle: vi.fn(),
 }));
@@ -38,17 +38,17 @@ vi.mock("@zhushanwen/subagent-core/core/logger.ts", () => ({
   getLogger: () => loggerMock,
 }));
 
-// mock session-runner（import 链需要 runSpawn/markAllSpawnedChildrenDead/getChildByRecord；
-// 避免真实 kill，且 dispose 收割路径可断言）
+// mock spawned-children 镜像：dispose 收割记账（markAllSpawnedChildrenDead）换可断言
+// spy。其余导出用真实实现——本模块已是纯内存镜像（不发信号、不杀进程，无需隔离）；
+// 显式列全导出的旧写法在生产新增导出（markChildExitedInMirror）时会因 strict mock
+// 缺导出在调用点直接抛错，故改 partial-real 对未来导出漂移免疫。
 const { markAllSpawnedChildrenDeadMock } = vi.hoisted(() => ({
   markAllSpawnedChildrenDeadMock: vi.fn(),
 }));
-vi.mock("@zhushanwen/subagent-core/execution/engine/engines/pi/session-runner.ts", () => ({
-  runSpawn: vi.fn(),
-  markAllSpawnedChildrenDead: markAllSpawnedChildrenDeadMock,
-  killRecordChildWithEscalation: vi.fn(),
-  getChildByRecord: vi.fn(() => undefined),
-}));
+vi.mock(import("@zhushanwen/subagent-core/execution/pi/process/spawned-children.ts"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, markAllSpawnedChildrenDead: markAllSpawnedChildrenDeadMock };
+});
 
 import { createSubagentState } from "@zhushanwen/subagent-core/execution/persistence/subagent-execution.ts";
 import { ModelConfigService } from "@zhushanwen/subagent-core";

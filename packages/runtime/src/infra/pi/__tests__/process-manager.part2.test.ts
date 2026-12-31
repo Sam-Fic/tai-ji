@@ -14,7 +14,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 })
 vi.mock('../find-pi-executable.js', () => ({ findPiExecutable: vi.fn(() => '/fake-tools/pi') }))
 
-import { ProcessManager } from '../process-manager.js'
+import { parsePiVersion, ProcessManager } from '../process-manager.js'
 
 // ======================================================================
 // ← test/reap-orphan-pi.test.ts
@@ -334,6 +334,34 @@ describe('RespawnOrchestrator（崩溃上报 + 惰性恢复 join）', () => {
 // ======================================================================
 
 
+describe('parsePiVersion（pi --version 双格式解析）', () => {
+  it('官方输出：裸 semver 直接返回', () => {
+    expect(parsePiVersion('1.12.0')).toBe('1.12.0')
+  })
+
+  it('官方输出：前后空白/多行包裹仍取到 semver', () => {
+    expect(parsePiVersion('\n  1.12.0  \n\n')).toBe('1.12.0')
+  })
+
+  it('Pi-Bolt 分发行：取上游 Pi 版本而非首个 semver（bolt 版本）', () => {
+    expect(parsePiVersion('Pi-Bolt 1.7.4, Pi 1.12.0, darwin-arm64, JIT off')).toBe('1.12.0')
+  })
+
+  it('Pi-Bolt 分发行：带尾部换行/空白同样取上游 Pi 版本', () => {
+    expect(parsePiVersion('  Pi-Bolt 1.7.4, Pi 1.12.0, darwin-arm64, JIT off\n')).toBe('1.12.0')
+  })
+
+  it('非空但无 semver：返回 trim 后原文（不静默吞未知格式）', () => {
+    expect(parsePiVersion('  some diagnostic banner\n')).toBe('some diagnostic banner')
+  })
+
+  it('空输出（含纯空白）：返回空串，由 getPiVersion 的 unknown 兑底兜住', () => {
+    expect(parsePiVersion('')).toBe('')
+    expect(parsePiVersion('\n  \n')).toBe('')
+  })
+})
+
+
 describe('ProcessManager.getPiVersion 缓存语义', () => {
   let pm: ProcessManager
 
@@ -369,5 +397,20 @@ describe('ProcessManager.getPiVersion 缓存语义', () => {
     // 成功值永久缓存：再调用不重探
     await expect(pm.getPiVersion()).resolves.toBe('1.2.3')
     expect(execSyncMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('双格式规范化后缓存：官方输出与 Pi-Bolt 分发行均返回上游 Pi 版本', async () => {
+    // 官方格式（新 ProcessManager 避免与前序用例共享版本缓存）
+    execSyncMock.mockReturnValue('1.12.0\n')
+    const pmOfficial = new ProcessManager(tmpdir())
+    await expect(pmOfficial.getPiVersion()).resolves.toBe('1.12.0')
+
+    // Pi-Bolt 分发行：缓存值是上游 Pi 1.12.0（而非首个 semver 1.7.4）
+    execSyncMock.mockReturnValue('Pi-Bolt 1.7.4, Pi 1.12.0, darwin-arm64, JIT off\n')
+    const pmBolt = new ProcessManager(tmpdir())
+    await expect(pmBolt.getPiVersion()).resolves.toBe('1.12.0')
+    // 规范化结果进入缓存：二次调用读缓存同值且不重探
+    await expect(pmBolt.getPiVersion()).resolves.toBe('1.12.0')
+    expect(execSyncMock).toHaveBeenCalledTimes(2)
   })
 })

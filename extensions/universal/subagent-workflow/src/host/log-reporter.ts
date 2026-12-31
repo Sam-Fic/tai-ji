@@ -35,7 +35,7 @@ import {
   type SubagentLogDomain,
   type SubagentRunLogEvent,
 } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 /** select 通道级超时（控制通道单请求，秒级校准——超时默认原则规则 19。
  * 失败不重试，缺口归消费方补读收敛）。 */

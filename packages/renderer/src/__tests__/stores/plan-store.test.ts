@@ -211,13 +211,13 @@ describe('derivePlanReviewBarMode：D4 分支公式单源（presence 语义）',
     expect(derivePlanReviewBarMode({ ...base, hasPending: true, state: 'revising' })).toBe('ready')
   })
 
-  it('已应答抑制标记压制 state 判定分支（degraded/revising）', () => {
+  it('已应答抑制标记压制 state 判定分支（degraded；revising 旧 wire 值同被压制）', () => {
     expect(derivePlanReviewBarMode({ ...base, ackMarked: true })).toBeNull()
     expect(derivePlanReviewBarMode({ ...base, ackMarked: true, state: 'revising' })).toBeNull()
   })
 
-  it('revising ⇔ state=revising（无挂起无压制）；degraded ⇔ reviewing ∧ 组合放行', () => {
-    expect(derivePlanReviewBarMode({ ...base, state: 'revising' })).toBe('revising')
+  it('state=revising（旧 wire 值）无专属分支——revising 归 planning 相位不外显；degraded ⇔ reviewing ∧ 组合放行', () => {
+    expect(derivePlanReviewBarMode({ ...base, state: 'revising' })).toBeNull()
     expect(derivePlanReviewBarMode(base)).toBe('degraded')
     expect(derivePlanReviewBarMode({ ...base, degradedGate: false })).toBeNull()
   })

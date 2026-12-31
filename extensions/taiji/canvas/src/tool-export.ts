@@ -46,6 +46,15 @@ export function exportRequestOf(
   };
 }
 
+/** 导出回包里的产物引用（CanvasMutateReply 成功腿 additive artifact 字段；结构守卫不信任外部格式）。 */
+function artifactOf(reply: unknown): Record<string, unknown> | undefined {
+  if (typeof reply !== "object" || reply === null || Array.isArray(reply)) return undefined;
+  const artifact = (reply as Record<string, unknown>).artifact;
+  return typeof artifact === "object" && artifact !== null && !Array.isArray(artifact)
+    ? (artifact as Record<string, unknown>)
+    : undefined;
+}
+
 export function registerCanvasExportTool(
   pi: ExtensionAPI,
   cfg: { name: string; label: string; description: string; promptSnippet: string; parameters: typeof CanvasExportParams },
@@ -71,9 +80,13 @@ export function registerCanvasExportTool(
       const request = exportRequestOf(params);
       if ("error" in request) throw request.error;
       const reply = await callCanvas(ctx, "export", request.params);
+      const artifact = artifactOf(reply);
       return {
         content: [{ type: "text" as const, text: JSON.stringify(reply) }],
-        details: { summary: canvasExportSummary(params, reply) },
+        details: {
+          summary: canvasExportSummary(params, reply),
+          ...(artifact !== undefined ? { artifact } : {}),
+        },
       };
     },
   });

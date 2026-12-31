@@ -210,7 +210,7 @@ const formChannel = createFormRequestChannel({
   onRespondUndelivered: (sid) => notifyUiResponseNotDelivered(sid),
   onRespondDelivered: (sid, target, result) => {
     // D4 审批窗口漏斗（出店）：respond 成功 = planReview 挂起被摘除的主路径——置「已应答
-    // 待帧」标记（抑制 degraded/revising 到预期后态帧）+ 镜像同步（非 planReview 请求同样
+    // 待帧」标记（抑制 degraded 到预期后态帧）+ 镜像同步（非 planReview 请求同样
     // 同步镜像，幂等）。
     syncPlanReviewWindow(sid)
     if (isPlanReviewRequest(target)) usePlanStore().markPlanReviewAnswered(sid)

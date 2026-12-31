@@ -66,7 +66,7 @@ export type LedgerRowType = (typeof LEDGER_ROW_TYPES)[number]
 /**
  * 消耗来源词表（分析页的来源筛选维度，同时决定入账源清单）。
  *
- * 四类而非三类：`workflow` 自身不产生消耗（workflow run 记录只有 durationMs，无 token
+ * `workflow` 自身不产生消耗（workflow run 记录只有 durationMs，无 token
  * 字段），它的消耗全落在它派出的 agent 会话；单独成类是因为用户可见的筛选语义是
  * 「workflow 派发的消耗」，由行上的 `run` 字段归因实现，与 `subagent` 共用入账源但
  * 不共用分组键。
@@ -74,7 +74,7 @@ export type LedgerRowType = (typeof LEDGER_ROW_TYPES)[number]
  * 词表即筛选契约：新增来源 = 加一个值 + 各聚合器补一个分组，漏补会编译错（
  * Record<UsageSource, …> 形态的聚合视图强制穷举）。
  */
-export const USAGE_SOURCES = ['main', 'subagent', 'workflow', 'zcode'] as const
+export const USAGE_SOURCES = ['main', 'subagent', 'workflow'] as const
 
 /** 消耗来源（从 {@link USAGE_SOURCES} 派生）。 */
 export type UsageSource = (typeof USAGE_SOURCES)[number]
@@ -83,10 +83,10 @@ export type UsageSource = (typeof USAGE_SOURCES)[number]
 /**
  * 执行引擎（账本记录来自哪种 agent 运行时）。
  *
- * 不做成常量表：引擎只有两类且不参与 UI 枚举（不像 sources 那样要遍历渲染筛选器），
+ * 不做成常量表：单引擎（pi）且不参与 UI 枚举（不像 sources 那样要遍历渲染筛选器），
  * 直接写字面量联合即可；新增引擎时编译器会在所有 `eng` 赋值点报错。
  */
-export type UsageEngine = 'pi' | 'zcode'
+export type UsageEngine = 'pi'
 
 // ── 行格式 ───────────────────────────────────────────────────────────────────
 
@@ -232,6 +232,14 @@ export interface UsageLedgerMessageRow extends UsageLedgerRowBase { // oe-exempt
    * 该消息无工具调用（与 false 等价，不写省字节）。
    */
   tw?: true
+  /**
+   * 正文 text 块字符数合计（UTF-16 `.length` 口径，与 `th` 一致）。
+   *
+   * 新提取器**恒写**（含 0）；缺字段 = 该记录产生于记录本字段之前、尚未经源会话
+   * 回填（如源会话文件已删除）。聚合时仅凭 `tx !== undefined` 圈定观测子集做配对
+   * 比值（字符/Token、思考/正文比），禁止把未观测行当 0 混进分母。
+   */
+  tx?: number
 }
 
 /**
@@ -510,6 +518,41 @@ export interface UsageStatsRow { // oe-exempt:20261218:framework:账本契约类
   cacheRead: number
   cacheWrite: number
   costUSD: number
+  /**
+   * 思考特征组（全部由 m 行直接累加，口径 = `th > 0` 的非空思考回复）：
+   * `thinkTurns` = `th > 0` 的回复次数（注意与 `thinkingCount`（`tc > 0` 块存在数）区分——
+   * 部分端点会落空 `thinking: ''` 块，块存在不等于真思考了，故思考率分子用 `thinkTurns`；
+   * 分母在 stats-behavior 侧取有效回复数 `observedCalls`）；
+   * `thinkingCharsSq` = m 行 `th` 的平方和（配合 `thinkingChars` 与 `thinkTurns` 可按桶
+   * 精确合并均值与总体标准差 `sqrt(E[x²]-E[x]²)`，无需把原始样本数组送出 runtime）。
+   */
+  thinkTurns: number
+  thinkingCharsSq: number
+  /** 含工具调用的回复次数（m 行 `tw === true`）→ 工具使用率 = toolCallTurns / calls。 */
+  toolCallTurns: number
+  /** t 行报错次数（`err === true`）→ 工具错误率 = toolErrors / toolCalls。 */
+  toolErrors: number
+  /**
+   * 输出字符/Token 观测子集四量（只统计 `tx !== undefined` 的 m 行，四者严格配对）：
+   * `textCalls` = 观测回复次数，`textChars` = 其正文字符和，`textThinkChars` = 其思考字符和，
+   * `textTokens` = 其 output token 和（pi 的 output 含 reasoning）。
+   * 由此得：输出字符/Token = (textChars + textThinkChars) / textTokens，思考/正文比 = textThinkChars / textChars。
+   * `textCalls === 0` 时消费方显示不可知（null/—），不得当 0 渲染。
+   */
+  textCalls: number
+  textChars: number
+  textThinkChars: number
+  textTokens: number
+  /**
+   * 回复形态四象限计数（互斥且穷尽，Σ = `calls`）：每条 m 行按「是否有非空思考文本
+   * （`th > 0`）」×「是否带工具调用（`tw === true`）」落入且仅落入一类——
+   * `replyTextOnly` = `th <= 0` 且无工具、`replyThinkOnly` = `th > 0` 且无工具、
+   * `replyToolOnly` = `th <= 0` 且带工具、`replyThinkTool` = `th > 0` 且带工具。
+   */
+  replyTextOnly: number
+  replyThinkOnly: number
+  replyToolOnly: number
+  replyThinkTool: number
 }
 
 /**

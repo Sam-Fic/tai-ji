@@ -226,6 +226,15 @@ export default {
     aggProcessLabelMobile: '本轮过程',
     aggGroupRunning: '进行中',
     aggRowFailed: '失败',
+    // [auto-retry-aggregate 方案 A] 自动重试行族：卡头中性徽标（含 N 次重试）/ live 重试中
+    // warn 胶囊（色系同 panel.retryIndicator.retrying，分组不同故另立键）/ 展开区 retry 行的
+    // 短语与状态字 / 悬停浮层标题。retryOmitted 的中间失败不再作红字正文块，完整 error 原文
+    // 由 retry 行悬停浮层承载。
+    aggRetryBadge: '含 {count} 次重试',
+    aggRetryOngoing: '重试中',
+    aggRetryRowLabel: '自动重试',
+    aggRetryRowRecovered: '已恢复',
+    aggRetryDetailTitle: '重试尝试失败详情',
     // [chat-log perf-batch P4] 思考块流式期进度 chip 的字符数后缀（正文按需拉取，未点开时
     // 它是思考块唯一的可见反馈）
     thinkingProgressChars: '字',
@@ -503,9 +512,6 @@ export default {
     tabSubagent: '子代理',
     noSubagent: '未选中子代理',
     subagentHint: '点击对话中的子代理块查看详情',
-    subagentReadonly: '只读 · 子代理为后台任务，无输入区',
-    subagentCoarseHint: '{engine} 引擎：运行中（该引擎不支持实时流，结束后可查看完整对话）',
-    subagentNoOutcome: '（无结果记录）',
     subagentStopReason: '上一轮为什么停（停因词，仅展示）',
     subagentLoadFailed: '加载失败',
     subagentRetry: '重试',

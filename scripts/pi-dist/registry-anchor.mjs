@@ -94,18 +94,21 @@ export async function resolvePiAsset(key, packageName, version, fallbackRegistry
 }
 
 async function main() {
-  const version = process.argv[2] ?? PI_VERSION
+  // 平台包按 Taiji app 版本发布（bundled 每次 release 重建）；上游 pi 版本取 shared 常量
+  // 可被 env PI_VERSION 覆盖（CI 声明基准对齐）。位置参数 = 平台包版本。
+  const packageVersion = process.argv[2] ?? PI_VERSION
+  const piVersion = process.env.PI_VERSION ?? PI_VERSION
   const registry = (process.argv[3] ?? 'https://registry.npmmirror.com').replace(/\/$/, '')
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('exact-version-required')
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(packageVersion)) throw new Error('exact-version-required')
   const piAssets = {}
   for (const [platform, arch] of PI_PLATFORM_MATRIX) {
     const key = `${platform}-${arch}`
-    piAssets[key] = await resolvePiAsset(key, piPackageName(platform, arch), version, registry)
+    piAssets[key] = await resolvePiAsset(key, piPackageName(platform, arch), packageVersion, registry)
   }
   const outPath = process.argv[4] ?? '.run/pi-dist/pi-assets.json'
   mkdirSync(dirname(outPath), { recursive: true })
-  writeFileSync(outPath, JSON.stringify({ piVersion: version, piAssets }, null, 2) + '\n')
-  console.log(`pi-anchor:${version}:${Object.keys(piAssets).length}`)
+  writeFileSync(outPath, JSON.stringify({ piVersion, piAssets }, null, 2) + '\n')
+  console.log(`pi-anchor:${piVersion}:${Object.keys(piAssets).length}`)
 }
 
 // 直接执行时进入主流程；被测试 import 纯函数时不触发（与 probe-registry.mjs 同款守卫）

@@ -142,7 +142,7 @@ Renderer 层是三处里**最成熟也最不平衡**的：容器机制（挂载�
 | # | SPI | 契约 | 装配点 | 状态 |
 |---|---|---|---|---|
 | T15 | session 导入源 | `services/session/import-source.ts`（`SessionImportSource`） | `index.ts` 的组合根 source 表（当前 2 个：external-file / zcode） | `已达` 表格驱动 |
-| T16 | subagent 引擎 | `packages/subagent-engine-sdk/src/port-contract.ts` | `subagent-core` 引擎注册 + `engines.json` | `已达` |
+| T16 | subagent 工具面 | `extensions/universal/subagent-workflow/src/interface/tool/` | shell 组合根（`src/index.ts`）注册 | `已达` |
 | T17 | RPC 消息域 | `transport/*-message-handler.ts` | `transport/server.ts` 静态注册 | `空壳` 每新增域必须改 server |
 | T18 | 配额 fetcher | `@taiji/quota-fetchers`（`packages/quota-fetchers/src/`）+ `configs/remote/quota-fetchers.json` | 能力层声明式引擎 `declarative-engine.ts`（runtime 适配只剩 `services/quota-providers/index.ts`） | `已达` 远程热更新 |
 | T19 | provider 模板 | `configs/remote/builtin-providers.json` + `remote-config/` | 远程拉取 | `已达` 远程热更新 |
@@ -193,11 +193,11 @@ Renderer 层是三处里**最成熟也最不平衡**的：容器机制（挂载�
 | # | marker | 生产者 | 分发处理 | 可降级 |
 |---|---|---|---|---|
 | P21 | `GUI_WIDGET_MARKER` | 各扩展 `setWidget` | widget 结构化 | `已达` |
-| P22 | `ASK_USER_MARKER` | `pi-ask-user` | 提问表单 | `已达` |
-| P23 | `UI_FORM_MARKER` | ask-user / scheduler / plan | 统一表单 | `已达` |
-| P24 | `SCHEDULE_CREATE_MARKER` | `pi-scheduler` | 定时表单 | `已达` |
-| P25 | `PLAN_REVIEW_MARKER` | `pi-plan` | 审阅条 | `已达` |
-| P26 | `SESSION_MANAGER_MARKER` | `pi-session-manager` | runtime 内部消费 | `缺失` 无降级 |
+| P22 | `ASK_USER_MARKER` | `@zhushanwen/pi-permission`（askUser 子开关） | 提问表单 | `已达` |
+| P23 | `UI_FORM_MARKER` | permission（askUser）/ goal（scheduler / plan） | 统一表单 | `已达` |
+| P24 | `SCHEDULE_CREATE_MARKER` | `@zhushanwen/pi-goal`（scheduler 子域） | 定时表单 | `已达` |
+| P25 | `PLAN_REVIEW_MARKER` | `@zhushanwen/pi-goal`（plan 子域） | 审阅条 | `已达` |
+| P26 | `SESSION_MANAGER_MARKER` | `@zhushanwen/pi-session` | runtime 内部消费 | `缺失` 无降级 |
 | P27 | `CANVAS_MARKER` | `pi-canvas` | runtime 画布服务 | `缺失` 无降级 |
 | P28 | `SUBAGENT_INFLIGHT_MARKER` | `pi-subagent-workflow` | 镜像 + ack，不广播 | `缺失` |
 | P29 | `SUBAGENT_LOG_MARKER` | `pi-subagent-workflow` | 运行日志 路由 | `缺失` |

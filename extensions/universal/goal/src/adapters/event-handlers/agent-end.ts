@@ -4,12 +4,11 @@
  * 关键约定：
  * - FR-8.2 G-021 防重入：session.isProcessing 入口加锁，finally 释放
  * - FR-8.2 G-020 stale 快照：入口 makeStaleChecker snapshot goalId，每个副作用前 checkStale
- * - FR-6.7 ESC 检查（最关键）：ctx.signal?.aborted → 不发 continuation、不做 budget 检查、
- *   不做任何状态变更，goal 保持 active，等用户下次输入恢复
+ * - FR-6.7 ESC 检查（最关键）：ctx.signal?.aborted → 不发 continuation、不做任何状态变更，
+ *   goal 保持 active，等用户下次输入恢复
  *
- * #8 后流程：budget 预警/steering → continuation（空 turn 去抖 + pending defer +
- * defer 通知去重）。agent_end 只做提醒（warning + steering），不做终态转换。
- * 终态转换不在 agent_end——由 persistAndUpdate 兜底（#5 范围，单一检查点）。
+ * 后流程：continuation（空 turn 去抖 + pending defer + defer 通知去重）。
+ * D50：预算预警/steering/终态检查已随预算族退役——agent_end 只做 continuation 判定。
  *
  * continuation 发送形态（有意决策）：仅在 agent_end 时刻立即发送——无退避定时器、
  * 无连发封顶（时间/计数判死机制已删）。空 turn（tokenDelta≤0）与 pending defer
@@ -38,17 +37,13 @@ import {
 	NO_PROGRESS_HARD_LIMIT,
 	deriveNoAskEffective,
 } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { countActiveFromEntries } from "@zhushanwen/pi-notify";
 
-import { checkBudgetOnTurnEnd } from "../../engine/budget";
-import { isActiveStatus, isTerminalStatus, transitionStatus } from "../../engine/goal";
+import { isActiveStatus, transitionStatus } from "../../engine/goal";
 import { pendingSetChanged } from "../../engine/liveness";
-import {
-	budgetLimitPrompt,
-	continuationPrompt,
-} from "../../projection/prompts";
-import { persistState, persistAndUpdate, tickState } from "../../service";
+import { continuationPrompt } from "../../projection/prompts";
+import { persistState, persistAndUpdate } from "../../service";
 import type { ServicePorts } from "../../service";
 import { updateWidget } from "../../projection/widget";
 import { buildPorts } from "../ports";
@@ -84,14 +79,6 @@ export async function handleAgentEnd(
 			return;
 		}
 
-		// 预算检查（仅 token 维度）——先 tick 把当前运行段计入 timeUsedSeconds，
-		// 否则累计耗时（timeUsedSeconds）记账会比实际晚一轮（回归修复）
-		tickState(session.state);
-		const budgetResult = checkBudgetOnTurnEnd(session.state);
-		const budgetAction = await handleBudgetChecks(ports, session, ctx, budgetResult, checkStale);
-		if (budgetAction !== "continue") return;
-
-		// continuation（budget 预警未拦截时）
 		await handleContinuation(pi, ports, session, ctx, checkStale, event?.messages);
 	} finally {
 		session.isProcessing = false;
@@ -117,54 +104,12 @@ async function handleTerminalStateAgentEnd(
 	}
 }
 
-type BudgetAction = "continue" | "stop";
-
 /**
- * 仅 token 维度预算检查（#8 后只做提醒，不做终态）：
- * - 预警（warning70/warning90）：set flag + notify（不阻塞 continuation）
- * - 90% steering（shouldSendSteering）：set flag + 发 budgetLimitPrompt（收尾），返回 "stop" 中断 continuation
+ * continuation 逻辑。
  *
- * 终态转换（budget 耗尽）不在 agent_end，由 persistAndUpdate 兜底（#5 范围，单一检查点）。
- */
-async function handleBudgetChecks(
-	ports: ServicePorts,
-	session: GoalSession,
-	ctx: ExtensionContext,
-	budgetResult: ReturnType<typeof checkBudgetOnTurnEnd>,
-	checkStale: () => boolean,
-): Promise<BudgetAction> {
-	const state = session.state!;
-
-	// 发送预警（仅 token 维度）
-	for (const w of budgetResult.warnings) {
-		if (w.type === "warning90") {
-			state.tokenWarning90Sent = true;
-			ctx.ui.notify("Token budget 90% used — start wrapping up.", "warning");
-		} else if (w.type === "warning70") {
-			state.tokenWarning70Sent = true;
-			ctx.ui.notify("Token budget 70% used — keep scope in check.", "info");
-		}
-	}
-
-	// 90% steering → 收尾
-	if (budgetResult.shouldSendSteering) {
-		state.budgetLimitSteeringSent = true;
-		if (persistAndUpdate(session, ports, checkStale)) return "stop";
-		ports.messaging.sendContextMessage(
-			budgetLimitPrompt(state),
-			"steer",
-		);
-		return "stop";
-	}
-
-	if (checkStale()) return "stop";
-	return "continue";
-}
-
-/**
- * continuation 尾部逻辑（budget 预警未拦截时）。
- *
- * - 空 turn 去抖：tokenDelta≤0（空 turn）不发，只 persist
+ * - 空 turn 去抖：tokenDelta≤0（空 turn）不发，只 persist。tokenDelta 读会话内存
+ *   usage（D50：不持久化——cumulative 为本会话加权累计，lastTurn 为上轮 agent_end
+ *   时点快照；重启后归零重开计数，无恢复语义）
  * - pending 检查：有活跃 background subagent/workflow 时不发 continuation。
  *   靠 subagent/workflow 完成时 sendMessage({triggerTurn:true}，缺省 deliverAs 即 steer) 自然唤醒主 agent；
  *   goal 抢先催会与异步任务完成通知叠加，形成“停不下来”的死循环——continuation 排入
@@ -173,8 +118,6 @@ async function handleBudgetChecks(
  *   刻意不校验 expiresAt：长任务 subagent（>1h TTL）完成时仍 triggerTurn 唤醒主 agent，
  *   按 TTL 判非活跃会让死循环在长任务场景复现。
  * - defer 通知去重：pending 集合不变的连续 defer 轮不重复 notify。
- *
- * 注：终态转换由 persistAndUpdate 兜底（#5 范围，单一检查点）。
  */
 async function handleContinuation(
 	pi: ExtensionAPI,
@@ -189,9 +132,10 @@ async function handleContinuation(
 
 	const entries = ctx.sessionManager.getEntries();
 
-	// FR-8.6: 空 turn 去抖（tokenDelta≤0 不发）
-	const tokenDelta = state.tokensUsed - state.lastTurnTokensUsed;
-	state.lastTurnTokensUsed = state.tokensUsed;
+	// FR-8.6: 空 turn 去抖（tokenDelta≤0 不发）。读会话内存 usage 并推进 lastTurn 快照
+	//（会话内存读数——D50 预算族退役后 token 记账不进持久化状态）
+	const tokenDelta = session.usage.cumulative - session.usage.lastTurn;
+	session.usage.lastTurn = session.usage.cumulative;
 
 	// pending 检查：有活跃 background subagent/workflow 时不发 continuation。
 	// [W4 读侧过滤①消费口] 传当前 session 基准：fork 继承的父级注册残留不进差集
@@ -243,8 +187,7 @@ async function handleContinuation(
 	}
 
 	// 单次 persist（H2 合并）：defer 去重锚（lastDeferredPendingIds）与无进展计数
-	//（noProgressTurns）随同一快照落盘。budget 终态检查点在 persistAndUpdate 内部
-	//（#5 单一检查点），与调用位置无关。
+	//（noProgressTurns）随同一快照落盘。
 	persistAndUpdate(session, ports);
 	if (deferred) {
 		// defer 轮：已 persist + 已去重通知，不发 continuation
@@ -254,18 +197,15 @@ async function handleContinuation(
 		// 空 turn：已 persist，不发 continuation
 		return;
 	}
-	// 终态检查：persistAndUpdate 可能把 goal 转为 budget_limited 终态。
-	// 此时不应发 continuation（deliverAs:"followUp" 会触发新 turn，让已耗尽预算的 agent 再跑一轮）。
-	if (isTerminalStatus(state.status)) return;
 
 	// 立即发出 continuation（无退避、无封顶——发送决策只看本轮事实：
-	// 非 defer、非空 turn、非终态）
+	// 非 defer、非空 turn）
 	ports.messaging.sendContextMessage(continuationPrompt(state), "followUp");
 }
 
 /**
  * 硬阈值自动停止（thresholds 枝，E28/C4）：复用 report_blocked 同款状态转移序列
- *（goal-control-adapter.handleReportBlocked：lastBlockerReason → tickState →
+ *（goal-control-adapter.handleReportBlocked：lastBlockerReason →
  * transitionStatus("blocked") → persistState → widget + notify），差异仅在来源——
  * reason 写自动停止稳定串，notify 明示自动停止与恢复入口（非功能设计「硬阈值停止
  * 原因写入 lastBlockerReason 并 notify」行）。widget/notify/stats 呈现与手动
@@ -274,8 +214,6 @@ async function handleContinuation(
 function stopOnNoProgressHardLimit(session: GoalSession, ports: ServicePorts): void {
 	const state = session.state!;
 	state.lastBlockerReason = NO_PROGRESS_STOP_REASON;
-	// 先 tickState 累加当前运行段（此时 status 仍为 active），与 handleReportBlocked 同序
-	tickState(state);
 	state.status = transitionStatus(state.status, "blocked");
 
 	persistState(session, ports);

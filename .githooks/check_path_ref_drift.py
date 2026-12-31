@@ -24,6 +24,18 @@ import sys
 
 # (旧路径, 引用文件完整相对路径) → 理由。按完整路径精确匹配。空表为常态；登记即声明该条目属文件头两类豁免之一：残留引用类 =「不随迁移更新是有意为之」，误伤类 =「命中行不引用旧路径、属匹配口径副作用」。
 PATH_REF_EXEMPT = {
+    # 统一升级域 l2-b1-main 删除收尾（迁移 main→runtime）：layers.mjs writes/taskRoots 表
+    # 登记删除责任（操作目标非存活引用，同消息域重构 corrupt-quarantine 先例）。
+    ("apps/electron/main/release-checker.ts",
+     "spec/layers.mjs"): "update-migration-delete-target",
+    # 历史验收注册表（fresh repository import 期遗留，消费方 = cw e2e-sh 适配器）：条目与
+    # 迁移后现实脱节的处置移交后续验收线整表重写，不在本交付范围内逐条改写。
+    ("apps/electron/main/release-checker.ts",
+     "spec.json"): "legacy-acceptance-registry-handover",
+    ("apps/electron/main/test/release-checker-proxy.test.ts",
+     "spec.json"): "legacy-acceptance-registry-handover",
+    ("apps/electron/main/update/download-asset.ts",
+     "spec.json"): "legacy-acceptance-registry-handover",
     # workflow 域重做（B6）同前缀误伤：去扩展名 stem 为仍存在的 workflow-next.ts 的前缀。
     ("packages/renderer/src/stores/workflow.ts",
      "scripts/check-session-scoped-state-census.mjs"): "prefix-collision-workflow-next",
@@ -287,6 +299,15 @@ PATH_REF_EXEMPT = {
      "packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts"): "retirement-guard",
     ("extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts",
      "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts"): "retirement-guard",
+    # update-domain 测试并簇（test-growth 棘轮恢复，2026-12）：spec/layers.mjs 为 tree-plant
+    # root 冻结基线（禁改），writes/tests 授权清单登记保留原样属预期——同表既有
+    # update-migration-delete-target / retirement-guard 先例。合并去向：core update-domain
+    # 节 → transport/api/__tests__/request.test.ts；shared update-b1-ipc →
+    # shared/src/__tests__/update-domain.test.ts。
+    ("packages/core/src/transport/api/__tests__/update-domain.test.ts",
+     "spec/layers.mjs"): "tree-plant-frozen-baseline",
+    ("packages/shared/src/__tests__/update-b1-ipc.test.ts",
+     "spec/layers.mjs"): "tree-plant-frozen-baseline",
 }
 
 SCAN_PATHSPEC = [

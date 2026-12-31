@@ -10,11 +10,39 @@
  * （apply-entry.ts + apply-entry-convert.ts + apply-entry-utils.ts）只 import
  * '@taiji/shared' 与群内文件，不 import core 内群外模块（防 vue 依赖渗入 runtime bundle）。
  */
-import type { PiMessageBody } from '@taiji/shared'
+import type { Message, PiMessageBody } from '@taiji/shared'
 
 /** toolResult role 的窄化 body（role 字面量收窄后构造，供 orphan 收集的类型自洽）。 */
 export interface PiToolResultBody extends PiMessageBody {
   role: 'toolResult'
+}
+
+// ── auto-retry omission 共享派生（auto-retry-aggregate 方案 A；三个 collector 共用，
+//    两 fold 路径产物 deep-equal 的前提——归 utils 使 apply-entry.ts 不超 max-lines 门）──
+
+/**
+ * 判定一条消息是否是可省略的 error assistant（omission 回填的资格谓词）：pi 的
+ * context_edit(replacement:null) 只指向失败 attempt 的 assistant message entry（本机近百
+ * session 实测 100%），回填前仍按字段复核——非 assistant / 非 error 终态的命中一律不标
+ * （防 targetId 意外指向 user / toolResult 时误标对话消息）。
+ */
+export function isOmissibleErrorAssistant(msg: Message): boolean {
+  return msg.role === 'assistant' && msg.status === 'error' && msg.retryOmitted !== true
+}
+
+/**
+ * appendMessage 的 omission 后向消化（纯函数）：msg.piEntryId 在 pending 集合中且资格命中
+ * → 打 retryOmitted 标记并出集合（顺序无关性：context_edit 先于目标 entry 到达时，目标
+ * fold 到的此刻回填）；未命中或资格不符 → 原引用透传（集合保持，等后续同 id 消息再消化
+ * ——piEntryId 唯一，残留集合金无后续消费不影响 fold 产物）。pending 集合是 collector
+ * 内部可变容器（不进 ChatViewState 快照），本函数的 delete 是 fold 过程内可变性的延伸
+ * （与 messages 容器同性质）。
+ */
+export function consumePendingOmission(pending: Set<string>, msg: Message): Message {
+  const id = msg.piEntryId
+  if (id === undefined || !pending.has(id) || !isOmissibleErrorAssistant(msg)) return msg
+  pending.delete(id)
+  return { ...msg, retryOmitted: true }
 }
 
 // ── entryStates 条目级截断（crash-resilience §3.3 D6-⑧ / u7-memory-governance）──────
@@ -211,4 +239,15 @@ export function deriveToolResultOutputs(body: PiMessageBody): ToolResultOutputs 
   }
   if (memoKey !== undefined) toolResultOutputsMemo.set(memoKey, derived)
   return derived
+}
+
+/**
+ * 在消息数组中定位可省略目标（piEntryId 匹配 + 资格命中）并返回打标副本数组（copy-on-write
+ * 产物，未变元素保留引用）；未命中返回 null（调用方零分配 no-op）。copy-on-write collector
+ * 的 markOmittedByEntryId 共享实现。
+ */
+export function markOmittedInMessages(messages: Message[], targetId: string): Message[] | null {
+  const index = messages.findIndex((m) => m.piEntryId === targetId && isOmissibleErrorAssistant(m))
+  if (index < 0) return null
+  return messages.map((m, i) => (i === index ? { ...m, retryOmitted: true } : m))
 }

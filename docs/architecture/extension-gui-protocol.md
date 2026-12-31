@@ -359,7 +359,7 @@ function setWidgetDual(ctx: GuiContext, key: string, content: DualWidgetContent 
 
 #### extension 怎么用
 
-协议包提供 `setWidgetDual()`（双模唯一入口）与 `guiResult()`，extension 开发者不需要知道底层编码。下面的例子与 pi-todo 实装同形（`sections` 双段 + 无 item icon + 四件 meta）：
+协议包提供 `setWidgetDual()`（双模唯一入口）与 `guiResult()`，extension 开发者不需要知道底层编码。下面的例子与 pi-goal 的 todo 子域实装同形（`sections` 双段 + 无 item icon + 四件 meta）：
 
 ```typescript
 import {
@@ -857,7 +857,7 @@ const ansiContent = computed(() => props.tool?.outputRaw)
 
 - ~~新增 `extension:widgetGui` WS 订阅（SideDrawer.vue 约 288 行旁加 `onMessage`）~~
 - ~~新增 `activeGuiComponent` ref，与 `activeLines` 互斥~~
-- ~~`mapWidgetKeyToTab` 扩展：识别 pi-todo/goal/workflow 的 widgetKey 路由到对应 tab~~
+- ~~`mapWidgetKeyToTab` 扩展：识别 pi-goal（todo）/goal/workflow 的 widgetKey 路由到对应 tab~~
 - ~~模板加 `v-else-if="activeGuiComponent"` 分支渲染 `<GuiComponentRenderer>`~~
 
 ### 9.4 全局 Status Bar（审查 C5——状态提升）
@@ -894,7 +894,7 @@ export function useExtensionStatus(sessionId: Ref<string | null>) {
 
 ### 10.1 迁移步骤
 
-以 pi-todo 为例：
+以 pi-goal 的 todo 子域为例：
 
 1. **安装协议包**：`npm install @zhushanwen/extension-protocol`
 2. **execute 分支**：在 execute 返回处加 `if (ctx.mode === 'rpc')` 分支，构造 `details.__gui__`
@@ -1048,7 +1048,7 @@ extension 用通用原语组合表达领域数据，不再有专属组件类型�
 
 | Extension | 主组件组合 | 需要的通用原语 |
 |-----------|-----------|--------------|
-| pi-todo | `tab-bar`（`sections` 双段：待办/已完成 各一段 `list-tree`）| meta `icon`/`badge`（托盘条目，v1.1）|
+| pi-goal（todo 子域） | `tab-bar`（`sections` 双段：待办/已完成 各一段 `list-tree`）| meta `icon`/`badge`（托盘条目，v1.1）|
 | pi-goal | `card` + `stats-line` + `progress-bar` | — |
 | pi-subagents | `card`(bg-notify) + `list-tree`(eventLog) + `stats-line` | — |
 | pi-workflow | `card` + `columns` + `list-tree` | sidebar+main 双列 |

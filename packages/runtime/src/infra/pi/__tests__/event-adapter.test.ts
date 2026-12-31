@@ -4,12 +4,16 @@ import type { PiTranslatedEvent } from '../../../services/session/types.js';
 import { setWorkflowNextServices } from '../../../services/workflow-next/event-ingestion.js';
 import { applyEntry, createInitialChatViewState } from '../../../../../core/src/domain/chat/apply-entry.js';
 import { EventAdapter, translate, type PiEventClient } from '../event-adapter.js';
+import { MethodRouter } from '../../host-bridge/method-router.js';
+import { registerSubagentRawStdoutBridgeMethod } from '../../host-bridge/wiring.js';
+import { SubagentStreamHub } from '../subagent-tee.js';
+import type { BridgeCallContext } from '@zhushanwen/extension-protocol/host-bridge';
 import { rebuildHistoryFromEntries } from '../entry-tree-builder.js';
 import { stripAnsi } from '../normalize-tool-result.js';
 import { PiAgentEndEvent, PiAgentSettledEvent, PiEntryAppendedEvent, PiHistoryMessage, PiMessageEndEvent, PiMessageStartEvent, PiMessageUpdateEvent, PiSessionBranchSummaryEntry, PiSessionCompactionEntry, PiSessionCustomEntry, PiSessionCustomMessageEntry, PiSessionLabelEntry, PiSessionMessageEntry, PiToolExecutionUpdateEvent, PiTurnStartEvent, type PiEvent, type PiExtensionUiRequestEvent, type PiSessionEntry } from '../pi-protocol.js';
 import { applyEntryEndTimes, computeActivePathEntries, mapSessionEntries } from '../session-entry-mapper.js';
 import { expectCompleteMessage } from './event-adapter-test-helpers';
-import { CrashLogWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, type CrashRunLogEvent, type Message, type PiEntry, type ServerMessage } from '@taiji/shared';
+import { CrashLogWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, subagentVirtualId, type CrashRunLogEvent, type Message, type PiEntry, type ServerMessage } from '@taiji/shared';
 import { ARTIFACT_MARKER, ASK_USER_MARKER, GUI_WIDGET_MARKER, LOG_REPORT_ACK, PERMISSION_APPROVAL_TITLE, PLAN_REVIEW_MARKER, PLAN_SELF_REVIEW_MAX_BYTES, SCHEDULE_CREATE_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, SUBAGENT_LOG_MARKER, UI_FORM_MARKER, type ScheduleDraft, type SubagentLogReport } from '@zhushanwen/extension-protocol';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -827,6 +831,31 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
   })
+
+    // [auto-retry-aggregate 方案 A] pi 1.8.0 auto-retry 对 context_edit entry 发射
+    // entry_appended：产出无 ordinal 的 entry 直通转发帧（legacy 非 filelog 投影分区消费；
+    // filelog 模式该 entry 已由尾读确认帧承载），trace-trigger 照常追加
+    const ceAppended = translate(
+      {
+        type: 'entry_appended',
+        entry: { type: 'context_edit', id: 'ce-1', parentId: null, targetId: 'E1', replacement: null },
+      } as unknown as PiEntryAppendedEvent,
+      SID_TRACE,
+    )
+    expect(ceAppended).toEqual([
+      {
+        kind: 'message',
+        message: {
+          type: 'message.entry_appended',
+          payload: {
+            sessionId: SID_TRACE,
+            entryId: 'ce-1',
+            entry: { type: 'context_edit', id: 'ce-1', parentId: null, targetId: 'E1', replacement: null },
+          },
+        },
+      },
+      { kind: 'trace-trigger', trigger: 'entry_appended' },
+    ])
 
   it('trace 路径独立于 main 路径：entry_appended 非子代理 customType 时 main 产出失效事件，trace-trigger 仍追加在后', () => {
     // 放宽（D5「失效转发的三段链路」①）：任何 custom entry 均产出失效信号，
@@ -3401,3 +3430,171 @@ describe('cross-session-send live ≡ reload 字段一致性（card-09-2 §5）'
 })
 }
 
+
+
+const MAIN_SID = 'main-route-1'
+const REC_ID = 'rec-route-1'
+
+function bridgeCtx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
+  return {
+    principal: { kind: 'main', processInstanceId: 'p1', runtimeEpoch: 'e' },
+    processInstanceId: 'p1',
+    ownerSessionId: MAIN_SID,
+    callerSessionId: MAIN_SID,
+    actor: { kind: 'main' },
+    signal: new AbortController().signal,
+    features: ['commands'],
+    ...overrides,
+  }
+}
+
+function assistantBatch(): { lines: string[]; message: Record<string, unknown> } {
+  const message = { role: 'assistant', content: [{ type: 'text', text: 'hi' }], stopReason: 'end_turn', timestamp: 2 }
+  return {
+    lines: [
+      JSON.stringify({ type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } }),
+      JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'hi' } }),
+      JSON.stringify({ type: 'message_end', message }),
+    ],
+    message,
+  }
+}
+
+describe('subagent raw stdout × host-bridge 直喂 tee（替代 EventAdapter custom message 双帧路由）', () => {
+  const hubs: SubagentStreamHub[] = []
+
+  afterEach(() => {
+    for (const hub of hubs.splice(0)) hub.disposeAll()
+  })
+
+  function makeHub(published: Array<{ sid: string; msg: ServerMessage }>, mirrorWrites: Buffer[]): SubagentStreamHub {
+    const hub = new SubagentStreamHub({
+      publish: (sid, msg) => published.push({ sid, msg }),
+      createLog: () => ({
+        write: (buf) => mirrorWrites.push(Buffer.from(buf)),
+        end: () => {},
+      }),
+      warn: () => {},
+    })
+    hubs.push(hub)
+    return hub
+  }
+
+  it('bridge 一批行只喂 tee 1 次（chunk / entry / 镜像各恰好一次），经显式注入 hub 落位', async () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const mirrorWrites: Buffer[] = []
+    const hub = makeHub(published, mirrorWrites)
+    const router = new MethodRouter()
+    registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
+
+    const batch = assistantBatch()
+    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, mainSessionId: MAIN_SID, lines: batch.lines }, bridgeCtx())
+    expect(outcome).toEqual({ ok: true, value: { ok: true } })
+
+    const chunks = published.filter((p) => p.msg.type === 'subagent.stream_chunk')
+    expect(chunks).toHaveLength(1)
+    expect(chunks[0].msg.payload).toEqual({
+      sessionId: subagentVirtualId(MAIN_SID, REC_ID),
+      subagentId: REC_ID,
+      msgSeq: 1,
+      deltaSeq: 0,
+      delta: 'hi',
+    })
+    const appended = published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')
+    expect(appended).toHaveLength(1)
+    expect(mirrorWrites).toHaveLength(3)
+    expect(hub.recordCount).toBe(1)
+  })
+
+  it('tee feed 后 session.subagentEntriesAppended 与 stream_delta 广播 wire 逐字段不变', async () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = makeHub(published, [])
+    const router = new MethodRouter()
+    registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
+
+    const batch = assistantBatch()
+    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, mainSessionId: MAIN_SID, lines: batch.lines }, bridgeCtx())
+    expect(outcome.ok).toBe(true)
+
+    const appendedMsg = published.find((p) => p.msg.type === 'session.subagentEntriesAppended')?.msg
+    expect(appendedMsg).toBeDefined()
+    expect(Object.keys(appendedMsg!)).toEqual(['type', 'payload'])
+    const payload = appendedMsg!.payload as Record<string, unknown>
+    expect(Object.keys(payload).sort()).toEqual(['entries', 'sessionId', 'subagentId'])
+    expect(payload.sessionId).toBe(MAIN_SID)
+    expect(payload.subagentId).toBe(REC_ID)
+    const entries = payload.entries as Array<Record<string, unknown>>
+    expect(entries).toHaveLength(1)
+    expect(Object.keys(entries[0]).sort()).toEqual(['message', 'parentId', 'timestamp', 'type'])
+    expect(entries[0].type).toBe('message')
+    expect(entries[0].parentId).toBeNull()
+    expect(typeof entries[0].timestamp).toBe('string')
+    expect(entries[0].message).toEqual(batch.message)
+    expect(published.find((p) => p.msg.type === 'session.subagentEntriesAppended')?.sid).toBe(MAIN_SID)
+
+    const clearMsg = published.find((p) => p.msg.type === 'subagent.stream_delta')?.msg
+    expect(clearMsg?.payload).toEqual({
+      sessionId: subagentVirtualId(MAIN_SID, REC_ID),
+      subagentId: REC_ID,
+      lines: undefined,
+      msgSeq: 1,
+    })
+  })
+
+  it('畸形载荷 → invalid_params 且不建 tee；空 lines → 成功且不建 tee', async () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = makeHub(published, [])
+    const router = new MethodRouter()
+    registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
+
+    const malformed: unknown[] = [
+      undefined,
+      null,
+      'x',
+      {},
+      { subagentId: '', lines: ['a'] },
+      { subagentId: REC_ID },
+      { subagentId: REC_ID, lines: 'a' },
+      { subagentId: REC_ID, lines: [1, 2] },
+    ]
+    for (const params of malformed) {
+      const outcome = await router.dispatch('subagent.raw_stdout', params, bridgeCtx())
+      expect(outcome.ok).toBe(false)
+      if (!outcome.ok) expect(outcome.error.code).toBe('invalid_params')
+    }
+    expect(hub.recordCount).toBe(0)
+
+    const missingMain = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, lines: [] }, bridgeCtx())
+    expect(missingMain.ok).toBe(false)
+    if (!missingMain.ok) expect(missingMain.error.code).toBe('not_authorized')
+    const empty = await router.dispatch('subagent.raw_stdout', { subagentId: REC_ID, mainSessionId: MAIN_SID, lines: [] }, bridgeCtx())
+    expect(empty).toEqual({ ok: true, value: { ok: true } })
+    expect(hub.recordCount).toBe(0)
+    expect(published).toHaveLength(0)
+  })
+
+  it('EventAdapter 不再旁路 subagent-raw-stdout custom 帧：message_start/message_end 均不喂 tee', () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = makeHub(published, [])
+    const interpret = vi.fn()
+    const adapter = new EventAdapter(MAIN_SID, interpret)
+
+    adapter.attach({
+      onEvent(listener): () => void {
+        listener({
+          type: 'message_start',
+          message: { role: 'user', customType: 'subagent-raw-stdout', content: '', details: { subagentId: REC_ID, lines: assistantBatch().lines } },
+        })
+        listener({
+          type: 'message_end',
+          message: { role: 'user', customType: 'subagent-raw-stdout', content: '', details: { subagentId: REC_ID, lines: assistantBatch().lines } },
+        })
+        return () => {}
+      },
+    })
+
+    expect(published).toHaveLength(0)
+    expect(hub.recordCount).toBe(0)
+    expect(interpret).toHaveBeenCalled()
+  })
+})

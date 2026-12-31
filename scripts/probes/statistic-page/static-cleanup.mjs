@@ -44,11 +44,12 @@ for (const f of REMOVED) check(`已删除 ${f}`, !existsSync(join(ROOT, f)))
 
 // ── 2. 新实现在场 ───────────────────────────────────────────────────────────
 const PRESENT = [
-  ...['UsagePage', 'StatsOverview', 'StatsCalendar', 'StatsCompareCard', 'StatsModelFilter', 'StatsChart', 'StatsDetailTable', 'StatsUtilityFooter', 'StatsSegment'].map(
+  ...['UsagePage', 'StatsOverview', 'StatsCalendar', 'StatsCompareCard', 'StatsBehaviorCard', 'StatsModelFilter', 'StatsChart', 'StatsDetailTable', 'StatsUtilityFooter', 'StatsSegment'].map(
     (n) => `${USAGE_DIR}/${n}.vue`,
   ),
   `${USAGE_DIR}/use-stats-page-state.ts`,
   'packages/core/src/domain/usage/stats-compare.ts',
+  'packages/core/src/domain/usage/stats-behavior.ts',
   'packages/core/src/domain/usage/__tests__/stats-compare.test.ts',
   'packages/renderer/src/__tests__/components/settings/UsagePage-stats.test.ts',
   'scripts/probes/statistic-page/static-cleanup.mjs',
@@ -93,7 +94,7 @@ check('modal-surface-registry 无 usage-heat-tooltip', !manifest.includes('usage
 // ── 5. i18n ─────────────────────────────────────────────────────────────────
 const zh = readFileSync(join(ROOT, 'packages/ui/src/locale/zh-CN/settings.ts'), 'utf8')
 const en = readFileSync(join(ROOT, 'packages/ui/src/locale/en-US/settings.ts'), 'utf8')
-const NEW_KEYS = ['overviewTitle', 'overviewRange', 'calendarTitle', 'compareTitle', 'dimModel', 'dimProvider', 'dimDate', 'chartBar', 'chartLine', 'legendTitle', 'selectedModelsCount', 'selectAllModels', 'clearModels', 'selectedDatesCount', 'selectAllDates', 'clearDates', 'chartAllHiddenTitle', 'colObject', 'colAvgDuration', 'toolsTitle', 'noTools', 'compositionTitle', 'dailyAvgCalls', 'dataAsOf', 'ingestFailedFiles', 'ingestSkippedLines', 'clearLedgerConfirm', 'csvExported', 'exportCsv', 'resetDesc', 'emptyTitle', 'quotaRefreshLabel', 'quotaRefreshInvalid', 'quotaRefreshSaved']
+const NEW_KEYS = ['behaviorTitle', 'behaviorThinkRate', 'behaviorToolRate', 'behaviorTextRate', 'behaviorCharsPerToken', 'overviewTitle', 'overviewRange', 'calendarTitle', 'compareTitle', 'dimModel', 'dimProvider', 'dimDate', 'chartBar', 'chartLine', 'legendTitle', 'selectedModelsCount', 'selectAllModels', 'clearModels', 'selectedDatesCount', 'selectAllDates', 'clearDates', 'chartAllHiddenTitle', 'colObject', 'colAvgDuration', 'toolsTitle', 'noTools', 'compositionTitle', 'dailyAvgCalls', 'dataAsOf', 'ingestFailedFiles', 'ingestSkippedLines', 'clearLedgerConfirm', 'csvExported', 'exportCsv', 'resetDesc', 'emptyTitle', 'quotaRefreshLabel', 'quotaRefreshInvalid', 'quotaRefreshSaved']
 const DEAD_KEYS = ['analysisTitle', 'analysisKpiCalls', 'sectionDaily', 'sectionHeat', 'sectionModel', 'sectionProject', 'sectionCache', 'sectionDetail', 'heatTokens', 'isolateClear', 'legendReset', 'metricCost', 'rangeAll', 'emptyScanned', 'footnoteFailedFiles', 'colShare', 'peakDay']
 const keyRe = (k) => new RegExp(`^\\s*${k}:`, 'm')
 const zhBlock = zh.slice(zh.indexOf('  usage: {'), zh.indexOf('  remoteConnection: {'))

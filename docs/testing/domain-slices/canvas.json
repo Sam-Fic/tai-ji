@@ -45,12 +45,14 @@
     "packages/renderer/src/components/canvas/canvas-ops.test.ts",
     "packages/renderer/src/components/canvas/canvas-pane.test.ts",
     "packages/renderer/src/composables/use-canvas-sync.test.ts",
-    "packages/renderer/src/stores/canvas.test.ts"
+    "packages/renderer/src/stores/canvas.test.ts",
+    "packages/runtime/src/transport/__tests__/canvas-bridge-invoke.test.ts",
+    "packages/runtime/src/services/canvas/__tests__/canvas-export-publish-input.test.ts"
   ],
   "sharedBy": {
     "packages/core/src/domain/overlay/__tests__/coordination.test.ts": [
       "panel",
-      "scheduler"
+      "goal"
     ]
   },
   "contracts": [

@@ -421,7 +421,6 @@ async function assemblePi({ agentDir, dataDir, extensions, detached, sessionDir,
     }
     inheritedEnv[k] = v
   }
-  const piExecutable = join(repoRoot(), 'node_modules/.bin/pi')
   const spawnArgs = [
     '-ne',
     '--mode',
@@ -447,14 +446,15 @@ async function assemblePi({ agentDir, dataDir, extensions, detached, sessionDir,
         ...inheritedEnv,
         PI_CODING_AGENT_DIR: agentDir,
         TAIJI_AGENT_DATA_DIR: dataDir,
-        TAIJI_AGENT_PI_EXECUTABLE: piExecutable,
-        // 引擎根指向仓内 packages：hoisted 布局下 @zhushanwen workspace 包链接在
-        // 消费方本地 node_modules（extensions/universal/.../node_modules/@zhushanwen/），
-        // 根 node_modules 无该 scope——L2 从 argv[1]（.bin/pi）上溯只能命中根层，
-        // pi 引擎不被发现（engine_not_found）。L1 根 = packages/ 一级扫描命中
-        // pi-subagent-cli / zcode-subagent-cli 两个 workspace 引擎包（其余包无
-        // subagentEngine manifest 自然跳过），descriptor env = 主 pi env（tmp）。
-        TAIJI_AGENT_ENGINE_ROOTS: join(repoRoot(), 'packages'),
+        
+        
+        TAIJI_AGENT_EXT_LOG: '1',
+        
+        
+        
+        
+        
+        
       },
       stdio: ['pipe', 'pipe', 'pipe'],
   },

@@ -170,17 +170,14 @@
                 :save-error="saveSkillDirs.saveError.value"
                 @update-dirs="saveSkillDirs.run"
               />
-              <div v-else-if="view === 'agent'" class="flex flex-col gap-4">
-                <!-- [U7] 子代理引擎选择（engines.json 动态清单；置顶为该页第一配置） -->
-                <SubagentEngineSection />
-                <SettingsResourcePage
-                  kind="agent"
-                  :items="agents"
-                  :dirs="agentDirs"
-                  :save-error="saveAgentDirs.saveError.value"
-                  @update-dirs="saveAgentDirs.run"
-                />
-              </div>
+              <SettingsResourcePage
+                v-else-if="view === 'agent'"
+                kind="agent"
+                :items="agents"
+                :dirs="agentDirs"
+                :save-error="saveAgentDirs.saveError.value"
+                @update-dirs="saveAgentDirs.run"
+              />
               <ExtensionPage v-else-if="view === 'extension'" :extensions="extensions" @open-contributions="extensionView = 'contributions'" />
               <PluginContributionsPage v-else-if="view === 'extension-contributions'" @back="extensionView = 'main'" />
               <SystemPage v-else-if="view === 'system'" :system="system" @update="onSystemUpdate" />
@@ -235,7 +232,6 @@ import { createMirrorSave } from '@/composables/features/settings/setting-field'
 import type { SkillDirConfig } from '@taiji/shared'
 import ProviderPage from './provider/ProviderPage.vue'
 import SettingsResourcePage from './resource/SettingsResourcePage.vue'
-import SubagentEngineSection from './agent/SubagentEngineSection.vue'
 import ExtensionPage from './extension/ExtensionPage.vue'
 import PluginContributionsPage from './extension/PluginContributionsPage.vue'
 import SystemPage from './system/SystemPage.vue'

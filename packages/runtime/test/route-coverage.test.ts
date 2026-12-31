@@ -27,6 +27,7 @@ import { PluginMessageHandler } from '../src/transport/plugin-message-handler.js
 import { PresetMessageHandler } from '../src/transport/preset-message-handler.js'
 import { ProjectMessageHandler } from '../src/transport/project-message-handler.js'
 import { QuotaMessageHandler } from '../src/transport/quota-message-handler.js'
+import { UpdateMessageHandler } from '../src/transport/update-message-handler.js'
 import { SessionMessageHandler } from '../src/transport/session-message-handler.js'
 import { SettingsMessageHandler } from '../src/transport/settings-message-handler.js'
 import { SubagentMessageHandler } from '../src/transport/subagent-message-handler.js'
@@ -86,6 +87,7 @@ function collectClaimedTypes(): Set<ClientMessageType> {
   addAll(new WorktreeMessageHandler(minimalCtx()).handles)
   addAll(new TerminalMessageHandler(minimalCtx()).handles)
   addAll(new QuotaMessageHandler(minimalCtx()).handles)
+  addAll(new UpdateMessageHandler(minimalCtx()).handles)
   addAll(new TtsMessageHandler(minimalCtx()).handles)
   addAll(new UsageMessageHandler(minimalCtx()).handles)
   addAll(new PresetMessageHandler(minimalCtx()).handles)

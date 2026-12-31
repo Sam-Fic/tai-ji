@@ -27,7 +27,7 @@ describe('packageDirOf：仓根相对路径 → 包目录', () => {
   it('packages / apps 两段，extensions 三段', () => {
     expect(packageDirOf('packages/renderer/src/stores/fileTree.ts')).toBe('packages/renderer')
     expect(packageDirOf('apps/electron/main/main.ts')).toBe('apps/electron')
-    expect(packageDirOf('extensions/universal/todo/src/index.ts')).toBe('extensions/universal/todo')
+    expect(packageDirOf('extensions/universal/goal/src/index.ts')).toBe('extensions/universal/goal')
     expect(packageDirOf('packages/runtime/src/infra/system/git-head-watcher.ts')).toBe('packages/runtime')
   })
   it('无包归属 → null（根级配置 / docs / scripts / e2e / 只有包目录本身）', () => {

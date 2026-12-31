@@ -70,14 +70,14 @@ vi.mock('node:fs', async (importOriginal) => {
     const dir = typeof path === 'string' ? path : ''
     // infrastructure mandatory
     if (dir.includes('pi-pending-notifications')) {
-      return JSON.stringify({ name: '@zhushanwen/pi-pending-notifications', version: '1.0.0' })
+      return JSON.stringify({ name: '@zhushanwen/pi-notify', version: '1.0.0' })
     }
-    if (dir.includes('pi-structured-output')) {
-      return JSON.stringify({ name: '@zhushanwen/pi-structured-output', version: '1.0.0' })
+    if (dir.includes('pi-base-tools')) {
+      return JSON.stringify({ name: '@zhushanwen/pi-base-tools', version: '1.0.0' })
     }
     // feature mandatory
-    if (dir.includes('pi-ask-user')) {
-      return JSON.stringify({ name: '@zhushanwen/pi-ask-user', version: '1.0.0' })
+    if (dir.includes('pi-permission')) {
+      return JSON.stringify({ name: '@zhushanwen/pi-permission', version: '1.0.0' })
     }
     if (dir.includes('pi-goal')) {
       return JSON.stringify({ name: '@zhushanwen/pi-goal', version: '1.0.0' })
@@ -943,6 +943,7 @@ interface Captured {
 interface HandlerOpts {  // oe-exempt:20261027:test:
   extensionService?: Record<string, ReturnType<typeof vi.fn>> | undefined
   getRpcClient?: ReturnType<typeof vi.fn> | undefined
+  takePendingUiRequest?: ReturnType<typeof vi.fn> | undefined
 }
 
 
@@ -972,6 +973,8 @@ function makeHandler(opts: HandlerOpts = {}) {
     publishUiRequestsResolved: (sessionId: string, requestIds: readonly string[], reason: string) => {
       cap.resolvedFrames.push({ sessionId, requestIds: [...requestIds], reason })
     },
+    // 挂起 UI 请求摘除口（ctx 现行成员）：fixture 无挂起登记面 → 恒摘不到（undefined）
+    takePendingUiRequest: opts.takePendingUiRequest ?? vi.fn().mockReturnValue(undefined),
   }
   const handler = new ExtensionMessageHandler(ctx as unknown as ConstructorParameters<typeof ExtensionMessageHandler>[0])
   return { ctx, cap, handler, extensionTimeoutMgr }
@@ -1004,33 +1007,33 @@ describe('resolveExtensions', () => {
     const discovered: DiscoveredExtension[] = [
       { path: '/ext/pi-pending-notifications', source: 'npm' },
     ]
-    const disabled = new Set(['npm:@zhushanwen/pi-pending-notifications'])
+    const disabled = new Set(['npm:@zhushanwen/pi-notify'])
     const result = resolveExtensions(discovered, disabled)
     expect(result).toHaveLength(1)
     expect(result[0]!.loadable).toBe(true)
     expect(result[0]!.presetOverridable).toBe(false)
     expect(result[0]!.tier).toBe('infrastructure')
-    expect(result[0]!.name).toBe('@zhushanwen/pi-pending-notifications')
+    expect(result[0]!.name).toBe('@zhushanwen/pi-notify')
   })
 
-  it('infrastructure 包 pi-structured-output 同样强加载', () => {
+  it('infrastructure 包 pi-base-tools 同样强加载', () => {
     const discovered: DiscoveredExtension[] = [
-      { path: '/ext/pi-structured-output', source: 'npm' },
+      { path: '/ext/pi-base-tools', source: 'npm' },
     ]
-    const disabled = new Set(['npm:@zhushanwen/pi-structured-output'])
+    const disabled = new Set(['npm:@zhushanwen/pi-base-tools'])
     const result = resolveExtensions(discovered, disabled)
     expect(result[0]!.loadable).toBe(true)
     expect(result[0]!.presetOverridable).toBe(false)
     expect(result[0]!.tier).toBe('infrastructure')
   })
 
-  it('feature builtin 包受 disabled 控制（pi-ask-user 可禁）', () => {
+  it('feature builtin 包受 disabled 控制（pi-permission 可禁）', () => {
     const discovered: DiscoveredExtension[] = [
-      { path: '/ext/pi-ask-user', source: 'npm' },
+      { path: '/ext/pi-permission', source: 'npm' },
     ]
-    const disabled = new Set(['npm:@zhushanwen/pi-ask-user'])
+    const disabled = new Set(['npm:@zhushanwen/pi-permission'])
     const result = resolveExtensions(discovered, disabled)
-    // feature 现在可禁：disabled set 含 pi-ask-user → loadable=false
+    // feature 现在可禁：disabled set 含 pi-permission → loadable=false
     expect(result[0]!.loadable).toBe(false)
     // feature 可被 preset 覆盖（与 infrastructure 的绝对强加载区分）
     expect(result[0]!.presetOverridable).toBe(true)
@@ -1159,7 +1162,7 @@ describe('resolveExtensions', () => {
     ]
     // 即使把它们加入 disabled（discovery: 前缀），也应当被排除（不当 mandatory 强加载）
     const disabled = new Set([
-      'discovery:@zhushanwen/pi-pending-notifications',
+      'discovery:@zhushanwen/pi-notify',
       'discovery:@zhushanwen/pi-goal',
     ])
     const result = resolveExtensions(discovered, disabled)
@@ -1180,7 +1183,7 @@ describe('resolveExtensions', () => {
       { path: '/npm/pi-goal', source: 'npm' }, // feature
     ]
     const disabled = new Set([
-      'npm:@zhushanwen/pi-pending-notifications',
+      'npm:@zhushanwen/pi-notify',
       'npm:@zhushanwen/pi-goal',
     ])
     const result = resolveExtensions(discovered, disabled)
@@ -1201,7 +1204,7 @@ describe('resolveExtensions', () => {
       { path: '/settings/pi-goal', source: 'settings' }, // feature
     ]
     const disabled = new Set([
-      'npm:@zhushanwen/pi-pending-notifications',
+      'npm:@zhushanwen/pi-notify',
       'npm:@zhushanwen/pi-goal',
     ])
     const result = resolveExtensions(discovered, disabled)
@@ -1235,7 +1238,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'none', [], [])
     expect(result).toHaveLength(1)
     expect(result[0]!.tier).toBe('infrastructure')
-    expect(result[0]!.name).toBe('@zhushanwen/pi-pending-notifications')
+    expect(result[0]!.name).toBe('@zhushanwen/pi-notify')
     // 不含 feature / normal
     expect(result.some(r => r.name === '@zhushanwen/pi-goal')).toBe(false)
     expect(result.some(r => r.name === 'normal-ext')).toBe(false)
@@ -1246,7 +1249,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'all', [], [])
     expect(result).toHaveLength(3)
     expect(result.map(r => r.name)).toEqual([
-      '@zhushanwen/pi-pending-notifications',
+      '@zhushanwen/pi-notify',
       '@zhushanwen/pi-goal',
       'normal-ext',
     ])
@@ -1258,7 +1261,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'allowlist', ['normal-ext'], [])
     const names = result.map(r => r.name)
     // infra 存活（不在 allowlist 也留）
-    expect(names).toContain('@zhushanwen/pi-pending-notifications')
+    expect(names).toContain('@zhushanwen/pi-notify')
     // normal-ext 在 allowlist 内
     expect(names).toContain('normal-ext')
     // feature（pi-goal）不在 allowlist → 被排除
@@ -1271,7 +1274,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'allowlist', ['@zhushanwen/pi-goal', 'normal-ext'], [])
     expect(result).toHaveLength(3)
     expect(result.map(r => r.name)).toEqual([
-      '@zhushanwen/pi-pending-notifications',
+      '@zhushanwen/pi-notify',
       '@zhushanwen/pi-goal',
       'normal-ext',
     ])
@@ -1281,13 +1284,13 @@ describe('applyPresetMode', () => {
     const resolved = makeResolvedFixture()
     // 三个都 deny
     const result = applyPresetMode(resolved, 'denylist', [], [
-      '@zhushanwen/pi-pending-notifications',
+      '@zhushanwen/pi-notify',
       '@zhushanwen/pi-goal',
       'normal-ext',
     ])
     const names = result.map(r => r.name)
     // infra 扛住 denylist（即使被列入也留）
-    expect(names).toContain('@zhushanwen/pi-pending-notifications')
+    expect(names).toContain('@zhushanwen/pi-notify')
     // feature / normal 被 deny
     expect(names).not.toContain('@zhushanwen/pi-goal')
     expect(names).not.toContain('normal-ext')
@@ -1299,7 +1302,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'denylist', [], ['@zhushanwen/pi-goal'])
     const names = result.map(r => r.name)
     // infra + normal 留；feature 被 deny
-    expect(names).toContain('@zhushanwen/pi-pending-notifications')
+    expect(names).toContain('@zhushanwen/pi-notify')
     expect(names).toContain('normal-ext')
     expect(names).not.toContain('@zhushanwen/pi-goal')
     expect(result).toHaveLength(2)
@@ -1319,7 +1322,7 @@ describe('applyPresetMode', () => {
     const modes = ['none', 'allowlist', 'denylist', 'all'] as const
     for (const mode of modes) {
       // denylist 故意把 infra 也列进去，验证它扛住
-      const result = applyPresetMode(resolved, mode, [], ['@zhushanwen/pi-pending-notifications'])
+      const result = applyPresetMode(resolved, mode, [], ['@zhushanwen/pi-notify'])
       const paths = result.map(r => r.path)
       expect(paths).toContain(infraPath)
     }
@@ -1337,6 +1340,7 @@ describe('applyPresetMode', () => {
       tier: undefined,
       loadable: false,
       presetOverridable: true,
+      features: [],
     }
     // all 模式：applyPresetMode 全保留，不过滤 loadable
     const result = applyPresetMode([disabledExt], 'all', [], [])
@@ -1354,6 +1358,7 @@ describe('applyPresetMode', () => {
       tier: undefined,
       loadable: false,
       presetOverridable: true,
+      features: [],
     }
     // allowlist 含 disabled-ext name → preset 层放行（presetOverridable 且 name 在 allowlist）
     // 但 loadable=false（disabled 层排除），两者正交
@@ -1369,10 +1374,27 @@ describe('ExtensionMessageHandler 分发路由（W1 表驱动重构回归锚定�
   describe('extension.ui_response 两路（无 client/正常转发）', () => {
     // [pi1-disposition-chat-flow D7②] bridge 请求短路用例随 plugin-bridge 退役删除（拦截分支已删）。
 
-    it('无活跃 client → 清理 pending + sendError(extension_response_send_failed, "No active session for extension response: s1")', async () => {
-      const { ctx, cap, handler, extensionTimeoutMgr } = makeHandler({ getRpcClient: vi.fn().mockReturnValue(undefined) })
+    it('挂起表 miss → unknownRequest 显式回错（N2 契约：摘除内聚在 takePendingUiRequest，handler 不清超时）', async () => {
+      const { cap, handler, extensionTimeoutMgr } = makeHandler({ getRpcClient: vi.fn().mockReturnValue(undefined) })
       await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
-      expect(extensionTimeoutMgr.removeRequest).toHaveBeenCalledWith('r1')
+      // miss = 真的未知/已终结：显式回错（不再静默写 pi），超时摘除由 takePendingUiRequest 实装承担
+      expect(cap.errors).toHaveLength(1)
+      expect(cap.errors[0]).toMatchObject({
+        id: 'm1',
+        code: 'extension_response_unknown_request',
+        details: { sessionId: 's1' },
+      })
+      expect(extensionTimeoutMgr.removeRequest).not.toHaveBeenCalled()
+      expect(cap.resolvedFrames).toEqual([])
+    })
+
+    it('stdin 通道登记（无 respond 钩子）+ 无活跃 client → 终结帧 respond_undelivered + sendError(sendFailed)', async () => {
+      const { cap, handler } = makeHandler({
+        getRpcClient: vi.fn().mockReturnValue(undefined),
+        takePendingUiRequest: vi.fn().mockReturnValue({ requestId: 'r1' }),
+      })
+      await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
+      expect(cap.resolvedFrames).toEqual([{ sessionId: 's1', requestIds: ['r1'], reason: 'respond-undelivered' }])
       expect(cap.errors).toHaveLength(1)
       expect(cap.errors[0]).toMatchObject({
         id: 'm1',
@@ -1382,15 +1404,17 @@ describe('ExtensionMessageHandler 分发路由（W1 表驱动重构回归锚定�
       })
     })
 
-    it('正常路径 → client.sendExtensionUiResponse(requestId, result, method) + 清理 pending；result undefined 时第二参为 null（?? null）', async () => {
+    it('正常路径 → client.sendExtensionUiResponse(requestId, result, method) + 终结帧 responded；result undefined 时第二参为 null（?? null）', async () => {
       // RT-2#8 契约：sendExtensionUiResponse 返 boolean（false=写 pi 失败），
       // 正常路径 mock 返 true；false→sendError(extension_response_send_failed) 路径
       // 由 extension-message-handler-ui-response.test.ts 覆盖
       const client = { sendExtensionUiResponse: vi.fn().mockReturnValue(true) }
-      const { ctx, cap, handler, extensionTimeoutMgr } = makeHandler({ getRpcClient: vi.fn().mockReturnValue(client) })
+      const { cap, handler } = makeHandler({
+        getRpcClient: vi.fn().mockReturnValue(client),
+        takePendingUiRequest: vi.fn().mockReturnValue({ requestId: 'r1' }),
+      })
       await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
       expect(client.sendExtensionUiResponse).toHaveBeenCalledWith('r1', true, 'confirm')
-      expect(extensionTimeoutMgr.removeRequest).toHaveBeenCalledWith('r1')
       // 应答终结帧（reason='responded'）：另一侧壳据此摘除本地表单（双侧同步收起）
       expect(cap.resolvedFrames).toEqual([{ sessionId: 's1', requestIds: ['r1'], reason: 'responded' }])
       expect(cap.replies).toHaveLength(0)

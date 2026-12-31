@@ -249,6 +249,8 @@ export interface CanvasListEntry { // oe-exempt:20261015:framework:画布域类�
   openMustFix: number
   /** 审查报告状态；从未审查为 null。 */
   reviewStatus: ReviewReportStatus | null
+  /** 未响应评论数（status === 'pending'；派生便利字段，领域对齐 MVP §6 登记项）。 */
+  openComments: number
 }
 
 // ── 领域事件词表（广播 evType 契约 + U2 对账 SSOT）───────────

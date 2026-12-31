@@ -74,32 +74,24 @@ describe("reconstructGoalState", () => {
 		expect(remaining).toHaveLength(2);
 	});
 
-	it.each([
-		["blocked", 1000],
-		["paused", 2000],
-		["complete", 3000],
-	])("FR-3/G-015: 非 active 状态 %s → 保持原状（status + timeStartedAt 不变）", (status, oldTime) => {
-		const session = createGoalSession();
-		const state = createGoalState(`${status} goal`);
-		state.status = status as GoalStatus;
-		state.timeStartedAt = oldTime;
-		const port = makeFakeSessionPort([makeGoalStateEntry(state)]);
-		reconstructGoalState(session, port);
-		expect(session.state!.status).toBe(status);
-		expect(session.state!.timeStartedAt).toBe(oldTime);
-	});
+	it.each(["blocked", "paused", "complete"] as const)(
+		"FR-3/G-015: 非 active 状态 %s → 保持原状（status 不变）",
+		(status) => {
+			const session = createGoalSession();
+			const state = createGoalState(`${status} goal`);
+			state.status = status;
+			const port = makeFakeSessionPort([makeGoalStateEntry(state)]);
+			reconstructGoalState(session, port);
+			expect(session.state!.status).toBe(status);
+		},
+	);
 
-	it("FR-3: active → 保持 active + 重启计时（timeStartedAt = now）", () => {
+	it("FR-3: active → 保持 active（D50：时间记账已退役，无重启计时副作用）", () => {
 		const session = createGoalSession();
 		const state = createGoalState("active goal");
-		state.timeStartedAt = 1000; // 旧值
 		const port = makeFakeSessionPort([makeGoalStateEntry(state)]);
-		const before = Date.now();
 		reconstructGoalState(session, port);
-		const after = Date.now();
 		expect(session.state!.status).toBe("active");
-		expect(session.state!.timeStartedAt).toBeGreaterThanOrEqual(before);
-		expect(session.state!.timeStartedAt).toBeLessThanOrEqual(after);
 	});
 
 	it("G-024: deserialize throw（损坏 data）→ state=null", () => {
@@ -137,7 +129,8 @@ describe("reconstructGoalState", () => {
 		expect(hist.goalId).toBe(state.goalId);
 		expect(hist.objective).toBe("roundtrip");
 		expect(hist.status).toBe("complete");
-		expect(hist.elapsedSeconds).toBe(Math.floor(state.timeUsedSeconds)); // = Math.floor(0) = 0
+		// D50：新 history entry 不再携带 elapsedSeconds（耗时记账退役）
+		expect(hist.elapsedSeconds).toBeUndefined();
 		expect(hist.timestamp).toBeGreaterThanOrEqual(before);
 		expect(hist.timestamp).toBeLessThanOrEqual(after);
 		// serializeState 返回深拷贝（修改返回值不影响原 state）

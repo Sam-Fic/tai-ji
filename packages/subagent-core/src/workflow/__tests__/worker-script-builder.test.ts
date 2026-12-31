@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { WorkflowWorkerHost, type WorkerExitInfo } from "../sandbox/worker-host.ts";
 import { buildWorkerScript, type WorkerPayload } from "../sandbox/worker-script-builder.ts";
 import type { WorkerOutbound, WorkerScriptContext } from "../sandbox/worker-protocol.ts";
-import { WORKFLOW_FACADE_NAMES } from "../sandbox/static-check.ts";
+import { WORKFLOW_FACADE_NAMES } from "../sandbox/facade-names.ts";
 
 const TEST_CTX: WorkerScriptContext = {
   runId: "wf-00000000-0000-4000-8000-000000000001",

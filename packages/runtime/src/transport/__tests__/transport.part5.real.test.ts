@@ -60,7 +60,7 @@ const BUILTIN = [{ id: 'builtin-1', name: 'b', verdict: 'retryable' as const, cl
 const CUSTOM = [{ id: 'c1', name: 'c', verdict: 'non_retryable' as const, class: 'provider' as const, source: 'custom' as const, match: [{ kind: 'pattern' as const, pattern: 'y' }] }]
 
 // ======================================================================
-// ← test/domains-bundle.test.ts（system-prompt-extension / @zhushanwen/pi-system-prompt 节）
+// ← test/domains-bundle.test.ts（system-prompt-extension / @zhushanwen/pi-host-bridge system-prompt 子模块）
 // ======================================================================
 
 interface SystemPromptConfig_m3 {  // oe-exempt:20261027:test:
@@ -79,7 +79,7 @@ const CAP_OFF: { capability: { enabled: boolean } } = { capability: { enabled: f
 const CAP_HEADER = '# TaiJi capabilities'
 
 
-const PLUGIN_PATH = new URL('../../../../../extensions/taiji/system-prompt/index.ts', import.meta.url).pathname
+const PLUGIN_PATH = new URL('../../../../../extensions/taiji/host-bridge/src/system-prompt/index.ts', import.meta.url).pathname
 
 
 function writeConfig(dataDir: string, config: SystemPromptConfig_m3): void {
@@ -235,7 +235,7 @@ afterEach(() => {
   }
   rmSync(tmpDir_m2_m2_d1, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
-describe('@zhushanwen/pi-system-prompt', () => {
+describe('@zhushanwen/pi-host-bridge system-prompt', () => {
   // 冷加载预热：loadPlugin 首次动态 import 需现场变换扩展 TS 源，满并行门禁负载下实测 5.46s
   // 越过默认 5s 用例预算；把冷加载成本挂进 beforeAll 自带显式超时，各用例保持默认预算。
   beforeAll(async () => { await loadPlugin() }, 30_000)

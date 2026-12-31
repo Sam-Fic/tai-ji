@@ -88,6 +88,7 @@ export class RunDriver {
       payload,
       onMessage: (message) => this.handleMessage(message),
       onExit: (info) => this.handleExit(info),
+      log: (level, message, meta) => this.ports.log?.(level, message, { runId: this.actor.runId, ...meta }),
     });
     this.actor.attachWorker(worker);
     worker.start();
@@ -187,10 +188,10 @@ export class RunDriver {
         const stepIndex = actor.callOrdinal;
         const history = actor.replay?.steps[stepIndex];
         if (actor.replay !== undefined && history !== undefined) {
-          this.allocateFromHistory(ctx, actor, history, preparation, callId, frame.phase, state);
+          this.allocateFromHistory(ctx, actor, history, preparation, frame, state);
           return;
         }
-        this.allocateNewStep(ctx, actor, stepIndex, preparation, frame.phase, state);
+        this.allocateNewStep(ctx, actor, stepIndex, preparation, frame, state);
       });
     } catch (err) {
       this.ports.log?.("error", "workflow call allocation failed", {
@@ -278,10 +279,10 @@ export class RunDriver {
     actor: RunActor,
     history: Step,
     preparation: CallPreparation,
-    callId: number,
-    phase: string | undefined,
+    frame: CallFrame,
     state: { allocation: Allocation },
   ): void {
+    const callId = frame.callId;
     const stepIndex = history.stepIndex;
     const mismatch = this.replayMismatchReason(history, preparation);
     if (mismatch !== undefined) {
@@ -327,28 +328,7 @@ export class RunDriver {
       state.allocation = { type: "run_failed" };
       return;
     }
-    const declared = preparation.kind === "agent" ? preparation.declared : undefined;
-    const model = this.resolveEffectiveModel(ctx.currentRun(), declared);
-    if (!model.ok) {
-      ctx.stage({ type: "run.interrupted", reason: INTERRUPT_REASON_FOR_MODEL_FAILURE });
-      ctx.commit();
-      state.allocation = { type: "run_interrupted", message: model.message };
-      return;
-    }
-    const attempt = history.attempt + 1;
-    ctx.stage({
-      type: "step.started",
-      stepIndex,
-      kind: preparation.kind,
-      attempt,
-      name: preparation.name,
-      ...(phase !== undefined ? { phase } : {}),
-      inputHash: preparation.hash,
-      model: model.model,
-    });
-    ctx.commit();
-    actor.callOrdinal += 1;
-    state.allocation = { type: "dispatch", stepIndex, attempt, model: model.model };
+    this.commitStepDispatch(ctx, actor, stepIndex, preparation, frame, history.attempt + 1, state);
   }
 
   private allocateNewStep(
@@ -356,7 +336,23 @@ export class RunDriver {
     actor: RunActor,
     stepIndex: number,
     preparation: CallPreparation,
-    phase: string | undefined,
+    frame: CallFrame,
+    state: { allocation: Allocation },
+  ): void {
+    this.commitStepDispatch(ctx, actor, stepIndex, preparation, frame, 1, state);
+  }
+
+  /**
+   * 派发提交共段（新步 / 历史重放共用，唯一差异 = attempt：新步恒 1，重放 = history.attempt + 1）：
+   * 解析生效模型 → 记 step.started → 分配 dispatch。模型解析失败收尾为 run_interrupted。
+   */
+  private commitStepDispatch(
+    ctx: RunMutationContext,
+    actor: RunActor,
+    stepIndex: number,
+    preparation: CallPreparation,
+    frame: CallFrame,
+    attempt: number,
     state: { allocation: Allocation },
   ): void {
     const declared = preparation.kind === "agent" ? preparation.declared : undefined;
@@ -371,15 +367,16 @@ export class RunDriver {
       type: "step.started",
       stepIndex,
       kind: preparation.kind,
-      attempt: 1,
+      attempt,
       name: preparation.name,
-      ...(phase !== undefined ? { phase } : {}),
+      ...(frame.phase !== undefined ? { phase: frame.phase } : {}),
       inputHash: preparation.hash,
       model: model.model,
+      ...(frame.dispatchChain !== undefined ? { dispatchChain: frame.dispatchChain } : {}),
     });
     ctx.commit();
     actor.callOrdinal += 1;
-    state.allocation = { type: "dispatch", stepIndex, attempt: 1, model: model.model };
+    state.allocation = { type: "dispatch", stepIndex, attempt, model: model.model };
   }
 
   private replayMismatchReason(history: Step, preparation: CallPreparation): string | undefined {

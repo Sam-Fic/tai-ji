@@ -8,8 +8,8 @@ import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
 import type { ModelInfo } from "../assembly/model-resolver.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
-import { joinEngineModelRef } from "../engine/model-validation.ts";
-import type { AgentOutcome } from "../engine/types.ts";
+import { joinModelRef } from "../../shared/model-ref.ts";
+import type { AgentOutcome } from "../pi/types.ts";
 
 // ── [H2 W2] workflow 域派发 helper（executeWorkflowAgent 专用，M3 语义逐项复刻）──
 
@@ -29,7 +29,7 @@ export function restampRecordModel(
 ): void {
   if (resolved.model === undefined) return;
   const mutable = record as MutableStampRecord;
-  mutable.model = joinEngineModelRef(resolved.model);
+  mutable.model = joinModelRef(resolved.model);
   mutable.thinkingLevel = resolved.thinkingLevel;
 }
 
@@ -60,8 +60,8 @@ export function outcomeToWorkflowResult(outcome: AgentOutcome, subagentId: strin
     // → dispatchAgentSettled 载荷；上报判据见 AgentOutcome.stderrTeePath 注释）。
     ...(outcome.stderrTeePath !== undefined ? { stderrTeePath: outcome.stderrTeePath } : {}),
     // [subagent-observability §3.3.3] 回合结束停因引擎原值透传（call.result → 成员回合落定
-    // lastTurn.engineStopReason 数据源，与 one-shot 域同源）。
-    ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
+    // lastTurn.stopReason 数据源，与 one-shot 域同源）。
+    ...(outcome.stopReason !== undefined ? { stopReason: outcome.stopReason } : {}),
     ...(outcome.retryAttempts !== undefined ? { retryAttempts: outcome.retryAttempts } : {}),
     // [subagent-observability §3.3.1/§3.3.8 P6] 接管三态透传（call.result → run 终局
     // 成员交付结算：被接管成员判 cancelled + dispatchAgentSettled 跳过事件写入 → resume 落重派集）。

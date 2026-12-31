@@ -1,238 +1,233 @@
 /**
- * 聚合数学单测：分位数口径 / 世代过滤 / 来源分组 / 筛选语义。
+ * usage-analysis-math 单测（用量聚合数学，纯函数无 IO）。
  *
- * 夹具是内存构造的账本记录（无 IO），判定的是纯函数输出。
+ * 覆盖：
+ * - percentileNearestRank / describeDistribution / describeToolDuration（nearest-rank 口径、空集 null）
+ * - toLocalDayString（本地日冻结口径）
+ * - aggregateAnalysis 全链路：归属解析 / 首写去重 / 世代过滤 / effectiveSource
+ *   （subagent+run → workflow）/ 筛选链（offProv/isolate/project/withThinking/withTools/rangeDays）/
+ *   perRun 投影 / statsRows 对比统计行（四象限 / 思考量 / 工具计数 / tx 观测子集）
+ * - 饱和加法：1e308 级单值相加钳到 MAX_SAFE_INTEGER（不产 Infinity）
+ *
+ * 运行：cd packages/core && npx vitest run src/domain/usage/__tests__/usage-analysis-math.test.ts
  */
+import { describe, it, expect } from 'vitest'
+import {
+  aggregateAnalysis,
+  createAnalysisAggregator,
+  describeDistribution,
+  describeToolDuration,
+  percentileNearestRank,
+  toLocalDayString,
+} from '../usage-analysis-math'
+import { LEDGER_ROW_VERSION } from '@taiji/shared'
+import type { UsageAnalysisFilter, UsageLedgerRecord, UsageSource } from '@taiji/shared'
 
-import { describe, expect, it } from 'vitest'
-import type { UsageAnalysisFilter, UsageLedgerOwnerRow, UsageLedgerRecord } from '@taiji/shared'
-import { aggregateAnalysis, describeDistribution, describeToolDuration, percentileNearestRank, toLocalDayString } from '../usage-analysis-math'
+const NOW = new Date('2026-06-15T12:00:00')
+const DAY = '2026-06-15'
 
-const owner = (ok: string, over: Partial<UsageLedgerOwnerRow> = {}): UsageLedgerOwnerRow => ({
-  v: 1, k: `${ok}:g:1`, t: 'g', ok, ts: 1_796_100_000_000,
-  p: 'p1', m: 'm1', pr: 'proj', src: 'main', eng: 'pi', run: null, ...over,
-})
-
-const msg = (n: number, o: string, over: Record<string, unknown> = {}): UsageLedgerRecord => ({
-  v: 1, k: `fk-${o}:1:${n}`, t: 'm', ts: 1_796_100_000_000, d: '2026-12-01', o,
-  th: 100, tc: 1, tw: true, du: 2400, u: { i: 100, o: 10, cr: 0, cw: 0, r: 5, c: 0.01 }, ...over,
-} as UsageLedgerRecord)
-
-const tool = (n: number, o: string, name: string, err = false): UsageLedgerRecord => ({
-  v: 1, k: `fk-${o}:1:${n}`, t: 't', ts: 1_796_100_000_000, d: '2026-12-01', o,
-  tn: name, du: 100, ...(err ? { err: true } : {}),
-} as UsageLedgerRecord)
-
-const BASE: UsageAnalysisFilter = {
-  rangeDays: 0, offProv: [], isolate: null, project: null,
-  withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'],
+function baseFilter(overrides: Partial<UsageAnalysisFilter> = {}): UsageAnalysisFilter {
+  return {
+    rangeDays: 0,
+    offProv: [],
+    isolate: null,
+    project: null,
+    withThinking: false,
+    withTools: false,
+    sources: ['main', 'subagent', 'workflow'],
+    ...overrides,
+  }
 }
 
-describe('分位数口径', () => {
-  it('nearest-rank：1-based、不插值', () => {
-    expect(percentileNearestRank([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 50)).toBe(5)
-    expect(percentileNearestRank([1, 2, 3], 50)).toBe(2)
-    expect(percentileNearestRank([1, 2], 50)).toBe(1) // 下中位（不是均值 1.5）
-    expect(percentileNearestRank([1, 2], 95)).toBe(2)
+function ownerRow(ok: string, overrides: Partial<Extract<UsageLedgerRecord, { t: 'g' }>> = {}): UsageLedgerRecord {
+  return {
+    v: LEDGER_ROW_VERSION,
+    k: `k-${ok}`,
+    t: 'g',
+    ok,
+    ts: 0,
+    p: 'prov-a',
+    m: 'model-x',
+    pr: 'proj',
+    src: 'main',
+    eng: 'pi',
+    run: null,
+    ...overrides,
+  }
+}
+
+function messageRow(k: string, ok: string, overrides: Partial<Omit<Extract<UsageLedgerRecord, { t: 'm' }>, 't' | 'k' | 'o' | 'v'>> = {}): UsageLedgerRecord {
+  return {
+    v: LEDGER_ROW_VERSION,
+    k,
+    t: 'm',
+    ts: 0,
+    d: DAY,
+    o: ok,
+    th: 0,
+    tc: 0,
+    u: { i: 10, o: 5, cr: 1, cw: 2, r: 0, c: 0.01 },
+    ...overrides,
+  }
+}
+
+function toolRow(k: string, ok: string, overrides: Partial<Omit<Extract<UsageLedgerRecord, { t: 't' }>, 't' | 'k' | 'o' | 'v'>> = {}): UsageLedgerRecord {
+  return {
+    v: LEDGER_ROW_VERSION,
+    k,
+    t: 't',
+    ts: 0,
+    d: DAY,
+    o: ok,
+    tn: 'bash',
+    ...overrides,
+  }
+}
+
+describe('percentileNearestRank / describeDistribution / describeToolDuration', () => {
+  it('空集 null；nearest-rank 取 ceil(p/100*n) 位；尾部越界钳到最后一位', () => {
     expect(percentileNearestRank([], 50)).toBeNull()
+    // 契约输入 = 升序数组（调用方自行排序，函数不排）
+    expect(percentileNearestRank([1, 2, 3], 50)).toBe(2)
+    expect(percentileNearestRank([1, 2, 3], 100)).toBe(3)
+    expect(percentileNearestRank([1, 2], 60)).toBe(2)
   })
 
-  it('空分布全 null（不产假 0）', () => {
+  it('describeDistribution：空集全 null；非空产 p50/p95/min/max/avg', () => {
     expect(describeDistribution([])).toEqual({ p50: null, p95: null, min: null, max: null, avg: null })
-    expect(Object.keys(describeToolDuration([]))).toEqual(['p50', 'p95', 'max'])
+    const d = describeDistribution([4, 1, 2, 3])
+    // describeDistribution 内部排序后取分位
+    expect(d).toEqual({ p50: 2, p95: 4, min: 1, max: 4, avg: 2.5 })
   })
 
-  it('本地日按本机时区（与入账冻结口径一致）', () => {
-    expect(toLocalDayString(new Date('2026-12-01T23:30:00.000Z'))).toMatch(/^2026-12-0[12]$/)
+  it('describeToolDuration：无 min/avg 的契约形状', () => {
+    expect(describeToolDuration([10, 20])).toEqual({ p50: 10, p95: 20, max: 20 })
+    expect(describeToolDuration([]).p50).toBeNull()
+  })
+
+  it('toLocalDayString：sv-SE 本地日串', () => {
+    expect(toLocalDayString(NOW)).toBe(DAY)
   })
 })
 
-describe('聚合', () => {
-  it('基础累加：totals / perProvider / perDay / groups 一致', () => {
-    const records = [owner('o1'), msg(1, 'o1'), msg(2, 'o1'), tool(3, 'o1', 'read')]
-    const r = aggregateAnalysis(records, BASE, new Date('2026-12-01T00:00:00.000Z'))
-    // calls = 模型调用次数（只算 m 型）；messages = 计入事件条数（含 t 型）
+describe('aggregateAnalysis 聚合管道', () => {
+  it('归属解析 + 去重 + effectiveSource + perRun 投影', () => {
+    const records: UsageLedgerRecord[] = [
+      ownerRow('o1'),
+      ownerRow('o2', { src: 'subagent', run: 'run-9' }),
+      // 同键重复行：首写保留，不双计
+      messageRow('k1:0:2', 'o1'),
+      messageRow('k1:0:2', 'o1'),
+      // subagent + run → workflow 来源桶
+      messageRow('k1:0:3', 'o2'),
+      // 工具事件：零 token 参与分组计数 + 工具细分
+      toolRow('k1:0:4', 'o1', { du: 120 }),
+      toolRow('k1:0:5', 'o1', { tn: 'read', err: true }),
+    ]
+    const r = aggregateAnalysis(records, baseFilter(), NOW)
     expect(r.totals.calls).toBe(2)
-    expect(r.totals.messages).toBe(3)
-    expect(r.totals.input).toBe(200)
-    expect(Object.keys(r.perModel)).toEqual(['p1/m1'])
-    expect(r.perModel['p1/m1']!.calls).toBe(2) // 模型调用次数只算 m 型
-    expect(r.perModel['p1/m1']!.tools['read']!.count).toBe(1)
-    expect(r.perDay).toHaveLength(1)
-  })
-
-  it('来源归类：subagent 源里 run 非空 = workflow', () => {
-    const records = [
-      owner('o-main', { src: 'main' }),
-      owner('o-sub', { src: 'subagent' }),
-      owner('o-wf', { src: 'subagent', run: 'wf-1' }),
-      msg(1, 'o-main'), msg(2, 'o-sub'), msg(3, 'o-wf'),
-    ]
-    const r = aggregateAnalysis(records, BASE, new Date())
+    expect(r.totals.messages).toBe(4)
+    expect(r.totals.input).toBe(20)
     expect(r.perSource.main.calls).toBe(1)
-    expect(r.perSource.subagent.calls).toBe(1)
     expect(r.perSource.workflow.calls).toBe(1)
-    expect(r.perRun!['wf-1']!.calls).toBe(1)
-  })
-
-  it('sources 过滤：只返回选中的来源', () => {
-    const records = [owner('o-main'), owner('o-wf', { src: 'subagent', run: 'wf-1' }), msg(1, 'o-main'), msg(2, 'o-wf')]
-    const onlyMain = aggregateAnalysis(records, { ...BASE, sources: ['main'] }, new Date())
-    expect(onlyMain.totals.calls).toBe(1)
-    expect(onlyMain.perRun).toBeUndefined() // 不含 workflow → 无该视图
-    const noWf = aggregateAnalysis(records, { ...BASE, sources: ['main', 'subagent'] }, new Date())
-    expect(noWf.perSource.subagent.calls).toBe(0) // run 非空的不计入 subagent
-  })
-
-  it('[B5] 旧世代记录不入统计（防重写后叠加）', () => {
-    const records = [
-      owner('o1'),
-      { ...msg(1, 'o1'), k: 'fkA:1:1' }, // 世代 1
-      { ...msg(2, 'o1'), k: 'fkA:2:1' }, // 世代 2（重写后的当代）
-    ]
-    const r = aggregateAnalysis(records as UsageLedgerRecord[], BASE, new Date())
-    expect(r.totals.calls).toBe(1) // 只算当代那一条
-  })
-
-  it('筛选：isolate / offProv / project / withThinking / withTools', () => {
-    const records = [owner('o1'), msg(1, 'o1'), msg(2, 'o1', { tc: 0, tw: false, th: 0 }), tool(3, 'o1', 'read')]
-    // calls 只算 m 型（2 条），t 型计入 messages
-    expect(aggregateAnalysis(records, { ...BASE, isolate: 'p1/m1' }, new Date()).totals.calls).toBe(2)
-    expect(aggregateAnalysis(records, { ...BASE, isolate: 'other/x' }, new Date()).totals.calls).toBe(0)
-    expect(aggregateAnalysis(records, { ...BASE, offProv: ['p1'] }, new Date()).totals.calls).toBe(0)
-    expect(aggregateAnalysis(records, { ...BASE, project: 'nope' }, new Date()).totals.calls).toBe(0)
-    // withThinking：只留思考过的 m 型（t 型不参与）
-    expect(aggregateAnalysis(records, { ...BASE, withThinking: true }, new Date()).totals.calls).toBe(1)
-    // withTools：只留带工具标记的 m 型
-    expect(aggregateAnalysis(records, { ...BASE, withTools: true }, new Date()).totals.calls).toBe(1)
-  })
-
-  it('时间窗：rangeDays 生效（0 = 全部）', () => {
-    const records = [
-      owner('o1'),
-      msg(1, 'o1', { d: '2026-11-01' }),
-      msg(2, 'o1', { d: '2026-12-01' }),
-    ]
-    const now = new Date('2026-12-01T12:00:00.000Z')
-    expect(aggregateAnalysis(records as UsageLedgerRecord[], { ...BASE, rangeDays: 0 }, now).totals.calls).toBe(2)
-    expect(aggregateAnalysis(records as UsageLedgerRecord[], { ...BASE, rangeDays: 7 }, now).totals.calls).toBeGreaterThanOrEqual(1)
-  })
-
-  it('归属缺失的记录被跳过（不猜归属）', () => {
-    const records = [msg(1, 'ghost')] // 没有对应 owner
-    expect(aggregateAnalysis(records, BASE, new Date()).totals.calls).toBe(0)
-  })
-})
-
-describe('statsRows（对比统计行）', () => {
-  const meta = (n: number, o: string, over: Record<string, unknown> = {}): UsageLedgerRecord => ({
-    v: 1, k: `fk-${o}:1:${n}`, t: 'c', ts: 1_796_100_000_000, d: '2026-12-01', o,
-    u: { i: 10, o: 2, cr: 3, cw: 4, r: 1, c: 0.02 }, ...over,
-  } as UsageLedgerRecord)
-
-  it('m/t/c/r/u 事件字段累积（calls/时长/思考/工具/四维 token）', () => {
-    const records = [
-      owner('o1'),
-      msg(1, 'o1', { du: 1000, th: 40, tc: 2, u: { i: 100, o: 10, cr: 5, cw: 1, r: 9, c: 0.01 } }),
-      msg(2, 'o1', { du: 500, th: 60, tc: 0, u: { i: 200, o: 20, cr: 10, cw: 2, r: 9, c: 0.02 } }),
-      { ...tool(3, 'o1', 'read'), du: 999 },
-      { ...tool(4, 'o1', 'read') },
-      { ...tool(5, 'o1', 'custom_tool') },
-      meta(6, 'o1', { t: 'c' }),
-      meta(7, 'o1', { t: 'r' }),
-      meta(8, 'o1', { t: 'u' }),
-    ]
-    const r = aggregateAnalysis(records, BASE, new Date('2026-12-01T00:00:00.000Z'))
-    expect(r.statsRows).toHaveLength(1)
-    const row = r.statsRows[0]!
-    expect(row.date).toBe('2026-12-01')
-    expect(row.provider).toBe('p1')
-    expect(row.model).toBe('m1')
-    expect(row.src).toBe('main')
-    expect(row.calls).toBe(2)
-    // 仅 m 型 du 计入（t 型的 999 不计），缺 du 按 0
-    expect(row.durationMs).toBe(1500)
-    expect(row.thinkingChars).toBe(100)
-    expect(row.thinkingCount).toBe(1)
-    expect(row.toolCalls).toBe(3)
+    expect(r.perSource.subagent.calls).toBe(0)
+    // workflow 在筛选内 → perRun 投影在场
+    expect(r.perRun?.['run-9']?.calls).toBe(1)
+    // 每模型维度：m 型 call 计数 + t 型工具细分（completed/errors）
+    const model = r.perModel['prov-a/model-x']!
+    expect(model.calls).toBe(2)
+    expect(model.tools.bash).toMatchObject({ count: 1, completed: 1, errors: 0 })
+    expect(model.tools.read).toMatchObject({ count: 1, errors: 1 })
+    expect(model.tools.bash.dur.max).toBe(120)
+    // 工具全局统计经 statsRows.tools 汇出
+    const row = r.statsRows.find((s) => s.provider === 'prov-a')!
     expect(row.tools).toEqual([
-      { name: 'read', count: 2 },
-      { name: 'custom_tool', count: 1 },
-    ])
-    // token 四维 = 全部事件（m×2 + c/r/u 各 1；t 型 u 为 0 忽略）
-    expect(row.input).toBe(100 + 200 + 10 * 3)
-    expect(row.output).toBe(10 + 20 + 2 * 3)
-    expect(row.cacheRead).toBe(5 + 10 + 3 * 3)
-    expect(row.cacheWrite).toBe(1 + 2 + 4 * 3)
-    expect(row.costUSD).toBeCloseTo(0.01 + 0.02 + 0.02 * 3)
-  })
-
-  it('缺 du 的 m 事件按 0 累加，不排除其余 du', () => {
-    const records = [owner('o1'), msg(1, 'o1', { du: undefined }), msg(2, 'o1', { du: 700 })]
-    const r = aggregateAnalysis(records, BASE, new Date())
-    expect(r.statsRows[0]!.durationMs).toBe(700)
-  })
-
-  it('工具名按 count desc / name asc 排序；__proto__ 作工具名不污染原型', () => {
-    const records = [
-      owner('o1'),
-      tool(1, 'o1', 'zeta'), tool(2, 'o1', 'alpha'), tool(3, 'o1', 'alpha'),
-      tool(4, 'o1', '__proto__'), tool(5, 'o1', 'beta'),
-    ]
-    const r = aggregateAnalysis(records, BASE, new Date())
-    const tools = r.statsRows[0]!.tools
-    expect(tools.slice(0, 3)).toEqual([
-      { name: 'alpha', count: 2 },
-      { name: '__proto__', count: 1 },
-      { name: 'beta', count: 1 },
-    ])
-    expect(tools[2]!.name.localeCompare(tools[3]!.name)).toBeLessThan(0) // beta < zeta
-    expect(({} as Record<string, unknown>)['__proto__']).toBe(Object.prototype)
-  })
-
-  it('排序：date asc / provider asc / model asc / src asc', () => {
-    const records = [
-      owner('o-b', { p: 'pb', m: 'm1' }),
-      owner('o-a', { p: 'pa', m: 'm2' }),
-      owner('o-a2', { p: 'pa', m: 'm1' }),
-      owner('o-sub', { p: 'pa', m: 'm1', src: 'subagent' }),
-      msg(1, 'o-b', { d: '2026-12-02' }),
-      msg(2, 'o-a', { d: '2026-12-02' }),
-      msg(3, 'o-a2', { d: '2026-12-02' }),
-      msg(4, 'o-sub', { d: '2026-12-02' }),
-      msg(5, 'o-b', { d: '2026-12-01' }),
-    ]
-    const r = aggregateAnalysis(records, BASE, new Date())
-    expect(r.statsRows.map((s) => `${s.date}|${s.provider}|${s.model}|${s.src}`)).toEqual([
-      '2026-12-01|pb|m1|main',
-      '2026-12-02|pa|m1|main',
-      '2026-12-02|pa|m1|subagent',
-      '2026-12-02|pa|m2|main',
-      '2026-12-02|pb|m1|main',
+      { name: 'bash', count: 1 },
+      { name: 'read', count: 1 },
     ])
   })
 
-  it('去重 / 世代 / 过滤沿用现有语义（statsRows 与 totals 同步收窄）', () => {
-    const dup = msg(1, 'o1')
-    const records = [
-      owner('o1'),
-      dup,
-      { ...dup }, // 同键重复 → 去重
-      { ...msg(2, 'o1'), k: 'fkA:1:2' }, // 旧世代（当代为 2）
-      { ...msg(3, 'o1'), k: 'fkA:2:3', th: 5, tc: 1 },
+  it('世代过滤：noteEvent 登记当代世代，旧世代行不入统计', () => {
+    const records: UsageLedgerRecord[] = [
+      ownerRow('o1'),
+      messageRow('k1:0:2', 'o1'),
+      // 同 fk 世代 1 的旧行（世代图最大 g=0）→ 不入统计
+      messageRow('k1:1:2', 'o1'),
     ]
-    const all = aggregateAnalysis(records as UsageLedgerRecord[], BASE, new Date())
-    expect(all.statsRows).toHaveLength(1)
-    // 去重保留 1 条 + 旧世代排除 → 2 条 m
-    expect(all.statsRows[0]!.calls).toBe(2)
-    expect(all.statsRows[0]!.thinkingChars).toBe(100 + 5)
+    const agg = createAnalysisAggregator(baseFilter(), NOW)
+    for (const rec of records) {
+      if (rec.t === 'g') agg.addOwner(rec)
+      else agg.noteEvent(rec)
+    }
+    for (const rec of records) {
+      if (rec.t !== 'g') agg.accumulate(rec)
+    }
+    expect(agg.finish().totals.messages).toBe(1)
+  })
 
-    const thinkingOnly = aggregateAnalysis(records as UsageLedgerRecord[], { ...BASE, withThinking: true }, new Date())
-    expect(thinkingOnly.statsRows).toHaveLength(1)
-    expect(thinkingOnly.statsRows[0]!.calls).toBe(2)
-    expect(thinkingOnly.statsRows[0]!.toolCalls).toBe(0)
+  it('筛选链：offProv / isolate / project / sources / withThinking / withTools / rangeDays', () => {
+    const records: UsageLedgerRecord[] = [
+      ownerRow('o1'),
+      ownerRow('o2', { p: 'prov-b', m: 'model-y', pr: 'other', src: 'subagent', run: null }),
+      messageRow('k1:0:2', 'o1'),
+      messageRow('k1:0:3', 'o2'),
+      messageRow('k1:0:4', 'o1', { th: 5, tc: 1, tw: true }),
+      messageRow('k1:0:5', 'o1', { d: '2026-01-01' }),
+    ]
+    expect(aggregateAnalysis(records, baseFilter({ offProv: ['prov-b'] }), NOW).totals.messages).toBe(3)
+    expect(aggregateAnalysis(records, baseFilter({ isolate: 'prov-a/model-x' }), NOW).totals.messages).toBe(3)
+    expect(aggregateAnalysis(records, baseFilter({ project: 'other' }), NOW).totals.messages).toBe(1)
+    expect(aggregateAnalysis(records, baseFilter({ sources: ['subagent'] }), NOW).totals.messages).toBe(1)
+    expect(aggregateAnalysis(records, baseFilter({ withThinking: true }), NOW).totals.messages).toBe(1)
+    expect(aggregateAnalysis(records, baseFilter({ withThinking: true, withTools: true }), NOW).totals.messages).toBe(1)
+    expect(aggregateAnalysis(records, baseFilter({ withTools: true }), NOW).totals.messages).toBe(1)
+    expect(aggregateAnalysis(records, baseFilter({ rangeDays: 7 }), NOW).totals.messages).toBe(3)
+    // workflow 不在筛选 → 无 perRun 键
+    expect(aggregateAnalysis(records, baseFilter({ sources: ['main'] }), NOW).perRun).toBeUndefined()
+  })
 
-    const mainOnly = aggregateAnalysis(records as UsageLedgerRecord[], { ...BASE, sources: ['subagent'] }, new Date())
-    expect(mainOnly.statsRows).toEqual([])
+  it('statsRows 四象限 / 思考量 / tx 观测子集 / 工具错误计数', () => {
+    const records: UsageLedgerRecord[] = [
+      ownerRow('o1'),
+      // th>0 + tw → replyThinkTool
+      messageRow('k1:0:2', 'o1', { th: 4, tc: 1, tw: true, tx: 10, du: 100, u: { i: 1, o: 7, cr: 0, cw: 0, r: 2, c: 0 } }),
+      // th>0 无 tw → replyThinkOnly
+      messageRow('k1:0:3', 'o1', { th: 6, tc: 1, tx: 20, u: { i: 1, o: 3, cr: 0, cw: 0, r: 1, c: 0 } }),
+      // th=0 + tw → replyToolOnly
+      messageRow('k1:0:4', 'o1', { th: 0, tc: 0, tw: true }),
+      // th=0 无 tw → replyTextOnly
+      messageRow('k1:0:5', 'o1'),
+      // tx 缺省 = 未观测行，不进 text* 子集
+      toolRow('k1:0:6', 'o1', { err: true }),
+    ]
+    const r = aggregateAnalysis(records, baseFilter(), NOW)
+    const row = r.statsRows[0]!
+    expect(row.replyThinkTool).toBe(1)
+    expect(row.replyThinkOnly).toBe(1)
+    expect(row.replyToolOnly).toBe(1)
+    expect(row.replyTextOnly).toBe(1)
+    expect(row.calls).toBe(4)
+    expect(row.thinkTurns).toBe(2)
+    expect(row.thinkingChars).toBe(10)
+    expect(row.thinkingCharsSq).toBe(4 * 4 + 6 * 6)
+    expect(row.toolCallTurns).toBe(2)
+    expect(row.toolCalls).toBe(1)
+    expect(row.toolErrors).toBe(1)
+    expect(row.textCalls).toBe(2)
+    expect(row.textChars).toBe(30)
+    expect(row.textThinkChars).toBe(10)
+    expect(row.textTokens).toBe(10)
+    expect(row.durationMs).toBe(100)
+  })
+
+  it('饱和加法：非有限值钳到 MAX_SAFE_INTEGER（不产 Infinity 进 RPC）', () => {
+    const records: UsageLedgerRecord[] = [
+      ownerRow('o1'),
+      messageRow('k1:0:2', 'o1', { u: { i: 1e308, o: 0, cr: 0, cw: 0, r: 0, c: 1e308 } }),
+      messageRow('k1:0:3', 'o1', { u: { i: 1e308, o: 0, cr: 0, cw: 0, r: 0, c: 1e308 } }),
+    ]
+    const r = aggregateAnalysis(records, baseFilter(), NOW)
+    expect(r.totals.input).toBe(Number.MAX_SAFE_INTEGER)
+    expect(r.totals.costUSD).toBe(Number.MAX_SAFE_INTEGER)
   })
 })

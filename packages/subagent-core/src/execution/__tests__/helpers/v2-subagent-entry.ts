@@ -49,8 +49,6 @@ export function v2SettledEntry(record: SubagentView): SubagentSettledEntryData {
     totalTokens: record.totalTokens,
     model: record.model,
     thinkingLevel: record.thinkingLevel,
-    ...(record.engine !== undefined ? { engine: record.engine } : {}),
-    ...(record.engineHandle !== undefined ? { engineHandle: record.engineHandle } : {}),
     ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
     ...(record.result !== undefined ? { result: record.result } : {}),
   };

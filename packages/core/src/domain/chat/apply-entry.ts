@@ -62,6 +62,7 @@ import type {
   Message,
   PiBranchSummaryEntry,
   PiCompactionEntry,
+  PiContextEditEntry,
   PiCustomMessageEntry,
   PiEntry,
   PiModelChangeEntry,
@@ -71,6 +72,7 @@ import type {
   ToolCall,
 } from '@taiji/shared'
 import { resolveNoticeDisplay } from '@taiji/shared'
+import { consumePendingOmission, isOmissibleErrorAssistant, markOmittedInMessages } from './apply-entry-utils'
 import { applyToolResultTimes, computeToolCallFill, convertMessageBody, deriveToolResultTimes } from './apply-entry-convert'
 import { isLooseRecord, toMs } from './apply-entry-utils'
 import type { PiToolResultBody } from './apply-entry-utils'
@@ -100,6 +102,7 @@ export type {
   PiBranchSummaryEntry,
   PiModelChangeEntry,
   PiCustomMessageEntry,
+  PiContextEditEntry,
 } from '@taiji/shared'
 
 // ── chat 视图态切片 ─────────────────────────────────────────────────
@@ -168,6 +171,9 @@ function deriveBaseId(entry: PiEntryBase, messageCount: number): string {
   return entry.id ?? `e${messageCount}`
 }
 
+// （auto-retry omission 共享派生归 apply-entry-utils.ts：isOmissibleErrorAssistant /
+// consumePendingOmission —— 三个 collector 共用，两 fold 路径产物 deep-equal 的前提）
+
 // ── commit 段：ChatStateCollector（state 记账抽象，两条 fold 路径的唯一分叉点）──────
 
 /**
@@ -198,6 +204,16 @@ interface ChatStateCollector {
   lastModel(): ChatViewState['lastModel']
   /** 记下最新的 model_change 生效模型 */
   setLastModel(model: { provider: string; modelId: string }): void
+  /**
+   * [auto-retry-aggregate] omission 回填：已入列消息按 piEntryId 匹配 targetId，命中
+   * error assistant 打 retryOmitted（幂等，重复标 no-op 返 false）。copy-on-write 单条 API
+   * 的 pending 集合不跨调用（collector 每次新建），顺序保证由调用方时序承担（filelog
+   * 确认按文件序：error entry 恒先于其 context_edit）；replayEntries / buffer 的 mutable
+   * 集合跨 entry 存活，乱序（context_edit 先到）也能在后续 appendMessage 回填（顺序无关）。
+   */
+  markOmittedByEntryId(targetId: string): boolean
+  /** [auto-retry-aggregate] 登记 context_edit 的 targetId（目标消息尚未 fold 到时） */
+  recordPendingOmission(targetId: string): void
   /** fold 终点：当前累积态（copy-on-write = 链末端引用；mutable = 内部容器组装） */
   snapshot(): ChatViewState
 }
@@ -209,6 +225,9 @@ interface ChatStateCollector {
  */
 function createCopyOnWriteCollector(state: ChatViewState): ChatStateCollector {
   let cur = state
+  // [auto-retry-aggregate] pending omission：collector 实例内部容器（不进 snapshot，见
+  // ChatStateCollector.markOmittedByEntryId 注释的顺序保证分工）。
+  const pendingOmissions = new Set<string>()
   const commit = (patch: Partial<ChatViewState>): void => {
     cur = { ...cur, ...patch }
   }
@@ -225,7 +244,7 @@ function createCopyOnWriteCollector(state: ChatViewState): ChatStateCollector {
       return host !== undefined ? { index: last, message: host } : undefined
     },
     appendMessage(msg) {
-      commit({ messages: [...cur.messages, msg] })
+      commit({ messages: [...cur.messages, consumePendingOmission(pendingOmissions, msg)] })
     },
     replaceMessageAt(index, msg) {
       commit({ messages: cur.messages.map((m, i) => (i === index ? msg : m)) })
@@ -245,6 +264,15 @@ function createCopyOnWriteCollector(state: ChatViewState): ChatStateCollector {
     setLastModel(model) {
       commit({ lastModel: model })
     },
+    markOmittedByEntryId(targetId) {
+      const next = markOmittedInMessages(cur.messages, targetId)
+      if (next === null) return false
+      commit({ messages: next })
+      return true
+    },
+    recordPendingOmission(targetId) {
+      pendingOmissions.add(targetId)
+    },
     snapshot() {
       return cur
     },
@@ -258,10 +286,34 @@ function createCopyOnWriteCollector(state: ChatViewState): ChatStateCollector {
  * （从空 state 出发），四个空容器拷贝零成本。可变性只存在于 fold 过程内：snapshot 组装
  * 产物后 collector 即弃，产物容器不再被本模块写（内部累积、产物同构约定）。
  */
+/**
+ * mutable 形态（replayEntries fold / buffer feed）共用的 omission collector 片段：messages
+ * 数组原地替换 + pending 集合登记。两形态容器操作同构（差别只在容器生命周期），同一片段
+ * 消除双份漂移面。
+ */
+function mutableOmissionMethods(
+  messages: Message[],
+  pending: Set<string>,
+): Pick<ChatStateCollector, 'markOmittedByEntryId' | 'recordPendingOmission'> {
+  return {
+    markOmittedByEntryId(targetId) {
+      const index = messages.findIndex((m) => m.piEntryId === targetId && isOmissibleErrorAssistant(m))
+      if (index < 0) return false
+      messages[index] = { ...messages[index]!, retryOmitted: true }
+      return true
+    },
+    recordPendingOmission(targetId) {
+      pending.add(targetId)
+    },
+  }
+}
+
 function createMutableCollector(initial: ChatViewState): ChatStateCollector {
   const messages = [...initial.messages]
   const orphanToolResults = [...initial.orphanToolResults]
   const deliveredToolResultIds = new Set(initial.deliveredToolResultIds)
+  // [auto-retry-aggregate] pending omission：fold 过程内跨 entry 存活；不进 snapshot。
+  const pendingOmissions = new Set<string>()
   let lastAssistantWithToolCalls = initial.lastAssistantWithToolCalls
   let lastModel = initial.lastModel
   return {
@@ -276,7 +328,7 @@ function createMutableCollector(initial: ChatViewState): ChatStateCollector {
       return host !== undefined ? { index: lastAssistantWithToolCalls, message: host } : undefined
     },
     appendMessage(msg) {
-      messages.push(msg)
+      messages.push(consumePendingOmission(pendingOmissions, msg))
     },
     replaceMessageAt(index, msg) {
       messages[index] = msg
@@ -296,6 +348,7 @@ function createMutableCollector(initial: ChatViewState): ChatStateCollector {
     setLastModel(model) {
       lastModel = model
     },
+    ...mutableOmissionMethods(messages, pendingOmissions),
     snapshot() {
       return {
         messages,
@@ -341,6 +394,8 @@ export function createChatViewStateBuffer(initial?: ChatViewState): ChatViewStat
   const messages: Message[] = initial !== undefined ? [...initial.messages] : []
   const orphanToolResults: PiToolResultBody[] = initial !== undefined ? [...initial.orphanToolResults] : []
   const deliveredToolResultIds = new Set(initial?.deliveredToolResultIds)
+  // [auto-retry-aggregate] pending omission：跨 feed 调用存活；不进 snapshot。
+  const pendingOmissions = new Set<string>()
   const state: ChatViewState = {
     messages,
     orphanToolResults,
@@ -361,7 +416,7 @@ export function createChatViewStateBuffer(initial?: ChatViewState): ChatViewStat
       return host !== undefined ? { index: last, message: host } : undefined
     },
     appendMessage(msg) {
-      messages.push(msg)
+      messages.push(consumePendingOmission(pendingOmissions, msg))
     },
     replaceMessageAt(index, msg) {
       messages[index] = msg
@@ -381,6 +436,7 @@ export function createChatViewStateBuffer(initial?: ChatViewState): ChatViewStat
     setLastModel(model) {
       state.lastModel = model
     },
+    ...mutableOmissionMethods(messages, pendingOmissions),
     snapshot() {
       return {
         messages: [...messages],
@@ -558,6 +614,19 @@ function deriveModelSwitchEntryMessage(
       ...(previous.provider !== '' && { previousProvider: previous.provider }),
     },
   }
+}
+
+/**
+ * [auto-retry-aggregate] context_edit 的 commit 段：replacement===null（省略语义）时把
+ * targetId 指向的已入列 error assistant 标 retryOmitted，未命中（目标尚未 fold 到）登记
+ * pending 集合（目标 fold 到时由 consumePendingOmission 后向消化）。不产新消息项。
+ */
+function dispatchContextEditEntry(c: ChatStateCollector, entry: PiContextEditEntry): void {
+  if (entry.replacement !== null) return
+  const targetId = entry.targetId
+  if (typeof targetId !== 'string' || targetId === '') return
+  if (c.markOmittedByEntryId(targetId)) return
+  c.recordPendingOmission(targetId)
 }
 
 /** compaction entry 的派生段：pi 压缩记录 → system 消息 + compactionSummary 字段（SystemNotice「上下文已压缩」）。 */
@@ -753,7 +822,8 @@ function dispatchModelChangeEntry(c: ChatStateCollector, entry: PiModelChangeEnt
  *
  * case 覆盖（pi SessionEntry 全集）：message（role 细分 user/assistant/toolResult/
  * bashExecution/compactionSummary/custom/branchSummary）/ custom / label / compaction /
- * branch_summary / custom_message / usage / context_edit（后两者零派生视图显式 no-op）；
+ * branch_summary / custom_message / usage / context_edit（零消息项产出；context_edit 的
+ * replacement:null 省略形态回填已有消息的 retryOmitted 标记，见 dispatchContextEditEntry）；
  * 未建模类型（thinking_level_change /
  * session_info / 未来的新类型）走 default no-op——「converter 不丢弃任何 pi entry 类型」
  * （父文档规则 #9）指不崩溃、不中断重放、不静默吞掉后续 entry；元数据类 entry 本身不产出
@@ -792,8 +862,10 @@ function dispatchEntry(c: ChatStateCollector, entry: PiEntry): void {
       return
     }
     case 'context_edit': {
-      // pi 1.0.0 上下文编辑（只改未来模型上下文，原始历史/UI/导出不变——pi 官方语义
-      // 就是派生视图不动），零派生视图显式 no-op；模型上下文的编辑派生视图属第二类组 4 设计。
+      // pi 1.0.0 上下文编辑；[auto-retry-aggregate] replacement:null（省略）把 targetId
+      // 指向的 error assistant 标 retryOmitted（渲染层改产 retry 过程块并入过程段）；非省略
+      // / 畸形 targetId no-op。顺序无关与幂等语义见 dispatchContextEditEntry。
+      dispatchContextEditEntry(c, entry)
       return
     }
     default: {

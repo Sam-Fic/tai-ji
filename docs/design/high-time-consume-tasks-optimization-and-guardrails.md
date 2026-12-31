@@ -363,7 +363,7 @@
 ### 5.3 第三层：运行时观测与 AI 执行纪律护栏（封堵行为型与摩擦型浪费）
 
 #### G3-1：`base-tool-enhance` 三项硬护栏改造（`extensions/universal/base-tool-enhance/src/`）
-本包 `package.json` 声明 **`taiji.role = "universal"`**（独立通用包，仅直接依赖 `@zhushanwen/extension-protocol` 等通用共享包，`@zhushanwen/pi-pending-notifications` 为可选 `peerDependency`），所有改造严格遵守 `universal` 包边界与 `permission` 审批原串不变式：
+本包 `package.json` 声明 **`taiji.role = "universal"`**（独立通用包，仅直接依赖 `@zhushanwen/extension-protocol` 等通用共享包，`@zhushanwen/pi-notify` 为可选 `peerDependency`），所有改造严格遵守 `universal` 包边界与 `permission` 审批原串不变式：
 1. **补齐项目级长耗时脚本白名单 + 扩展 `CMD_ANCHOR` + 收窄内置单文件测试误伤**：
    - **扩展 `CMD_ANCHOR`（`src/force-patterns.ts:19`）**：允许命令位置前出现可选 `env` 前缀（含 `-u <KEY>` 与 `KEY=VAL`）以及带单/双引号含空格值的环境变量赋值前缀：
      `(?:^|&&|\|\||;|\||\n)\s*(?:env\s+(?:(?:-u\s+[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+))\s+)*)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)*`

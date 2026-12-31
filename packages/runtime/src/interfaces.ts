@@ -54,7 +54,6 @@ import type {
   ProviderInstancesCorruption,
   ProviderModelRefreshReply,
 } from '@taiji/shared'
-import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 import type { SaveAppConfigResult } from './services/app-config-store.js'
 import type { AggregationRoutesReadResult } from './services/provider-config-helper.js'
 import type { DirScopes } from './services/skill-dir-config.js'
@@ -63,7 +62,7 @@ import type { Credential } from './services/auth/auth-storage.js'
 import type { IPiEngine, PiEventListener } from './services/ports/pi-engine.js'
 import type { IManagedSessionView } from './services/session/types.js'
 import type { DeliverySubmitResult } from './services/session/session-delivery-registry.js'
-import type { OversizeAwareResult } from './services/session/session-records.js'
+import type { SubagentQueryResult } from './services/session/session-records.js'
 import type { CatalogRefreshResult } from './services/provider-catalog-refresh.js'
 
 /**
@@ -142,6 +141,8 @@ export interface SessionCreateOptions {
    * 预览名 display-only（2026-08-24 A' 修正，见 session-lifecycle persistExplicitLabel）。
    */
   persistLabel?: boolean
+  /** R2：身份来源（缺省按 spawnSource 派生；handoff 承接传 {kind:'handoff', sourceSessionId}）。 */
+  origin?: import('@zhushanwen/session-core').SessionOrigin
 }
 
 /** Session lifecycle: creation, deletion, messaging, history. */
@@ -257,10 +258,9 @@ export interface ISessionService {
   /**
    * 获取 session 派生的 subagent 列表（从主 session JSONL 的 subagent toolCall/toolResult 提取）。
    * 纯磁盘读取，不依赖 pi 进程活跃。文件不存在或无 subagent 调用时返回空数组。
-   * [RT-4#8] 返回结构化结果：oversize=true（文件 >32MB 预检阈值）时子代理恒空——
-   * 「列表不可用」与「无 subagent」显式分形（reply 透传 oversize 供面板降级提示）。
+   * 返回结构化结果：found=false 与 found=true 空列表显式分形（无 32MB oversize 降级）。
    */
-  getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>>
+  getSubagents(sessionId: string): Promise<SubagentQueryResult<Subagent>>
   /**
    * 获取 subagent 的对话流历史（直读 subagent JSONL，复用 convertPiHistory 转换）。
    * subagentId 对应 Subagent.subagentId，从 getSubagents 结果中查找 sessionFile 路径。
@@ -275,24 +275,6 @@ export interface ISessionService {
    * 词表）。同步内存读（SubagentTee 三元组单次读出，构造性一致无锁）。
    */
   getSubagentStreamState(sessionId: string, subagentId: string): ServerMessageMap['session.getSubagentStreamState']
-  /**
-   * [U7] 子代理引擎配置视图（engines.json 动态引擎列表 + config.json defaultEngine 合成）。
-   * 纯磁盘读取，不依赖 pi 进程活跃；engines.json 缺失/损坏时 engines 兜底 ['pi']。
-   */
-  getSubagentEngineConfig(): Promise<SubagentEngineConfigView>
-  /**
-   * [U7] 设置全局默认子代理引擎（读改写 config.json defaultEngine，保留其他字段，
-   * tmp+rename 原子写）。engineId 不在 engines.json 清单内时 throw（防写坏配置）。
-   * 生效时机：新 session（extension 在 session_start 读 config——与模型配置同节奏）。
-   */
-  setSubagentDefaultEngine(engineId: string): Promise<void>
-  /**
-   * engine-provider-unification D5：设置 per-engine 默认模型偏好（读改写 config.json
-   * engineDefaults 键，与 setSubagentDefaultEngine 同锁原子写）。modelRef 不在该引擎
-   * 模型清单内时 throw（防写坏配置）。生效时机：下次派发（派发时点直读，活跃 session
-   * 保存即生效——设计 D6）。
-   */
-  setSubagentEngineDefaultModel(engineId: string, modelRef: string): Promise<void>
   /**
    * 获取 session 的 plan 模式状态派生视图（plan 模式重设计 D1⑥ 冷路径，session.getPlanState
    * RPC 后端）。纯磁盘读取（主 session JSONL 最后一条 plan-state entry → scanPlanStateEntries
@@ -805,6 +787,8 @@ export interface IExtensionService {
   /** 推荐扩展列表（含已安装状态，前端 Settings 快捷安装按钮数据源） */
   getRecommendedExtensions(): Promise<Array<{ name: string; description: string; installed: boolean }>>
   toggleExtension(name: string, enabled: boolean): Promise<void>
+  /** 切换某包的子开关（`npm:<pkg>#<featureId>` 键，W0 完整子开关机制）。 */
+  toggleExtensionFeature(name: string, featureId: string, enabled: boolean): Promise<void>
   /** 升级单个 user-installed 扩展到 npm latest 版本（已是最新则 upgraded=false）。 */
   upgradeExtension(name: string): Promise<{ upgraded: boolean; from: string; to: string }>
   /** 开关某扩展的启动期自动升级。 */
@@ -835,8 +819,7 @@ export interface IAuthService {
   /**
    * 启动 OAuth login（异步执行）。无 oauthConfig / 已有进行中 flow → started:false + error。
    * onAuthenticated（可选）：flow 成功把凭据写入 auth.json（并广播 auth.success）后回调——
-   * 凭据域变更的联动消费方（如 zcode provider 镜像同步）经此事件驱动重跑，禁止时间轮询
-   * （事实驱动，ADR-0122）。
+   * 凭据域变更的联动消费方经此事件驱动重跑，禁止时间轮询（事实驱动，ADR-0122）。
    */
   login(providerId: string, onAuthenticated?: () => void): { started: boolean; error?: string }
   /** 中止进行中 flow。幂等：无 flow 返回 cancelled:false。 */

@@ -15,7 +15,10 @@
       "packages/mobile-renderer/src/**"
     ],
     "renderer": [
-      "packages/renderer/src/composables/features/settings/useAppUpdate.ts"
+      "packages/renderer/src/composables/features/settings/useAppUpdate.ts",
+      "packages/renderer/src/composables/features/settings/use-app-update-ws.ts",
+      "packages/renderer/src/composables/features/settings/use-app-update-snapshot.ts",
+      "packages/renderer/src/composables/features/settings/use-app-update-status-sync.ts"
     ],
     "runtime": [
       "packages/runtime/src/cli/**",
@@ -37,7 +40,6 @@
     "apps/electron/main/test/browser-view-manager.test.ts",
     "apps/electron/main/test/browser.test.ts",
     "apps/electron/main/test/dev-data-dir.test.ts",
-    "apps/electron/main/test/download-asset.test.ts",
     "apps/electron/main/test/electron-security.test.ts",
     "apps/electron/main/test/error-log.test.ts",
     "apps/electron/main/test/health-checker.test.ts",
@@ -61,9 +63,6 @@
     "apps/electron/main/test/process-control.test.ts",
     "apps/electron/main/test/proxy-config.test.ts",
     "apps/electron/main/test/proxy-handlers.test.ts",
-    "apps/electron/main/test/release-checker-proxy.test.ts",
-    "apps/electron/main/test/release-checker-upgrade-fetch.test.ts",
-    "apps/electron/main/test/release-checker.test.ts",
     "apps/electron/main/test/runtime-supervisor-start-concurrency.test.ts",
     "apps/electron/main/test/runtime-supervisor.test.ts",
     "apps/electron/main/test/session-export-ipc.test.ts",
@@ -94,6 +93,7 @@
     "packages/mobile-renderer/src/shell/__tests__/app-runtime.test.ts",
     "packages/mobile-renderer/src/views/__tests__/component-render.test.ts",
     "packages/renderer/src/__tests__/composables/useAppUpdate.test.ts",
+    "packages/renderer/src/__tests__/wave3/happy-dom-13-submit-firstmessage-createflow-useappupdate-manual-channel.test.ts",
     "packages/runtime/src/cli/__tests__/**",
     "packages/runtime/src/infra/system/__tests__/watchers.part2.real.test.ts",
     "packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts",

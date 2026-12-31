@@ -2,15 +2,16 @@
  * update-network-resilience u6-handlers 验收测试：gateway update-handlers 的四项接入。
  *
  * 覆盖（update 网络韧性设计）：
- *   - D1 短路①②：update:download 入口本地短路（preloaded 严格同版本 / pending 认领），
- *     断网（resolveByVersion 抛网络错）场景零网络返回 downloaded；版本严格相等反例
- *     （preloaded 0.9.12 vs 请求 0.9.11 不短路，继续原链）
- *   - D1 启动恢复链：update:getPreloaded miss 后认领（全本地），命中后重读返回
+ *   - D1 启动恢复链：update:getPreloaded miss 后认领（全本地），命中后重读返回；
+ *     认领 miss / 认领抛异常均不阻断（静默 / warn 后返回 null）
  *   - D2 交错缓解：update:install 响应增加实装 version 字段
  *   - D5/D8 testProxy 双引擎：undici 失败被 curl 兜住 → success:true（且探针不置
  *     enginePreference）；双失败 → undici 侧分类文案（含 D2 v3 修订的 EHOSTUNREACH 覆写）；
  *     D8 curl HTTP 状态错误（exit 22 携带 httpStatusCode）→ success:true 不落盘不报错；
  *     双失败落盘补 engine 诊断字段（CurlFetchError=curl 侧 / 原样上抛=仅 undici）
+ *
+ * update:download 已改为 B1 委托（协议往返见 test/update-b1-handlers.test.ts；
+ * preloaded 快路径与版本不匹配回退见 runtime update-domain-bundle / preloaded 套件）。
  *
  * Mock 策略（对齐 test/update-handlers-orchestration.test.ts 范式）：
  *   - electron：ipcMain.handle 捕获 handler 到 Map + app.getVersion='0.8.14'
@@ -82,7 +83,6 @@ vi.mock('../error-log.js', () => ({
 
 import { registerUpdateHandlers } from '../../gateway/update-handlers.js'
 import type { IUpdateOrchestrator } from '../orchestrator.js'
-import { UpdateError } from '../types.js'
 // testProxy 用例保留真实 upgradeFetch（经其测试钩子注入假 curl，不真实联网）
 import { __setCurlRunnerForTest, resetEnginePreferenceForTest, getEnginePreference } from '../upgrade-fetch.js'
 
@@ -114,11 +114,9 @@ const mockMainWindow = {
   webContents: { send: sendSpy },
 }
 
-/** 构造 mock orchestrator：默认 resolveByVersion/downloadUpdate 正常完成（可覆写） */
+/** 构造 mock orchestrator（install 阶段入口） */
 function mockOrchestrator(overrides: Record<string, ReturnType<typeof vi.fn>> = {}) {
   return {
-    resolveByVersion: vi.fn(async () => FIXTURE),
-    downloadUpdate: vi.fn(async () => ({ filePath: '/tmp/dl.zip' })),
     installUpdate: vi.fn(async () => ({ triggerRestart: false })),
     ...overrides,
   } as unknown as IUpdateOrchestrator & Record<string, ReturnType<typeof vi.fn>>
@@ -142,108 +140,6 @@ beforeEach(() => {
   preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue(null)
   preloadedMocks.readPreloadedUpdate.mockResolvedValue(null)
   claimMocks.tryClaimManualAsset.mockResolvedValue(null)
-})
-
-// ════════════════════════════════════════════════════════════════
-// D1：update:download 入口本地短路①②
-// ════════════════════════════════════════════════════════════════
-describe('u6 D1: update:download 本地短路', () => {
-  it('断网场景：resolveByVersion 抛网络错 + 认领命中 → downloaded:true 且不触网络链（未调 resolveByVersion/downloadUpdate）', async () => {
-    // 断网语义：resolveByVersion（网络前置依赖）若被触达必然抛错——用它作「短路必须前置于它」的哨兵
-    const orch = mockOrchestrator({
-      resolveByVersion: vi.fn(async () => {
-        throw new UpdateError('fetch failed', 'downloading', 'UPDATE_NETWORK_FAILED')
-      }),
-    })
-    registerWith(orch)
-
-    // 短路① miss（无 preloaded）；短路② 命中：pending 版本与请求严格相等 + manual 目录有匹配产物
-    pendingMocks.readPendingUpdate.mockReturnValue(FIXTURE)
-    claimMocks.tryClaimManualAsset.mockResolvedValue('/tmp/taiji-update/TaiJi-mac-arm64.dmg')
-
-    const handler = handlers.get('update:download')!
-    const result = await handler({}, { version: '0.9.11' })
-
-    expect(result).toEqual({ downloaded: true })
-    // 全本地：网络解析与下载均未被触达
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).resolveByVersion).not.toHaveBeenCalled()
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).downloadUpdate).not.toHaveBeenCalled()
-    // 认领以 pending release 为基准（D3）
-    expect(claimMocks.tryClaimManualAsset).toHaveBeenCalledTimes(1)
-    expect(claimMocks.tryClaimManualAsset).toHaveBeenCalledWith(FIXTURE)
-    // 短路不触发下载进度事件
-    expect(sendSpy).not.toHaveBeenCalledWith('update:progress', expect.anything())
-  })
-
-  it('短路①：preloaded 与请求版本严格相等 → downloaded:true，不触 resolveByVersion / 认领 / 下载', async () => {
-    const orch = mockOrchestrator()
-    registerWith(orch)
-    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
-      release: FIXTURE,
-      filePath: '/tmp/preloaded.zip',
-    })
-
-    const handler = handlers.get('update:download')!
-    const result = await handler({}, { version: '0.9.11' })
-
-    expect(result).toEqual({ downloaded: true })
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).resolveByVersion).not.toHaveBeenCalled()
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).downloadUpdate).not.toHaveBeenCalled()
-    expect(claimMocks.tryClaimManualAsset).not.toHaveBeenCalled()
-    expect(sendSpy).not.toHaveBeenCalledWith('update:progress', expect.anything())
-  })
-
-  it('短路①版本严格相等反例：preloaded 0.9.12 vs 请求 0.9.11 → 不短路，继续原链走到 resolveByVersion', async () => {
-    const orch = mockOrchestrator()
-    registerWith(orch)
-    // preloaded 有效但版本不同（0.9.12 > 当前 0.8.14，readPreloadedUpdateRaw 语义内有效）
-    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
-      release: { ...FIXTURE, version: '0.9.12' },
-      filePath: '/tmp/preloaded-0912.zip',
-    })
-    // pending null：短路② 无基准不触发
-    pendingMocks.readPendingUpdate.mockReturnValue(null)
-
-    const handler = handlers.get('update:download')!
-    const result = await handler({}, { version: '0.9.11' })
-
-    // 继续原链：resolveByVersion 被调（请求版本透传），完整下载后返回 downloaded
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).resolveByVersion).toHaveBeenCalledTimes(1)
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).resolveByVersion.mock.calls[0][0]).toBe('0.9.11')
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).downloadUpdate).toHaveBeenCalledTimes(1)
-    expect(result).toEqual({ downloaded: true })
-  })
-
-  it('短路②认领 miss（返回 null）→ 静默继续原链（走网络下载），不误报错误', async () => {
-    const orch = mockOrchestrator()
-    registerWith(orch)
-    pendingMocks.readPendingUpdate.mockReturnValue(FIXTURE)
-    claimMocks.tryClaimManualAsset.mockResolvedValue(null) // manual/ 无候选或校验失败
-
-    const handler = handlers.get('update:download')!
-    const result = await handler({}, { version: '0.9.11' })
-
-    expect(claimMocks.tryClaimManualAsset).toHaveBeenCalledTimes(1)
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).resolveByVersion).toHaveBeenCalledTimes(1)
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).downloadUpdate).toHaveBeenCalledTimes(1)
-    expect(result).toEqual({ downloaded: true })
-  })
-
-  it('短路②认领抛异常（并发 fs 竞态）→ 不阻断升级，继续原链', async () => {
-    const orch = mockOrchestrator()
-    registerWith(orch)
-    pendingMocks.readPendingUpdate.mockReturnValue(FIXTURE)
-    claimMocks.tryClaimManualAsset.mockRejectedValue(new Error('ENOENT race'))
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-
-    const handler = handlers.get('update:download')!
-    const result = await handler({}, { version: '0.9.11' })
-
-    expect(result).toEqual({ downloaded: true })
-    expect((orch as Record<string, ReturnType<typeof vi.fn>>).downloadUpdate).toHaveBeenCalledTimes(1)
-    expect(warnSpy).toHaveBeenCalled()
-    warnSpy.mockRestore()
-  })
 })
 
 // ════════════════════════════════════════════════════════════════
@@ -296,6 +192,21 @@ describe('u6 D1: update:getPreloaded miss 后认领', () => {
 
     expect(claimMocks.tryClaimManualAsset).toHaveBeenCalledTimes(1)
     expect(result).toBeNull()
+  })
+
+  it('preloaded miss + 认领抛异常（并发 fs 竞态）→ 不阻断启动链，返回 null 并 warn 留痕', async () => {
+    registerWith(mockOrchestrator())
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue(null)
+    pendingMocks.readPendingUpdate.mockReturnValue(FIXTURE)
+    claimMocks.tryClaimManualAsset.mockRejectedValue(new Error('ENOENT race'))
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const handler = handlers.get('update:getPreloaded')!
+    const result = await handler({}, {})
+
+    expect(result).toBeNull()
+    expect(warnSpy).toHaveBeenCalled()
+    warnSpy.mockRestore()
   })
 })
 

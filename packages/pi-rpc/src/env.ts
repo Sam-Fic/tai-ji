@@ -6,15 +6,17 @@
 // 来源（行为逐字等价提取，非重写）：runtime rpc-client.ts buildPiOutboundEnv
 // （B3 出站契约收尾，docs/architecture/env-propagation-boundary.md §5-U3）。
 //
-// 底层 buildChildEnv 经依赖注入而非硬依赖：白名单过滤 + deny 兜底的 SSOT 现状
-// 是两份（@taiji/shared spawn-env-contract 供 runtime；subagent-engine-sdk
-// env.ts 供引擎 CLI——独立 npm 发布需自包含），本包不复刻第三份。runtime 接线
-// 传 shared 版（C-proc-09 唯一构建点的过滤/deny 语义不变）。
+// 底层 buildChildEnv 经依赖注入而非硬依赖：白名单过滤 + deny 兜底的构建器现状
+// 是两份同形实现（@taiji/shared spawn-env-contract 供 runtime/main；subagent-core
+// execution/pi/process/env.ts 供 runner 子进程链——本包 npm 独立发布不可依赖
+// private 的 @taiji/shared，自包含约束见本仓 F9），本包不复刻第三份。runtime 接线
+// 传 shared 版（C-proc-09 唯一构建点的过滤/deny 语义不变）；subagent-core 版的
+// 缺省前缀镜像 shared 入站白名单、本地 deny ⊇ shared deny，由该包 env.test.ts
+// 机器对账测试锁定。
 //
-// pi-subagent-cli 侧不消费本函数（其子进程 env 走 SDK buildOutboundChildEnv + 引擎
-// 自 wire task.schema 就地派生注入的 PI_WORKFLOW_SCHEMA + deny 终态后的身份 env 写回，
-// 无 pi agent 目录隔离需求——PI_CODING_AGENT_DIR 全局一份，无隔离池；现行登记
-// constraints.json C-ext-15）。
+// runner 子进程链不消费本函数（task pi 的子进程 env 走 subagent-core
+// buildOutboundChildEnv + schema 就地派生注入的 PI_WORKFLOW_SCHEMA + deny 终态后的
+// 身份 env 写回，无 pi agent 目录隔离需求——PI_CODING_AGENT_DIR 全局一份，无隔离池）。
 //
 // 实例凭据的 `$ENV` 引用名放行（provider-instances 设计）：实例 apiKey 可以是 `$ENV_VAR`
 // 模板，由 pi 进程在解析凭据时从自己的进程环境展开（实例不携带请求头，引用名只来自 apiKey）。
@@ -27,7 +29,7 @@
 // 本包只做「按名放行」。deny 清单键仍由底层构建器在 extras 合入之后剥除——引用了
 // deny 键的实例也拿不到它。
 
-/** 底层出站构建器形状（shared buildOutboundChildEnv / SDK 同形，DI 注入）。 */
+/** 底层出站构建器形状（shared buildOutboundChildEnv / subagent-core 同形，DI 注入）。 */
 export type BuildChildEnvFn = (opts: {
   parentEnv: NodeJS.ProcessEnv
   extras?: Record<string, string | undefined>
@@ -37,7 +39,7 @@ export interface PiOutboundEnvOptions {
   parentEnv: NodeJS.ProcessEnv
   /** 调用方注入的 extras（undefined 值键跳过不写，见 buildPiOutboundEnv 注释）。 */
   extras?: Record<string, string | undefined>
-  /** 底层白名单过滤 + deny 兜底构建器（shared / SDK 版由调用方注入）。 */
+  /** 底层白名单过滤 + deny 兜底构建器（shared / subagent-core 版由调用方注入）。 */
   buildChildEnv: BuildChildEnvFn
   /** taiji 托管 pi agent 目录（<dataDir>/agent/，pi-paths SSOT 推导后传入）。 */
   piAgentDir: string
@@ -75,7 +77,7 @@ export function buildPiOutboundEnv(opts: PiOutboundEnvOptions): NodeJS.ProcessEn
   // 取更详细；均未注入的裸 pi 独立用户保持 no-op，零磁盘影响）。托管语义恒为
   // '1'，不开放 extras 覆盖。
   // [双语义耦合登记，2026-09-20 R1] 本 env 兼任宿主分流信号第二语义：共享谓词
-  // isTaijiHost/isTaijiGuiHost（单点 @zhushanwen/pi-ext-guards，dmg-r1-7 自 plan /
+  // isTaijiHost/isTaijiGuiHost（单点 @zhushanwen/pi-ext-kit/guards，dmg-r1-7 自 plan /
   // canvas 双实现收敛；消费方 plan 三处宿主分流 + canvas 六工具前置门）读
   // `=== "1"` 判定 taiji 宿主——日志开关若改可配置（值非恒 '1'），全部分流同帧
   // 静默失效，届时必须拆专用宿主信号 env 纳入恒注入（登记 SSOT 在 ext-guards

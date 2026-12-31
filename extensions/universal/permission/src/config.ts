@@ -18,15 +18,10 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import {
-	clearConfigCache,
-	getConfigPath as getLlmConfigPath,
-	normalizeThinkingLevel,
-	loadConfig,
-	saveConfig as saveLlmConfig,
-} from "@zhushanwen/pi-llm-shared";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { clearConfigCache, getConfigPath as getLlmConfigPath, loadConfig, saveConfig as saveLlmConfig } from "@zhushanwen/pi-ext-kit/config";
+import { normalizeThinkingLevel } from "@zhushanwen/pi-ext-kit/llm";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import {
 	DEFAULT_CLASSIFIER_CONFIG,

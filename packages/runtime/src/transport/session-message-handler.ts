@@ -644,9 +644,6 @@ export class SessionMessageHandler {
     'session.abortPlan': (msg, ws) => this.handleSessionAbortPlan(msg, ws),
     'session.getSubagentHistory': (msg, ws) => this.handleSessionGetSubagentHistory(msg, ws),
     'session.getSubagentStreamState': (msg, ws) => this.handleSessionGetSubagentStreamState(msg, ws),
-    'session.getSubagentEngineConfig': (msg, ws) => this.handleSessionGetSubagentEngineConfig(msg, ws),
-    'session.setSubagentDefaultEngine': (msg, ws) => this.handleSessionSetSubagentDefaultEngine(msg, ws),
-    'session.setSubagentEngineDefaultModel': (msg, ws) => this.handleSessionSetSubagentEngineDefaultModel(msg, ws),
     'session.workflowAction': (msg, ws) => this.handleSessionWorkflowAction(msg, ws),
     'session.workflowNextList': (msg, ws) => this.handleSessionWorkflowNextList(msg, ws),
     'session.subagentAction': (msg, ws) => this.handleSessionSubagentAction(msg, ws),
@@ -987,7 +984,7 @@ export class SessionMessageHandler {
   // ArchiveService（transport 编排与核心分离）。摘要增量帧由 service 步骤内经 deps.notifySessionRemoved / notifySessionChanged / notifyArchivesMeta
   // 自理（archive 步骤 5 / unarchive 步骤 7 / purge 步骤 7——角标随广播即时，D5 协议变更点），
   // handler 不重复广播（双发 = 同一状态两帧的消费者歧义）。领域错误（ArchiveError，code ∈
-  // shared ARCHIVE_ERROR_CODES 六值闭集）转统一 error envelope（sessionId 随 envelope 携带，
+  // shared ARCHIVE_ERROR_CODES 七值闭集）转统一 error envelope（sessionId 随 envelope 携带，
   // ImportErrorCode 先例）；非领域码的意外 throw 归 archive_failed（不透传任意 string code——
   // fs ENOENT 等系统码不属于本域词表，泄漏即 renderer 按未知码回退，恢复指引无从谈起）。
 
@@ -1359,15 +1356,13 @@ export class SessionMessageHandler {
   }
 
   private async handleSessionGetSubagents(msg: Extract<ClientMessage, { type: 'session.getSubagents' }>, ws: WsType): Promise<void> {
-    // [RT-4#8] oversize 透传：文件 >32MB 时 subagents 恒空 + oversize=true——renderer
-    // 面板据此显示「会话过大，列表不可用」降级提示（与「无 subagent」的空列表分形）。
     // [待裁决项 4] found 透传：false = 会话不在册（延迟落盘窗口 / 扫描竞态），renderer
     // 保留既有分区不覆盖（与「真实空列表」分形）。
     // [U1-lite D10] batchInProgress 透传：查询落在投影批加载 / entry 拉取轮在途的 await
     // 间隙时本批数据不完整。呈现半边（移动壳 SubagentSheet（SC9）据 true 显示骨架屏、
     // 不把部分数据当全量照显）归 u-m2 波次接线，本 handler 只交机制半边。
-    const { records: subagents, oversize, found, batchInProgress } = await this.ctx.sessionService.getSubagents(msg.payload.sessionId)
-    return this.ctx.reply(ws, msg.id, 'session.subagents', { sessionId: msg.payload.sessionId, subagents, oversize, found, batchInProgress })
+    const { records: subagents, found, batchInProgress } = await this.ctx.sessionService.getSubagents(msg.payload.sessionId)
+    return this.ctx.reply(ws, msg.id, 'session.subagents', { sessionId: msg.payload.sessionId, subagents, found, batchInProgress })
   }
 
   private async handleSessionGetSubagentHistory(msg: Extract<ClientMessage, { type: 'session.getSubagentHistory' }>, ws: WsType): Promise<void> {
@@ -1382,25 +1377,6 @@ export class SessionMessageHandler {
     // found:false 合法回执（协议无独立错误码词表），透传不加工。
     const { sessionId, subagentId } = msg.payload
     return this.ctx.reply(ws, msg.id, 'session.getSubagentStreamState', this.ctx.sessionService.getSubagentStreamState(sessionId, subagentId))
-  }
-
-  // [U7] 子代理引擎配置：get（engines 动态清单 + defaultEngine）/ set（读改写 config.json，新 session 生效）
-  private async handleSessionGetSubagentEngineConfig(msg: Extract<ClientMessage, { type: 'session.getSubagentEngineConfig' }>, ws: WsType): Promise<void> {
-    const config = await this.ctx.sessionService.getSubagentEngineConfig()
-    return this.ctx.reply(ws, msg.id, 'session.subagentEngineConfig', config)
-  }
-
-  private async handleSessionSetSubagentDefaultEngine(msg: Extract<ClientMessage, { type: 'session.setSubagentDefaultEngine' }>, ws: WsType): Promise<void> {
-    await this.ctx.sessionService.setSubagentDefaultEngine(msg.payload.engineId)
-    return this.ctx.reply(ws, msg.id, 'session.subagentDefaultEngineSet', { engineId: msg.payload.engineId })
-  }
-
-  // engine-provider-unification D5：per-engine 默认模型偏好写入（写入校验 + 同锁 RMW 在
-  // session-records；reply 回显 engineId/modelRef——mutation 分支二原样存储）
-  private async handleSessionSetSubagentEngineDefaultModel(msg: Extract<ClientMessage, { type: 'session.setSubagentEngineDefaultModel' }>, ws: WsType): Promise<void> {
-    const { engineId, modelRef } = msg.payload
-    await this.ctx.sessionService.setSubagentEngineDefaultModel(engineId, modelRef)
-    return this.ctx.reply(ws, msg.id, 'session.subagentEngineDefaultModelSet', { engineId, modelRef })
   }
 
   /** workflow 生命周期操作（next 域四动词 stop / discard / resume / setModel）：薄转发到

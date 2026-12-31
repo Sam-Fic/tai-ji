@@ -61,7 +61,7 @@ const TASK_ROOTS = [
   'packages/renderer/src/__tests__',
   'packages/mobile-renderer/src/shell',
   'packages/mobile-renderer/src/__tests__',
-  'extensions/taiji/host-internals/src',
+  'extensions/taiji/host-bridge/src/internals',
   'e2e/chat-log',
   'e2e/fixtures/chat-log',
   'scripts/check-chat-log-completeness.mjs',

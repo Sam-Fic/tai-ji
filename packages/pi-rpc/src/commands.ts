@@ -118,6 +118,11 @@ export function buildGetStateCommandFrame(id: string): string {
   return serializeCommandFrame(id, 'get_state', {})
 }
 
+/** get_commands 完整命令帧（孙 pi bootstrap 前置校验：确认内部命令已注册，防 slash 文本进 LLM）。 */
+export function buildGetCommandsCommandFrame(id: string): string {
+  return serializeCommandFrame(id, 'get_commands', {})
+}
+
 /**
  * set_model 完整命令帧（pi-subagent-cli setModel 通路消费；buildPromptCommandFrame
  * 同族新成员）。载荷形状对齐 pi RPC 协议（rpc-types.d.ts RpcCommand 联合的

@@ -73,7 +73,7 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../
 import { fileURLToPath } from 'node:url'
 
 /** 真 host-internals 扩展源码路径（R3 的 managed 目标：__taiji_nav__ 命令注册方）。 */
-const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-internals', import.meta.url))
+const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-bridge/src/internals/index.ts', import.meta.url))
 
 /** 单步等待上限（faux 回合 + 进程重启余量；与 send-queue-e2e 同量级） */
 const STEP_TIMEOUT_MS = 120_000
@@ -802,10 +802,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d7-'))
       let fx: PiFixture | undefined
       try {
-        const { buildChildEnv } = await import('../../../../pi-subagent-cli/src/child-env.ts')
-        // 身份键名 SSOT = SDK identity-env 常量（设计文档写的 PI_SUBAGENT_ID 是宽泛提法，
-        // 实装键 = PI_SUBAGENT_SELF_SUBAGENT_ID；核实项以实装为准）
-        const { SUBAGENT_IDENTITY_ENV } = await import('../../../../subagent-engine-sdk/src/identity-env.ts')
+        const { buildChildEnv } = await import('../../../../subagent-core/src/execution/pi/runner/child-env.ts')
+        const { SUBAGENT_IDENTITY_ENV } = await import('../../../../subagent-core/src/execution/pi/process/identity-env.ts')
         const TASK_MAX = 2_000
         const fullTask = `D7-${'x'.repeat(2_500)}-TAIL`
         const childEnv = buildChildEnv(

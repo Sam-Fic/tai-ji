@@ -1,9 +1,14 @@
 /**
  * 持久化层 — serialize/deserialize + history entry 构造
  *
- * FR-5：必填字段缺失直接 throw；旧格式容忍面（time_limited → budget_limited 迁移、
- * successCriteria 旧格式归一、defer 去重锚缺省归空、slug 可选解析、
+ * FR-5：必填字段缺失直接 throw；旧格式容忍面（time_limited/budget_limited → cancelled
+ * 读侧映射、successCriteria 旧格式归一、defer 去重锚缺省归空、slug 可选解析、
  * tasks 及未知字段白名单忽略）见 deserializeState 各迁移点注释。零 Pi 依赖。
+ *
+ * D50：预算族字段（tokensUsed/timeStartedAt/timeUsedSeconds/budget/budgetLimitSteeringSent/
+ * tokenWarning70Sent/tokenWarning90Sent/lastTurnTokensUsed）退役——serialize 不再输出、
+ * deserialize 不再解析（旧 entry 携带时随白名单忽略）；仅 goalId/objective/status 必填，
+ * 其余字段缺键给默认值（旧 entry 缺键不 throw 不丢 Goal）。
  */
 
 import { NO_PROGRESS_HARD_LIMIT } from "@zhushanwen/extension-protocol";
@@ -15,13 +20,10 @@ import type { GoalHistoryEntry } from "./ports";
 export const ENTRY_TYPE = "goal-state";
 export const HISTORY_ENTRY_TYPE = "goal-history";
 
-// ── serialize（深拷贝，纯函数）────────────────────────
+// ── serialize（浅拷贝透传，纯函数：序列化面 = 读侧白名单）────────────────────────
 
 export function serializeState(state: GoalRuntimeState): GoalRuntimeState {
-	return {
-		...state,
-		budget: { ...state.budget },
-	};
+	return { ...state };
 }
 
 // ── deserialize（FR-5 严格解析，缺必填字段 throw）──────────
@@ -29,15 +31,17 @@ export function serializeState(state: GoalRuntimeState): GoalRuntimeState {
 /**
  * 旧持久化状态归一化（唯一迁移点）。
  *
- * npm pi-goal 0.7.x（base 968b9d76）经 finalizeAndPersist 真实写入过 `time_limited`（时间预算
- * 维度，新状态机已删除该状态）。若不归一化，升级用户持有该状态的 goal 会功能死锁：
- * /goal clear 的 transitionStatus 查表 throw、goal_control create 误报 already active、
- * resume/update 被 isActiveStatus 检查拒绝——唯一出口是手动删 session 文件。
- * 归一化为语义最接近的 `budget_limited`（预算耗尽终态），clear 走 isTerminalStatus 快速路径。
+ * 历史遗留状态读侧映射（D50）：npm pi-goal 0.7.x 真实写入过 `time_limited`（时间预算
+ * 维度）与后续版本的 `budget_limited`（token 预算维度）——预算族退役后两值不再属于
+ * GoalStatus 词表。若不归一化，升级用户持有该状态的 goal 会功能死锁：/goal clear 的
+ * transitionStatus 查表 throw、goal_control create 误报 already active、resume/update
+ * 被 isActiveStatus 检查拒绝——唯一出口是手动删 session 文件。语义上「预算耗尽停掉」
+ * 与用户主动取消同为终态停止，统一映射 `cancelled`（clear 走 isTerminalStatus 快速路径）。
  * 其余值原样透传（不做值域校验，保持现状）。
  */
 function normalizeStatus(status: string): GoalStatus {
-	return status === "time_limited" ? "budget_limited" : (status as GoalStatus);
+	if (status === "time_limited" || status === "budget_limited") return "cancelled";
+	return status as GoalStatus;
 }
 
 /**
@@ -70,8 +74,10 @@ function normalizeSuccessCriteria(raw: unknown): string[] | undefined {
 /**
  * 反序列化持久化 state。
  *
- * 向后兼容：旧 entry 可能含 `tasks` 字段（task CRUD 删除前的格式），此处忽略不 throw。
- * 其余必填字段缺失仍 throw（FR-5）。
+ * 向后兼容：旧 entry 可能含 `tasks` 字段（task CRUD 删除前的格式）与预算族字段
+ *（D50 退役，含 budget_limited status），此处一律忽略/映射不 throw。
+ * 仅 goalId/objective/status 必填，缺失仍 throw（FR-5）；其余字段缺键给默认值
+ *（旧 entry 缺键不 throw 不丢 Goal）。
  */
 export function deserializeState(data: Record<string, unknown>): GoalRuntimeState {
 	const req = <T>(key: string): T => {
@@ -91,18 +97,15 @@ export function deserializeState(data: Record<string, unknown>): GoalRuntimeStat
 		successCriteria: normalizeSuccessCriteria(data.successCriteria),
 		// slug 用可选解析：旧持久化数据无此字段，不能误用 req()（否则旧数据 throw → state 全丢，GAP-4）
 		slug: data.slug as string | undefined,
-		// 旧数据迁移：0.7.x 的 time_limited → budget_limited（见 normalizeStatus）
+		// 旧数据迁移：time_limited / budget_limited → cancelled（见 normalizeStatus，D50）
 		status: normalizeStatus(req<string>("status")),
-		tokensUsed: req("tokensUsed"),
-		timeStartedAt: req("timeStartedAt"),
-		timeUsedSeconds: req("timeUsedSeconds"),
-		budget: req("budget"),
-		budgetLimitSteeringSent: req("budgetLimitSteeringSent"),
-		lastBlockerReason: req("lastBlockerReason"),
-		tokenWarning70Sent: req("tokenWarning70Sent"),
-		tokenWarning90Sent: req("tokenWarning90Sent"),
-		lastTurnTokensUsed: req("lastTurnTokensUsed"),
-		currentTurnIndex: req("currentTurnIndex"),
+		// lastBlockerReason 可选解析：旧 entry 缺键 → null（无 blocker 与显式 null 同义）
+		lastBlockerReason: typeof data.lastBlockerReason === "string" ? data.lastBlockerReason : null,
+		// currentTurnIndex 可选解析：旧 entry 缺键 → 0（D50 放宽，缺键不 throw 不丢 Goal）
+		currentTurnIndex:
+			typeof data.currentTurnIndex === "number" && Number.isFinite(data.currentTurnIndex)
+				? data.currentTurnIndex
+				: 0,
 		// defer 通知去重锚：旧持久化数据无此字段 → 空集。slug 同款可选解析惯例
 		//（不 throw 丢整个 state，GAP-4）。
 		lastDeferredPendingIds: normalizeStringArray(data.lastDeferredPendingIds),
@@ -121,6 +124,9 @@ export function deserializeState(data: Record<string, unknown>): GoalRuntimeStat
 					? Math.min(Math.max(data.noProgressTurns, 0), NO_PROGRESS_HARD_LIMIT)
 					: 0
 				: undefined,
+		// cancelReason 可选解析：旧持久化数据无此字段 → undefined；非 string 脏值防御性
+		// 丢弃（与 noAsk 同款可选解析惯例，不 throw 丢整个 state——MF-3 修后新增）
+		cancelReason: typeof data.cancelReason === "string" ? data.cancelReason : undefined,
 	};
 }
 
@@ -133,6 +139,8 @@ function normalizeStringArray(raw: unknown): string[] {
 
 /**
  * 从 state 构造 GoalHistoryEntry（纯函数）。
+ *
+ * D50：预算/时间记账退役后新 entry 不再携带 elapsedSeconds（旧 entry 字段保留可显示）。
  */
 export function makeHistoryEntry(state: GoalRuntimeState): GoalHistoryEntry {
 	return {
@@ -141,7 +149,6 @@ export function makeHistoryEntry(state: GoalRuntimeState): GoalHistoryEntry {
 		successCriteria: state.successCriteria,
 		slug: state.slug,
 		status: state.status,
-		elapsedSeconds: Math.floor(state.timeUsedSeconds),
 		timestamp: Date.now(),
 	};
 }

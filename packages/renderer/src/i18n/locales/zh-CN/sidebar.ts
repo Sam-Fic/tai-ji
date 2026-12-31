@@ -30,7 +30,9 @@ export default {
   retry: '重试',
   update: {
     newVersion: '新版本可用',
+    newVersionServer: '服务端新版本可用',
     newVersionWithVersion: '发现新版本 v{version}',
+    newVersionWithVersionServer: '服务端发现新版本 v{version}',
     versionTransition: '当前 v{from} → v{to}',
     downloading: '下载中 {percent}%',
     replacing: '替换中',
@@ -68,6 +70,8 @@ export default {
     upgradeFailedInstaller: '安装程序执行失败，请重新下载更新',
     // 升级渡口拒绝（COMPAT_FERRY_REJECTED，main 只发结构化 errorCode；renderer 按 reason 统一一条）
     upgradeFerryRejected: '升级后无法保留会话，已重新启动 pi',
+    diskCorruptMessage: '升级数据文件损坏，本次升级检查已停止',
+    diskCorruptSuggestion: '请删除数据目录 update/ 下提示损坏的文件后重试检查更新',
     // RM2.3：限流退避中的非侵入提示（非错误，不进 error 态；多源后信号泛化为全源限流）
     rateLimited: '更新检查服务限流，约 2 小时内暂停自动检查',
     staleRelease: '检测到更新的版本，已为你刷新更新信息',

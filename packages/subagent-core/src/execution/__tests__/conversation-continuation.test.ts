@@ -29,18 +29,18 @@ const { loggerMock } = vi.hoisted(() => ({
 }));
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
-const { killChildSpy } = vi.hoisted(() => ({ killChildSpy: vi.fn() }));
-vi.mock("../engine/host/spawned-children.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../engine/host/spawned-children.ts")>();
-  return { ...actual, killRecordChildWithEscalation: killChildSpy };
+const { markChildExitedSpy } = vi.hoisted(() => ({ markChildExitedSpy: vi.fn() }));
+vi.mock("../pi/process/spawned-children.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../pi/process/spawned-children.ts")>();
+  return { ...actual, markChildExitedInMirror: markChildExitedSpy };
 });
 
 import { ConversationContinuation } from "../assembly/conversation-continuation.ts";
 // [W1/R1] mock host reopenRecord 按 transcriptAnchorOf 派生锚写入（对齐
 // markReopenedImpl 写「闭包传入锚」的真实语义）。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
-// [W1/R1 U1/U1b] zcode 新锚 binding 键基底（真链 binding 落盘断言用）。
-import { zcodeAnchorBasePath, BINDING_SIDECAR_EXT } from "../persistence/state-marker.ts";
+
+import { BINDING_SIDECAR_EXT } from "../persistence/state-marker.ts";
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import type {
   ContinuationDispatchInput,
@@ -55,11 +55,11 @@ import {
   type ChatDeliveryStoreRecord,
   type ChatDeliveryTailFs,
 } from "../service/chat-delivery-queue.ts";
+import { initialDeliveryFacts, projectDeliveryState } from "@zhushanwen/session-core";
 import { createNotifier, type BgNotifyRecord } from "../notify/notifier.ts";
 import { configureNotifyDomain, resetNotifyDomainForTests, type DeliveryPortHandle } from "../../core/notify-ports.ts";
-import type { AgentOutcome, EngineCapabilities, EngineHandle } from "../engine/types.ts";
-import type { EnginePort, EngineRunResult, EngineRunContext } from "../engine/port.ts";
-import { registerFakePiEngine, FakeRun, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
+import { FakeRunnerPort, FakeRunnerRun } from "./helpers/fake-runner-port.ts";
+import type { AgentOutcome } from "../pi/types.ts";
 import { emptyRegistry } from "./helpers/model-registry-mock.ts";
 import { getSubagentRecordsDir } from "../assembly/path-encoding.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
@@ -82,7 +82,6 @@ function scanSubagentEventsFor(dataDir: string | undefined, id: string): Array<R
     return [];
   }
 }
-import { clearEngines, registerEngine } from "../engine/registry.ts";
 import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { SubagentStore } from "../persistence/subagent-store.ts";
@@ -90,7 +89,7 @@ import { SubagentService } from "../subagent-service.ts";
 import {
   _resetCoreSpawnedChildrenMirrorForTest,
   registerSpawnedChildForRecord,
-} from "../engine/host/spawned-children.ts";
+} from "../pi/process/spawned-children.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, type SubagentEntryV2 } from "../persistence/subagent-entry.ts";
 
@@ -138,6 +137,21 @@ interface HostCalls {
  *  = fs.existsSync）——假路径会误触 reopen 降级分支。beforeEach 建 tmp 空文件。 */
 let fixtureDir = "";
 let fixtureFile = "";
+
+/** 断言 revive 翻边 + 恰一次派发（metrics 重复块消重收敛）。 */
+async function expectRevivedAndDispatchedOnce(
+  record: ReturnType<typeof makeRecord>,
+  calls: { revived: string[]; dispatched: Array<unknown> },
+): Promise<void> {
+  expect(record.status).toBe("running");
+  expect(calls.revived).toEqual([record.id]);
+  await expectDispatchedOnce(calls);
+}
+
+/** 断言派发恰好一次到达（vi.waitFor 收敛点——metrics 重复块消重收敛）。 */
+async function expectDispatchedOnce(calls: { dispatched: Array<unknown> }): Promise<void> {
+  await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+}
 
 function makeRecord(overrides: Partial<SubagentState> & { id?: string } = {}): SubagentState {
   const { id = "sa-cont", ...rest } = overrides;
@@ -194,6 +208,7 @@ function makeHost(record: SubagentState, overrides: Partial<HostCalls> = {}): {
       // 「running record + closedReason 残留」的门语义形态（真实链路该形态
       // 由 finalize 清除前的窗口构成，门是防御性第二闸）。
       record.turnIndex = (record.turnIndex ?? 0) + 1;
+      return true;
     },
     // [collect 退役] 原 routeRecord（collectCoordinator.route 成功通知路由）收敛为
     // notifyComplete 直通路径；isCollectMember 失败回合分流判据随批机制删除。
@@ -209,7 +224,7 @@ function makeHost(record: SubagentState, overrides: Partial<HostCalls> = {}): {
       calls.order.push(`killStale:${id}`);
       calls.killStale.push(id);
     },
-    engineSupportsConversation: () => calls.gateAllows,
+
     resumeClosedRecord: (rec) => {
       calls.revived.push(rec.id);
     },
@@ -281,34 +296,12 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
       // 七值 × message 全放行（形态枚举 gate 消亡，closedReason 只是展示位）。
       // 续聊回合派发：锚可解析（fixture 在盘）→ 正常 resume 路径（非 reopen 降级）
       expect(calls.reopened).toEqual([]);
-      await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+      await expectDispatchedOnce(calls);
       expect(calls.dispatched[0]!.task).toBe("continue please");
       expect(calls.dispatched[0]!.resume?.sessionRef["sessionFile"]).toBe(fixtureFile);
     },
   );
 
-  it("idle + 引擎 conversation 位不过（unsupported）→ 硬拒 + fork/重派指引（[modeless 波1] message 资格 = 引擎轴，与 record 无关）", async () => {
-    const record = makeRecord({ id: "sa-gate-deny", engine: "zcode" });
-    record.status = "idle";
-    record.closedReason = "disconnected";
-    const { host, calls } = makeHost(record, { gateAllows: false });
-    const cont = new ConversationContinuation(record, host);
-
-    let gateError: (Error & { recovery?: string }) | undefined;
-    try {
-      cont.onMessage("hi");
-    } catch (err) {
-      gateError = err as Error & { recovery?: string };
-    }
-    // message = 失败原因（capabilities.conversation = 'unsupported' 依据）
-    expect(gateError?.message).toContain("cannot continue this subagent by message");
-    // recovery = fork/重派指引（引擎轴 gate：避免续聊行为悬空）
-    expect(gateError?.recovery).toContain("fork-from");
-    expect(gateError?.recovery).toContain("action:'start'");
-    expect(record.status).toBe("idle");
-    expect(calls.revived).toEqual([]);
-    expect(calls.dispatched.length).toBe(0);
-  });
 
   it("idle + gate 放行 → 直接 revive 翻边（[modeless 波1] 无升级分流）", async () => {
     const record = makeRecord({ id: "sa-revive-chat" });
@@ -319,9 +312,7 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
 
     cont.onMessage("hello again");
 
-    expect(record.status).toBe("running");
-    expect(calls.revived).toEqual([record.id]);
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectRevivedAndDispatchedOnce(record, calls);
   });
 
   it("[U4 / §3.2.3] 锚失效（字段在、文件被回收）→ reopen 降级：markReopened（round 归零 + epoch+1 + stopReason=reopened）+ resume:undefined + 摘要前缀注入", async () => {
@@ -344,9 +335,7 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
     // stopReason='reopened' 被 revive 格同步清（重开信息由摘要 prompt 体感承载）。
     expect(record.stopReason).toBeUndefined();
     // 翻边 + 续聊派发：resume:undefined（引擎开新 session，新锚由 run 应答回填）
-    expect(record.status).toBe("running");
-    expect(calls.revived).toEqual([record.id]);
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectRevivedAndDispatchedOnce(record, calls);
     expect(calls.dispatched[0]!.resume).toBeUndefined();
     // 首回合 prompt = 历史摘要前缀 + 用户消息（buildReopenSummaryPrompt 契约）
     expect(calls.dispatched[0]!.task).toContain("[Session reopened]");
@@ -383,7 +372,7 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
     expect(calls.reopened).toEqual([]);
     expect(record.status).toBe("running");
     expect(record.reopenGeneration).toBeUndefined();
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     expect(calls.dispatched[0]!.resume).toBeUndefined();
     // 无锚 = 无历史可摘要，不注入 reopen 摘要前缀
     expect(calls.dispatched[0]!.task).toBe("first message ever");
@@ -406,46 +395,13 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
     // 零 reopen（不推进世代）：从未开跑无世代可推进
     expect(calls.reopened).toEqual([]);
     expect(record.reopenGeneration).toBeUndefined();
-    expect(record.status).toBe("running");
-    expect(calls.revived).toEqual([record.id]);
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectRevivedAndDispatchedOnce(record, calls);
     // 全新 session 派发（resume:undefined），无 reopen 摘要前缀（用户消息原样）
     expect(calls.dispatched[0]!.resume).toBeUndefined();
     expect(calls.dispatched[0]!.task).toBe("retry the work");
   });
 
-  it("[U3] zcode 锚库派生视图不可解析（dbPath 不存在）→ 不降级：零 reopen + 带锚正常派发", async () => {
-    // app-server 对 session 元数据行的入库写入滞后于 session/create 应答（分钟级窗 +
-    // 部分行永不入库）——dbPath 不存在即滞后窗形态。锚活性由引擎真实 resume 结果
-    // 承担（失败时引擎注入锚失效声明段），宿主侧不得按库派生视图误降级 reopen。
-    const dbPath = path.join(fixtureDir, "lagging-window", "db.sqlite");
-    const record = makeRecord({
-      id: "sa-zcode-anchor-unresolved",
-      engine: "zcode",
-      sessionFile: undefined,
-      engineHandle: { sessionRef: { sessionId: "sess_x", dbPath } },
-    });
-    record.status = "idle";
-    record.closedReason = "disconnected";
-    const { host, calls } = makeHost(record);
-    const cont = new ConversationContinuation(record, host);
-
-    cont.onMessage("continue the work");
-
-    // 零 reopen：zcode 锚不进 markReopened 降级（世代不推进）
-    expect(calls.reopened).toEqual([]);
-    expect(record.reopenGeneration).toBeUndefined();
-    expect(record.status).toBe("running");
-    expect(calls.revived).toEqual([record.id]);
-    // 续聊回合正常派发：resume 锚携带（zcode cold 形态——引擎侧据此 resume 读历史）
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    expect(calls.dispatched[0]!.resume).toEqual({
-      sessionRef: { sessionId: "sess_x", dbPath },
-    });
-    // 无 reopen 摘要前缀（用户消息原样派发）
-    expect(calls.dispatched[0]!.task).toBe("continue the work");
   });
-});
 
 describe("ConversationContinuation — 队列端口缺席的忙时回落（[subagent-message-steer] 后 v13.1 D1 忙拒 = npm 裸消费方回退形态）", () => {
   it("回合在途 message → 显式忙时拒绝（不 abort 在途执行、不派发、不静默丢弃）", async () => {
@@ -453,7 +409,7 @@ describe("ConversationContinuation — 队列端口缺席的忙时回落（[suba
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstTurn({ task: "round 1", slug: "cont" });
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     const round1Signal = calls.dispatched[0]!.signal;
 
     // v13.1 D1：忙时拒绝（设计「均不打断在跑执行」+ pi steer 对本通道 unsupported；
@@ -470,7 +426,7 @@ describe("ConversationContinuation — 队列端口缺席的忙时回落（[suba
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstTurn({ task: "round 1", slug: "cont" });
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     const snapshot = {
       status: record.status,
       turn: record.turnIndex,
@@ -512,7 +468,7 @@ describe("ConversationContinuation — 队列端口缺席的忙时回落（[suba
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstTurn({ task: "round 1", slug: "cont" });
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     const signal = calls.dispatched[0]!.signal;
 
     cont.abortActiveTurn();
@@ -529,7 +485,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃回合身份 + 迟�
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstTurn({ task: "round 1", slug: "cont" });
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     expect(cont.hasActiveTurn).toBe(true);
 
     // cancel 编排（subagent-lifecycle cancelBackground 的 Continuation 面）：abort 回合 +
@@ -550,7 +506,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃回合身份 + 迟�
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstTurn({ task: "round 1", slug: "cont" });
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     const staleHandlers = calls.dispatched[0]!.handlers;
 
     // cancel → revive → 新回合已占位（旧回合 run 应答仍未到达——pi 停回合收敛可达 15s）
@@ -584,7 +540,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃回合身份 + 迟�
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstTurn({ task: "round 1", slug: "cont" });
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     // v13.1 D1：在途执行 = 忙时拒绝（不 abort、不入队）
     expect(() => cont.onMessage("queued msg")).toThrow(/busy with an in-flight execution/);
 
@@ -762,7 +718,7 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
 
     cont.onMessage("next round");
 
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     expect(calls.killStale).toEqual([record.id]);
     expect(calls.order.indexOf(`killStale:${record.id}`)).toBeLessThan(
       calls.order.indexOf(`dispatch:${record.id}`),
@@ -777,7 +733,7 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
 
     cont.onMessage("next");
 
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
+    await expectDispatchedOnce(calls);
     // 回合开始簿记经 host.startTurn 委托 store 原语（status=running + result
     // 清除 + 迁移上报一体——原三行现场写消灭）；record 实际清除语义由
     // 真实 store 链在集成测试侧验证。委托先于 dispatch（spinner 恢复时序锚点）。
@@ -802,7 +758,7 @@ function makeService(): {
   service: SubagentService;
   store: SubagentStore;
   pi: PiMock;
-  fake: FakePiEnginePort;
+  fake: FakeRunnerPort;
 } {
   const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "cont-integration-"));
   // 运行日志/records 落盘隔离（同 live-usage describe 先例——测试红线：不触真实数据
@@ -810,8 +766,8 @@ function makeService(): {
   // 跨用例共享时前一用例的 record 会被补投进本用例的 pi 计数（对账判据覆盖回合结束
   // 收尾形态后暴露的隔离未结清债权）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
-  clearEngines();
-  const fake = registerFakePiEngine();
+
+  const fake = new FakeRunnerPort();
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
   // execute() 路径的 pi 链三层解析需要 registry（首回合派发用例消费）
   modelService.initModel({
@@ -819,7 +775,7 @@ function makeService(): {
     sessionId: "root-session",
     ctxModel: { id: "m", name: "M", provider: "prov", reasoning: false },
   });
-  const service = new SubagentService({ cwd: agentDir, modelService });
+  const service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
   const pi = makePi();
   service.initSession({ pi, sessionId: "root-session" });
   const store = (service as unknown as ServiceInternals).store;
@@ -850,17 +806,17 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
   let service: SubagentService;
   let store: SubagentStore;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = makeService());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
@@ -936,7 +892,7 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
 
     await service.chatActions.deliverChatMessage(record, "round two");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    fake.runs[0]!.settle({ content: "", error: "engine_round_crashed: child died", exitCode: null });
+    fake.runs[0]!.settle({ content: "", error: "engine_round_crashed: child died" });
 
     await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
     // D7 失败回合写入规则：result = 前值 ?? 失败摘要。Continuation 主链回合开始已清
@@ -979,17 +935,17 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
   let service: SubagentService;
   let store: SubagentStore;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = makeService());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
@@ -999,7 +955,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
     await store.register(record);
     await service.chatActions.deliverChatMessage(record, "long round");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    const signal = fake.runs[0]!.ctx.signal!;
+    const signal = fake.runs[0]!.params.signal!;
 
     const outcome = await service["closeSubagent"](record, false);
 
@@ -1025,7 +981,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
     await store.register(record);
     await service.chatActions.deliverChatMessage(record, "long round");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    const signal = fake.runs[0]!.ctx.signal!;
+    const signal = fake.runs[0]!.params.signal!;
 
     const outcome = await service["closeSubagent"](record, true);
 
@@ -1129,17 +1085,17 @@ describe("集成：[S1 P1] cancel 后续聊——被取消回合迟到 run 应�
   let service: SubagentService;
   let store: SubagentStore;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = makeService());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, {
       recursive: true,
@@ -1205,7 +1161,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotTurn 四分支零变�
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
@@ -1294,17 +1250,17 @@ describe("集成：引擎死亡 → Continuation 单发失败通知（D8 监督�
   let service: SubagentService;
   let store: SubagentStore;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = makeService());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
@@ -1336,17 +1292,17 @@ describe("集成：stale-child 派发前兜底（红线②）", () => {
   let service: SubagentService;
   let store: SubagentStore;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = makeService());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     vi.useRealTimers();
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
@@ -1360,12 +1316,12 @@ describe("集成：stale-child 派发前兜底（红线②）", () => {
 
     await service.chatActions.deliverChatMessage(record, "next round");
 
-    // kill 记录（镜像置死——[H1 U6] 协议 cancel 事件随 interact 面退役，真实杀链 =
-    // 回合级 abort signal → cancel 事件 + 引擎回合末收割）
-    expect(killChildSpy).toHaveBeenCalledWith(record.id, "stale-child guard (dispatch)");
-    // 有界退出窗（STALE_CHILD_EXIT_WAIT_MS=300ms）后派发——双写窗收敛
+    
+    
+    expect(markChildExitedSpy).toHaveBeenCalledWith(record.id, "stale-child guard (dispatch)");
+    
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    expect(fake.runs[0]!.task.prompt).toBe("next round");
+    expect(fake.runs[0]!.params.task).toBe("next round");
   });
 
   it("镜像无活项 → 派发不经兜底窗（无 kill、无 cancel）", async () => {
@@ -1374,581 +1330,28 @@ describe("集成：stale-child 派发前兜底（红线②）", () => {
 
     await service.chatActions.deliverChatMessage(record, "next round");
 
-    expect(killChildSpy).not.toHaveBeenCalledWith(record.id, "stale-child guard (dispatch)");
+    expect(markChildExitedSpy).not.toHaveBeenCalledWith(record.id, "stale-child guard (dispatch)");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
   });
 });
 
-describe("集成：[A5] message 资格引擎轴判定本体直测（engineSupportsConversation——此前仅被 mock；[modeless 波1] 记录级升级门删除）", () => {
-  let agentDir: string;
-  let service: SubagentService;
-
-  beforeEach(() => {
-    ({ agentDir, service } = makeService());
-  });
-
-  afterEach(() => {
-    service.dispose();
-    clearEngines();
-    _resetCoreSpawnedChildrenMirrorForTest();
-    fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  });
-
-  it("registry 注册 engine capabilities.conversation='unsupported' 的 stub → false", () => {
-    const fake = registerFakePiEngine();
-    const caps = { ...fake.capabilities(), conversation: "unsupported" as const };
-    registerEngine("stub-unsupported", () => ({ id: "stub-unsupported", capabilities: () => caps }) as never);
-
-    expect(service.engineSupportsConversation({ engine: "stub-unsupported" })).toBe(false);
-  });
-
-  it("引擎未注册 → fail-closed false（catch 分支）；engine 缺省 → 默认引擎（pi conversation=native）放行", () => {
-    expect(service.engineSupportsConversation({ engine: "no-such-engine" })).toBe(false);
-    expect(service.engineSupportsConversation({})).toBe(true);
-  });
-});
-
-// ============================================================
-// 集成：live usage 喂入（H2 Gate B 修复）——chat 回合 / pi one-shot / 非 pi 引擎
-// ============================================================
-//
-// [H2 Gate B] W3 删 inproc pi 引擎（session-runner.ts agentEvent 出口）时，协议化
-// service 侧 chat 回合与 tool one-shot 的 live reducer 喂入（updateFromEvent）一并断链
-// ——record.turns/totalTokens 恒 0，而 agent-event-reducer / session-view-service 重放路径
-// 保真（live 落后于 replay 的倒挂）。修复 = runWorkflowEngineTask observedEvent 同款
-// 喂入恢复（reducer 与重放同源，C5 守护）。本组用例锁三形态：
-//   1. chat 回合（kickOffChatRound chatMode 分支）：实时累积 + 回合结束 entry 保真 + 跨回合持续
-//      （Continuation 回合之间共用同一 record 实例）+ close 终态 entry 保真；
-//   2. pi one-shot（kickOffChatRound 非 chatMode 分支——修复前连 onEvent 都不传）：
-//      实时累积 + outcome 写入不重置（completeLegacyClosed 只读不重置契约）；
-//   3. 非 pi 引擎（one-shot 派发——修复前事件只喂运行日志）：
-//      实时累积 + 终态 entry 保真（非 pi one-shot 一次 run 即终态化）。
-// 红锚：任一形态喂入行移除即转红（totalTokens 恒 0）。
-
-/** 非 pi 引擎替身（run 挂起捕获；settle 由用例驱动——observedEvent 喂入用例专用）。 */
-class FeedCaptureEngine implements EnginePort {
-  readonly id = "zcode";
-  readonly runs: Array<{
-    ctx: EngineRunContext;
-    emitEvent: (event: unknown) => void;
-    settle: (content: string) => void;
-  }> = [];
-
-  capabilities(): EngineCapabilities {
-    return {
-      schemaEnforcement: "emulated",
-      steer: "unsupported",
-      conversation: "unsupported",
-      personaInjection: "prompt",
-      eventGranularity: "stream",
-      sandbox: "none",
-      sessionRead: "full",
-      resume: "cold",
-      interrupt: "kill-only",
-      permissionMode: "native",
-      maxTurns: false,
-    };
-  }
-
-  async probe(): Promise<{ ok: true; engineVersion: string; checks: Array<{ name: string; ok: true }> }> {
-    return { ok: true, engineVersion: "fake-zcode", checks: [{ name: "bin", ok: true }] };
-  }
-
-  run(_task: unknown, ctx: EngineRunContext): Promise<EngineRunResult> {
-    return new Promise<EngineRunResult>((resolve) => {
-      this.runs.push({
-        ctx,
-        emitEvent: (event) => ctx.onEvent?.(event as never),
-        settle: (content) =>
-          resolve({
-            handle: {
-              data: {
-                v: 1,
-                engineId: this.id,
-                sessionRef: { subagentId: ctx.subagentId },
-                adapterVersion: "feed-capture-engine",
-              } satisfies EngineHandle["data"],
-            },
-            outcome: { content, engineId: this.id },
-          }),
-      });
-    });
-  }
-
-  async read(): Promise<{ engineId: string; turns: never[]; source: "outcome-only" }> {
-    return { engineId: this.id, turns: [], source: "outcome-only" };
-  }
-}
-
-describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-shot / 非 pi 引擎", () => {
+describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防）", () => {
   let agentDir: string;
   let service: SubagentService;
   let store: SubagentStore;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
-  let entries: SubagentEntryV2[];
-  let prevDataDirEnv: string | undefined;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
-    vi.restoreAllMocks();
-    killChildSpy.mockClear();
-    prevDataDirEnv = process.env["TAIJI_AGENT_DATA_DIR"];
-    // 引擎数据目录隔离（测试红线：不触真实数据目录）
-    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "cont-usage-feed-"));
-    process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
-    clearEngines();
-    fake = registerFakePiEngine();
-    const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
-    modelService.initModel({
-      modelRegistry: emptyRegistry(),
-      sessionId: "root-session",
-      ctxModel: { id: "m", name: "M", provider: "prov", reasoning: false },
-    });
-    service = new SubagentService({ cwd: agentDir, modelService });
-    pi = makePi();
-    entries = [];
-    pi.appendEntry.mockImplementation(
-      (customType: string, data: unknown) => {
-        if (customType === SUBAGENT_RECORD_CUSTOM_TYPE) entries.push(data as SubagentEntryV2);
-      },
-    );
-    service.initSession({ pi, sessionId: "root-session" });
-    store = (service as unknown as ServiceInternals).store;
-  });
-
-  afterEach(() => {
-    service.dispose();
-    clearEngines();
-    _resetCoreSpawnedChildrenMirrorForTest();
-    if (prevDataDirEnv === undefined) delete process.env["TAIJI_AGENT_DATA_DIR"];
-    else process.env["TAIJI_AGENT_DATA_DIR"] = prevDataDirEnv;
-    fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  });
-
-  /** 本 record 的 entry 序列（appendEntry 捕获派生视图）。 */
-  function entriesFor(id: string): SubagentEntryV2[] {
-    // id 是 v2 两族（registered / settled）共有字段，无需按 kind 窄化。
-    return entries.filter((e) => e.id === id);
-  }
-
-  it("chat 回合：message_end(usage) → totalTokens/turnCount 实时累积；回合结束 entry 保真；跨回合持续；close 终态 entry 保真", async () => {
-    const record = makeChatRecord("sa-usage-chat", agentDir);
-    await store.register(record);
-
-    await service.chatActions.deliverChatMessage(record, "round one");
-    await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-
-    // 引擎协议事件（pi-subagent-cli spawn-event-translator 的协议产物形态）
-    fake.runs[0]!.emitEvent({
-      type: "message_end",
-      usage: { input: 100, output: 50, cacheRead: 20, cacheWrite: 10, cost: 0.5 },
-    });
-    fake.runs[0]!.emitEvent({ type: "text_delta", delta: "working" });
-    fake.runs[0]!.emitEvent({ type: "turn_end" });
-    fake.runs[0]!.emitEvent({ type: "message_end", usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0 } });
-
-    // live record 实时累积（修复前：回合实际消耗 LLM 而 record 恒 0）
-    expect(record.totalTokens).toBe(190); // (100+50+20+10) + (7+3)
-    expect(record.turnCount).toBe(1);
-
-    // 回合结束 settle → [W1/D3 表行 4] subagent-turn-ended 事件携带非零回合统计快照（chat 域
-    // 回合结束不终态——终态 = close；v1 回合结束 entry 过程面已停写）。
-    fake.runs[0]!.settle({ content: "round one reply" });
-    await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
-    expect(record.totalTokens).toBe(190);
-    await vi.waitFor(() => {
-      const idleEvents = scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id).filter(
-        (e) => e.type === "subagent-turn-ended",
-      );
-      expect(idleEvents.at(-1)).toMatchObject({ stopReason: "completed", totalTokens: 190 });
-    }, { interval: 1 });
-
-    // 跨回合持续：Continuation 回合之间共用同一 record 实例，第二回合继续累积
-    await service.chatActions.deliverChatMessage(record, "round two");
-    await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
-    fake.runs[1]!.emitEvent({
-      type: "message_end",
-      usage: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0 },
-    });
-    fake.runs[1]!.emitEvent({ type: "turn_end" });
-    expect(record.totalTokens).toBe(200);
-
-    // [U5] close 收尾 → 收尾写入运行日志记录 entry totalTokens/turns 保真（list /
-    // 重启重建源读到的形态；record 不终态化——settleTurn 落 idle（
-    // [two-state-convergence U4/D3] 翻边），entry status 派生视图随之）
-    fake.runs[1]!.settle({ content: "round two reply" });
-    await vi.waitFor(() => expect(record.turnIndex).toBe(3), { interval: 1 });
-    await service["closeSubagent"](record, false);
-    // idle record close = 立即收尾写入运行日志记录（同步完成）。[W1/D3] close 收尾（settleOut
-    // ——release + manifest 派生视图）不在 D3 事件表（record 未终局，message 可续）：
-    // 统计终值的持久化锚 = 第二回合 round-idle 事件（200/2），close 本身零新增事件行。
-    const eventsAfterClose = scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id);
-    expect(eventsAfterClose.filter((e) => e.type === "subagent-turn-ended").at(-1)).toMatchObject({
-      stopReason: "completed",
-      totalTokens: 200,
-      turns: 2,
-    });
-    expect(eventsAfterClose.some((e) => e.type === "subagent-settled")).toBe(false);
-  });
-
-  it("pi one-shot：message_end(usage) → totalTokens/turnCount 实时累积；outcome 写入不重置", async () => {
-    const handle = await service.execute({ task: "oneshot usage", slug: "oneshot-usage" });
-    await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-
-    fake.runs[0]!.emitEvent({
-      type: "message_end",
-      usage: { input: 100, output: 50, cacheRead: 20, cacheWrite: 10, cost: 0.5 },
-    });
-    fake.runs[0]!.emitEvent({ type: "turn_end" });
-
-    const record = store.getMutable(handle.subagentId);
-    expect(record).toBeDefined();
-    expect(record!.totalTokens).toBe(180);
-    expect(record!.turnCount).toBe(1);
-
-    // settle → outcome 字段写入不重置 turns/totalTokens（completeLegacyClosed 只读契约）
-    fake.runs[0]!.settle({ content: "done" });
-    await vi.waitFor(() => expect(record!.result).toBe("done"), { interval: 1 });
-    expect(record!.totalTokens).toBe(180);
-    expect(record!.turnCount).toBe(1);
-  });
-
-  it("非 pi 引擎 one-shot：message_end(usage) → totalTokens 实时累积；终态 entry 保真", async () => {
-    const zcode = new FeedCaptureEngine();
-    registerEngine("zcode", () => zcode);
-
-    const handle = await service.execute({ task: "zcode usage", slug: "zc-usage", engine: "zcode" });
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-
-    zcode.runs[0]!.emitEvent({
-      type: "message_end",
-      usage: { input: 30, output: 12, cacheRead: 0, cacheWrite: 0, cost: 0 },
-    });
-    const record = store.getMutable(handle.subagentId);
-    expect(record).toBeDefined();
-    expect(record!.totalTokens).toBe(42); // 修复前：事件只喂运行日志，record 恒 0
-
-    // 非 pi one-shot 一次 run 即回合末收尾（Continuation settleTurn：idle 翻边；
-    // [W1/D3 表行 4] round-idle 事件承载统计快照——旧 finalizeEngineOutcome closed/gc
-    // 终态化已删，v1 回合结束 entry 过程面停写）。
-    zcode.runs[0]!.settle("done");
-    await vi.waitFor(() => expect(record!.status).toBe("idle"), { interval: 1 });
-    await vi.waitFor(() => {
-      expect(
-        scanSubagentEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record!.id).filter((e) => e.type === "subagent-turn-ended").at(-1),
-      ).toMatchObject({ stopReason: "completed", totalTokens: 42 });
-    }, { interval: 1 });
-  });
-});
-
-// ============================================================
-// [U6 / §3.2.6] zcode record 的 Continuation 续聊派发：resumeAnchor 引擎分派
-//（zcode 锚 {sessionId, dbPath} → 引擎侧 resume 读 + 新 session 注入）+ 锚缺失/
-// 失效分支。[U3] zcode 锚不进 reopen 降级（库派生预检查退役——见
-// conversation-continuation.ts reviveOrThrow 注），失效形态锁定零 reopen 带锚派发。
-// fixture：真实 node:sqlite 建 tmp 库（锚可解析形态）。
-// ============================================================
-
-describe("ConversationContinuation — [U6] zcode 锚分派与续聊派发", () => {
-  let zcodeDir: string;
-  let zcodeDb: string;
-
-  beforeEach(() => {
-    zcodeDir = fs.mkdtempSync(path.join(os.tmpdir(), "cont-zcode-"));
-    zcodeDb = path.join(zcodeDir, "db.sqlite");
-  });
-
-  afterEach(() => {
-    fs.rmSync(zcodeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  });
-
-  /** zcode record（sessionFile 恒 undefined；锚 = engineHandle.sessionRef）。 */
-  function makeZcodeRecord(over: {
-    sessionId?: string;
-    dbPath?: string;
-    turn?: number;
-  }): SubagentState {
-    return makeRecord({
-      id: "sa-zcode",
-      engine: "zcode",
-      sessionFile: undefined,
-      turnIndex: over.turn ?? 2,
-      engineHandle: {
-        sessionRef: {
-          sessionId: over.sessionId ?? "sess_z_anchor",
-          dbPath: over.dbPath ?? zcodeDb,
-        },
-      },
-    });
-    // 注：engineHandle.poolKey 是持久化 record 形状成员（读侧检查要求非空，值恒 'shared'），
-    // 不随 [池抽象降级] 协议范围退役删除——resume 锚（ResumeAnchor）才不再携带 poolKey。
-  }
-
-  async function seedZcodeDb(): Promise<void> {
-    const { DatabaseSync } = (await import("node:sqlite")) as { DatabaseSync: new (p: string) => unknown };
-    type Db = { exec: (s: string) => void; prepare: (s: string) => { run: (...a: unknown[]) => void }; close: () => void };
-    const db = new DatabaseSync(zcodeDb) as unknown as Db;
-    db.exec("CREATE TABLE session (id TEXT PRIMARY KEY, time_created INTEGER)");
-    db.prepare("INSERT INTO session (id, time_created) VALUES ('sess_z_anchor', 1)").run();
-    db.close();
-  }
-
-  it("锚可解析（库条目在）→ resume 锚携带 zcode 形态（sessionRef={sessionId,dbPath}），无摘要前缀", async () => {
-    await seedZcodeDb();
-    const record = makeZcodeRecord({});
-    record.status = "idle";
-    const { host, calls } = makeHost(record);
-    const cont = new ConversationContinuation(record, host);
-
-    cont.onMessage("继续看导出接口");
-
-    expect(record.status).toBe("running");
-    expect(calls.reopened).toEqual([]);
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    // resume 锚 = zcode 形态（引擎侧据此走 session/resume 读 + 新 session 注入）
-    expect(calls.dispatched[0]!.resume).toEqual({
-      sessionRef: { sessionId: "sess_z_anchor", dbPath: zcodeDb },
-    });
-    // 锚在 → 不注入 reopen 摘要（历史由引擎侧结构化注入，非宿主摘要）
-    expect(calls.dispatched[0]!.task).toBe("继续看导出接口");
-  });
-
-  it("[U3] zcode 锚库派生视图不可解析（dbPath 不存在）→ 不降级：零 reopen + 带锚正常派发", async () => {
-    // dbPath 指向不存在文件 = 库派生视图不可解析（app-server 入库滞后于 create 应答的
-    // 分钟级窗 / TTL 清的形态）。[U3] zcode 锚不进 reopen 降级：库派生预检查系统性
-    // 误判（滞后窗内恒 false，会丢有效锚的 resume 通道），锚活性由引擎真实 resume
-    // 结果承担（失败时引擎注入锚失效声明段）——宿主侧带锚派发、不动世代。
-    const record = makeZcodeRecord({ dbPath: path.join(zcodeDir, "swept.sqlite"), turn: 4 });
-    record.status = "idle";
-    const { host, calls } = makeHost(record);
-    const cont = new ConversationContinuation(record, host);
-
-    cont.onMessage("继续");
-
-    // 零 reopen：不触 markReopened 原语（host.reopenRecord 分派达点零调用）
-    expect(calls.reopened).toEqual([]);
-    // 世代不动：round 保持、epoch 不推进、无过渡死锚写入
-    expect(record.turnIndex).toBe(4);
-    expect(record.reopenGeneration).toBeUndefined();
-    expect(record.transcriptRef).toBeUndefined();
-    expect(record.stopReason).toBeUndefined();
-    expect(record.status).toBe("running");
-    expect(calls.revived).toEqual([record.id]);
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    // 带锚正常派发：resume 锚携带旧 session（引擎侧据此 resume 读历史）
-    expect(calls.dispatched[0]!.resume).toEqual({
-      sessionRef: { sessionId: "sess_z_anchor", dbPath: path.join(zcodeDir, "swept.sqlite") },
-    });
-    // 无 reopen 摘要前缀（用户消息原样派发）
-    expect(calls.dispatched[0]!.task).toBe("继续");
-  });
-
-  it("[U3] zcode 锚不可解析 + reopenAllowed=false → reopen 原语不可达：仍带锚正常派发", async () => {
-    const record = makeZcodeRecord({ dbPath: path.join(zcodeDir, "swept.sqlite"), turn: 4 });
-    record.status = "idle";
-    // [U3] zcode 锚不进 reopen 分支——reopenRecord 的 false 形态（binding 写失败 /
-    // CAS 拒绝注入）对 zcode 不可达：锚库派生视图不可解析不再触发 reopen 原语，派发
-    // 不受 reopenAllowed 影响（pi 侧的同构响亮抛错用例另行保留）。
-    const { host, calls } = makeHost(record, { reopenAllowed: false });
-    const cont = new ConversationContinuation(record, host);
-
-    cont.onMessage("继续");
-
-    expect(calls.reopened).toEqual([]);
-    expect(record.status).toBe("running");
-    expect(calls.revived).toEqual([record.id]);
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    expect(calls.dispatched[0]!.resume).toEqual({
-      sessionRef: { sessionId: "sess_z_anchor", dbPath: path.join(zcodeDir, "swept.sqlite") },
-    });
-  });
-
-  it("锚缺失（zcode record 无 engineHandle——从未开跑）→ 全新 session 直派（resume:undefined、无摘要）", async () => {
-    const record = makeZcodeRecord({});
-    record.engineHandle = undefined;
-    record.status = "idle";
-    const { host, calls } = makeHost(record);
-    const cont = new ConversationContinuation(record, host);
-
-    cont.onMessage("first contact");
-
-    expect(record.status).toBe("running");
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    expect(calls.dispatched[0]!.resume).toBeUndefined();
-    expect(calls.dispatched[0]!.task).toBe("first contact");
-  });
-});
-
-// ============================================================
-// 集成：锚失效处置的真链断言——pi 侧 reopen 链（U1 binding 落
-// `${dbPath}.${sessionId}` / pi 同构）+ U1b 循环专防（D1b：两处新回合
-// 锚确立点清空 transcriptRef，第二条消息判锚走派生键不再重开）+ D1b 边界③根治
-// （zcode 回填点补写新锚 binding）。[U3] zcode 侧预检查退役：库派生视图不可解析不再
-// 触发 reopen（带锚正常派发，锚活性归引擎真实 resume 结果），zcode 用例翻转锁定
-// 零 reopen 闭环。引擎替身：pi = registerFakePiEngine、zcode =
-// ZcodeChatEngine（FakeRun 组装，conversation 能力放行 message 资格 gate）。
-// ============================================================
-
-/** zcode 会话形态回合替身（run 捕获挂 FakeRun；settle 的 handle.sessionRef 由用例驱动）。 */
-class ZcodeChatEngine implements EnginePort {
-  readonly id = "zcode";
-  readonly runs: FakeRun[] = [];
-
-  capabilities(): EngineCapabilities {
-    // conversation 非 unsupported——message 资格引擎轴 gate 放行（真实 zcode 引擎
-    // capabilities.conversation = "cold" 同族语义；替身取放行值即可）。
-    return {
-      schemaEnforcement: "emulated",
-      steer: "unsupported",
-      conversation: "native",
-      personaInjection: "prompt",
-      eventGranularity: "stream",
-      sandbox: "none",
-      sessionRead: "full",
-      resume: "cold",
-      interrupt: "kill-only",
-      permissionMode: "native",
-      maxTurns: false,
-    };
-  }
-
-  async probe(): Promise<{ ok: true; engineVersion: string; checks: Array<{ name: string; ok: true }> }> {
-    return { ok: true, engineVersion: "fake-zcode-chat", checks: [{ name: "bin", ok: true }] };
-  }
-
-  run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
-    const captured = new FakeRun(task, ctx);
-    this.runs.push(captured);
-    return captured.promise;
-  }
-
-  async read(): Promise<{ engineId: string; turns: never[]; source: "outcome-only" }> {
-    return { engineId: this.id, turns: [], source: "outcome-only" };
-  }
-}
-
-describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1b 边界③ 新锚 binding 补写；[U3] zcode 零 reopen 闭环）", () => {
-  let agentDir: string;
-  let service: SubagentService;
-  let store: SubagentStore;
-  let pi: PiMock;
-  let fake: FakePiEnginePort;
-  let zcodeDir: string;
-  let zcodeDb: string;
-  let zcode: ZcodeChatEngine;
-
-  beforeEach(() => {
-    vi.restoreAllMocks();
-    killChildSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = makeService());
-    zcodeDir = fs.mkdtempSync(path.join(os.tmpdir(), "cont-zcode-reopen-"));
-    zcodeDb = path.join(zcodeDir, "db.sqlite");
-    zcode = new ZcodeChatEngine();
-    registerEngine("zcode", () => zcode);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     service.dispose();
-    clearEngines();
-    _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-    fs.rmSync(zcodeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** zcode record（idle、sessionFile 恒 undefined、锚 = engineHandle.sessionRef）。
-   *  engine 走 makeRecord overrides 通道（SubagentState.engine readonly——创建期
-   *  确定不可变，测试经 Object.assign 注入替身值）。model 缺省 undefined = [U4/R4]
-   *  用户未指定形态（显式 undefined 经 Object.assign 覆盖 makeRecord 的默认留痕）。 */
-  function makeZcodeChatRecord(id: string, sessionId: string, model?: string | undefined): SubagentState {
-    return makeRecord({
-      id,
-      engine: "zcode",
-      model,
-      status: "idle",
-      turnIndex: 1,
-      sessionFile: undefined,
-      engineHandle: {
-        sessionRef: { sessionId, dbPath: zcodeDb },
-      },
-    });
-  }
-
-  /** 真实 node:sqlite 建隔离库 + seed 条目（空 entries = 全部条目已被 TTL 清）。 */
-  async function seedZcodeSessionDb(entries: Array<{ id: string }>): Promise<void> {
-    const { DatabaseSync } = (await import("node:sqlite")) as { DatabaseSync: new (p: string) => unknown };
-    type Db = { exec: (s: string) => void; prepare: (s: string) => { run: (...a: unknown[]) => void }; close: () => void };
-    const db = new DatabaseSync(zcodeDb) as unknown as Db;
-    db.exec("CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, time_created INTEGER)");
-    for (const e of entries) {
-      db.prepare("INSERT INTO session (id, time_created) VALUES (?, 1)").run(e.id);
-    }
-    db.close();
-  }
-
-  it("[U3] zcode 锚库派生视图不可解析（库条目无）→ 零 markReopened：世代不动 + 带锚派发（无摘要）", async () => {
-    await seedZcodeSessionDb([]); // 库在、条目无 = 库派生视图不可解析（入库滞后窗形态）
-    const record = makeZcodeChatRecord("sa-z-reopen", "sess_z_anchor");
-    await store.register(record);
-    const markReopenedSpy = vi.spyOn(store, "markReopened");
-
-    await service.chatActions.deliverChatMessage(record, "继续");
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-
-    // [U3] 库派生预检查退役：zcode 锚不触发 markReopened（真链零调用、世代零推进）
-    expect(markReopenedSpy).not.toHaveBeenCalled();
-    expect(record.turnIndex).toBe(1);
-    expect(record.reopenGeneration).toBeUndefined();
-    // 带锚正常派发：resume 锚携带旧 session（引擎侧 resume 读真失败时由引擎注入
-    // 锚失效声明段——活性判据归引擎，宿主不预判）
-    expect(zcode.runs[0]!.ctx.resume?.resume).toEqual({
-      sessionRef: { sessionId: "sess_z_anchor", dbPath: zcodeDb },
-    });
-    // 无 reopen 摘要前缀（用户消息原样派发）
-    expect(zcode.runs[0]!.task.prompt).toBe("继续");
-  });
-
-  it("[U3] zcode 锚不可解析续聊闭环：零 reopen + 回填点清空 transcriptRef + 新锚 binding 补写 → 第二条消息活锚续聊", async () => {
-    await seedZcodeSessionDb([]);
-    const record = makeZcodeChatRecord("sa-z-loop", "sess_z_anchor");
-    await store.register(record);
-
-    // 第一条消息：库派生视图不可解析 → 不降级，带锚正常派发（世代零推进——round 连续）
-    await service.chatActions.deliverChatMessage(record, "第一条");
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-    expect(record.reopenGeneration).toBeUndefined();
-
-    // 新回合回填：引擎回传新 sessionRef（每回合 session/create 新会话）——run 应答
-    // handle.data.sessionRef 权威整替分支
-    zcode.runs[0]!.settle({ content: "第一回合回复" }, { sessionId: "sess_new", dbPath: zcodeDb });
-    await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
-    expect(record.status).toBe("idle");
-
-    // D1b ①：transcriptRef 清空照常（死锚/过渡锚残留会让后续消息拿错 resume 锚——
-    // 该回填行为与是否 reopen 无关）
-    expect(record.transcriptRef).toBeUndefined();
-    expect(record.engineHandle?.sessionRef["sessionId"]).toBe("sess_new");
-    // D1b ②：新锚 binding 补写照常（身份记录；非 reopen 回合世代未推进，无 epoch 可记）
-    const newBindingPath = `${zcodeAnchorBasePath({ sessionId: "sess_new", dbPath: zcodeDb })}${BINDING_SIDECAR_EXT}`;
-    const newBinding = JSON.parse(fs.readFileSync(newBindingPath, "utf-8")) as { subagentId: string; reopenGeneration?: number };
-    expect(newBinding.subagentId).toBe(record.id);
-    expect(newBinding.reopenGeneration).toBeUndefined();
-
-    // 第二条消息：seed 新锚条目（活锚）→ 正常续聊、零 reopen
-    await seedZcodeSessionDb([{ id: "sess_new" }]);
-    const markReopenedSpy = vi.spyOn(store, "markReopened");
-    await service.chatActions.deliverChatMessage(record, "第二条");
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(2), { interval: 1 });
-    expect(markReopenedSpy).not.toHaveBeenCalled();
-    expect(record.reopenGeneration).toBeUndefined(); // 世代恒不推进（零 reopen）
-    // resume 锚 = 派生键新锚（引擎侧 session/resume 读 sess_new 历史）
-    expect(zcode.runs[1]!.ctx.resume?.resume).toEqual({
-      sessionRef: { sessionId: "sess_new", dbPath: zcodeDb },
-    });
-    // 活锚续聊：无 reopen 摘要注入
-    expect(zcode.runs[1]!.task.prompt).toBe("第二条");
-  });
-
-  it("[U1b] pi 循环专防：sessionFile 回填点清空 transcriptRef → 第二条消息走派生键活锚不再重开（与 zcode 同构）", async () => {
+it("[U1b] pi 循环专防：sessionFile 回填点清空 transcriptRef → 第二条消息走派生键活锚不再重开（与 zcode 同构）", async () => {
     const record = makeChatRecord("sa-pi-loop", agentDir);
     // [锚判据收窄] 真实回收形态 = 跨重启 fold 重建产物（30 天 TTL GC 只在启动扫描，
     // 运行中文件不被删）→ turnCount 从磁盘 stats 恢复 ≥1；内存态 record turnCount
@@ -1966,8 +1369,8 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
     expect(markReopenedSpy).toHaveBeenCalledTimes(1);
     expect(record.reopenGeneration).toBe(1);
-    // 重开时刻过渡死锚写入 transcriptRef（markReopened 真实语义）
-    expect(record.transcriptRef).toEqual({ engine: "pi", sessionFile: record.sessionFile });
+    
+    expect(record.transcriptRef).toEqual({ sessionFile: record.sessionFile });
 
     // 新回合回填：run 应答回填新 sessionFile → D1b 清空 transcriptRef + binding 落盘
     //（round 断言：reopen 已把初值 1 归零，重开世代第一回合完成 = 1）
@@ -1984,41 +1387,13 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
     await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
     expect(markReopenedSpy).toHaveBeenCalledTimes(1); // 不再重开
     expect(record.reopenGeneration).toBe(1);
-    // resume 锚 = 派生键新 sessionFile（续写新文件）
-    expect(fake.runs[1]!.ctx.resume?.resume).toEqual({
-      sessionRef: { subagentId: record.id, sessionFile: newFile },
-    });
-    expect(fake.runs[1]!.task.prompt).toBe("第二条");
+    
+    expect(fake.runs[1]!.params.resumeSessionFile).toBe(newFile);
+    expect(fake.runs[1]!.params.task).toBe("第二条");
   });
 
   // ── [U4/R4-G3] model 可选化辐射回归（缺席 = undefined 非空串）──
 
-  it("[U4/R4] 首回合 zcode 派发不指定模型 → record.model === undefined（非空串，缺席不盖章）+ taskSpec 无 model 键", async () => {
-    const handle = await service.execute({ task: "首回合无模型", slug: "nomodel", engine: "zcode" });
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-    const record = store.getMutable(handle.subagentId);
-    // 写侧三处（D6-②）生效：validateModel 链缺席 → resolved.model undefined →
-    // record.model 留空（旧实现扁平化 ""）
-    expect(record?.model).toBeUndefined();
-    // 宿主 taskSpec 条件携带：record.model 缺席 → engine.run 的 task 不带 model 键
-    //（引擎侧 create 事件无 model 键的断言在 zcode-subagent-cli 侧 U4 用例）
-    expect("model" in zcode.runs[0]!.task).toBe(false);
-  });
-
-  it("[U4/R4] record.model undefined → 续聊回合 identity 重建判空不炸（D6-④）+ 任务不带 model", async () => {
-    await seedZcodeSessionDb([{ id: "sess_z_anchor" }]); // 活锚 = 正常 resume 路径
-    const record = makeZcodeChatRecord("sa-z-nomodel", "sess_z_anchor", undefined);
-    await store.register(record);
-    expect(record.model).toBeUndefined();
-
-    // 旧实现在 dispatchChatRoundForContinuation 对 undefined 调 splitEngineModelRef
-    // 直接 TypeError——判空跳过后回合派发正常
-    await service.chatActions.deliverChatMessage(record, "无模型续聊");
-    await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
-    expect(zcode.runs[0]!.task.prompt).toBe("无模型续聊");
-    // 与首回合同语义：任务不带 model 键（缺席交 zcode 自身缺省解析）
-    expect("model" in zcode.runs[0]!.task).toBe(false);
-  });
 });
 
 // ============================================================
@@ -2102,17 +1477,17 @@ describe("集成：v13.1 D1 close 忙拒与 cancel/dispose 的关系（无挂起
   let service: SubagentService;
   let store: SubagentStore;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = makeService());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
@@ -2182,14 +1557,14 @@ function makeRecoveryRecord(overrides: Partial<SubagentState> & { id?: string } 
 
 type MockPi = PiMock;
 
-function setup(): { agentDir: string; service: SubagentService; store: SubagentStore; pi: MockPi; fake: FakePiEnginePort } {
+function setup(): { agentDir: string; service: SubagentService; store: SubagentStore; pi: MockPi; fake: FakeRunnerPort } {
   const agentDir = makeTmpAgentDir();
   // 运行日志/records 落盘隔离（同 makeService 先例——initSession 对账会读 records 树）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
-  clearEngines();
-  const fake = registerFakePiEngine();
+
+  const fake = new FakeRunnerPort();
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
-  const service = new SubagentService({ cwd: agentDir, modelService });
+  const service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
   const pi = makePi();
   service.initSession({ pi, sessionId: "root-session" });
   const store = (service as unknown as ServiceInternals).store;
@@ -2224,31 +1599,31 @@ describe("T2④ service-side kill convergence", () => {
   let service: SubagentService;
   let store: SubagentStore;
   let pi: MockPi;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service, store, pi, fake } = setup());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("cancelBackground (via cancel) routes through killRecordChildWithEscalation + [U5] settle interrupted + 放弃回合标记", async () => {
+  it("cancelBackground (via cancel) routes through markChildExitedInMirror + [U5] settle interrupted + 放弃回合标记", async () => {
     const record = makeRecoveryRecord({ id: "sa-cancel" });
     await store.register(record);
     const ok = service.cancel(record.id);
     expect(ok).toBe(true);
-    expect(killChildSpy).toHaveBeenCalledWith(record.id, "cancelBackground");
-    // [H1 U6] 在途 run 的实际终止经 controller.abort → 回合级 signal（cancel 事件 + 杀链）；
-    // 旧 interact cancel 受理断言随 interact 面退役。
-    // [U5] cancel 新语义：settle idle + interrupted + 放弃回合标记——不终态化
-    //（无 closedReason；worktree 不动）。
+    expect(markChildExitedSpy).toHaveBeenCalledWith(record.id, "cancelBackground");
+    
+    
+    
+    
     expect(record.status).toBe("idle");
     expect(record.stopReason).toBe("interrupted");
     expect(record.closedReason).toBeUndefined();
@@ -2256,12 +1631,12 @@ describe("T2④ service-side kill convergence", () => {
     expect(record.hadWorktree).toBeUndefined(); // cancel ≠ 收尾
   });
 
-  it("archiveIdleRecord (via closeSubagent force:false on idle) routes through killRecordChildWithEscalation", async () => {
+  it("archiveIdleRecord (via closeSubagent force:false on idle) routes through markChildExitedInMirror", async () => {
     const record = makeRecoveryRecord({ id: "sa-close-idle", status: "idle" });
     await store.register(record);
     await service["closeSubagent"](record, false);
-    // [U5] close = 收尾写入运行日志记录（archiveIdleRecord——kill 链保留；不终态化）。
-    expect(killChildSpy).toHaveBeenCalledWith(record.id, "archiveIdleRecord");
+    
+    expect(markChildExitedSpy).toHaveBeenCalledWith(record.id, "archiveIdleRecord");
     expect(record.status).toBe("idle");
     // [H1 U6] 旧引擎侧 close force 受理断言随 interact 面退役（无在跑回合无需进程回收，
     // 保活进程由镜像记录 + reaper 兜底回收）。
@@ -2279,11 +1654,11 @@ describe("T2④ service-side kill convergence", () => {
     // 回收侧 i：controller.abort
     expect(running.controller?.signal.aborted).toBe(true);
     expect(idle.controller?.signal.aborted).toBe(true);
-    // 回收侧 ii：kill 收敛到 escalation 入口
-    expect(killChildSpy).toHaveBeenCalledWith(running.id, "disposeAllRecords (parent-new)");
-    expect(killChildSpy).toHaveBeenCalledWith(idle.id, "disposeAllRecords (parent-new)");
-    // [U5] 编排性关闭：settle idle + interrupted-by-parent + 收尾写入运行日志记录（不终态化
-    // ——closedReason 恒 undefined，stopReason 承载展示位）；在途回合置放弃回合标记。
+    
+    expect(markChildExitedSpy).toHaveBeenCalledWith(running.id, "disposeAllRecords (parent-new)");
+    expect(markChildExitedSpy).toHaveBeenCalledWith(idle.id, "disposeAllRecords (parent-new)");
+    
+    
     expect(running.status).toBe("idle");
     expect(idle.status).toBe("idle");
     expect(running.closedReason).toBeUndefined();
@@ -2299,13 +1674,13 @@ describe("subagent-access 越界检查（S11）", () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     ({ agentDir, service } = setup());
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
@@ -2518,6 +1893,63 @@ describe("ChatDeliveryQueue — verdict 裁决（只认会话记录）", () => {
   });
 });
 
+describe("ChatDeliveryQueue — 统一投递状态机（facts 转移，与主会话 outbox 同一台机）", () => {
+  it("enqueue → queued；markSteered → delivering；demoteSteered（deferral）不回退到 queued", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const { id } = q.enqueue("hello");
+    expect(q.stateOf(id)).toBe("queued");
+    expect(q.stateOf(id)).toBe(projectDeliveryState({ ...initialDeliveryFacts(), present: true }));
+    q.markSteered(id, 10);
+    expect(q.stateOf(id)).toBe("delivering");
+    // steer 落空 / verdict 未消费 / 无锚 / 读失败 = deferral（恒等）：attempted 已登记 → 仍 delivering
+    q.demoteSteered(id);
+    expect(q.stateOf(id)).toBe("delivering");
+    // 重复 deferral 也不回退
+    q.demoteSteered(id);
+    expect(q.stateOf(id)).toBe("delivering");
+  });
+
+  it("steer 落空（未 markSteered 前的 demote）不产 failed（该通道无 reason 事实）", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const { id } = q.enqueue("hello");
+    q.demoteSteered(id);
+    expect(q.stateOf(id)).toBe("queued");
+  });
+
+  it("ack 抛错不伪 delivered：保留已登记 attempted 事实（仍 delivering）", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const { id } = q.enqueue("hello");
+    q.markSteered(id, 0);
+    store.ack = () => {
+      throw new Error("ack write failed");
+    };
+    q.markDelivered(id);
+    expect(q.stateOf(id)).toBe("delivering");
+  });
+
+  it("ack 成功 → delivered（唯一终局）；重载新实例：终局 = delivered，非终局回 queued（at-least-once 重投）", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const a = q.enqueue("delivered one");
+    const b = q.enqueue("pending one");
+    q.markSteered(a.id, 0);
+    q.markDelivered(a.id);
+    expect(q.stateOf(a.id)).toBe("delivered");
+    expect(q.stateOf(b.id)).toBe("queued");
+    // S-1-1 终态驱逐：兑现后内存 facts 不持该 id（终局事实由 store.hasTerminal 兜底）
+    const facts = (q as unknown as { facts: Map<string, unknown> }).facts;
+    expect(facts.has(a.id)).toBe(false);
+    expect(facts.has(b.id)).toBe(true);
+    // 重载（宿主重启后的新实例，无内存事实）——终局事实取持久终局集，attempted 不落盘
+    const reloaded = new ChatDeliveryQueue("sa-1", store);
+    expect(reloaded.stateOf(a.id)).toBe("delivered");
+    expect(reloaded.stateOf(b.id)).toBe("queued");
+  });
+});
+
 // ============================================================
 // B/C/D. Continuation 行为（mock host + 内存承诺存储）
 // ============================================================
@@ -2544,11 +1976,12 @@ function makeDqSteerHost(record: SubagentState, steer: SteerCalls): {
     },
     finalizeTurnOutcome: async () => {
       record.turnIndex = (record.turnIndex ?? 0) + 1;
+      return true;
     },
     notifyComplete: () => {},
     notifyRecord: () => {},
     killStaleChild: async () => {},
-    engineSupportsConversation: () => true,
+
     resumeClosedRecord: () => {},
     reopenRecord: () => true,
     startTurn: () => {},
@@ -2726,6 +2159,23 @@ describe("Continuation busy 受理（subagent-message-steer）", () => {
     const second = cont.onMessage("same text", "tc-5");
     expect(second).toEqual({ delivery: "queued", deduped: true });
     // 插播只发一次（第二次受理不重复 issueChatSteer——双份注入防线）。
+    expect(steer.issued).toHaveLength(1);
+    expect(store.lines).toHaveLength(1);
+  });
+
+  it("busy + 已兑现承诺同 clientUuid 重发 → 回执 dispatched+deduped（不误报 queued）", async () => {
+    const store = makeMemoryStore();
+    const queue = new ChatDeliveryQueue("sa-dq", store);
+    const steer: SteerCalls = { issued: [], steerAvailable: true, issuedOutcome: true };
+    const { cont, dispatched } = startBusyTurn(steer, queue);
+    await vi.waitFor(() => expect(dispatched.length).toBe(1), { interval: 1 });
+
+    const first = cont.onMessage("same text", "tc-6");
+    expect(first).toEqual({ delivery: "steer", deduped: false });
+    // 承诺已兑现（终局）：投影态 delivered 由 store.hasTerminal 兜底（facts 已驱逐）。
+    queue.markDelivered(store.lines[0]!.id);
+    const second = cont.onMessage("same text", "tc-6");
+    expect(second).toEqual({ delivery: "dispatched", deduped: true });
     expect(steer.issued).toHaveLength(1);
     expect(store.lines).toHaveLength(1);
   });

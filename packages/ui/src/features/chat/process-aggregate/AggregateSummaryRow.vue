@@ -35,6 +35,19 @@
         class="shrink-0 rounded-[var(--radius-xs)] bg-danger-soft px-1.5 py-px text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-danger"
         data-testid="agg-summary-failed"
       >{{ t('panel.message.traceFailed', { count: segment.counts.failedCount }) }}</span>
+      <!-- 重试恢复标记（含 N 次重试，auto-retry-aggregate 方案 A）：中性淡色小徽标，非 danger——
+           被省略的重试尝试是已恢复的历史事实，不是失败终态 -->
+      <span
+        v-if="segment.counts.retryCount > 0"
+        class="shrink-0 rounded-[var(--radius-xs)] bg-[color:var(--hover-tint)] px-1.5 py-px text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-neutral-dim"
+        data-testid="agg-summary-retry"
+      >{{ t('panel.message.aggRetryBadge', { count: segment.counts.retryCount }) }}</span>
+      <!-- 重试中（live 段且 session 自动重试进行中）：warn 小胶囊，与 RetryIndicator 的 chip 同色系 -->
+      <span
+        v-if="retrying"
+        class="shrink-0 rounded-[var(--radius-sm)] bg-warn-soft px-1 py-px text-[length:var(--text-2xs)] font-medium leading-[1.4] text-warn"
+        data-testid="agg-summary-retrying"
+      >{{ t('panel.message.aggRetryOngoing') }}</span>
       <!-- 段总时长（Wave-D mobile 密度）：spec §9.2.3 聚合头「本轮过程 · N 步 · 时长」；
            数据源 = core counts.totalDurationMs（切段单点算好，渲染层零解析）。只落成态
            显示——进行中的实时计时由活动 chip 独占（卡内唯一实时计时约定不变）；desktop
@@ -73,6 +86,8 @@ const props = defineProps<{
   expanded: boolean
   /** 段进行中（isLive 透传）：卡头形态不随它变化，保留给需要区分的调用方 */
   live?: boolean
+  /** [auto-retry-aggregate] session 自动重试中（AggregateTape 透传）：warn「重试中」胶囊数据源 */
+  retrying?: boolean
 }>()
 
 const emit = defineEmits<{

@@ -34,12 +34,6 @@ import type {
 import { abandonedTurnMarkFromDiskMark } from "./subagent-events.ts";
 import type { SubagentEventAnchor, SubagentEventFoldState, SubagentModelOverrideEvent } from "./subagent-events.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
-// [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：record →
-// transcript 锚的派生单点（显式 transcriptRef 优先 / zcode engineHandle.sessionRef
-// 单源 / pi sessionFile 载体）——settleSession/markResumed 的锚分派消费它，与
-// isAnchorResolvable / Continuation resumeAnchor 同源防三处判据漂移。cold-lookup 对
-// subagent-store 族是 type-only import 的部分照旧，此处运行时引用同源。
-import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
 import {
   type IdentityHeaderRecon,
   type ReconstructedRecord,
@@ -48,11 +42,11 @@ import {
   readIdentityTail,
   IDENTITY_HEAD_BYTES,
 } from "./session-reconstructor.ts";
-import type { SubagentClosedReason, SubagentStatus, SubagentOrigin, ZcodeTranscriptRef } from "../domain/subagent-types.ts";
+import type { SubagentClosedReason, SubagentStatus, SubagentOrigin } from "../domain/subagent-types.ts";
 import type { SubagentState, SubagentTurnFacts } from "../domain/subagent-model.ts";
 import type { SubagentView, SubagentLastTurnView } from "../assembly/types.ts";
 import { CLOSED_REASONS as CLOSED_REASON_LIST, TURN_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
-import { isZcodeTranscriptRef, isValidStopReason } from "../domain/subagent-model.ts";
+import { isValidStopReason } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -74,7 +68,10 @@ function modelOrUndefined(v: string | undefined): string | undefined {
 
 /** 缓存校验戳（mtime+size 双因子——append-only jsonl 必变 size；sidecar 覆盖写必变 mtime）。 */
 export interface Stamp {
+  /** 兼容既有 number 毫秒字段（SidecarMatrix.jsonlMtimeMs 等展示/外部契约消费）；新鲜度比较一律用 mtimeNs。 */
   mtimeMs: number;
+  /** 纳秒精度 mtime（bigint）：内存新鲜度比较唯一权威；严禁直接 JSON.stringify，持久化须转十进制字符串。 */
+  mtimeNs: bigint;
   size: number;
 }
 
@@ -274,23 +271,19 @@ export function collectV2EntryPairs(content: string): Map<string, V2EntryPair> {
 }
 
 /**
- * 引擎域回落（v2PairToRecord 拆出）：settled 条目字段优先，缺终态条目时回落
- * 运行日志的锚字段（条目契约不承载 engine/engineHandle/sessionFile——引擎定位
+ * 会话锚域回落（v2PairToRecord 拆出）：settled 条目字段优先，缺终态条目时回落
+ * 运行日志的锚字段（条目契约不承载 sessionFile——会话定位
  * 的权威源在运行态运行日志的锚槽位）。sessionFile 回落拒绝空串（旧事件写侧
  * 可能落 ""，与 modelOrUndefined 同款归一纪律）。
  */
 function v2EngineDomain(
   settled: SubagentSettledEntryData | undefined,
   anchor: SubagentEventAnchor | undefined,
-): Pick<SubagentView, "engine" | "engineHandle" | "sessionFile"> {
-  const engine = settled?.engine ?? anchor?.engine;
-  const engineHandle = settled?.engineHandle ?? anchor?.engineHandle;
+): Pick<SubagentView, "sessionFile"> {
   const sessionFile = settled?.sessionFile
     ?? (anchor?.sessionFile !== undefined && anchor.sessionFile !== "" ? anchor.sessionFile : undefined);
   return {
     sessionFile,
-    ...(engine !== undefined ? { engine } : {}),
-    ...(engineHandle !== undefined ? { engineHandle } : {}),
   };
 }
 
@@ -317,8 +310,8 @@ function v2SettledOutcome(
  * [登记 §3.3] v2 条目对 → SubagentView（entry 面重建）。
  *
  * 身份域取注册条目（缺注册条目的终态行不成实体——身份无所出，返回 null）；终局域取
- * 终态条目；运行态记录（无终态条目）的引擎域回落运行日志的锚槽位（条目契约
- * 不承载 engine/sessionFile，回落组装见 v2EngineDomain）。
+ * 终态条目；运行态记录（无终态条目）的会话锚域回落运行日志的锚槽位（条目契约
+ * 不承载 sessionFile，回落组装见 v2EngineDomain）。
  *
  * 缺省纪律：v2 条目契约不承载的字段（patchFile / worktree / round / closedReason /
  * batchFinalized / 详情域）一律缺席——与 runtime 派生视图 projectV2Subagent 同口径，
@@ -348,7 +341,7 @@ export function v2PairToRecord(
     task: registered.task,
     slug: registered.slug,
     // [v13.1 波 7 收编登记] status = v2 条目定界派生（「有终态条目 → idle，无 →
-    // running」）：输入域 = v2 条目（无事件流的重建面——entry-only / zcode），事件流
+    // running」）：输入域 = v2 条目（无事件流的重建面——entry-only），事件流
     // 在场时由 fold.status 投影定态（subagent-status-projection 唯一派生点），两域边界
     // 语义等价性由 subagent-status-projection.test.ts 的跨域对拍测试机检（同数据上
     // 「settled 在场」⟺「fold settled 在场」→ 同值 idle/running）。本函数是条目域
@@ -372,58 +365,33 @@ export function v2PairToRecord(
 
 
 
-/**
- * [U7 / §3.2.6] 子代理的 zcode 锚（cold-lookup transcriptAnchorOf 派生单点的 zcode
- * 筛选形态——显式 transcriptRef 优先 / engineHandle.sessionRef 单源）。pi 子代理恒
- * undefined（sessionFile 载体在，锚分派的 pi 路径优先）。
- */
-export function zcodeRefOf(record: SubagentState): ZcodeTranscriptRef | undefined {
-  const anchor = transcriptAnchorOf(record);
-  return anchor !== undefined && isZcodeTranscriptRef(anchor) ? anchor : undefined;
-}
 
-/** 未知 JSON 的 plain-object 判定（isEngineHandleShape / isValidModelOverrideShape
- *  读侧形状检查的公共口径——数组与 null 不算对象）。 */
 function isPlainObjectShape(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** engineHandle entry 值的运行时 guard（未知 JSON 不裸收；形状与 runtime 读侧
- *  subagent-engine-history 的 extractRecordEngineHandle 检查语义对齐：sessionRef
- *  值全 string 才收；[引擎运行日志退役] eventsPath 判据删除（存量记录含该键结构化忽略）。
- */
-export function isEngineHandleShape(
-  v: unknown,
-): v is { sessionRef: Record<string, string> } {
-  if (!isPlainObjectShape(v)) return false;
-  // [Batch C-8] poolKey 检查删除：池退役后恒 'shared'，存量磁盘 engineHandle 的
-  // poolKey 键读侧自然忽略（多余 JSON 键无害），不再是定位符完整性判据。
-  if (!isPlainObjectShape(v.sessionRef)) {
-    return false;
-  }
-  for (const value of Object.values(v.sessionRef)) {
-    if (typeof value !== "string") return false;
-  }
-  return true;
-}
+/** ns→ms 换算常量：bigint 版供 mtimeNs 整除/取余（大数不丢尾位）；number 版供余数折算小数 ms。 */
+export const NS_PER_MS = 1_000_000;
+export const NS_PER_MS_BIGINT = 1_000_000n;
 
-
-// ============================================================
-// 戳工具与 sidecar 读取
-// ============================================================
-
-/** stat 戳（不存在 → null）。 */
 export function statStamp(p: string): Stamp | null {
   try {
-    const s = fs.statSync(p);
-    return { mtimeMs: s.mtimeMs, size: s.size };
+    const s = fs.statSync(p, { bigint: true });
+    // mtimeMs 与 manifest-store / sessions-index 的 number statSync().mtimeMs 逐位对齐：
+    // Node number stat = 整数 ms + 余数 ns/1e6（先拆再除避免大数除法丢尾位精度），Bun number stat 截断为整数 ms。
+    // 新鲜度主比较用 mtimeNs；mtimeMs 仅供 SidecarMatrix / manifest.eventsStamp / index mtimeMs 数值契约。
+    const wholeMs = Number(s.mtimeNs / NS_PER_MS_BIGINT);
+    const mtimeMs = process.versions.bun !== undefined
+      ? wholeMs
+      : wholeMs + Number(s.mtimeNs % NS_PER_MS_BIGINT) / NS_PER_MS;
+    return { mtimeMs, mtimeNs: s.mtimeNs, size: Number(s.size) };
   } catch {
     return null;
   }
 }
 
 export function sameStamp(a: Stamp, b: Stamp): boolean {
-  return a.mtimeMs === b.mtimeMs && a.size === b.size;
+  return a.mtimeNs === b.mtimeNs && a.size === b.size;
 }
 
 /** SubagentClosedReason 合法值集合（binding 快照 closedReason 校验用：外部损坏/手写垃圾内容 → 视为缺失）。
@@ -605,7 +573,9 @@ export function projectFoldToLight(
 /**
  * [subagent-observability §3.3.6] 回合落定事件 → lastTurn 读模型（fold 重建路径与
  * fold 直查通道共用的纯派生单点）。result 取落定事件 resultSummary 摘要锚（空串 =
- * 无文本输出——§3.3.3 空正文语义）；turns 取事件累计回合数快照；事实字段（engineStopReason/failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
+ * 无文本输出——§3.3.3 空正文语义）；turns 取事件累计回合数快照；stopReason 经
+ * TURN_TERMINAL_STOP_REASONS 过滤（legacy completed/failed 回落值不进读模型）；
+ * 其余事实字段（failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
  * undefined = fold 缺席或无回合落定（从未收尾 / 存量旧事件）。
  */
 export function lastTurnFromFold(
@@ -614,7 +584,7 @@ export function lastTurnFromFold(
   const receipt = fold?.turnReceipt;
   if (receipt === undefined) return undefined;
   return {
-    ...(receipt.engineStopReason !== undefined ? { engineStopReason: receipt.engineStopReason } : {}),
+    ...(isTurnTerminalStopReason(receipt.stopReason) ? { stopReason: receipt.stopReason } : {}),
     ...(receipt.failure !== undefined ? { failure: receipt.failure } : {}),
     ...(receipt.promptDisposition !== undefined ? { promptDisposition: receipt.promptDisposition } : {}),
     ...(receipt.resultSummary !== undefined ? { result: receipt.resultSummary } : {}),
@@ -935,8 +905,7 @@ export function buildRecord(
  *  旧 status 三态是 session-reader 直读的派生视图字段（永久保留），新字段是内部权威
  *  词汇的写侧过渡锚（D5 词汇全景①③并存）。[U2 两态] 内部权威词汇无 closed——
  *  终态化后的 executionStatus = idle（closedReason 遗留位区分死因）。
- *  [U8 / B-restart] engine/engineHandle 域随终态派生视图下行（zcode 终态子代理的
- *  manifest 兜底锚，与 derived/batch 派生视图同域）。 */
+ *  sessionFile 锚随终态派生视图下行（与 derived/batch 派生视图同域）。 */
 export function terminalManifestRecord(record: SubagentState): SubagentManifest {
   return {
     id: record.id,
@@ -952,9 +921,7 @@ export function terminalManifestRecord(record: SubagentState): SubagentManifest 
     task: record.task,
     slug: record.slug,
     model: record.model,
-    engine: record.engine,
-    engineHandle: record.engineHandle,
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随终态派生视图下行（与 derived 派生视图同域）。
+    
     ...(record.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
     ...(record.stepIndex !== undefined ? { stepIndex: record.stepIndex } : {}),
@@ -1005,8 +972,8 @@ function legacyManifestStatusFields(
  * [U2 两态桥接] 旧 status 三态派生收尾 legacyManifestStatusFields 单点：
  * settleSession 的回合之间 idle（无 closedReason）与 settleOut 的收尾子代理
  * 如实映射 legacy "running"（session-reader 视角的活跃成员，§3.2.8 下行映射）。
- * [U8 / B-restart] engine/engineHandle 域下行（zcode 子代理重启可见性兜底——
- * manifest 源派生视图据此恢复引擎身份与锚）。
+ * sessionFile 锚下行（子代理重启可见性兜底——
+ * manifest 源派生视图据此恢复会话锚）。
  */
 export function derivedManifestRecord(rec: SubagentView): SubagentManifest {
   return {
@@ -1023,10 +990,8 @@ export function derivedManifestRecord(rec: SubagentView): SubagentManifest {
     task: rec.task,
     slug: rec.slug,
     model: rec.model,
-    engine: rec.engine,
-    engineHandle: rec.engineHandle,
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随派生视图下行（manifest 源反查 parentRunId
-    // 是 run 级全切成员清单的可见性键；zcode 成员的 manifest 兜底载体缺它即漏成员）。
+    
+    
     ...(rec.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(rec.parentRunId !== undefined ? { parentRunId: rec.parentRunId } : {}),
     ...(rec.stepIndex !== undefined ? { stepIndex: rec.stepIndex } : {}),
@@ -1048,8 +1013,7 @@ export function derivedManifestRecord(rec: SubagentView): SubagentManifest {
  *  [U8 / §3.2.8 双写回读] executionStatus（两态权威词）在场且合法时优先——旧三态
  *  status 只是 session-reader 下行派生视图，settle 产物（legacy running + idle）按
  *  权威词读回 idle；旧 manifest（无 executionStatus）回落 mapManifestStatus。
- *  [U8] engine 域回读（manifest 持久化锚的读侧半边）：zcode manifest 孤儿恢复引擎身份（engineHandle 经 isEngineHandleShape
- *  检查，未知 JSON 不裸收）。 */
+ *  sessionFile 锚回读（manifest 持久化锚的读侧半边，未知 JSON 不裸收）。 */
 export function manifestToSubagent(m: SubagentManifest): SubagentView | null {
   const status = manifestStatusToExecution(m);
   if (status === null) return null;
@@ -1075,10 +1039,8 @@ export function manifestToSubagent(m: SubagentManifest): SubagentView | null {
     result: undefined,
     error: undefined, // closed 统一终态，不再按 status 区分 error 字段
     sessionFile: m.sessionFile,
-    engine: m.engine,
-    engineHandle: isEngineHandleShape(m.engineHandle) ? m.engineHandle : undefined,
-    // [H2 W1 / D3 缺陷五] 来源身份回读（旧 manifest 无字段 → undefined = tool 语义，
-    // 与 entry/内存源派生视图同形——manifest 源反查 collectRecordsByParentRunId 不再漏成员）。
+    
+    
     ...(m.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(typeof m.parentRunId === "string" && m.parentRunId !== "" ? { parentRunId: m.parentRunId } : {}),
     ...(typeof m.stepIndex === "number" ? { stepIndex: m.stepIndex } : {}),
@@ -1127,19 +1089,16 @@ export function recordToSubagent(r: SubagentState): SubagentView {
     // 键名而未拦截（真实 JSONL 丢 undefined 值），故 schema 测试改为序列化后断言。
     // [review round2] worktree 隔离标志：内存源有 handle 或跨重启重建带 hadWorktree 均为 true。
     worktree: r.worktreeHandle !== undefined || r.hadWorktree === true,
-    engine: r.engine,
-    // U2：engineHandle 经 entry 持久化（register/archive 双写点均经本派生视图），无则 undefined 自然省略
-    engineHandle: r.engineHandle,
-    // [B4 已删除字段] batchFinalized 派生视图持久化透传随退役删除（无写点、存量标注
-    // 不再随 register/archive entry 复写上浮）；旧 entry 残留键读侧自然忽略零迁移。
-    // [modeless 波3] collectMode 派生视图随字段消亡删除。
-    // [H2 W1] 来源身份两字段的持久化通路 = v2 注册条目（toRegisteredEntryData 直取）
-    // + binding 身份域单源（identityBindingPayload）+ 事件流 fold 重建；漏载荷则
-    // entry 无 origin，重启后重建链拿不到来源、D1 派生视图过滤全失效（同型先例：H1 U5
-    // 缺字段事故）。
-    // [W0 / D1] stepIndex 同族随派生视图持久化——漏派生则 entry 恒无 stepIndex（run 视图
-    // 关联键静默缺失）。undefined 经 JSON.stringify 自然缺省，存量子代理序列化字节
-    // 不变（零迁移）。
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
     origin: r.origin,
     parentRunId: r.parentRunId,
     stepIndex: r.stepIndex,
@@ -1222,7 +1181,7 @@ function turnFactsFromReceipt(
   idle: NonNullable<SubagentEventFoldState["turnReceipt"]>,
 ): SubagentTurnFacts {
   return {
-    ...(isTurnTerminalStopReason(idle.engineStopReason) ? { engineStopReason: idle.engineStopReason } : {}),
+    ...(isTurnTerminalStopReason(idle.stopReason) ? { stopReason: idle.stopReason } : {}),
     ...(idle.failure !== undefined ? { failure: idle.failure } : {}),
     ...(idle.promptDisposition !== undefined ? { promptDisposition: idle.promptDisposition } : {}),
     // [F1-46] 落定回合结束回合数随水合恢复（live 值下一回合会推进，回落会漂移上一回合落定）。

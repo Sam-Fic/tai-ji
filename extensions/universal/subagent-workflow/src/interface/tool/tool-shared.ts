@@ -27,7 +27,7 @@ import { Text } from "@earendil-works/pi-tui";
 
 import type { GuiComponent, GuiContext, GuiRenderResult } from "@zhushanwen/extension-protocol";
 import { guiResult, isGuiCapable } from "@zhushanwen/extension-protocol";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { renderTextFallback } from "../format/format.ts";
 
 /** renderResult 回调的宽入参形态（content 可缺省，由 renderTextFallback 兜底）。 */

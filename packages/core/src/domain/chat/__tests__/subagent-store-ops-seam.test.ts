@@ -9,8 +9,8 @@
  *   不记（live toolResult 可回填）、modelSwitch 记 lastModel 基线
  * - store 级 stream ops 接缝（装配面逐条触达）：applySubagentStreamState /
  *   requestSubagentStreamState（在途去重 + 失败保持失步态）/ sealSubagentStream /
- *   markSubagentStreamDegraded / isSubagentStreamDegraded / clearSubagentChunkState
- *   （全会清 + 定向清 + 缺席 id 早退）
+ *   resyncSubagentStream（空洞收敛：清中间态 + 历史重拉）/
+ *   clearSubagentChunkState（全会清 + 定向清 + 缺席 id 早退）
  *
  * 运行：cd packages/core && npx vitest run src/domain/chat/__tests__/subagent-store-ops-seam.test.ts
  */
@@ -213,27 +213,113 @@ describe('store 级 stream ops 接缝（装配面触达）', () => {
     expect(store.getMessages(VID)).toHaveLength(0) // ≤ 水位丢弃（不复活定稿内容）
   })
 
-  it('sealSubagentStream 定稿水位单调；markDegraded / isDegraded 写读同位；clear 两形态', () => {
+  it('sealSubagentStream 定稿水位单调；clear 两形态', () => {
     const { store } = sut
     store.sealSubagentStream(VID, 'bg-1', 3)
     store.sealSubagentStream(VID, 'bg-1', 1) // 单调：不回退
     expect(store.testInternals._chunkPartitionsForTest.get(VID)!.get('bg-1')!.sealedMsgSeq).toBe(3)
 
-    expect(store.isSubagentStreamDegraded(VID, 'bg-1')).toBe(false)
-    store.markSubagentStreamDegraded(VID, 'bg-1')
-    expect(store.isSubagentStreamDegraded(VID, 'bg-1')).toBe(true)
-
     // 定向清（缺席 id 早退：分区保留，不产生新分区副作用）
     store.clearSubagentChunkState(VID, 'ghost-id')
     expect(store.testInternals._chunkPartitionsForTest.get(VID)!.get('bg-1')).toBeDefined()
     store.clearSubagentChunkState(VID, 'bg-1')
-    // 内层清空时外层分区一并删除（chunkPartitions.delete(virtualId)，降级读口随分区消失回落）
+    // 内层清空时外层分区一并删除（chunkPartitions.delete(virtualId)）
     expect(store.testInternals._chunkPartitionsForTest.get(VID)).toBeUndefined()
-    expect(store.isSubagentStreamDegraded(VID, 'bg-1')).toBe(false) // 分区删除读口回落
 
     //全会清（subagentId 缺省）
-    store.markSubagentStreamDegraded(VID, 'bg-2')
     store.clearSubagentChunkState(VID)
     expect(store.testInternals._chunkPartitionsForTest.get(VID)).toBeUndefined()
+  })
+
+  it('[subagent-live-stream-resync] resyncSubagentStream：清 chunk 中间态（打字机残留移除）+ 历史重拉 thunk 恰一次', async () => {
+    let resyncCalls: Array<{ virtualId: string; subagentId: string }> = []
+    const resyncSut = makeStore({
+      subagentHistoryResync: (virtualId: string, subagentId: string) => {
+        resyncCalls.push({ virtualId, subagentId })
+        return Promise.resolve([])
+      },
+    })
+    try {
+      const { store } = resyncSut
+      // 预置空洞前中间态：chunk 建打字机实体 + 失步缓冲
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 0, 'a')
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 2, 'x') // 失步入 buffer
+      expect(store.getMessages(VID)).toHaveLength(1)
+      expect(store.testInternals._chunkPartitionsForTest.get(VID)!.get('bg-1')!.buffer).toHaveLength(1)
+
+      store.resyncSubagentStream(VID, 'bg-1')
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.getMessages(VID)).toHaveLength(0) // 打字机残留移除（权威内容归重拉）
+      expect(store.testInternals._chunkPartitionsForTest.get(VID)!.get('bg-1')!.buffer).toHaveLength(0)
+      expect(resyncCalls).toEqual([{ virtualId: VID, subagentId: 'bg-1' }])
+    } finally {
+      resyncSut.dispose()
+    }
+  })
+
+  it('[subagent-live-stream-resync] resyncSubagentStream：未注入 thunk 只清态不重拉（缺省装配安全）', () => {
+    const plain = makeStore()
+    try {
+      plain.store.applySubagentStreamChunk(VID, 'bg-1', 1, 0, 'a')
+      expect(() => plain.store.resyncSubagentStream(VID, 'bg-1')).not.toThrow()
+      expect(plain.store.getMessages(VID)).toHaveLength(0)
+    } finally {
+      plain.dispose()
+    }
+  })
+})
+
+describe('[review DG-1/BL-1] resync 历史重拉合并语义', () => {
+  function idlessAssistantEntry(text: string): PiEntry {
+    return {
+      type: 'message',
+      parentId: null,
+      timestamp: '2026-08-25T00:00:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text }], timestamp: 3000 },
+    } as PiEntry
+  }
+
+  it('BL-1：重拉种子保留在途 streaming 气泡，后续 delta 续写同一实体', () => {
+    const { store, dispose } = makeStore()
+    try {
+      store.seedSubagentHistory(VID, [userMsg('u1')])
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 0, '正在流')
+      // 第二次重拉（退出边界帧触发）回来时 streaming 气泡已在场：不得被整表替换抹掉
+      store.seedSubagentHistory(VID, [userMsg('u1'), assistantMsg('a1')])
+      const after = store.getMessages(VID)
+      expect(after.map((m) => m.status)).toEqual(['complete', 'complete', 'streaming'])
+      expect(after[2]!.content).toBe('正在流')
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 1, '续写')
+      expect(store.getMessages(VID)[2]!.content).toBe('正在流续写')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('DG-1：live entry 无 id（派生 e<N>）与历史 uuid 按内容签名去重，不重复插入', () => {
+    const { store, dispose } = makeStore()
+    try {
+      store.seedSubagentHistory(VID, [userMsg('u1')])
+      store.applySubagentEntries(VID, [idlessAssistantEntry('同一段产出')])
+      expect(store.getMessages(VID)).toHaveLength(2)
+      store.seedSubagentHistory(VID, [userMsg('u1'), assistantMsg('pi-a1', { content: '同一段产出' })])
+      const buffered = store.testInternals._entryStatesForTest.get(VID)!.state.messages
+      expect(buffered.map((m) => m.id)).toEqual(['u1', 'pi-a1'])
+    } finally {
+      dispose()
+    }
+  })
+
+  it('DG-1：重拉种子后迟到的无 id live entry 不重复插入（签名判重）', () => {
+    const { store, dispose } = makeStore()
+    try {
+      store.seedSubagentHistory(VID, [userMsg('u1'), assistantMsg('pi-a1', { content: '已落盘' })])
+      store.applySubagentEntries(VID, [idlessAssistantEntry('已落盘')])
+      expect(store.getMessages(VID).map((m) => m.id)).toEqual(['u1', 'pi-a1'])
+    } finally {
+      dispose()
+    }
   })
 })

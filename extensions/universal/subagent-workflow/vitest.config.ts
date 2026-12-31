@@ -33,7 +33,7 @@ export default taijiTestConfig({
       { find: "@earendil-works/pi-tui", replacement: path.resolve(__dirname, "mocks/pi-tui.ts") },
       { find: "typebox/value", replacement: path.resolve(__dirname, "../../../node_modules/typebox/build/value/index.mjs") },
       { find: "typebox", replacement: path.resolve(__dirname, "../../../node_modules/typebox/build/index.mjs") },
-      { find: "@zhushanwen/pi-structured-output", replacement: path.resolve(__dirname, "../structured-output/src/index.ts") },
+      { find: "@zhushanwen/pi-base-tools", replacement: path.resolve(__dirname, "../base-tools/src/structured-output/index.ts") },
       // [B-2/D3] 壳测试引 core `__tests__` helpers 走此 alias（绝对路径前缀重写，
       // 不经 package.json exports，删 `./*` 通配后仍可用；helpers 物理零移动——
       // 保持在 core src/<域>/__tests__/ 就位，闭包检查豁免范围不变）。

@@ -59,6 +59,15 @@ function assistantEntry(
   };
 }
 
+/** user message entry（末 user 后窗口边界测试用）。 */
+function userEntry(text: string, opts: { ts?: number } = {}): unknown {
+  return {
+    type: "message", id: `u-${Math.random().toString(36).slice(2, 8)}`, parentId: "id-1",
+    timestamp: new Date(opts.ts ?? 900).toISOString(),
+    message: { role: "user", content: [{ type: "text", text }], timestamp: opts.ts ?? 900 },
+  };
+}
+
 /** toolResult message entry。 */
 function toolResultEntry(toolCallId: string, toolName: string, opts: { isError?: boolean; parentId?: string; text?: string } = {}): unknown {
   return {
@@ -141,6 +150,37 @@ describe("reconstructFromFile", () => {
       expect(rec!.turns).toHaveLength(2);
       expect(rec!.turnCount).toBe(2);
       expect(rec!.result).toBe("first\n\nsecond");
+    });
+
+    it("多轮续聊：result 只含末 user 后 assistant 文本（不混旧轮），turns/tokens 统计仍全量", () => {
+      writeJsonl([
+        headerLine(),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
+        userEntry("第一轮", { ts: 500 }),
+        assistantEntry([{ type: "text", text: "第一轮回答" }], { ts: 1000 }),
+        userEntry("第二轮", { ts: 1500 }),
+        assistantEntry([{ type: "text", text: "第二轮回答一" }], { ts: 2000 }),
+        assistantEntry([{ type: "text", text: "第二轮回答二" }], { ts: 3000 }),
+      ]);
+      const rec = reconstructFromFile(filePath);
+      expect(rec!.result).toBe("第二轮回答一\n\n第二轮回答二");
+      // 统计不随窗口收窄（turns / totalTokens 仍全量）
+      expect(rec!.turns).toHaveLength(3);
+      expect(rec!.turnCount).toBe(3);
+      expect(rec!.totalTokens).toBe(90);
+    });
+
+    it("单轮含前置 user：result 与无 user 全量拼接逐字节一致", () => {
+      writeJsonl([
+        headerLine(),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
+        userEntry("唯一一轮", { ts: 500 }),
+        assistantEntry([{ type: "text", text: "first" }], { ts: 1000 }),
+        assistantEntry([{ type: "text", text: "second" }], { ts: 2000 }),
+      ]);
+      const rec = reconstructFromFile(filePath);
+      expect(rec!.result).toBe("first\n\nsecond");
+      expect(rec!.turnCount).toBe(2);
     });
 
     it("空正文（无 text block）→ result 空串保真（§3.3.3 空正文语义：空串 = 无文本输出，非异常）", () => {

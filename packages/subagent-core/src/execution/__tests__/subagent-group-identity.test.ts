@@ -145,7 +145,7 @@ describe("M1 fold → 重建链（identityFromFold / buildRecord）", () => {
   });
 
   it("buildRecord（轻量装配路径）→ 视图 groupId 带出 / 缺席", () => {
-    const stamps = { jsonl: { mtimeMs: 1, size: 1 }, binding: { mtimeMs: 1, size: 1 } };
+    const stamps = { jsonl: { mtimeMs: 1, mtimeNs: 1_000_000n, size: 1 }, binding: { mtimeMs: 1, mtimeNs: 1_000_000n, size: 1 } };
     const withGroup = buildFileCacheEntry(
       identityFromFold(foldOf(makeCreatedEvent("sa-1", { groupId: "g1" })), "/tmp/sa-1.jsonl")!,
       "/tmp/sa-1.jsonl",

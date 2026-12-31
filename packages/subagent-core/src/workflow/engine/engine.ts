@@ -15,6 +15,7 @@ import { parseResourceMeta } from "../../shared/meta-parser.ts";
 import { WorkflowOpError } from "../application/errors.ts";
 import type { RunViewInput } from "../application/run-view.ts";
 import { deriveRunView, type ModelPricingLookup } from "../application/run-view.ts";
+import { parseStaticDag } from "../dag/parse-static-dag.ts";
 import { createdAtOf, deriveWorkflowName } from "../domain/derive.ts";
 import { generateWorkflowRunId, isWorkflowRunId } from "../domain/ids.ts";
 import { createReplayReleaseState } from "../domain/replay-order.ts";
@@ -109,7 +110,7 @@ export class WorkflowEngine {
         { reason: "meta_invalid" },
       );
     }
-    const violations = checkScriptStatic(input.scriptSource);
+    const violations = await checkScriptStatic(input.scriptSource);
     if (violations.length > 0) {
       throw new WorkflowOpError(
         "invalid_script",
@@ -425,6 +426,8 @@ export class WorkflowEngine {
       artifactsDir: workflowRunSpillDir(mainSessionId, this.dataDir),
       runLogPath: workflowRunLogPath(mainSessionId, run.runId, this.dataDir),
       ...(this.pricing !== undefined ? { pricing: this.pricing } : {}),
+      // 引擎路径按 RPC 次解析（低频查询面）；高频面板路径由 runtime 投影在冷读点算一次。
+      dag: parseStaticDag(run.spec.scriptSource),
     };
     return deriveRunView(input);
   }
