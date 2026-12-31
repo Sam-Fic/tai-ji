@@ -48,7 +48,7 @@ import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import type { DiscoveryRoot, HostServices, ResourceSource } from "@zhushanwen/subagent-core";
 import type { LogLevel } from "@zhushanwen/subagent-core";
 import type { NotifyDomainPorts } from "@zhushanwen/subagent-core";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage, getExtensionsRootEnv } from "@zhushanwen/pi-ext-guards";
 
 // ── taiji 设置页 agent 扫描目录（agent-dir-bridge） ──
 
@@ -137,6 +137,20 @@ function discoveryAgentRoots(): DiscoveryRoot[] {
  *     成立（异常布局/解析器不可用）才降级为不注入并 warn。
  */
 export function corePackageNpmRoot(moduleUrl: string = import.meta.url): string | undefined {
+  // env 资源根（Pi-Bolt AOT 烘焙路径 → 运行时资源根 override）：命中优先于
+  // require.resolve——AOT 编译后依赖被 inline，resolve 解析链不可用，运行时以 env
+  // 指定的 staged scope 根直接作 npm 槽根（其下 pi-subagent-workflow/{workflows,agents}
+  // 由 bundle-extensions.mjs 随包拷贝；builtinWorkflowsRoot / agent 扫描消费
+  // <root>/pi-subagent-workflow/{workflows,agents}）。两目录均缺失（独立 pi /
+  // 源码形态）不命中，走下方 require.resolve → staged 回退链，语义不变。
+  const envRoot = getExtensionsRootEnv();
+  if (
+    envRoot !== undefined &&
+    (existsSync(join(envRoot, "pi-subagent-workflow", "workflows")) ||
+      existsSync(join(envRoot, "pi-subagent-workflow", "agents")))
+  ) {
+    return envRoot;
+  }
   try {
     // createRequire 锚定本模块（jiti 加载器下 import.meta.url 可用；不可用则随
     // catch 降级）。require.resolve 沿 pi-sw 自身的依赖解析链——workspace 与发布态

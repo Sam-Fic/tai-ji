@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 // getBashParser 本就是 async + 首调初始化，改函数内动态 import 后 esbuild 把它拆到
 // 独立 chunk，只在首次 getBashParser() 时加载。类型用 import type（零运行时代价）。
 import type { Parser } from "web-tree-sitter";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { extensionPackageDirFromEnv, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 const logger = getLogger("pi-permission/ast");
@@ -62,6 +62,18 @@ export interface WasmPaths {
  * 未命中则 fallback 到 nodeRequire.resolve（开发期 dev-link，源码 node_modules 完整）。
  */
 export function resolveWasmPaths(): WasmPaths {
+	// env 资源根（Pi-Bolt AOT 烘焙路径 → 运行时资源根 override）：staged scope 根下
+	// 本包目录内两 wasm 都在场才命中；缺失（独立 pi / 源码形态）或不对称（只一个在）
+	// 回退下方 bundle/require 现逻辑，判定口径与 bundle 分支一致（双在场才返回）。
+	const envPkgDir = extensionPackageDirFromEnv("pi-permission");
+	if (envPkgDir !== undefined) {
+		const envBashWasm = join(envPkgDir, "tree-sitter-bash.wasm");
+		const envRuntimeWasm = join(envPkgDir, "web-tree-sitter.wasm");
+		if (existsSync(envBashWasm) && existsSync(envRuntimeWasm)) {
+			return { bashWasmPath: envBashWasm, runtimeWasmDir: envPkgDir };
+		}
+	}
+
 	// bundle 模式：bundle 后 wasm 与 index.js 同目录（bundle-extensions.mjs 拷贝至此）。
 	// 查两个 wasm 都存在才返回，避免不对称 guard（bash.wasm 在但 web-tree-sitter.wasm
 	// 缺失时 emscripten locateFile 会失败，虽 fail-closed 但不如入口 guard 显式拦截）。

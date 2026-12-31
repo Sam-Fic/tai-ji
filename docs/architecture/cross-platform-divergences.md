@@ -389,6 +389,14 @@
 - **判定**：接受。轮询的 stat 扫描只可能迟到、不可能丢失：watch 范围 = scan 范围（少量 skill 小目录），单轮 readdir+stat 开销可忽略；检测延迟上界 = interval + DEBOUNCE_MS ≈ 1.8s，远小于真实 skill 变更的感知粒度；stat 不占 fd，不重蹈 2026-07-22 EMFILE 事故。平台判定收敛在 `WATCH_OPTIONS` 单点（全局 + 项目级 watcher 的唯一配置出口），挂载方不判断平台。契约回归检查 = `packages/runtime/test/skill-registry-watcher-real.test.ts`（W5a/W5b「新建子目录必触发 rescan」）。
 - **退役条件**：chokidar 恢复 native fsevents 绑定或 libuv fs.watch 修复负载下「新建子目录」事件丢失，届时 darwin 恢复原生事件，删除本条与对应白名单条目。
 
+
+### 8.7 Pi-Bolt 构建/打包管线平台分支（build-tool）
+
+- **差异**：`scripts/pi-bolt/build.mjs` 与 `package.mjs` 读取宿主 `process.platform`/平台字面量（darwin/linux/win32）选择 Pi-Bolt toolchain 目标与 npm 平台包布局；Pi-Bolt 只支持宿主原生构建，不具备交叉编译。
+- **根因**：构建期工具链约束（`build-pi.sh` 使用宿主 Bun runtime 编译、`package.mjs` 按 `@zhushanwen/pi-binary-<platform>-<arch>` 既有命名落盘），与运行时平台能力位无关。
+- **判定**：接受；豁免仅限 `scripts/pi-bolt/*` 的 `process-platform` / `platform-literal` 两种模式（`.githooks/check_platform_divergences.py` 登记），不进入任何应用运行时模块。Windows 宿主 Bolt 编译待 PowerShell 构建路径补丁验证前不走此管线（fallback 由官方 Pi 承载）。
+- **退役条件**：Pi-Bolt 支持交叉编译或统一为平台无关构建描述时删除本条与白名单条目。
+
 ### 8.6 fs.watch filename 分隔符约定（os-convention）
 
 - **差异**：Windows 的 `fs.watch` 回调 `filename` 用反斜杠（`src\lib\a.ts`）分隔；POSIX（darwin / linux）用斜杠，且 `\` 是合法文件名字符——`a\b.txt` 是真实存在的单层文件名。

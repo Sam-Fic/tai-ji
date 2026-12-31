@@ -42,7 +42,7 @@ import type {
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { getProcessStartTimeSec, isPidAlive } from "@zhushanwen/extension-protocol/background-task";
 import { Type } from "typebox";
-import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { isRecord, extensionPackageDirFromEnv, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { truncateCommand } from "./background/command-display.ts";
@@ -370,6 +370,13 @@ async function runWrappedForegroundExecute(
  * 不依赖脚本已存在——真 wrapper 缺失在执行期 exit 127 显性暴露，fail-fast 可见）。
  */
 export function resolveFgWrapScriptPath(): string {
+	// env 资源根（Pi-Bolt AOT 烘焙路径 → 运行时资源根 override）：staged scope 根下
+	// 本包 bin/taiji-fg-wrap 在场才命中；缺失回退下方双形态探测，语义不变。
+	const envPkgDir = extensionPackageDirFromEnv("pi-base-tool-enhance");
+	if (envPkgDir !== undefined) {
+		const envForm = join(envPkgDir, "bin", "taiji-fg-wrap");
+		if (existsSync(envForm)) return envForm;
+	}
 	const bundleForm = fileURLToPath(new URL("./bin/taiji-fg-wrap", import.meta.url));
 	if (existsSync(bundleForm)) return bundleForm;
 	return fileURLToPath(new URL("../bin/taiji-fg-wrap", import.meta.url));

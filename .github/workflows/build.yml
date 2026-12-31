@@ -320,7 +320,8 @@ jobs:
           # 锚定版本取应用实际打包的共享常量，不取 node_modules 的 pi 版本：
           # 首启下载按该常量请求平台包，常量与 registry 不一致时必须在这里 404 失败。
           PI_VERSION=$(node --input-type=module -e "import { PI_VERSION } from './packages/shared/src/pi-distribution.ts'; console.log(PI_VERSION)")
-          node scripts/pi-dist/registry-anchor.mjs "$PI_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
+          PACKAGE_VERSION=$(node -p "require('./apps/electron/package.json').version")
+          node scripts/pi-dist/registry-anchor.mjs "$PACKAGE_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
 
       - name: Generate manifest
         shell: bash

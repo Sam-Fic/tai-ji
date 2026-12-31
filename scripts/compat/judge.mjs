@@ -259,10 +259,13 @@ async function verifyPiAnchorEntries(manifest, registry = 'https://registry.npmm
   if (typeof manifest.piVersion !== 'string' || manifest.piAssets === null || typeof manifest.piAssets !== 'object') {
     throw new CompatError('COMPAT_PI_ANCHOR_MISMATCH', 1, ['invalid-pi-fields'])
   }
+  // 平台包版本 = Taiji app 版本（manifest.version）；manifest.piVersion 仍是上游 Pi 版本
+  // （旧 manifest 无 version 字段时回退 piVersion，保持历史夹具/锚点兼容）。
+  const packageVersion = typeof manifest.version === 'string' ? manifest.version : manifest.piVersion
   for (const [platformArch, asset] of Object.entries(manifest.piAssets)) {
     let metadata
     try {
-      const response = await fetch(`${registry.replace(/\/$/, '')}/@zhushanwen/pi-binary-${platformArch}/${manifest.piVersion}`, { signal: AbortSignal.timeout(30_000) })
+      const response = await fetch(`${registry.replace(/\/$/, '')}/@zhushanwen/pi-binary-${platformArch}/${packageVersion}`, { signal: AbortSignal.timeout(30_000) })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       metadata = await response.json()
     } catch (error) {
@@ -270,7 +273,7 @@ async function verifyPiAnchorEntries(manifest, registry = 'https://registry.npmm
     }
     // 双形态兼容：registry 版本端点返回版本文档（顶层 dist，npmjs）或 packument
     // （versions[version].dist，镜像）——与 registry-anchor.mjs 的解析对齐
-    const integrity = metadata?.dist?.integrity ?? metadata?.versions?.[manifest.piVersion]?.dist?.integrity
+    const integrity = metadata?.dist?.integrity ?? metadata?.versions?.[packageVersion]?.dist?.integrity
     if (integrity !== asset.integrity) throw new CompatError('COMPAT_PI_ANCHOR_MISMATCH', 1, [`pi:${platformArch}`])
   }
 }

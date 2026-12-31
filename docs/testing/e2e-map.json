@@ -10383,6 +10383,22 @@
       "owner": "scripts/",
       "authority": "scripts/check-log-level-ssot.mjs",
       "note": "R2 态：规则本体在代码单源（SDK logger.ts 的 LogLevel 联合；四处副本对拍约束见脚本头注释），pre-commit 接线在 .githooks/install-hooks.sh 日志级别词表段，不设独立 SKIP_* 开关。单测（--root fixture × spawnSync）覆盖四处各自漂移红 / 缺声明红 / 集合顺序无关绿，证明检查非恒绿。"
+    },
+    {
+      "id": "E2E-PIBOLT-01",
+      "summary": "Pi-Bolt AOT 构建/打包工具箱（scripts/pi-bolt/{build,package}.mjs）：官方 Pi 源码 + Pi-Bolt toolchain/runtime 构建 base/bundle AOT，复用 base revision，npm 平台 tarball 打包；真实 AOT 构建与 RPC smoke 由发布工作流/手动执行",
+      "scope": ["scripts/pi-bolt/**"],
+      "layer": "L1",
+      "assets": [
+        { "kind": "script", "ref": "scripts/pi-bolt/build.mjs" },
+        { "kind": "script", "ref": "scripts/pi-bolt/package.mjs" }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/pi-bolt/build.mjs --help && node scripts/pi-bolt/package.mjs --help",
+      "owner": "scripts/pi-bolt",
+      "authority": "scripts/pi-bolt/README.md",
+      "note": "R2 态：构建工具箱本体（仓库不含 Pi 源码，真实构建在 CI/手动拉取官方 Pi 与 Pi-Bolt toolchain 后执行；本 rule 只登记小镇静态 CLI 冒烟与 diff 触发面）。实际 AOT 构建/RPC smoke 见 scripts/pi-bolt/README.md 与验证记录。"
     }
   ]
 }

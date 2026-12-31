@@ -21,6 +21,12 @@ export function piPackageName(platform: PiPlatform, arch: PiArch): string {
   return `@zhushanwen/pi-binary-${platform}-${arch}`
 }
 
+/** staged 扩展 scope 根的注入 env 键（Pi-Bolt AOT bundled 扩展的资源路径 fallback）。
+ *  契约两端：runtime 侧唯一写入点 = process-manager 的 spawn 注入链（值 = staged
+ *  extensions scope 根绝对路径）；扩展侧镜像同一字面量（extensions 包不 import
+ *  @taiji/shared，改键名须同步镜像处）。 */
+export const TAIJI_EXTENSIONS_ROOT_ENV = 'TAIJI_EXTENSIONS_ROOT'
+
 export type PiAssetAnchor = {
   integrity: string
   tarball: string

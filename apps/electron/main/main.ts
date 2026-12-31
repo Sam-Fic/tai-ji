@@ -462,8 +462,8 @@ if (gotSingleInstanceLock) {
 const settlePiBeforeRuntime = isDev || process.env.TAIJI_MOCK
   ? async (): Promise<void> => {}
   : createPiStartupGate({
-    isReady: () => hasInstalledPi(getDataDir(), PI_VERSION),
-    download: () => predownloadPi(getDataDir()),
+    isReady: () => hasInstalledPi(getDataDir(), app.getVersion()),
+    download: () => predownloadPi(getDataDir(), PI_VERSION, undefined, app.getVersion()),
   })
 
 /**
@@ -596,7 +596,7 @@ app.whenReady().then(async () => {
   // （用户裁决：pi 严格不进安装包）由 bootstrapMainWindow 在拉起 runtime 前下载，
   // 见 settlePiBeforeRuntime。dev 保持 resources/pi 查找链，不消费安装器 payload。
   if (!isDev) {
-    hydratePiFromInstaller(getDataDir(), process.resourcesPath)
+    hydratePiFromInstaller(getDataDir(), process.resourcesPath, app.getVersion())
     // 上个进程中断留下的下载 / 水合暂存目录：此刻没有进行中的安装
     removeStalePiStaging(getDataDir())
   }

@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, watch } from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
-import { PI_VERSION } from '@taiji/shared'
 import { getDataDir, getPiRuntimeCacheDir } from '@taiji/shared/paths'
 // IPC 地址公式是跨进程契约（main / pi-holder / runtime 三方），单源在 shared 子路径；
 // 禁止回到 4 级深相对路径直引 runtime infra 源码（rootDir 违例 + 双事实源劈叉）。
@@ -296,8 +295,8 @@ export class HolderSupervisor {
   }
 }
 
-export function currentPiBinarySha256(dataDir = getDataDir()): string {
-  const dir = getPiRuntimeCacheDir(dataDir, PI_VERSION)
+export function currentPiBinarySha256(dataDir = getDataDir(), packageVersion = app.getVersion()): string {
+  const dir = getPiRuntimeCacheDir(dataDir, packageVersion)
   const binary = existsSync(dir) ? readdirSync(dir).find(name => /^pi-(darwin|linux|windows)-/.test(name)) : undefined
   if (!binary) return createHash('sha256').update('').digest('hex')
   return createHash('sha256').update(readFileSync(path.join(dir, binary))).digest('hex')

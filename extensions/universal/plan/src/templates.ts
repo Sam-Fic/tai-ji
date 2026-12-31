@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { extensionPackageDirFromEnv } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +29,13 @@ export interface TemplateInfo {
  * scanTemplateDir 的存在性防御兜底（保持既有静默语义，不抛错）。
  */
 export function getBuiltinTemplateDir(): string {
+  // env 资源根（Pi-Bolt AOT 烘焙路径 → 运行时资源根 override）：staged scope 根下
+  // 本包 templates/ 在场才命中；缺失回退下方双形态探测，语义不变。
+  const envPkgDir = extensionPackageDirFromEnv("pi-plan");
+  if (envPkgDir !== undefined) {
+    const envForm = path.join(envPkgDir, "templates");
+    if (fs.existsSync(envForm)) return envForm;
+  }
   const bundleForm = path.resolve(__dirname, "templates");
   if (fs.existsSync(bundleForm)) return bundleForm;
   return path.resolve(__dirname, "..", "templates");

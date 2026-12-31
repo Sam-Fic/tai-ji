@@ -770,7 +770,7 @@ describe('升级前备齐清单声明的 pi', () => {
     })
     await handlers.get('update:install')!({}, {})
     expect(order).toEqual(['pi', 'install'])
-    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function))
+    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function), '0.9.0')
   })
 
   it('安装步补下 pi 时推进度：先 downloading，换装开始后转 replacing', async () => {
@@ -882,7 +882,7 @@ describe('升级前备齐清单声明的 pi', () => {
       getMainWindow: () => mockMainWindow as never,
     } as never)
     await expect(handlers.get('update:download')!({}, { version: '0.9.0' })).resolves.toEqual({ downloaded: true })
-    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function))
+    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function), '0.9.0')
     expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalledWith(expect.objectContaining({ version: '0.9.0' }), '/tmp/new.zip')
     emitPi?.(1024 * 1024, 2 * 1024 * 1024)
     expect(progressEvents()).toEqual([{ stage: 'downloading', percent: 35 }, { stage: 'downloading', percent: 50 }])

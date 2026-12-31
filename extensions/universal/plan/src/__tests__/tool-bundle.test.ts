@@ -30,6 +30,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { PLAN_SELF_REVIEW_MAX_BYTES, UI_FORM_MARKER } from "@zhushanwen/extension-protocol";
+import { EXTENSIONS_ROOT_ENV } from "@zhushanwen/pi-ext-guards";
 import { Text } from "@earendil-works/pi-tui";
 import { detectExecSkills } from "@zhushanwen/pi-exec-skills";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
@@ -1024,6 +1025,41 @@ describe("builtin source（双形态探测零改动沿用）", () => {
     for (const n of BUILTIN_TEMPLATE_NAMES) {
       expect(names).toContain(n);
     }
+  });
+});
+
+describe("builtin source（env 资源根 override：TAIJI_EXTENSIONS_ROOT）", () => {
+  let tplEnvSaved: string | undefined;
+
+  beforeEach(() => {
+    tplEnvSaved = process.env[EXTENSIONS_ROOT_ENV];
+  });
+
+  afterEach(() => {
+    if (tplEnvSaved === undefined) delete process.env[EXTENSIONS_ROOT_ENV];
+    else process.env[EXTENSIONS_ROOT_ENV] = tplEnvSaved;
+    tplAfterEach();
+  });
+
+  it("env 命中 + templates/ 在场 → 返回 env 包目录下的 templates（优先于双形态探测）", () => {
+    const envRoot = mkTplTmpDir("plan-env-root-");
+    const envTemplates = join(envRoot, "pi-plan", "templates");
+    writeTemplate(envTemplates, "env-root-only.md");
+    process.env[EXTENSIONS_ROOT_ENV] = envRoot;
+
+    expect(getBuiltinTemplateDir()).toBe(envTemplates);
+    // 消费端接线：内置源发现走 env 根（用户/项目源隔离注入，防真实 ~/.agents 干扰）
+    const templates = listTemplates({ userPlansDir: absentDir("user"), projectRoot: absentDir("proj") });
+    expect(templates.map((t) => t.name)).toEqual(["env-root-only"]);
+  });
+
+  it("env 命中但 templates/ 缺失 → 回退现双形态探测（不指向 env 根）", () => {
+    const envRoot = mkTplTmpDir("plan-env-root-absent-");
+    process.env[EXTENSIONS_ROOT_ENV] = envRoot;
+
+    const dir = getBuiltinTemplateDir();
+    expect(dir).not.toContain(envRoot);
+    expect(dir).not.toContain(join(envRoot, "pi-plan"));
   });
 });
 

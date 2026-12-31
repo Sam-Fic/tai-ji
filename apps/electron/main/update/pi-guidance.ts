@@ -32,18 +32,26 @@ let inFlight: { key: string; promise: Promise<InstalledPi> } | null = null
  * 不单飞时提示条的重试按钮会在自动下载进行中再起一个下载（v0.13.10 实测：两个下载并行，
  * 应用退出时在途的那个留下半截暂存目录）。进度回调只挂在首个调用上。
  */
-export function ensurePiInstalled(dataDir: string | undefined, version = PI_VERSION, onProgress?: PiProgress): Promise<InstalledPi> {
-  const key = `${dataDir ?? ''}|${version}`
+export function ensurePiInstalled(
+  dataDir: string | undefined,
+  version = PI_VERSION,
+  onProgress?: PiProgress,
+  packageVersion?: string,
+): Promise<InstalledPi> {
+  // version = 上游 pi 版本（引导文案/兼容语义）；packageVersion = 当前平台包版本（= Taiji app 版本，
+  // 每次 app release 重新构建 bundled 二进制）。未传 packageVersion 时保持旧口径（version 同值）。
+  const targetVersion = packageVersion ?? version
+  const key = `${dataDir ?? ''}|${version}|${targetVersion}`
   if (inFlight?.key === key) return inFlight.promise
-  const promise: Promise<InstalledPi> = ensurePiRuntime({ dataDir, version, onProgress }).finally(() => {
+  const promise: Promise<InstalledPi> = ensurePiRuntime({ dataDir, version: targetVersion, onProgress }).finally(() => {
     if (inFlight?.promise === promise) inFlight = null
   })
   inFlight = { key, promise }
   return promise
 }
 
-export function readPiGuidance(dataDir?: string): PiGuidance | null {
-  if (dataDir && hasInstalledPi(dataDir, PI_VERSION)) return null
+export function readPiGuidance(dataDir?: string, packageVersion?: string): PiGuidance | null {
+  if (dataDir && hasInstalledPi(dataDir, packageVersion ?? PI_VERSION)) return null
   if (downloading !== null && downloading.dataDir === dataDir) return { ...downloading.guidance }
   const path = markerPath(dataDir)
   if (!path) return null
@@ -86,14 +94,16 @@ export function clearPiSetupPending(dataDir?: string): void {
 export async function predownloadPi(
   dataDir: string,
   version?: string,
-  install: (onProgress?: PiProgress) => Promise<unknown> = (onProgress) => ensurePiInstalled(dataDir, version, onProgress),
+  install?: (onProgress?: PiProgress) => Promise<unknown>,
+  packageVersion?: string,
 ): Promise<{ ready: boolean; reason?: string }> {
   const target = version ?? PI_VERSION
+  const installFn = install ?? ((onProgress?: PiProgress) => ensurePiInstalled(dataDir, target, onProgress, packageVersion))
   downloading = { dataDir, version: target, guidance: { state: 'downloading', version: target } }
   emitPiGuidance(downloading.guidance)
   try {
     try {
-      await install((downloadedBytes) => {
+      await installFn((downloadedBytes) => {
         const guidance: PiGuidance = { state: 'downloading', version: target, downloadedBytes }
         if (downloading?.dataDir === dataDir) downloading.guidance = guidance
         emitPiGuidance(guidance)
@@ -157,13 +167,14 @@ function validateExecutable(path: string): void {
 }
 
 /** 首启只消费随包 payload；不访问网络，失败由用户显式重试。 */
-export function hydratePiFromInstaller(dataDir: string, resourcesPath: string): PiInstallerHydrationResult {
+export function hydratePiFromInstaller(dataDir: string, resourcesPath: string, packageVersion?: string): PiInstallerHydrationResult {
   const version = PI_VERSION
+  const targetVersion = packageVersion ?? version
   try {
-    const target = getPiRuntimeCacheDir(dataDir, version)
-    if (hasInstalledPi(dataDir, version)) {
+    const target = getPiRuntimeCacheDir(dataDir, targetVersion)
+    if (hasInstalledPi(dataDir, targetVersion)) {
       clearPiSetupPending(dataDir)
-      return { ready: true, version, copied: false }
+      return { ready: true, version: targetVersion, copied: false }
     }
     const status = readInstallerStatus(resourcesPath)
     if (status?.state === 'pending') {
@@ -201,7 +212,7 @@ export function hydratePiFromInstaller(dataDir: string, resourcesPath: string): 
       rmSync(staging, { recursive: true, force: true })
     }
     clearPiSetupPending(dataDir)
-    return { ready: true, version, copied: true }
+    return { ready: true, version: targetVersion, copied: true }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     markPiSetupPending(reason, dataDir)

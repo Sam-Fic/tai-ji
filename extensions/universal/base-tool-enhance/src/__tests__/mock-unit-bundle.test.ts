@@ -26,6 +26,7 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { EXTENSIONS_ROOT_ENV } from "@zhushanwen/pi-ext-guards";
 
 import { createBashOverrideToolDefinition, registerConvertedTask, resolveFgWrapScriptPath } from "../bash-tool.ts";
 import { createBashKillToolDefinition } from "../bash-kill-tool.ts";
@@ -1429,5 +1430,38 @@ describe("idle 转后台登记计入活跃表（并发上限已删除，登记�
 		const converted = getAllTasks().find((t) => t.command === "sleep 20");
 		expect(converted?.state).toBe("running");
 		expect(readRegistry(getRegistryPath(dataDir_m2, SESSION_ID_m2)).get(converted!.taskId)?.state).toBe("running");
+	});
+});
+
+// ── resolveFgWrapScriptPath：env 资源根 override（TAIJI_EXTENSIONS_ROOT）──
+// Pi-Bolt AOT 烘焙路径 → 运行时资源根：env 命中优先，缺失回退现双形态探测。
+describe("resolveFgWrapScriptPath：env 资源根 override（TAIJI_EXTENSIONS_ROOT）", () => {
+	let envRootDir: string;
+	let savedEnv: string | undefined;
+
+	beforeEach(() => {
+		savedEnv = process.env[EXTENSIONS_ROOT_ENV];
+		envRootDir = mkdtempSync(join(tmpdir(), "bte-fg-wrap-env-root-"));
+	});
+
+	afterEach(() => {
+		if (savedEnv === undefined) delete process.env[EXTENSIONS_ROOT_ENV];
+		else process.env[EXTENSIONS_ROOT_ENV] = savedEnv;
+		rmSync(envRootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	});
+
+	it("env 命中 + bin/taiji-fg-wrap 在场 → 返回 env 包目录下的脚本路径", () => {
+		const pkgDir = join(envRootDir, "pi-base-tool-enhance", "bin");
+		mkdirSync(pkgDir, { recursive: true });
+		writeFileSync(join(pkgDir, "taiji-fg-wrap"), "#!/bin/sh\n");
+		process.env[EXTENSIONS_ROOT_ENV] = envRootDir;
+
+		expect(resolveFgWrapScriptPath()).toBe(join(pkgDir, "taiji-fg-wrap"));
+	});
+
+	it("env 命中但 bin 脚本缺失 → 回退现双形态探测（不指向 env 根）", () => {
+		process.env[EXTENSIONS_ROOT_ENV] = envRootDir;
+
+		expect(resolveFgWrapScriptPath()).not.toContain(envRootDir);
 	});
 });

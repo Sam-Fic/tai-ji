@@ -11,6 +11,9 @@
 // reaper 双跑即此形态）。本包把这类「pi 运行环境隐式坑」的检查集中一处，业务
 // extension 引入即用，防线不再散落各包内联。
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 /** 一次执行的结果记录：只缓存成功结果；失败（同步抛错 / Promise rejection）不缓存，下次调用可重试。 */
 interface GuardExecutionRecord {
 	readonly value: unknown;
@@ -365,4 +368,40 @@ export function guardStaleCtx(fn: () => unknown, opts?: GuardStaleCtxOptions): u
 		});
 	}
 	return result;
+}
+
+// ── staged 扩展资源根 env（EXTENSIONS_ROOT_ENV，Pi-Bolt AOT 资源 override）────────
+//
+// 背景：Pi-Bolt 扩展级 AOT 把 import.meta.url / __dirname 烘焙为构建时路径，编译后的
+// 扩展在运行时无法再从自身模块位置推导资源目录（wasm / templates / bin 脚本 / 内置
+// workflows 等）。taiji 宿主对编译后的扩展注入本 env（指向 staged 扩展 scope 根，
+// 如 …/extensions/@zhushanwen），扩展优先从该根解析自身资源；env 缺失（独立 pi /
+// 源码形态）回退现有路径逻辑——消费方一律「env 命中优先，缺失保持现路径」，本包
+// 只提供读取与包目录拼接的单一实现。
+
+/** staged 扩展 scope 根 env 键（taiji runtime 对编译后扩展注入；Pi-Bolt AOT 场景）。 */
+export const EXTENSIONS_ROOT_ENV = "TAIJI_EXTENSIONS_ROOT";
+
+/**
+ * 读取 staged 扩展 scope 根：env 值 trim 后非空才返回（缺失 / 空白 → undefined）。
+ * 每次调用现读 process.env（运行中 env 与测试注入都可能变化，不缓存）。
+ */
+export function getExtensionsRootEnv(): string | undefined {
+	const raw = process.env[EXTENSIONS_ROOT_ENV];
+	if (raw === undefined) return undefined;
+	const trimmed = raw.trim();
+	return trimmed === "" ? undefined : trimmed;
+}
+
+/**
+ * env scope 根下的扩展包目录（join(root, packageName)，目录存在才返回）。
+ *
+ * @param packageName scope 内包名（不含 @scope 前缀，如 "pi-plan"）。
+ * @returns 包目录绝对路径；env 缺失或目录不存在 → undefined（消费方回退现路径逻辑）。
+ */
+export function extensionPackageDirFromEnv(packageName: string): string | undefined {
+	const root = getExtensionsRootEnv();
+	if (root === undefined) return undefined;
+	const dir = join(root, packageName);
+	return existsSync(dir) ? dir : undefined;
 }

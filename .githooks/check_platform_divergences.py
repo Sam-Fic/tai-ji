@@ -41,6 +41,10 @@ PLATFORM_SITE_ALLOWLIST = {
         "同上：PiPlatform 词表与六平台矩阵的平台字面量是分发常量本体（PI_BINARY 包名/目标三元组），非行为分支",
     ("scripts/pi-dist/*", "platform-literal"):
         "pi-dist 发布/打包管线：按 PI_PLATFORM_MATRIX 逐平台重打包上游产物，平台字面量经 shared pi-distribution 单源派生，矩阵遍历是领域事实（dev 线 3bcced418）",
+    ("scripts/pi-bolt/*", "platform-literal"):
+        "Pi-Bolt 构建/打包管线（scripts/pi-bolt/{build,package}.mjs）：按目标平台选择官方 Pi/Bun target 与 npm bin 命名，属构建期工具，不进入运行时（与 scripts/pi-dist 同族；登记见 docs/architecture/cross-platform-divergences.md §8.7）",
+    ("scripts/pi-bolt/*", "process-platform"):
+        "Pi-Bolt 构建管线宿主平台检测（build-pi.sh host-native 构建约束）：仅构建脚本，不进入运行时（登记见 docs/architecture/cross-platform-divergences.md §8.7）",
     ("packages/renderer/src/lib/shortcut-glyphs.ts", "shortcut-glyphs"):
         "快捷键符号单一出口（消费 caps.shortcutGlyphs）",
     ("packages/renderer/src/composables/sound-platform.ts", "caps-consume"):
