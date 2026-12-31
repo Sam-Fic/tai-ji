@@ -4,50 +4,24 @@
  * extension-protocol workflow-contract 单源取）。
  *
  * 三段内容：
- * - 共享 AST 谓词（childNodes / literalStringOf / isGlobalCall / spanContains /
- *   isAnyFunction 等）——解析器两侧共用的最小谓词集。
+ * - 共享 AST 谓词（childNodes / literalStringOf / isAnyFunction 单源在 dialect-ast.ts，
+ *   本文件 re-export；isGlobalCall / spanContains 等解析侧独有谓词在本文件）。
  * - 作用域树（DagBranchFrame / DagScope / DagSiteNode 帧 + buildScopeTree / scopeAt）
  *   ——phase 事实与边判定的结构底座；判定口径为名字级保守近似。
  * - phase 事实判定器（phaseFacts / inLoopContext）——sound-or-multi 归属判定与
  *   「循环携带上下文」边过滤，递归调用者链 + MAX_CHAIN_DEPTH 收口。
  *
- * 依赖方向单向：workflow-dag-parser.ts → 本文件；本文件仅回引节点契约类型
- * （type-only import），无运行时循环依赖。
+ * 依赖方向单向：workflow-dag-parser.ts → 本文件；本文件回引 dialect-ast.ts（纯词汇层，
+ * 零 import，不成环），无运行时循环依赖。
  */
 
 import type { WorkflowDagNode } from "@zhushanwen/extension-protocol/workflow-contract";
+import { childNodes, isAnyFunction, literalStringOf } from "./dialect-ast.ts";
 import type { AcornNode } from "./dialect-ast.ts";
 
-const isNode = (v: unknown): v is AcornNode =>
-  typeof v === "object" && v !== null && typeof (v as AcornNode).type === "string";
-
-/** 按源码序收集直接子节点（child node 按 start 排序——遍历序 = 词法序）。 */
-export function childNodes(node: AcornNode): AcornNode[] {
-  const out: AcornNode[] = [];
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) {
-      for (const item of value) if (isNode(item)) out.push(item);
-    } else if (isNode(value)) {
-      out.push(value);
-    }
-  }
-  return out.sort((a, b) => a.start - b.start);
-}
-
-/** 字面串提取：StringLiteral，或无表达式的 TemplateLiteral（cooked 值）。 */
-export function literalStringOf(node: AcornNode | undefined): string | undefined {
-  if (node == null) return undefined;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && (node.expressions as unknown[]).length === 0) {
-    const quasi = (node.quasis as AcornNode[])[0];
-    const cooked = quasi?.value as { cooked?: unknown } | undefined;
-    return typeof cooked?.cooked === "string" ? cooked.cooked : undefined;
-  }
-  return undefined;
-}
-
-export const isAnyFunction = (node: AcornNode): boolean =>
-  node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression";
+// 谓词单一来源 = dialect-ast.ts（分析侧与解析侧共用同一份实现）；此处 re-export 保持
+// 解析侧（workflow-dag-parser / 单测）的 import 面不变。
+export { childNodes, isAnyFunction, literalStringOf };
 
 const isLoopNode = (node: AcornNode): boolean =>
   node.type === "WhileStatement" ||
