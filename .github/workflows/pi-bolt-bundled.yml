@@ -191,5 +191,7 @@ jobs:
               echo "skip ${NAME}@${VERSION} (already published)"
               continue
             fi
-            NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "$f" --access public
+            # 相对路径必须带 ./ 前缀：不带前缀的 `dir/file.tgz` 会被 npm 当成 github 短链解析
+          # （git ls-remote ssh://git@github.com/dir/file.tgz.git → exit 128）。
+          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "./$f" --access public
           done
