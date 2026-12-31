@@ -41,7 +41,6 @@
   },
   "tests": [
     "packages/core/src/domain/usage/__tests__/stats-behavior.test.ts",
-    "packages/core/src/domain/usage/__tests__/stats-model-timeline.test.ts",
     "packages/core/src/domain/usage/__tests__/stats-compare.test.ts",
     "packages/core/src/domain/usage/__tests__/usage-analysis-math.test.ts",
     "packages/quota-fetchers/src/__tests__/**",
