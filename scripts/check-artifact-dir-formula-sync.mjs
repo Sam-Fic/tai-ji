@@ -80,7 +80,7 @@
  * `config/retry-rules-ext-config.json` 四处独立承载的逐字对拍：runtime 写侧
  * `packages/runtime/src/services/remote-config/remote-retry-rules.ts` 的
  * `RETRY_RULES_CONFIG_REL`（join 单引号形态）↔ 引擎读侧
- * `packages/pi-subagent-cli/src/retry-rules-classification.ts` 同名常量（path.join
+ * `packages/subagent-core/src/execution/pi/runner/retry-rules-classification.ts` 同名常量（path.join
  * 双引号形态）↔ extension 读侧 `extensions/shared/ext-kit/src/config/config.ts` 的
  * getConfigPath 泛化公式（`join(getAgentDir(), "config", \`${pkg}-ext-config.json\`)`
  * 模板形态，pkg 实参 = retry-rules extension 的 CONFIG_PKG）↔
@@ -227,7 +227,7 @@ export const RUNTIME_RETRY_RULES_SRC = join(
 )
 /** 引擎读侧源文件（pi-subagent-cli 失败分类读侧，行为镜像复制体）。 */
 export const ENGINE_RETRY_RULES_SRC = join(
-  ROOT, 'packages', 'pi-subagent-cli', 'src', 'retry-rules-classification.ts',
+  ROOT, 'packages', 'subagent-core', 'src', 'execution', 'pi', 'runner', 'retry-rules-classification.ts',
 )
 /** extension 读侧泛化公式源文件（llm-shared getConfigPath，<pkg>-ext-config.json 模板）。 */
 export const LLM_SHARED_CONFIG_SRC = join(ROOT, 'extensions', 'shared', 'ext-kit', 'src', 'config', 'config.ts')
@@ -1423,7 +1423,7 @@ function compareRetryRulesConfigFormula(runtimeText, engineText, llmSharedText, 
   }
   for (const [label, r] of [
     [`runtime 写侧 ${RETRY_RULES_CONFIG_REL_CONST}`, extracted.runtime],
-    [`引擎读侧 ${RETRY_RULES_CONFIG_REL_CONST}`, extracted.engine],
+    [`core 读侧 ${RETRY_RULES_CONFIG_REL_CONST}`, extracted.engine],
     ['extension 读侧 getConfigPath 泛化公式', extracted.llmShared],
     [`extension ${RETRY_RULES_STARTUP_CONFIG_PATH}`, extracted.startupPath],
   ]) {
@@ -1438,10 +1438,10 @@ function compareRetryRulesConfigFormula(runtimeText, engineText, llmSharedText, 
 
   // ① config 段三方一致（runtime 写侧 / 引擎读侧 / extension 读侧泛化公式）。
   if (runtimeSegs.configSeg === engineSegs.configSeg && engineSegs.configSeg === template.configSeg) {
-    ok(`retry-rules 路径公式 config 段三方一致（'${runtimeSegs.configSeg}'，runtime 写侧 ↔ 引擎读侧 ↔ extension 读侧泛化公式）`)
+    ok(`retry-rules 路径公式 config 段三方一致（'${runtimeSegs.configSeg}'，runtime 写侧 ↔ core 读侧 ↔ extension 读侧泛化公式）`)
   } else {
     fail(
-      `retry-rules 路径公式 config 段漂移: runtime='${runtimeSegs.configSeg}' vs 引擎='${engineSegs.configSeg}' vs extension='${template.configSeg}'` +
+      `retry-rules 路径公式 config 段漂移: runtime='${runtimeSegs.configSeg}' vs core='${engineSegs.configSeg}' vs extension='${template.configSeg}'` +
         `——恢复动作：人工核对 ${RUNTIME_RETRY_RULES_SRC}、${ENGINE_RETRY_RULES_SRC} 的 ${RETRY_RULES_CONFIG_REL_CONST} 与 ${LLM_SHARED_CONFIG_SRC} 的 getConfigPath`,
     )
   }
@@ -1450,10 +1450,10 @@ function compareRetryRulesConfigFormula(runtimeText, engineText, llmSharedText, 
   //    任一写死文件名漂移即红）。
   const instantiated = `${RETRY_RULES_EXT_PKG_NAME}${template.fileSuffix}`
   if (runtimeSegs.fileSeg === engineSegs.fileSeg && engineSegs.fileSeg === instantiated) {
-    ok(`retry-rules 路径公式文件段三方一致（'${runtimeSegs.fileSeg}'，写侧 ↔ 引擎读侧 ↔ 泛化模板 pkg='${RETRY_RULES_EXT_PKG_NAME}' 实例化）`)
+    ok(`retry-rules 路径公式文件段三方一致（'${runtimeSegs.fileSeg}'，写侧 ↔ core 读侧 ↔ 泛化模板 pkg='${RETRY_RULES_EXT_PKG_NAME}' 实例化）`)
   } else {
     fail(
-      `retry-rules 路径公式文件段漂移: runtime='${runtimeSegs.fileSeg}' vs 引擎='${engineSegs.fileSeg}' vs 泛化模板实例化='${instantiated}'` +
+      `retry-rules 路径公式文件段漂移: runtime='${runtimeSegs.fileSeg}' vs core='${engineSegs.fileSeg}' vs 泛化模板实例化='${instantiated}'` +
         `——恢复动作：人工核对两侧 ${RETRY_RULES_CONFIG_REL_CONST} 字面量与 ${LLM_SHARED_CONFIG_SRC} 模板（pkg 名 '${RETRY_RULES_EXT_PKG_NAME}' 见 ${RETRY_RULES_EXT_PKG_JSON} 文件名前缀）`,
     )
   }
@@ -1572,7 +1572,7 @@ function main() {
     [SHARED_ARCHIVE_SCHEMA_SRC, 'shared archive schema 源文件'],
     [RENDERER_ARCHIVE_REFERENCE_SRC, 'renderer 归档预检正文源文件'],
     [RUNTIME_RETRY_RULES_SRC, 'runtime retry-rules 写侧源文件'],
-    [ENGINE_RETRY_RULES_SRC, '引擎 retry-rules 读侧源文件'],
+    [ENGINE_RETRY_RULES_SRC, 'core pi runner retry-rules 读侧源文件'],
     [LLM_SHARED_CONFIG_SRC, 'ext-kit config 源文件'],
     [RETRY_RULES_EXT_PKG_JSON, 'retry-rules extension package.json'],
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],

@@ -39,19 +39,7 @@
     "src/workflow/"
   ],
   "taiji": {
-    "role": "universal",
-    "subagentEngines": [
-      "pi",
-      "zcode"
-    ],
-    "startupConfig": [
-      {
-        "path": "subagents/config.json",
-        "content": {
-          "version": 1
-        }
-      }
-    ]
+    "role": "universal"
   },
   "pi": {
     "extensions": [
@@ -70,10 +58,8 @@
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/pi-ext-kit": "workspace:*",
     "@zhushanwen/pi-notify": "workspace:*",
-    "@zhushanwen/pi-subagent-cli": "workspace:*",
     "@zhushanwen/session-delivery": "workspace:*",
-    "@zhushanwen/subagent-core": "workspace:*",
-    "@zhushanwen/zcode-subagent-cli": "workspace:*"
+    "@zhushanwen/subagent-core": "workspace:*"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "^1.8.0",

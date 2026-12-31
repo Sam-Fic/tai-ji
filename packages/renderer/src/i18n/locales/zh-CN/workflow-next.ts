@@ -46,6 +46,30 @@ export default {
       tree: '会话树收拢',
       owner_process_exited: 'owner 进程已退出',
     },
+    /** 详情视图切换 aria-label（蓝图拓扑默认 dag，无拓扑回 list） */
+    viewModeAria: '步骤视图切换',
+
+    /** 视图分段选项 */
+    viewDag: 'DAG',
+    viewList: '列表',
+
+    /** DAG 画布缩放（fit-width 基线 + 滚轮/按钮） */
+    dagZoomIn: '放大',
+    dagZoomOut: '缩小',
+    dagFit: '适应窗口',
+    dagBackToFit: '回到全景',
+    dagZoomHint: '滚轮缩放 · 拖拽平移',
+
+    /** DAG 调用点卡与执行段文案 */
+    dagCallPointPlaceholder: '未触发 · 0 实例',
+    dagCallPointUntriggered: '未触发',
+    dagCallPointInstances: '{n} 实例',
+    dagCallPointFailed: '{n} 失败',
+    dagClusterStageSub: '执行段 {order} · {count} 调用点',
+    dagClusterStageScript: '执行段 {order} · 纯脚本',
+    dagDefaultPhase: '默认阶段',
+    dagNoCallPoints: '本 run 的脚本没有静态调用点',
+    dagNoCallPointsHint: '纯门禁脚本无 agent/effect 调用，无可绘制拓扑',
     /** 操作按钮文案（词表 = WORKFLOW_RUN_ACTIONS 四值） */
     op: {
       stop: '停止',

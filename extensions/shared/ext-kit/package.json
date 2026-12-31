@@ -1,7 +1,7 @@
 {
   "name": "@zhushanwen/pi-ext-kit",
   "version": "0.1.0",
-  "description": "Shared library kit for Pi extensions — guards / logger / file-lock / llm / config subpath exports (shared library, not a Pi extension).",
+  "description": "Shared library kit for Pi extensions — guards / logger / file-lock / llm / config / node-executor subpath exports (shared library, not a Pi extension).",
   "type": "module",
   "main": "src/guards/index.ts",
   "exports": {
@@ -36,6 +36,10 @@
     "./config": {
       "types": "./src/config/index.ts",
       "import": "./src/config/index.ts"
+    },
+    "./node-executor": {
+      "types": "./src/node-executor.ts",
+      "import": "./src/node-executor.ts"
     }
   },
   "keywords": [
@@ -46,7 +50,8 @@
     "logger",
     "lock",
     "llm",
-    "config"
+    "config",
+    "node-executor"
   ],
   "license": "MIT",
   "repository": {

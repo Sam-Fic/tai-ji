@@ -61,6 +61,7 @@ import {
   inspectResumability,
   isOwnerAlive,
   isWorkflowRunId,
+  parseStaticDag,
   readSpillEnvelope,
   replayRun,
   RunLogStoreError,
@@ -70,6 +71,7 @@ import {
   type SpillRef,
   type WorkflowRun,
   type WorkflowRunEvent,
+  type WorkflowStaticDag,
 } from '@zhushanwen/subagent-core/workflow'
 
 import { logger } from '../../infra/logger.js'
@@ -120,6 +122,11 @@ interface ProjectedRun { // oe-exempt:20261222:framework:投影内部 per-run �
   run: WorkflowRun
   events: WorkflowRunEvent[]
   consumedBytes?: number
+  /**
+   * scriptSource 静态蓝图（冷读时解析一次；undefined = 解析失败/无 scriptSource）。
+   * 只在冷读点计算——事件增量与视图派生只透传，不在派生路径上重复 acorn.parse。
+   */
+  dag?: WorkflowStaticDag
 }
 
 /** per-session 投影。策略详见类头注释。 */
@@ -181,6 +188,7 @@ export class WorkflowNextProjection {
         run: next,
         events: [...current.events, event],
         ...(current.consumedBytes !== undefined ? { consumedBytes: current.consumedBytes } : {}),
+        ...(current.dag !== undefined ? { dag: current.dag } : {}),
       })
       return true
     } catch (err) {
@@ -314,6 +322,7 @@ export class WorkflowNextProjection {
         run,
         events: [...readResult.events],
         ...(typeof readResult.consumedBytes === 'number' ? { consumedBytes: readResult.consumedBytes } : {}),
+        dag: parseStaticDag(run.spec.scriptSource),
       })
     } catch (err) {
       // 损坏流（I2 首帧缺失/seq 断档等）：不产内存态；warn 留痕（fail-visible）。
@@ -416,6 +425,7 @@ export class WorkflowNextProjection {
       resumability,
       artifactsDir: workflowRunSpillDir(sessionId, this.dataDir),
       runLogPath: workflowRunLogPath(sessionId, state.run.runId, this.dataDir),
+      ...(state.dag !== undefined ? { dag: state.dag } : {}),
     })
     if (!active) {
       view.ops = closedOps(view.ops)

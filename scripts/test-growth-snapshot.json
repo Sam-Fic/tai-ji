@@ -227,14 +227,6 @@
       },
       "measuredAt": "2026-12-08T01:31:21.325Z"
     },
-    "packages/pi-subagent-cli": {
-      "files": 10,
-      "cpuSeconds": {
-        "median": 2.66,
-        "range": 0.09
-      },
-      "measuredAt": "2026-12-08T01:31:33.067Z"
-    },
     "packages/renderer": {
       "files": 160,
       "cpuSeconds": {
@@ -291,14 +283,6 @@
       },
       "measuredAt": "2026-12-10T16:19:30.790Z"
     },
-    "packages/subagent-engine-sdk": {
-      "files": 22,
-      "cpuSeconds": {
-        "median": 3.555,
-        "range": 0.19
-      },
-      "measuredAt": "2026-12-08T01:38:02.131Z"
-    },
     "packages/ui": {
       "files": 59,
       "cpuSeconds": {
@@ -314,14 +298,6 @@
         "range": 0.03
       },
       "measuredAt": "2026-12-08T01:39:07.794Z"
-    },
-    "packages/zcode-subagent-cli": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 1.38,
-        "range": 0.03
-      },
-      "measuredAt": "2026-12-08T01:39:17.841Z"
     },
     "packages/quota-fetchers": {
       "files": 7,

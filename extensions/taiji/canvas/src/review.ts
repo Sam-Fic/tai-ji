@@ -9,7 +9,7 @@
  * - subagent-workflow 壳不暴露编程式 workflow run 入口（runWorkflow 需壳内组装的
  *   LifecycleDeps，壳对外零导出）；pi SDK 无 subagent 派发 API；reviewer 若为持
  *   canvas 工具的子 pi，其 extension_ui_request 经引擎 ui-request-queue 落
- *   host/askUser 对话框（packages/pi-subagent-cli/src/spawn-runner.ts:15），
+ *   host/askUser 对话框（packages/subagent-core/src/execution/pi/runner/spawn-runner.ts），
  *   到不了 runtime marker 通道。
  * - 落地形态 = 经协议槽 CANVAS_REVIEWER_DISPATCH_SLOT_KEY 调 SubagentService
  *   executeAndAwait（槽由 subagent-workflow 装配后注入，A4 收口——本包不 import

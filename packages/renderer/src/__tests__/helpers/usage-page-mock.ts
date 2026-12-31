@@ -90,7 +90,7 @@ export function makeAnalysisResult(statsRows: UsageStatsRow[], overrides: Partia
     ingestedAt: FIXED_GENERATED_AT,
     ingest: { files: 3, failedFiles: 0, skippedLines: 0, errors: 0 },
     groups: [],
-    perSource: { main: ZERO_SOURCE, subagent: ZERO_SOURCE, workflow: ZERO_SOURCE, zcode: ZERO_SOURCE },
+    perSource: { main: ZERO_SOURCE, subagent: ZERO_SOURCE, workflow: ZERO_SOURCE },
     perModel: {},
     totals: ZERO_SCALARS,
     perProvider: {},

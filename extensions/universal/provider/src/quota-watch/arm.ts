@@ -22,7 +22,7 @@ import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/exte
 import { getProcessStartTimeSec, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
 import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchStatePath, getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
-import { hostKindOf, resolveEngineNodeLaunch } from '@zhushanwen/subagent-engine-sdk'
+import { NODE_EXEC_ENV, hostKindOf, resolveEngineNodeLaunch } from '@zhushanwen/pi-ext-kit/node-executor'
 import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
 import { mapLegacyWorkspaceParams } from '@taiji/shared/quota-types'
 
@@ -631,7 +631,7 @@ export class QuotaWatchService {
         overlayFingerprint: overlay.fingerprint,
       }
     } catch (err) {
-      return { ok: false as const, receipt: receipt('error', `找不到可用的 node 执行器。恢复动作：确认 PATH 上有 node，或使用 taiji 打包版（${toErrorMessage(err)}）`) }
+      return { ok: false as const, receipt: receipt('error', `找不到可用的 node 执行器。恢复动作：宿主内确认 ${NODE_EXEC_ENV} 已注入，独立运行时确认 PATH 上有 node（${toErrorMessage(err)}）`) }
     }
   }
 

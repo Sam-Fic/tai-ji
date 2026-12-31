@@ -1,6 +1,6 @@
 # subagent control 通道交付残留（relay-spawn-transport 收尾登记）
 
-状态：已交付（4 项残留/承接窗口登记，2026-10-18 收尾；逐项待排期）
+状态：已失效（2026-12-29，subagent-engine-collapse W2/W3）——relay/control 通道、EnginePort、引擎池与 sweep 收割层随多引擎抽象整体退役删除，本登记全部条目随之失效，仅作历史登记容器保留（git 可追溯）；现行 pi runner 终止语义见 ADR-0145 退役注记与 C-ext-17。
 
 ## 1 degraded 快照可见性（DC-8）
 

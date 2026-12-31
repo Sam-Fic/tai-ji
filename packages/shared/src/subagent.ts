@@ -1,3 +1,5 @@
+import type { FailureCauseContract } from '@zhushanwen/extension-protocol/contracts'
+
 /**
  * Subagent 数据模型 —— 从主 session JSONL 的 subagent toolCall/toolResult 提取。
  *
@@ -18,20 +20,58 @@
  * - 移除 mode 字段（新版只有 background，无 sync 模式）
  * - 旧 session JSONL（startParam 无 slug）反序列化时 slug 兜底空串
  */
+export type AssertMutuallyAssignable<A, B> = [A] extends [B]
+  ? [B] extends [A]
+    ? true
+    : never
+  : never
 
-// FailureCause 权威定义在 @zhushanwen/subagent-engine-sdk（引擎协议词表家址，
-// subagent-observability §3.3.2/§3.4 词表落点）；shared 为 private 包、sdk 为
-// npm 发布包，方向 private → 已发布（先例 = @zhushanwen/extension-protocol），
-// type-only 编译期擦除、零运行时增量——本 re-export 承载 Subagent.lastTurn
-// 的 wire 类型（§3.3.3⑤(a)，发布闭包禁含 private 包引用，故不反向定义第二份）。
-import type { AgentUsageTotal, FailureCause } from '@zhushanwen/subagent-engine-sdk'
+export interface AgentUsage {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  cost?: number
+}
 
-export type {
-  FailureCause,
-  FailureCauseClass,
-  FailureRetryability,
-  AgentUsageTotal,
-} from '@zhushanwen/subagent-engine-sdk'
+
+export interface AgentUsageTotal extends AgentUsage {
+  total: number
+  cost: number
+}
+
+
+export type FailureCauseClass = 'provider' | 'harness' | 'agent' | 'engine' | 'user'
+
+
+export type FailureRetryability = true | false | 'conditional'
+
+
+interface FailureCauseFields {
+  retryable: FailureRetryability
+  retryAfterMs?: number
+  raw: string
+}
+
+
+export type FailureCause =
+  | (FailureCauseFields & { class: 'provider'; kind: 'rate_limited' | 'protocol_unsupported' })
+  | (FailureCauseFields & {
+      class: 'harness'
+      kind: 'turn_budget_exhausted' | 'timeout'
+      budget?: { used: number; limit: number }
+    })
+  | (FailureCauseFields & { class: 'agent'; kind: 'no_deliverable' })
+  | (FailureCauseFields & { class: 'user'; kind: 'cancelled' })
+  | (FailureCauseFields & { class: 'engine'; kind: `engine_${string}` })
+
+/** [S-1-4] 跨包类型锁：本文件手写 FailureCause 与 wire 校验权威（extension-protocol
+ * subagent-bg-notify 的 TypeBox schema Static = FailureCauseContract；subagent-core
+ * execution/pi/types.ts 亦别名对齐到该权威）双向可赋值——任一侧 class/kind 词表、
+ * engine 前缀面（`engine_${string}` ↔ schema ^engine_.*$ 模板字面量）或可选字段
+ * 形态漂移即编译红。
+ */
+export const FAILURE_CAUSE_CONTRACT_LOCK: AssertMutuallyAssignable<FailureCause, FailureCauseContract> = true
 
 /**
  * subagent 状态（[two-state-convergence U6/D5/G4] 契约收窄终态：占用两态，终态概念
@@ -295,22 +335,6 @@ export interface Subagent {
    */
   groupId?: string
   /**
-   * 实际执行引擎 id（P4 路由留痕，设计 D9①/D3：engine 三字段贯通）。缺省 = pi，
-   * 由读侧映射（runtime subagent-engine-history 的 extractRecordEngine：undefined/
-   * 空串 → 'pi'，非空透传）——派生视图层只透传不填默认值，存量子代理零迁移。
-   * string 而非字面量联合：新引擎接入时 shared 契约不因类型收窄丢字段。
-   */
-  engine?: string
-  /**
-   * 引擎续聊能力派生位（subagent-composer 2026-10-18）：该子代理的引擎声明支持
-   * conversation 能力轴（native / cold）时 true——GUI 据此决定 drawer subagent 详情页
-   * 出不出 composer 输入面（决策：按引擎声明出，不按引擎 id 硬编码）。权威源 =
-   * runtime 投影层按引擎 manifest capabilities 派生（core engineConversationCapable，
-   * 与宿主 message 资格门同一能力轴同源）；undiscovered / inproc / 未知引擎派生 false。
-   * undefined（存量快照帧）= 读侧按 false 处理（保守不渲染），首个刷新帧后收敛。
-   */
-  chatCapable?: boolean
-  /**
    * 用户覆盖状态（subagent-model-switch §9 transport 行详情载荷透传）——当前用户
    * 模型覆盖意图（作用域 = 该 subagent 会话的剩余执行），优先级高于 agent 配置与
    * 调用参数。权威源 = 执行记录链最新记录的 modelOverride 记录（runtime 详情载荷
@@ -328,13 +352,6 @@ export interface Subagent {
    */
   recentEffectiveModel?: SubagentRecentEffectiveModel
   /**
-   * 引擎自描述定位符（非 pi 引擎的历史详情读取键，读侧检查语义见 runtime
-   * subagent-engine-history 的 SubagentEngineHandle）。sessionRef 为引擎自定义键值
-   * （zcode = { sessionId, dbPath }），整体透传不枚举内部键。缺省 = pi（走 JSONL
-   * 直读链）。[引擎运行日志退役] eventsPath 字段删除（wire 旧值读侧忽略）。
-   */
-  engineHandle?: { sessionRef: Record<string, string> }
-  /**
    * 回合落定事实快照（subagent-observability §3.3.3/§3.3.6——最近一回合的引擎事实，
    * 「上一回合怎么收尾」的 wire 契约；runtime 派生视图透传产出归 u3
    * session-records.ts / list 条目）。缺省（undefined）= 尚无已完成的回合（首回合在途 /
@@ -348,20 +365,16 @@ export interface Subagent {
  * 回合落定事实快照（{@link Subagent.lastTurn} 的载荷形状）。
  *
  * 事实维度与回合落定（subagent-turn-ended 帧）同源——本接口只承载事实不承载推断：
- * 停因是引擎/宿主原值（completed/failed 是派生展示词，不经本通道）；
+ * 停因只收引擎原值三态（stop/error/aborted = TURN_TERMINAL_STOP_REASONS；completed/failed
+ * 是派生展示词，产出侧过滤不经本通道，展示词归 Subagent.stopReason / turnOutcome）；
  * 失败分类是收尾边沿一次产出的 {@link FailureCause}（下游只读不可替换）。
  */
 export interface SubagentLastTurn {
   /**
-   * 引擎停因原值（值域 = 引擎原值三态 stop / error / aborted，与 core SubagentTurnFacts
-   * 同名收窄一致；宿主中断族 interrupted / interrupted-by-restart /
-   * interrupted-by-parent 与 reopened 不经本字段——由顶层 stopReason 的终态/中断
-   * 帧承载）。string 而非字面量联合：跨进程契约 SSOT，core 词表扩值时读侧不因
-   * 类型收窄丢字段（与 Subagent.stopReason 同理由）。undefined = 无停因
-   * （被接管回合——引擎未执行，无停因可言，§3.3.1 P6 第三形态；迁移期回落帧——
-   * 旧引擎无停因上报）。
+   * 回合停因引擎原值（值域 = TURN_TERMINAL_STOP_REASONS 三态）。
+   * undefined = 引擎未上报停因（迁移期 completed/failed 回落值已过滤）或被接管回合。
    */
-  engineStopReason?: string
+  stopReason?: 'stop' | 'error' | 'aborted'
   /**
    * 失败分类（收尾边沿一次产出，写入后不可替换——§3.3.2 三硬规则）。
    * undefined = 无失败发生（成功回合 / 被接管回合不写 FailureCause——无 provider/harness/

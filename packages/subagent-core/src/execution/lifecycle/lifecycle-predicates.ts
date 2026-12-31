@@ -13,10 +13,7 @@
 // 改直读在途回合，谓词随之删除；notify-host 的同名子句被前置 `status !== 'idle'` 短路
 // 吸收，一并删除（行为不变）。续聊准入直读 status，不再经派生层。
 
-// [W6 拆依赖] 活进程句柄读点改经 core 侧 spawnedChildren 状态镜像公共部分
-// （engine/host/spawned-children.ts），不再深路径 import inproc pi 引擎目录 内部——
-// 行为不变（镜像 ∪ inproc 权威 map 并读，见该文件头注释的过渡桥语义）。
-import { hasLiveProcessHandleCore } from "../engine/host/spawned-children.ts";
+import { hasLiveProcessHandleCore } from "../pi/process/spawned-children.ts";
 
 /**
  * 活进程句柄是否存在（回合在途的旁证谓词；在途回合的权威判据 = Continuation activeRunId）。

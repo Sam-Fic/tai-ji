@@ -69,19 +69,10 @@ const STOCK = {
   'extensions/universal/base-tools/src/enhance/__tests__/notify.test.ts': null,
   'extensions/universal/base-tools/src/enhance/__tests__/pending-reconcile.test.ts': null,
   'packages/extension-protocol/src/background-task-process.test.ts': null,
-  'packages/pi-subagent-cli/src/__tests__/spawn-runner.test.ts': null,
-  'packages/pi-subagent-cli/src/__tests__/ui-request-queue.test.ts': null,
   'packages/runtime/test/cli-error-envelope.integration.test.ts': null,
   'packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts': null,
   'packages/subagent-core/src/execution/__tests__/execute-nesting.test.ts': null,
-  'packages/subagent-core/src/execution/engine/__tests__/conformance/contract-suite.test.ts': null,
-  'packages/subagent-core/src/execution/engine/__tests__/conformance/static-spawn-guard.test.ts': null,
-  'packages/subagent-engine-sdk/src/__tests__/cli-entry.test.ts': null,
   'packages/ui/src/features/chat/__tests__/markdown.test.ts': null,
-
-  // zcode-engine.test.ts 拆分产物（abort/dispose 分片）：vi.waitFor 预算随迁自原文件的
-  // 存量登记（等的是真 fake app-server 子进程的 create/send 流水，非新增形态）。
-  'packages/zcode-subagent-cli/src/__tests__/zcode-engine.abort-dispose.test.ts': null,
 }
 for (const k of Object.keys(STOCK)) STOCK[k] = '存量：二波清单外文件（2026-10-22 盘点登记），信号待后续波次处置（确定性化/挂门控/豁免细分）'
 
@@ -96,7 +87,6 @@ const EXEMPT = {
   // create/send 落账 → create×0 假失败）：取消前等 fake app-server 子进程把 create/send
   // 写进流水文件——运行日志是子进程异步写，无 flush 注入点，条件轮询是唯一确定性通道；
   // 5s 预算随迁 abort-dispose 同族（等的是子进程流水非时钟）。
-  'packages/zcode-subagent-cli/src/__tests__/zcode-engine.resume-retry.test.ts': 'X3 豁免（waitFor 5s）：等 fake app-server 子进程 create/send 流水落账（运行日志异步写无 flush 注入点，条件轮询是唯一确定性通道），预算随迁 abort-dispose 同族存量登记',
   // C05-F1（prune-attacks card05）：FIFO 置换 registry.json 是被测物本身（攻击形态复现），
   // 非「真进程面」用例——mkfifo 由 spawnSync 一次调出（毫秒级确定性返回，无进程等待窗口），
   // 断言目标是 readRegistry 立即抛错不挂起（修复前的缺陷形态正是挂起）；挂集成门控会让
@@ -107,6 +97,10 @@ const EXEMPT = {
   // 结果，node 冷启动毫秒级、fixture 全在 tmpdir，零外部依赖零等待窗口；挂集成门控会让
   // workflow 消费方的契约回归脱离默认档防线。
   'scripts/__tests__/check-slow-tests.test.mjs': 'X1 豁免：execFileSync 调 check-slow-tests.mjs 自身，CLI 退出码与 --json 契约是被测物（E2E-PIPE-35 同族），毫秒级确定性零等待',
+  // 子代理闭包守卫黑盒自测：spawnSync(node, [check-subagent-core-closure.mjs]) 直跑真实仓
+  // 基线 + --self-test 探针注入-转红-复绿，被测物就是守卫脚本自身的退出码契约；
+  // node 冷启动毫秒级、纯只读扫描零网络零等待（门禁脚本黑盒自测 ② 类先例）。
+  'scripts/__tests__/check-subagent-core-closure.test.mjs': 'X1 豁免：spawnSync 调 check-subagent-core-closure.mjs 自身（直跑 + --self-test），守卫退出码契约是被测物，毫秒级确定性只读扫描',
   // 一行安装脚本单测：spawnSync 调 install.sh / install.ps1 的离线工具模式（清单解析、
   // 镜像选择、sha256 校验、GitCode 最新版解析），被测物就是脚本自己的函数——夹具全在仓库内，
   // 零网络零安装，子进程确定性返回；挂集成门控会让安装脚本的回归脱离默认档防线。
@@ -127,6 +121,8 @@ const EXEMPT = {
   // spawn-event-adapter.test.ts 已并入 spawn-runner.test.ts（round-G spawn 链四合一）——
   // 原 X2 误报键（30000 是 UI 请求 payload 业务字段）随内容迁移，由 spawn-runner 的 STOCK
   // 存量条目继续覆盖，无独立豁免义务。
+  // 原 pi-subagent-cli spawn-runner.test.ts 的 X2 误报键（30000 是 pi extension_ui_request select 业务字段，非测试预算）
+  'packages/subagent-core/src/execution/pi/runner/spawn-runner.test.ts': 'X2 误报：30000 是 pi select dialog 请求载荷 timeout 业务字段（parseSpawnLine 分类测试），非测试预算',
   // —— STOCK 三波处置（2026-12-03）误报细目：断言的「生产超时选项值」与 mock 实例方法命中 ——
   // trash 5s 是断言的生产 execFileSync timeout 选项（锁 D4-3 量级契约），非测试预算；
   // child_process/fs/os 全 vi.mock，零真进程零真 fs（junit 实测 max 0.04s）
@@ -192,7 +188,6 @@ const EXEMPT = {
   'scripts/__tests__/merge-state.test.mjs': 'X1 豁免：git 仅作 fixture 构建工具（tmp 内 git init/worktree add 搭真实 .git 结构供 git-common-dir 回退解析，被测物 = findWorkspaceRoot/mainWorktreePath 纯函数逻辑，非进程语义）；确定性、整套 16 用例实测 1.4s；tmp 自建自删，手工伪造 .git 结构不可靠（git 内部结构有版本约束）且测的是假结构',
   'scripts/__tests__/check-global-slot-keys.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-workflow-scripts.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级；脚本内经 tsx/esm api 加载 TS 源是被测链路本身，tmp fixture 自建自删）',
-  'scripts/__tests__/check-guide-contract-projection.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-infra-services-import.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-pi-subtree-shared-imports.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-subagent-core-value-cycles.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
@@ -204,16 +199,12 @@ const EXEMPT = {
   'scripts/__tests__/cross-branch-overlap.test.mjs': 'overlap 判定黑盒，git 双分支是被测物（二波已缩 commit 数）',
   'scripts/__tests__/quality-gates.test.mjs': '锁语义需真实 pid 判定（裁决保留，2 处 spawn 均 <300ms）',
   // —— 二波形态：亚秒级真进程冒烟留默认组（实测 <300ms/条） ——
-  'packages/zcode-subagent-cli/src/__tests__/appserver-launcher.test.ts': '二波裁决形态：5 条主链真 spawn 留默认组（实测单条 <300ms），env 矩阵已进程内化',
-  'packages/zcode-subagent-cli/src/__tests__/session-channel.test.ts': '二波裁决形态：8 条真进程冒烟留默认组（实测单条 <300ms），其余 33 处已桩化',
   // —— 锁 / 进程语义本身是被测物 ——
   'apps/electron/main/test/update-self-healer.test.ts': 'argv 级进程识别是被测物：1 条真 bash 阳性 + 其余注入 ps 输出（二波裁决形态）',
 
   'apps/electron/main/logs/__tests__/main-logger.test.ts': 'performance.now 作轮询 deadline 时钟（fake Date 下 Date.now 冻结会死循环），非时延断言',
   'apps/electron/main/logs/__tests__/stderr-sink-rotation.test.ts': 'performance.now 作轮询 deadline 时钟（同上），非时延断言',
   // —— 既有专用门（方向 = 手动/凭证门，非集成门控） ——
-  'packages/zcode-subagent-cli/src/__tests__/zcode-engine.live.test.ts': 'ENGINE_CONFORMANCE_LIVE 手动真机门（默认 skip，env 显式开启才 spawn）',
-  'packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts': 'TAIJI_SKIP_REAL_ENGINE_E2E 既有专用门（CI-only 定位，E2E-CTRL 域登记）',
   'packages/runtime/src/__tests__/equivalence/session-manager-full-e2e.test.ts': 'real-pi 串行尾组 + REAL_PI_READY 凭证门（文件在 REAL_PI_TESTS 池，同步检查另有守卫）',
 }
 

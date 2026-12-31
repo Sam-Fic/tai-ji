@@ -126,14 +126,8 @@ function resolveSubagentBinding(
   anchor: SubagentEventFoldState['anchor'],
   settledEntry: SubagentSettledEntryData | undefined,
 ) {
-  const handle = anchor?.engineHandle ?? settledEntry?.engineHandle
   return {
     sessionFile: anchor?.sessionFile ?? settledEntry?.sessionFile ?? null,
-    engine: anchor?.engine ?? settledEntry?.engine,
-    engineHandle:
-      handle === undefined
-        ? undefined
-        : { sessionRef: handle.sessionRef },
   }
 }
 
@@ -208,8 +202,6 @@ export function projectV2Subagent(
     // [M1] 组身份随 fold 投影透出（身份域 = created 事件；entry-only 兜底路径 fold 缺席 →
     // undefined = 不成组，旧语义零迁移）。
     groupId: fold?.identity?.groupId,
-    engine: binding.engine,
-    engineHandle: binding.engineHandle,
     result: resolveSubagentResult(settledEntry),
     // [subagent-observability u3 F4] 轮回执事实 wire 透传（缺字段则红点判据走迁移期回落）。
     lastTurn: resolveSubagentLastTurn(turnReceipt),

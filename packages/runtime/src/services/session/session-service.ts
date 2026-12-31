@@ -33,12 +33,7 @@ import { getDataDir } from '@taiji/shared/paths'
 import { countRunningWorkflowRuns, hasRunningWorkflowRun } from './workflow-run-facts.js'
 import type {
   SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, Subagent, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, SessionSurface } from '@taiji/shared'
-import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
-// subagent 流状态只读快照形状（B2 subagent-stream-chunk §4.1）：type-only import——
-// services 层不 value import 有状态 IO infra（control server 句柄归组合根 index.ts，
-// 经 setSubagentStreamStateSource 晚绑定注入，同 setBtwService 模式），仅借 infra 侧
-// 接口类型对齐 wire 契约（与 shared session.getSubagentStreamState reply 逐字段一致）。
-import type { SubagentTeeStreamState } from '../../infra/subagent-control/subagent-tee.js'
+import type { SubagentTeeStreamState } from '../ports/subagent-stream.js'
 import type {
   ISessionService, IMessageBroker, SessionCreateOptions,
   IEventAdapter, IExtensionService, IConfigService,
@@ -1514,7 +1509,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
 
   /** subagent 列表（冷启动磁盘扫描，实现迁 session-records.ts）。 */
   async getSubagents(sessionId: string): Promise<SubagentQueryResult<Subagent>> { return this.records.getSubagents(sessionId) }
-  /** subagent 对话流历史（records.sessionFile 直读 + 非 pi 引擎降级链，实现迁 session-records.ts）。 */
+  /** 子代理 canonical model 同步查询（内存投影，实时值随事件 fold 即时更新）。 */
+  getSubagentModel(sessionId: string, subagentId: string): string | undefined { return this.records.getSubagentModel(sessionId, subagentId) }
+  /** subagent 对话流历史（records.sessionFile 直读，实现迁 session-records.ts）。 */
   async getSubagentHistory(sessionId: string, subagentId: string): Promise<HistoryFileReadResult> { return this.records.getSubagentHistory(sessionId, subagentId) }
   /**
    * 运行中 subagent 流状态只读快照（B2 subagent-stream-chunk §4.1，session.getSubagentStreamState
@@ -1526,12 +1523,6 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     const state = this.subagentStreamStateSource?.(sessionId, subagentId)
     return state ?? { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
   }
-  /** [U7] 引擎配置视图（engines.json + config.json，实现迁 session-records.ts）。 */
-  async getSubagentEngineConfig(): Promise<SubagentEngineConfigView> { return this.records.getSubagentEngineConfig() }
-  /** [U7] 设置默认引擎（带跨进程锁的 RMW + 原子写，实现迁 session-records.ts）。 */
-  async setSubagentDefaultEngine(engineId: string): Promise<void> { return this.records.setSubagentDefaultEngine(engineId) }
-  /** engine-provider-unification D5：per-engine 默认模型偏好写入（同锁 RMW，实现迁 session-records.ts）。 */
-  async setSubagentEngineDefaultModel(engineId: string, modelRef: string): Promise<void> { return this.records.setSubagentEngineDefaultModel(engineId, modelRef) }
   /**
    * plan 模式状态派生视图（plan 模式重设计 D1⑥ 冷路径，u1-rpc 补接线）：对称 getSubagents
    * 转发形态，实现迁 session-records.ts（磁盘 JSONL → scanPlanStateEntries 派生，

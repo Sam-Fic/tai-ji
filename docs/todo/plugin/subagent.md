@@ -860,5 +860,4 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `log-report-router` 46 
   （R37 托盘固定 / R39 customType 硬编码 / G4 drawer tab 集未注册）
 - [docs/architecture/extension-gui-protocol.md](../../architecture/extension-gui-protocol.md)——GuiComponent 渲染协议
 - [docs/extensions/subagents/architecture.md](../../extensions/subagents/architecture.md)——subagent 包拓扑与机制落点
-- [docs/extensions/subagents/engine-development-guide.md](../../extensions/subagents/engine-development-guide.md)——引擎契约
 - `docs/domain-model.md`——本域未登记（无聚合/不变量条目），若改造涉及状态机需补登

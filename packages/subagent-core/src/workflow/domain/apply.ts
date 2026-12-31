@@ -26,6 +26,7 @@ import type {
   WorkflowRunEvent,
 } from "./events.ts";
 import { transitionRunStatus } from "./machine.ts";
+import { normalizeCausedBy } from "./causal-edge.ts";
 
 /** 日志 / 重放不变量编号（I1 由字段不可变构造性保证，此处覆盖 I2 / I5 / I6 / I7）。 */
 export type RunInvariant = "I2" | "I5" | "I6" | "I7";
@@ -152,12 +153,15 @@ function applyStepStarted(steps: readonly Step[], event: StepStartedEvent): Step
 }
 
 function buildRunningStep(event: StepStartedEvent): Step {
+  const causedBy = normalizeCausedBy(event.causedBy);
   return {
     stepIndex: event.stepIndex,
     kind: event.kind,
     attempt: event.attempt,
     name: event.name,
     ...(event.phase !== undefined ? { phase: event.phase } : {}),
+    ...(causedBy !== undefined ? { causedBy } : {}),
+    ...(event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
     inputHash: event.inputHash,
     status: "running",
     startedAt: event.ts,

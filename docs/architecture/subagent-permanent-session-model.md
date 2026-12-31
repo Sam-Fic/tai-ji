@@ -10,7 +10,7 @@
 
 ## 0. 实施状态（2026-09-13，dev-flow 全单元落毕）
 
-本设计已按实施计划（dev-flow 过程产物，已随 .tmp 清理，不入库）全单元交付（U1-U9 + u-foundation + U6b/U8a/U8b 拆分），实施后事实以代码为准；与本文的全部偏差逐条登记在 **impl-plan §5 偏差登记表**（62 条，含每条的裁决依据；其中 26 行系 2026-09-13 design-code-sync 补登——§6 散文点名的六单元偏差回填），本文不重复。约束侧已回写：C-data-20（原语清单刷新）/ C-data-22（zcode 会话库 TTL 引擎侧 sweep）/ C-proc-13（u7a 挂点注记）；母设计 [subagent-record-persistence-consolidation.md](subagent-record-persistence-consolidation.md) D5/D8 已加演进注记。
+本设计已按实施计划（dev-flow 过程产物，已随 .tmp 清理，不入库）全单元交付（U1-U9 + u-foundation + U6b/U8a/U8b 拆分），实施后事实以代码为准；与本文的全部偏差逐条登记在 **impl-plan §5 偏差登记表**（62 条，含每条的裁决依据；其中 26 行系 2026-09-13 design-code-sync 补登——§6 散文点名的六单元偏差回填），本文不重复。约束侧已回写：C-data-20（原语清单刷新）/ C-proc-13（u7a 挂点注记）；C-data-22（zcode 会话库 TTL 引擎侧 sweep）已随多引擎抽象退役删除（2026-12-29，constraints.json 不再登记）。母设计 [subagent-record-persistence-consolidation.md](subagent-record-persistence-consolidation.md) D5/D8 已加演进注记。
 
 > **【2026-09-16 用户裁决修订：「已收起」第三状态全链路清除】** intent 意愿维度全链路删除——Intent 类型与 ExecutionRecord.intent / Subagent.intent 字段删除；markArchived 原语删除，close 的资源收尾职责由 **`markSettledOut`** 承接（close 终态写点：幂等、worktreeHandle 清句、`.alive` release、manifest 派生视图，不写任何意愿字段）；markReactivated 删除（message 续聊无翻位发生）；通知 gate ①（archived 静默检查）删除，close 注销 reason 词 `archived` → `completed`；renderer 用户可见状态两桶化——进行中 / 已结束（判据 = `isRunningProjection` 及其取反），「已收起」不以第三状态呈现。本文涉及 intent 机制的叙述（§1.2/§3.1 场景 3/§3.2.1/§3.2.2/§3.2.4/§3.2.5/§3.2.7/§3.2.8/§3.2.9/§3.5 K 表/§4 验收/§5 单元表）已按删除后现状改写。裁决记录见 [decisions.md ADR-0067](../adr/decisions.md)。
 
@@ -131,7 +131,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 ### 2.4 主 agent 与 subagent 的 RPC 重复面
 
-主 agent（runtime 管 pi）与 subagent（subagent-core → pi-subagent-cli 引擎进程 → pi 子代理）是**同一个 pi RPC 协议的两套独立实现**：
+主 agent（runtime 管 pi）与 subagent（subagent-core 进程内 pi runner → pi 子代理）是**同一个 pi RPC 协议的两套独立实现**：
 
 | # | 操作 | 主 agent 实现 | subagent 实现 | 同构度 |
 |---|---|---|---|---|
@@ -405,20 +405,17 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 ├────────────────────────── 投递语义层（公共内核，已存在，扩展复用）────────────────┤
 │  @zhushanwen/session-delivery：busy gate / 排队 dedupe 合批 / 退避重试 / watchdog   │
 │  新增「会话占用词汇」共享：isIdle 探针 + StreamingBehavior（pi-rpc）              │
-├────────────────────────── 引擎中立契约层（已存在，不变）─────────────────────────┤
-│  subagent-engine-sdk：EnginePort / EngineHandleData(sessionRef) / 反向通道         │
-│  pi-subagent-cli / zcode-subagent-cli：引擎实现（zcode 增 interact/resume）        │
-├────────────────────────── NEW: pi 进程协议公共包 ────────────────────────────────┤
+├────────────────────────── pi 进程协议公共包 ─────────────────────────────────────┤
 │  @zhushanwen/pi-rpc：spawn args 构造 / NDJSON 帧协议 / prompt·steer·followUp·     │
 │  abort·getState·switchSession 命令范围 / 超时分级 / 杀链 / LF 行分帧                │
-│  消费者：runtime（主 agent rpc-client 重构为薄壳）+ pi-subagent-cli（stdin-writer  │
-│  归并）——zcode 不经过此层（app-server 是另一协议，仅在语义层对齐）                 │
+│  消费者：runtime（主 agent rpc-client 薄壳）+ subagent-core pi runner（stdin-writer │
+│  归并；`execution/pi/runner/`）                                                    │
 ├────────────────────────── pi 本体（上游，不可改）────────────────────────────────┤
 ```
 
 #### 3.3.2 `@zhushanwen/pi-rpc` 公共包设计
 
-包位置 `packages/pi-rpc`（workspace 内，pi-subagent-cli 与 runtime 共同依赖；**不进 subagent-engine-sdk**——SDK 是引擎中立协议层，pi 进程细节放进去会让 zcode 引擎背上 pi 依赖）。
+包位置 `packages/pi-rpc`（workspace 内，subagent-core 与 runtime 共同依赖；pi 进程细节不进共享域以免传染非 pi 消费方）。
 
 公共部分（按 §2.4 重复表逐项收敛）：
 
@@ -442,7 +439,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 本设计新增收敛：
 - **准入**：复活资格判据三件套（3.2.3）成为唯一 gate，删除全部形态枚举 gate——`coldLookupForAction` 检查段与 `Continuation.resumeOrThrow` 的非可重连硬拒分支（conversation-continuation.ts:514-521）合并为单点；
-- **资源**：worktree 回收/重建归 worktree-manager 单点（归档回收 + 续聊重建对称）；pi transcript 回收归删主会话级联（runtime session-content-cascade，ADR-0133）；zcode 库条目 TTL 归引擎侧 sweep（C-data-22）；
+- **资源**：worktree 回收/重建归 worktree-manager 单点（归档回收 + 续聊重建对称）；pi transcript 回收归删主会话级联（runtime session-content-cascade，ADR-0133）；zcode 库条目 TTL 归引擎侧 sweep（C-data-22，通道已随 2026-12-29 多引擎抽象退役删除）；
 - **降级**：reopen（带历史重开）作为 store 意图原语（`markReopened`：新 transcriptRef + 摘要注入标记 + round 归零），所有锚失效场景共用。
 
 ### 3.4 多方案对比

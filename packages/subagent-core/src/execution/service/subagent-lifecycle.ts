@@ -49,7 +49,7 @@ import { bestEffort } from "../assembly/best-effort.ts";
 // 终态收尾迁入）。[D1 拆边 Class C] 该单点下沉持久化层（记录级原语：CAS + 委托
 // finalizeRecord，零编排语义）——消费点直连 persistence，不再反向 import 编排层。
 import { settleWorkflowRecord } from "../persistence/subagent-execution.ts";
-import { killRecordChildWithEscalation } from "../engine/host/spawned-children.ts";
+import { markChildExitedInMirror } from "../pi/process/spawned-children.ts";
 import { doFinalizeRecord } from "../persistence/subagent-finalize.ts";
 import type { SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 // [AB-01] 计数键派生单源（pi 会话文件名 → sessionId；与角色 sidecar 写点同源）。
@@ -180,13 +180,11 @@ export class SubagentLifecycle {
       // 回收侧 i：abort 在途 controller（排队的 acquire / 在途 signal listener 立即
       // 感知打断）。幂等：已 aborted 的 controller.abort() 是 no-op。
       record.controller?.abort();
-      // 回收侧 ii：杀链记录（SIGTERM + 立即 SIGKILL，收敛 T2④同款）。
-      killRecordChildWithEscalation(record.id, `disposeAllRecords (${reason})`);
-      // 在途回合打断（Continuation 打断编排的 dispose 侧触发——立即打断不挂起，
-      // 在途执行随主 session 分叉作废）。
+      
+      markChildExitedInMirror(record.id, `disposeAllRecords (${reason})`);
+      
+      
       this.deps.abortContinuationTurn(record.id);
-      // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点。
-      this.promoteSessionFileFromEngineHandle(record);
       if (record.status === "running") {
         // 放弃回合标记（通知 gate ②）：在途回合 {epoch, round}——迟到回注按两步判定
         // 丢弃；标记随 settle 的 binding 快照持久化（跨重启有效）。
@@ -232,26 +230,8 @@ export class SubagentLifecycle {
     return this.disposeAllRecords("parent-new");
   }
 
-  /**
-   * [M1 Gate B] sessionFile 锚点提升：record.sessionFile 未回填（run 应答未到）但 R4
-   * 运行中句柄回填已把引擎上报的子 session 文件路径写进 engineHandle.sessionRef 时，
-   * 提升为 record.sessionFile。提升源与 settle 回填（outcomeToAgentResult）同
-   * authority（引擎 sessionRef.sessionFile）。
-   *
-   * 消费方：disposeAllRecords / cancelBackground 的终态化——让 archive entry 与
-   * manifest 带真实锚点，重启后 revive/fork-from 可定位子文件。无 engineHandle 或
-   * sessionRef 无 sessionFile（handle_ready 前就停机的残余形态）保持 undefined——
-   * 该子形态无确定性恢复路径（子文件名 `<ts>_<sessionId>.jsonl` 由子进程生成，
-   * 宿主无记录映射），恢复语义降级为「manifest 可见 + fork-from/start 指引」。
-   */
-  private promoteSessionFileFromEngineHandle(record: SubagentState): void {
-    if (record.sessionFile !== undefined) return;
-    const sessionFile = record.engineHandle?.sessionRef.sessionFile;
-    if (typeof sessionFile !== "string" || sessionFile === "") return;
-    record.sessionFile = sessionFile;
-  }
-
-  // ── 域 #11 close 三路 ──
+  
+  
 
   /**
    * close action 的统一行为分流（[v13.1 D1 / design §6 D1] 行三路——忙拒 /abort+归档 /
@@ -360,8 +340,8 @@ export class SubagentLifecycle {
    * （不终态化——子代理留内存 idle + archived，message 寻回可续聊）。
    */
   async archiveIdleRecord(record: SubagentState): Promise<void> {
-    // [W3] 实际终止在引擎进程内（kill 链记录 + abort 驱动）。
-    killRecordChildWithEscalation(record.id, "archiveIdleRecord");
+    
+    markChildExitedInMirror(record.id, "archiveIdleRecord");
     await this.archiveSubagent(record, "close(idle)");
   }
 
@@ -405,15 +385,12 @@ export class SubagentLifecycle {
    */
   private cancelBackground(record: SubagentState): boolean {
     record.controller?.abort();
-    // [M6/T2④] 显式 kill：abort 回合级 signal 驱动引擎停回合（cancel 帧 → 收敛），
-    // killRecordChildWithEscalation 保证镜像/残留进程必死。
-    killRecordChildWithEscalation(record.id, "cancelBackground");
-    // 在途回合打断（cancel 语义 = 停下这一回合；Continuation 实例保留：子代理未消亡，
-    // 续聊经 continuationFor 复用）。
+    
+    
+    markChildExitedInMirror(record.id, "cancelBackground");
+    
+    
     this.deps.abortContinuationTurn(record.id);
-    // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点（spawn 窗口期
-    // cancel 的子代理经 engineHandle 提升后落真实子文件）。
-    this.promoteSessionFileFromEngineHandle(record);
     if (record.status !== "running") {
       return false; // 无在途回合可中断（idle / 竞态已 settle）
     }

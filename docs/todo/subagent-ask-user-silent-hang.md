@@ -1,6 +1,6 @@
 # subagent ask_user 静默挂起（ack 两阶段同形碰撞致 L1 队首阻塞，已修复）
 
-状态：已解决（2026-12 根因定位并修复，e2e A4 回归通过）。生产 0.13.15 三次真实 subagent ask_user 全部静默挂起的根因 = `host/askUser` 的 ack 两阶段协议对 fire-and-forget 请求同样发了第一段 `{ack:true}`，而 fire-and-forget 的终局 UiResponse 本身就是 `{ack:true}`——引擎侧 `settleReverse` 无法区分两帧，pending 永挂，引擎 L1 FIFO 队列队首永久阻塞，后续 dialog 请求（含 ask_user select）永不转发。
+状态：已关闭（2026-12-29）——缺陷已于 2026-12 根因修复（ADR-0222 host/askUser ack 分岔，e2e A4 回归通过；宿主侧判据 `isDialogMethod` 现存于 `packages/subagent-core/src/execution/ui/ui-interaction-model.ts`）；本登记描述的引擎薄壳载体（`packages/pi-subagent-cli` L1 FIFO 队列 / `settleReverse` / `@zhushanwen/subagent-engine-sdk` 判据单源及 engine-client 系回归测试）已随多引擎抽象退役删除（subagent-engine-collapse），缺陷通道不复存在，现行 host/askUser 分岔机制权威 = ADR-0222 与 pi runner `execution/pi/runner/ui-request-queue.ts`。本文件保留作根因与修复过程登记。生产 0.13.15 三次真实 subagent ask_user 全部静默挂起的根因 = `host/askUser` 的 ack 两阶段协议对 fire-and-forget 请求同样发了第一段 `{ack:true}`，而 fire-and-forget 的终局 UiResponse 本身就是 `{ack:true}`——引擎侧 `settleReverse` 无法区分两帧，pending 永挂，引擎 L1 FIFO 队列队首永久阻塞，后续 dialog 请求（含 ask_user select）永不转发。
 
 pi 侧判据的实装锚点（pi 1.8.0：`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js`）：dialog 类（select/confirm/input `:89-91`、editor `:179-198`）走 `createDialogPromise`（`:52-84`，注册 `pendingExtensionRequests` `:75-81` + `output` `:82`）等回包；fire-and-forget 类（notify `:92-101`、setStatus `:106-115`、setWidget `:128-141`、setTitle `:148-156`、set_editor_text `:165-173`）只 `output()` 完即返回、不注册 pending；未知 id 的 `extension_ui_response` 直接 return 忽略（`:624-636`）。
 
@@ -21,6 +21,8 @@ pi 侧判据的实装锚点（pi 1.8.0：`node_modules/@earendil-works/pi-coding
 | 12-23 | `sa-5d0d007b` | setStatus×3 / setWidget×3 / select×1 |
 
 ## 修复（终态）
+
+> **[2026-12-29 注记]** 下述修复载体中的引擎薄壳部分（pi-subagent-cli / subagent-engine-sdk / engine-client 系）已随多引擎抽象退役删除；宿主侧机制（isDialogMethod 分岔）存活于 core `execution/ui/ui-interaction-model.ts` 与 pi runner `execution/pi/runner/ui-request-queue.ts`，缺陷不复存在，回归面以 ADR-0222 为准。
 
 - **判据单源**：`isDialogMethod` / `DIALOG_METHODS` 收归 `@zhushanwen/subagent-engine-sdk` `ui-types.ts`；core `ui-interaction-model.ts` 与 pi-subagent-cli 改 re-export / 复用（不再各持副本）。
 - **宿主 reverse-router**：仅 dialog 类请求先发第一段 `{ack:true}`；fire-and-forget 只发一帧终局结果。

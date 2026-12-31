@@ -8,7 +8,7 @@
  *   不 import shared 运行时代码（network-proxy 同款惯例：结构类型本地声明 + 行为镜像
  *   锁定测试），本模块是匹配与判定语义 SSOT——复制体漂移时以本文件为准；
  * - pi-subagent-cli 失败分类侧（收尾边沿分类码表消费）：行为镜像复制体位于
- *   packages/pi-subagent-cli/src/retry-rules-classification.ts（自声明镜像 SSOT，
+ *   packages/subagent-core/src/execution/pi/runner/retry-rules-classification.ts（自声明镜像 SSOT，
  *   跨包行为对拍 = 该包 __tests__/retry-rules-classification-parity.test.ts——同一
  *   错误文本矩阵断言分类 retryable 判定 ≡ 本模块 evaluateRetryRules 改写结论）。
  * - retry-rules extension 校验通道（ext-config 读侧 guard / normalize 消费）：行为
@@ -34,7 +34,7 @@
  * （探针硬约束：追加式非替换式，原文保留无信息丢失——§3.3.12 改写落盘约束）。
  */
 
-import type { AssertMutuallyAssignable, FailureCause } from '@zhushanwen/subagent-engine-sdk'
+import type { AssertMutuallyAssignable, FailureCause } from './subagent.js'
 import type { FailureCauseClass } from './subagent.js'
 import { isPlainRecord } from './record-guards'
 

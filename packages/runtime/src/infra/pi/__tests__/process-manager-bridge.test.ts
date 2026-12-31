@@ -37,11 +37,6 @@ vi.mock('../holder-process.js', () => ({
 vi.mock('../pi-settings-store.js', () => ({ getSettingsCorruption: () => ({ corrupted: false }) }))
 vi.mock('../session-attach-assert.js', () => ({ assertPiSessionFile: () => {} }))
 vi.mock('../discovery-store.js', () => ({ getDiscoveryAgentDirsSpawnEnv: () => ({}) }))
-vi.mock('../../subagent-control/control-server.js', () => ({ getControlSpawnEnv: () => ({}) }))
-vi.mock('../../../services/session/engine-roots.js', () => ({
-  ensureRuntimeEngineRootsEnv: () => {},
-  getEngineRootsSpawnEnv: () => ({}),
-}))
 vi.mock('../../../utils/runtime-env.js', () => ({ isPackaged: () => false }))
 
 import { ProcessManager } from '../process-manager.js'

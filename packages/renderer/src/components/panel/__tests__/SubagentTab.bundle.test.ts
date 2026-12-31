@@ -111,7 +111,6 @@ vi.mock('@/composables/panel/useSubagentTabData', () => ({
     loadError: ref(null),
     loadSubagentData: vi.fn(async () => {}),
     stopSubagentStream: vi.fn(),
-    recordEngine: () => 'pi',
   }),
 }))
 // ModelSelectPopover：model-label 富形态（trigger 经 Popover 渲染；testid 面与简形态一致）
@@ -191,6 +190,9 @@ describe('SubagentTab 无重复面板头（G9/F18/F20）', () => {
   }
 
   beforeEach(() => {
+    // Composer setup 读真实 session/chat store 域（setup 前段即 useSessionStore()），无插件挂载
+    // 时 getActivePinia 抛错——本节自有 pinia 激活（tabs 节同样自有，不动）
+    setActivePinia(createPinia())
     record = baseRecord()
     panelFocusedSid.value = 'main-1'
     recordsListDyn = () => [record]
@@ -200,17 +202,15 @@ describe('SubagentTab 无重复面板头（G9/F18/F20）', () => {
     drawerState.selectedSubagentId.value = 'subagent:main-1:sa-1'
   })
 
-  it('删除重复面板头：不渲染 agent / slug / 引擎徽标 / 头部模型触发器（模型入口归 Composer subagent 通道）', () => {
+  it('删除重复面板头：不渲染 agent / slug / 引擎徽标；模型入口在 Composer subagent 通道（多引擎退役后 chatCapable 挂载门删除，恒挂载）', () => {
     const wrapper = mountTab()
     expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="subagent-engine-badge"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(false)
+    // [多引擎退役] chatCapable 挂载门删除（门恒真）→ Composer 通道恒挂载，模型入口
+    // 迁居 Composer 通道（SubagentChannelModel 渲染 subagent-model-trigger）；只读行不再出现。
+    expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="subagent-model-source-badge"]').exists()).toBe(false)
-    // 只读行承载身份（短名 · 引擎）
-    const readonly = wrapper.find('[data-testid="drawer-subagent-readonly-text"]')
-    expect(readonly.exists()).toBe(true)
-    expect(readonly.text()).toContain('worker')
-    expect(readonly.text()).toContain('pi')
+    expect(wrapper.find('[data-testid="drawer-subagent-readonly-text"]').exists()).toBe(false)
   })
 
   it('二次 tab 条短名仍在（tabLabel 口径不受头部删除影响）', () => {

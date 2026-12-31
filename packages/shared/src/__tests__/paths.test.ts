@@ -50,7 +50,6 @@ import {
   getSessionHistoryIndexFile,
   getUsageLedgerDir,
   getSubagentSessionsDir,
-  getZcodeSessionDbPath,
 } from '../paths'
 import { isSubagentSessionFilePath } from '../session-store-paths'
 
@@ -442,11 +441,6 @@ describe('用量账本与入账源路径推导（usage-ledger）', () => {
     expect(getSubagentSessionsDir(ENV)).toBe(join('/tmp/probe-paths', 'agent', 'subagents'))
   })
 
-  it('getZcodeSessionDbPath 与引擎写侧同源（ZCODE_ISOLATED_DB_SEGMENTS 拼接）', () => {
-    const p = getZcodeSessionDbPath(ENV)
-    expect(p.startsWith(join('/tmp/probe-paths', 'engines', 'zcode'))).toBe(true)
-    expect(p.endsWith('db.sqlite')).toBe(true)
-  })
 
   it('树内 subagent 会话目录走具名函数（getSessionSubagentSessionsDir）', () => {
     const sid = '019c0e58-7a11-7d70-bbbb-5f9d1e83a1a1'

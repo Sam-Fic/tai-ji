@@ -13,7 +13,7 @@
 //   - D-R3-2：ENV_SELF_SUBAGENT_ID 原声明在 session-baselines.ts，subagent-access.ts
 //     的单向 import 登记为 R5 登记清单合法边①，本单元归位后该边删除。
 
-import { SUBAGENT_IDENTITY_ENV } from "@zhushanwen/subagent-engine-sdk";
+import { SUBAGENT_IDENTITY_ENV } from "../pi/process/identity-env.ts";
 
 /** background 优先级（保留 priority 排序机制，单一值）。 */
 export const PRIORITY_BACKGROUND = 1000;

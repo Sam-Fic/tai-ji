@@ -55,9 +55,6 @@ export type {
   // subagent.setModel 应答族：chat 两型判别 union（形状 SSOT = protocol.ts 具名类型段）
   SubagentSetModelReply, SubagentChatSetModelReply,
   SubagentSetModelEffectiveReply, SubagentSetModelRecordedReply,
-  // 引擎默认模型族（engine-provider-unification D5）：setSubagentEngineDefaultModel 的
-  // reply 具名类型 + per-engine 模型清单条目（core api 域 / settings UI 跨包具名消费）
-  SubagentEngineDefaultModelMutationReply, SubagentEngineModelInfo,
   // 插件清单域（provider-plugin-access U5）：v2-plugins 清单条目 + listAvailable / catalog
   // reply 具名类型（runtime plugin-catalog service ↔ core plugin 域跨包具名消费）
   // ProviderInstancesCorruption = provider-instances 设计 R6：实例文件降级态定位信息（config.providers 帧
@@ -388,7 +385,7 @@ export * from './extension-aliases'
 export * from './git'
 export * from './plugin'
 
-export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, LIST_DIR_MAX_ENTRIES, ARTIFACT_TICKET_TTL_MS, ARTIFACT_MAX_RESPONSE_BYTES, HTML_CACHE_DOMAIN, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB, FILE_READ_BINARY_MAX_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
+export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, LIST_DIR_MAX_ENTRIES, ARTIFACT_TICKET_TTL_MS, ARTIFACT_MAX_RESPONSE_BYTES, HTML_CACHE_DOMAIN, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB, FILE_READ_BINARY_MAX_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
 
 export type { ProviderApiType } from './constants'
 // 崩溃韧性共享契约 SSOT（实施计划 u-foundation：
@@ -549,8 +546,8 @@ export {
   isDefaultProjectOf,
   normalizeProjectState,
 } from './project'
-// [subagent-observability §3.3.3⑤] FailureCause 族 = sdk 权威的 type-only re-export
-// （subagent.ts 内转出口；wire 载体 = Subagent.lastTurn.failure，renderer 红点
+// [subagent-observability §3.3.3⑤] FailureCause 族 = type-only re-export（定义单源
+// = subagent.ts；wire 载体 = Subagent.lastTurn.failure，renderer 红点
 // 判据与 u8 测试的数据源）。SubagentLastTurn = 轮回执事实快照契约（F4）。
 export type {
   Subagent,

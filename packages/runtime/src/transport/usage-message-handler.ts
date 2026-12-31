@@ -31,7 +31,7 @@ const DEFAULT_FILTER: UsageAnalysisFilter = {
   project: null,
   withThinking: false,
   withTools: false,
-  sources: ['main', 'subagent', 'workflow', 'zcode'],
+  sources: ['main', 'subagent', 'workflow'],
 }
 
 export class UsageMessageHandler {
@@ -118,7 +118,7 @@ function isRange(value: unknown): value is UsageAnalysisFilter['rangeDays'] {
   return value === 7 || value === 30 || value === 90 || value === 0
 }
 
-const SOURCES = ['main', 'subagent', 'workflow', 'zcode'] as const
+const SOURCES = ['main', 'subagent', 'workflow'] as const
 function isSource(value: unknown): value is (typeof SOURCES)[number] {
   return typeof value === 'string' && (SOURCES as readonly string[]).includes(value)
 }

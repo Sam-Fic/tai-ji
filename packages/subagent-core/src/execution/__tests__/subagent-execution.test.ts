@@ -1178,59 +1178,6 @@ describe("tool_end running index [perf]", () => {
 // P4 引擎留痕字段（engine，D9①）
 // ============================================================
 
-describe("createSubagentState 引擎留痕字段（P4）", () => {
-  it("identity 带 engine 时进子代理，JSON 序列化保留（持久化语义）", () => {
-    const record = createSubagentState("sa-engine-1", {
-      agent: "reviewer",
-      model: "p/m",
-      task: "t",
-      slug: "s",
-      startedAt: 1,
-      engine: "pi",
-    });
-    expect(record.engine).toBe("pi");
-    const serialized = JSON.parse(JSON.stringify(record)) as Record<string, unknown>;
-    expect(serialized["engine"]).toBe("pi");
-  });
-
-  it("不传时 engine 缺省（存量子代理消费方零影响——序列化后无键产生）", () => {
-    const record = createSubagentState("sa-engine-2", {
-      agent: "worker",
-      model: "p/m",
-      task: "t",
-      slug: "s",
-      startedAt: 1,
-    });
-    expect(record.engine).toBeUndefined();
-    const serialized = JSON.parse(JSON.stringify(record)) as Record<string, unknown>;
-    expect("engine" in serialized).toBe(false);
-  });
-
-  it("SubagentView → v2 终态条目派生视图保留 engine（subagent-entry 持久化链）", () => {
-    const base: SubagentView = {
-      id: "sa-engine-3",
-      agent: "reviewer",
-      task: "t",
-      slug: "s",
-      status: "running",
-      startedAt: 1,
-      mainSessionId: undefined,
-      parentSubagentId: undefined,
-      depth: 0,
-      endedAt: undefined,
-      turns: 0,
-      totalTokens: 0,
-      model: "p/m",
-      thinkingLevel: undefined,
-      eventLog: [],
-      displayItems: [],
-    };
-    const entry = v2SettledEntry({ ...base, engine: "pi" });
-    expect(entry.engine).toBe("pi");
-    // 存量子代理（无字段）派生视图后同样缺省——消费方按 pi 派生视图，零迁移
-    expect(v2SettledEntry(base).engine).toBeUndefined();
-  });
-});
 
 // ============================================================
 // addUsage 分支语义（经 message_end 累积路径锁定）
@@ -1245,52 +1192,4 @@ describe("addUsage 分支语义（message_end 累积路径）", () => {
   });
 });
 
-// ============================================================
-// U1 engine 字段 entry 往返（engineHandle 贯通；v2 终态条目载体）
-// ============================================================
-describe("SubagentView ↔ subagent-record v2 终态条目往返（U1 engineHandle）", () => {
-  const base: SubagentView = {
-    id: "sa-engine-4",
-    agent: "reviewer",
-    task: "t",
-    slug: "s",
-    status: "running",
-    startedAt: 1,
-    mainSessionId: undefined,
-    parentSubagentId: undefined,
-    depth: 0,
-    endedAt: undefined,
-    turns: 0,
-    totalTokens: 0,
-    model: "p/m",
-    thinkingLevel: undefined,
-    eventLog: [],
-    displayItems: [],
-  };
-  const handle = { sessionRef: { sessionId: "s-1", dbPath: "pool/zcode.db" } };
 
-  it("子代理含 engine/engineHandle → 终态条目 JSON → 解析回 deep equal（sessionRef 键不枚举整体透传）", () => {
-    const entry = v2SettledEntry({ ...base, engine: "zcode", engineHandle: handle });
-    const roundTripped = JSON.parse(JSON.stringify(entry));
-    expect(roundTripped).toEqual({
-      v: 2,
-      kind: "settled",
-      id: "sa-engine-4",
-      status: "idle",
-      stopReason: "interrupted-by-restart",
-      endedAt: 1,
-      turns: 0,
-      totalTokens: 0,
-      model: "p/m",
-      engine: "zcode",
-      engineHandle: handle,
-    });
-    expect(v2SettledEntry({ ...base, engineHandle: handle }).engineHandle).toEqual(handle);
-  });
-
-  it("子代理无 engine/engineHandle → 条目 JSON 不含对应键（undefined 经 JSON.stringify 自然省略，存量零迁移）", () => {
-    const serialized = JSON.parse(JSON.stringify(v2SettledEntry(base))) as Record<string, unknown>;
-    expect("engine" in serialized).toBe(false);
-    expect("engineHandle" in serialized).toBe(false);
-  });
-});

@@ -34,7 +34,7 @@ import {
   makeKillFail,
   resetRpcClientMock,
 } from '../../../../test/helpers/rpc-client-mock'
-import { RpcClient, type PiMessage } from '../rpc-client.js'
+import { RpcClient, applyNodeExecSpawnEnv, NODE_EXEC_ENV_KEY, NODE_EXEC_RUN_AS_NODE_KEY, type PiMessage } from '../rpc-client.js'
 import { fanOutSettled } from '../../../services/session/agent-settled-fanout.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -45,6 +45,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // writePiCrashLog / migratePiSessionLogTree / captureMemorySnapshot / isPiCrashLogEnabled /
 // EPHEMERAL_SESSION_ID_PREFIX / removeEphemeralSessionTree，覆盖 rpc-client 与
 // process-manager 的 import 面）——全文件唯一 logger mock。
+describe('applyNodeExecSpawnEnv（pi 宿主 node 执行器注入）', () => {
+  it('Electron 形态 runtime：注入执行器路径 + 私有形态标记键，ELECTRON_RUN_AS_NODE 即使入参携带也被删除', () => {
+    const base: Record<string, string> = { PATH: '/usr/bin', ELECTRON_RUN_AS_NODE: '1' }
+    const env = applyNodeExecSpawnEnv(base, { isElectronRuntime: true, execPath: '/Applications/TaiJi.app/Contents/MacOS/TaiJi' })
+    expect(env[NODE_EXEC_ENV_KEY]).toBe('/Applications/TaiJi.app/Contents/MacOS/TaiJi')
+    expect(env[NODE_EXEC_RUN_AS_NODE_KEY]).toBe('1')
+    expect('ELECTRON_RUN_AS_NODE' in env).toBe(false)
+    expect(env.PATH).toBe('/usr/bin')
+    expect(base[NODE_EXEC_ENV_KEY]).toBeUndefined()
+    expect(base.ELECTRON_RUN_AS_NODE).toBe('1')
+  })
+
+  it('普通 node 形态 runtime：注入 node execPath，同时剥除形态标记键与 ELECTRON_RUN_AS_NODE（覆盖 ambient 值）', () => {
+    const env = applyNodeExecSpawnEnv(
+      { PATH: '/usr/bin', ELECTRON_RUN_AS_NODE: '1', [NODE_EXEC_RUN_AS_NODE_KEY]: '1' },
+      { isElectronRuntime: false, execPath: '/usr/local/bin/node' },
+    )
+    expect(env[NODE_EXEC_ENV_KEY]).toBe('/usr/local/bin/node')
+    expect('ELECTRON_RUN_AS_NODE' in env).toBe(false)
+    expect(NODE_EXEC_RUN_AS_NODE_KEY in env).toBe(false)
+  })
+
+  it('缺省参数取当前进程 process.execPath；ELECTRON_RUN_AS_NODE 恒删，形态标记仅 Electron 进程存在', () => {
+    const env = applyNodeExecSpawnEnv({ ELECTRON_RUN_AS_NODE: '1' })
+    expect(env[NODE_EXEC_ENV_KEY]).toBe(process.execPath)
+    expect('ELECTRON_RUN_AS_NODE' in env).toBe(false)
+    expect(NODE_EXEC_RUN_AS_NODE_KEY in env).toBe(process.versions.electron !== undefined)
+  })
+})
+
 const piSessionLogMock = vi.hoisted(() => ({ write: vi.fn(), end: vi.fn() }))
 vi.mock('../../logger.js', () => ({
   createPiSessionLog: () => piSessionLogMock,

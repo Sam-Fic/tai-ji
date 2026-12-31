@@ -346,8 +346,6 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一
     // 锚字段折算进 anchor 槽位（后写覆盖）+ 世代折算：折叠结果与旧版 bound 等价。
     expect(folded.anchor).toEqual({
       sessionFile: "/tmp/sa-1.jsonl",
-      engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "s2" } },
     });
     expect(folded.reopenGeneration).toBe(2);
     expect(folded.status).toBe("running"); // 记录事件不改状态
@@ -355,8 +353,6 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一
     expect(parseSubagentEventLine({ type: "subagent-bound", seq: 2, ts: 2 })).toMatchObject({
       type: "subagent-bound",
       sessionFile: "",
-      engine: "pi",
-      engineHandle: { sessionRef: {} },
       reopenGeneration: 0,
     });
   });
@@ -429,8 +425,6 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
         ...createdInput(),
         // [bound 事件退役] 创建期已知锚随 created 事件携带。
         sessionFile: "/tmp/sessions/sa-1.jsonl",
-        engine: "pi",
-        engineHandle: { sessionRef: {} },
         reopenGeneration: 0,
         seq: 1,
       },
@@ -445,7 +439,6 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
   it("全量 fold：身份/锚/回合/epoch/水位逐字段落位", () => {
     const state = foldSubagentEvents(lifecycleEvents());
     expect(state.identity?.id).toBe("sa-test-1");
-    expect(state.anchor?.engine).toBe("pi");
     expect(state.anchor?.sessionFile).toBe("/tmp/sessions/sa-1.jsonl");
     expect(state.reopenGeneration).toBe(1);
     expect(state.turn).toBe(1);
@@ -466,8 +459,6 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
         turns: 1,
         totalTokens: 10,
         sessionFile: "/tmp/late.jsonl",
-        engine: "zcode",
-        engineHandle: { sessionRef: { sessionId: "s-1" } },
       },
       {
         type: "subagent-settled",
@@ -484,8 +475,6 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
     const state = foldSubagentEvents(events);
     expect(state.anchor).toEqual({
       sessionFile: "/tmp/late-2.jsonl",
-      engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "s-1" } },
     });
   });
 
@@ -916,8 +905,6 @@ async function seedCreatedFrame(recordsDir: string, sessionFile?: string): Promi
     ...(sessionFile !== undefined
       ? {
           sessionFile,
-          engine: "pi",
-          engineHandle: { sessionRef: { subagentId: RECORD_ID } },
         }
       : {}),
     model: "prov/model-fold",
@@ -947,8 +934,6 @@ function seedCorruptCreatedFrame(recordsDir: string, sessionFile: string): void 
     seq: 2,
     ts: STARTED_AT + 500,
     sessionFile,
-    engine: "pi",
-    engineHandle: { sessionRef: { subagentId: RECORD_ID } },
     reopenGeneration: 1,
   };
   fs.writeFileSync(
@@ -981,8 +966,6 @@ function seedLegacyBoundFile(recordsDir: string, sessionFile: string): void {
     seq: 2,
     ts: STARTED_AT + 500,
     sessionFile,
-    engine: "pi",
-    engineHandle: { sessionRef: { subagentId: RECORD_ID } },
     reopenGeneration: 1,
   };
   fs.writeFileSync(
@@ -1166,8 +1149,6 @@ const V2_SETTLED: SubagentSettledEntryData = {
   totalTokens: 4500,
   model: "prov/m1",
   thinkingLevel: undefined,
-  engine: "zcode",
-  engineHandle: { sessionRef: { sessionId: "s-1", dbPath: "/tmp/db.sqlite" } },
   sessionFile: "/tmp/sessions/sa-v2.jsonl",
   result: "done: 3 tests fixed",
 };
@@ -1199,8 +1180,6 @@ function v1SnapshotLine(over: Record<string, unknown> = {}): string {
 
 const ANCHOR = {
   sessionFile: "/tmp/sessions/sa-bound.jsonl",
-  engine: "pi",
-  engineHandle: { sessionRef: { sessionId: "s-bound" } },
 };
 
 // ── 1. 版本门：非当前版本 / 未知 kind 跳过（零幻影）──────────────
@@ -1281,11 +1260,9 @@ describe("v2PairToRecord：v2 条目对 → 子代理派生视图", () => {
       turns: 3,
       totalTokens: 4500,
       model: "prov/m1",
-      engine: "zcode",
       sessionFile: "/tmp/sessions/sa-v2.jsonl",
       result: "done: 3 tests fixed",
     });
-    expect(rec?.engineHandle).toEqual(V2_SETTLED.engineHandle);
   });
 
   it("条目契约不承载的字段一律缺席（详情域 / patchFile / worktree / round / batchFinalized）", () => {
@@ -1321,26 +1298,21 @@ describe("v2PairToRecord：v2 条目对 → 子代理派生视图", () => {
     expect(v2PairToRecord("sa-v2", {})).toBeNull();
   });
 
-  it("无终态条目时引擎域回落锚槽位（引擎/sessionFile/engineHandle）", () => {
+  it("无终态条目时锚槽位回落（sessionFile）", () => {
     const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED }, ANCHOR);
     expect(rec?.status).toBe("running");
-    expect(rec?.engine).toBe("pi");
-    expect(rec?.sessionFile).toBe("/tmp/sessions/sa-bound.jsonl");
-    expect(rec?.engineHandle).toEqual(ANCHOR.engineHandle);
+        expect(rec?.sessionFile).toBe("/tmp/sessions/sa-bound.jsonl");
+    expect(rec?.sessionFile).toBe(ANCHOR.sessionFile);
   });
 
-  it("无终态条目且无锚 → 引擎域缺席（不产半构造引擎锚）", () => {
+  it("无终态条目且无锚 → 锚缺席", () => {
     const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED });
-    expect(rec?.engine).toBeUndefined();
     expect(rec?.sessionFile).toBeUndefined();
-    expect(rec?.engineHandle).toBeUndefined();
   });
 
   it("终态条目与锚同时在场 → 终态条目胜出", () => {
     const rec = v2PairToRecord("sa-v2", { registered: V2_REGISTERED, settled: V2_SETTLED }, ANCHOR);
-    expect(rec?.engine).toBe("zcode");
     expect(rec?.sessionFile).toBe("/tmp/sessions/sa-v2.jsonl");
-    expect(rec?.engineHandle).toEqual(V2_SETTLED.engineHandle);
   });
 
   it("端到端：混合 v1 快照行的主 session 全文 → 每 id 一条子代理（v1 行像不存在）", () => {
@@ -1356,8 +1328,8 @@ describe("v2PairToRecord：v2 条目对 → 子代理派生视图", () => {
     expect(records.map((r) => r.id).sort()).toEqual(["sa-run", "sa-v2"]);
     const settled = records.find((r) => r.id === "sa-v2");
     const running = records.find((r) => r.id === "sa-run");
-    expect(settled).toMatchObject({ status: "idle", stopReason: "completed", turns: 3, engine: "zcode" });
-    expect(running).toMatchObject({ status: "running", task: "still running", engine: "pi" });
+    expect(settled).toMatchObject({ status: "idle", stopReason: "completed", turns: 3 });
+    expect(running).toMatchObject({ status: "running", task: "still running" });
   });
 });
 
@@ -1444,5 +1416,16 @@ describe("lastRoundFromFold：resultSummary 空串保真与旧事件缺席", () 
     const lastTurn = lastTurnFromFold(fold);
     expect(lastTurn).toBeDefined();
     expect(lastTurn).not.toHaveProperty("result");
+  });
+
+  it("落定事件 stopReason 为 legacy completed/failed → lastTurn 不带 stopReason（三态过滤）", () => {
+    for (const legacy of ["completed", "failed"] as const) {
+      const fold = foldSubagentEvents([{ ...idleBase, seq: 1, stopReason: legacy }]);
+      const lastTurn = lastTurnFromFold(fold);
+      expect(lastTurn).toBeDefined();
+      expect(lastTurn).not.toHaveProperty("stopReason");
+    }
+    const stopFold = foldSubagentEvents([{ ...idleBase, seq: 1, stopReason: "stop" }]);
+    expect(lastTurnFromFold(stopFold)).toHaveProperty("stopReason", "stop");
   });
 });

@@ -1672,10 +1672,9 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     getSmartContextConfig: fwd('settings', 'getSmartContextConfig', [], (t) => t.getSmartContextConfig()),
     getCodemodeEnabled: fwd('settings', 'getCodemodeEnabled', [], (t) => t.getCodemodeEnabled()),
     getUsageAnalysis: fwd('usage', 'getUsageAnalysis', [
-      { rangeDays: 30, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] },
+      { rangeDays: 30, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow'] },
     ], (t, filter) => t.getUsageAnalysis(filter)),
     clearUsageLedger: fwd('usage', 'clearUsageLedger', [], (t) => t.clearUsageLedger()),
-    getSubagentEngineConfig: fwd('session', 'getSubagentEngineConfig', [], (t) => t.getSubagentEngineConfig()),
     getCachedQuota: fwd('quota', 'getCached', [PROBE_PID], (t, providerId) => t.getCachedQuota(providerId)),
     refreshQuota: fwd('quota', 'refreshQuota', [PROBE_PID], (t, providerId) => t.refreshQuota(providerId)),
     listPresets: fwd('preset', 'list', [], (t) => t.listPresets()),
@@ -1803,15 +1802,6 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
       t.setSmartContextAutoCompactThresholdRatio(ratio),
     ),
     setCodemodeEnabled: fwd('settings', 'setCodemodeEnabled', [true], (t, enabled) => t.setCodemodeEnabled(enabled)),
-    setSubagentDefaultEngine: fwd('session', 'setSubagentDefaultEngine', ['probe-engine'], (t, engineId) =>
-      t.setSubagentDefaultEngine(engineId),
-    ),
-    setSubagentEngineDefaultModel: fwd(
-      'session',
-      'setSubagentEngineDefaultModel',
-      ['probe-engine', 'probe-provider/probe-model'],
-      (t, engineId, modelRef) => t.setSubagentEngineDefaultModel(engineId, modelRef),
-    ),
     oauthLogin: fwd('config', 'oauthLogin', [PROBE_PID], (t, providerId) => t.oauthLogin(providerId)),
     oauthCancel: fwd('config', 'oauthCancel', [PROBE_PID], (t, providerId) => t.oauthCancel(providerId)),
     oauthLogout: fwd('config', 'oauthLogout', [PROBE_PID], (t, providerId) => t.oauthLogout(providerId)),

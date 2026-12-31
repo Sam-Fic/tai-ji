@@ -16,6 +16,7 @@
       "packages/runtime/src/services/migration/provider-extras-migration.ts",
       "packages/runtime/src/services/migration/provider-importer.ts",
       "packages/runtime/src/services/migration/provider-parser.ts",
+      "packages/runtime/src/services/migration/parsers/zcode-parser.ts",
       "packages/runtime/src/services/model-capability.ts",
       "packages/runtime/src/services/model-mapper.ts",
       "packages/runtime/src/services/model-service.ts",
@@ -60,7 +61,6 @@
     ]
   },
   "tests": [
-    "packages/shared/src/__tests__/model-candidates.test.ts",
     "extensions/universal/provider/src/network-proxy/__tests__/network-proxy-shared-parity.test.ts",
     "extensions/universal/provider/src/aggregation/__tests__/hot-reload-quota-bundle.test.ts",
     "extensions/universal/provider/src/quota-watch/__tests__/quota-watch-arm.test.ts",

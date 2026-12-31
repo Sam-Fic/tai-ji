@@ -1,32 +1,31 @@
-// review-fix-loop.shared.ts — review-fix-loop 双平台单源机制段（zcode / pi 产物共用）
+// review-fix-loop.shared.ts — review-fix-loop 单源机制段（构建拼接进 pi 产物）
 //
-// 单源纪律（对齐 zsw-skills build-workflows 管线）：本文件是唯一实现源，经
-// scripts/build-review-fix-loop.mjs 拼进两侧产物——zcode 产物（.dwf.ts）原文拼接，
-// pi 产物（review-fix-loop.js）经 TS 剥离后拼接。改本文件必须重跑构建，两产物
-// 不得手改（--check 拦截漂移）。
+// 单源纪律：本文件是唯一实现源，经包构建器单入口 scripts/build-workflows.mjs 拼进
+// pi 产物（review-fix-loop.js，经 TS 剥离后拼接）。改本文件必须重跑构建，产物不得手改
+//（--check 拦截漂移）。
 //
 // 形态约束：TS 子集（类型注解/interface/泛型可用，enum/namespace 禁用——
 // transpileModule 剥离）；无 import/require（单文件自包含）；无字面 agent( 调用
-// （平台 agent 形态差异经 ctx 注入，zcode GUI 泳道分析依赖壳内字面调用点）。
+// （agent 形态差异经 ctx 注入，字面调用点由壳模板承载）。
 //
 // 承载机制（2026-10-23 收编，源自空壳缺陷 + 补修子循环双版本漂移治理）：
 // - inheritCarryoverFields / refreshTrackedFields：跨轮条目字段级安全合并
 //   （空壳缺陷修复——wf-1792073055433：聚合器延续条目无 title/severity 时
-//   旧 zcode 版无条件覆盖把已追踪字段抹成空壳，跨轮身份锚点断链）
+//   旧版无条件覆盖把已追踪字段抹成空壳，跨轮身份锚点断链）
 // - contentRepairLoop：统一 commit 的 content 补修子循环（commit 被 pre-commit
 //   拦截且恢复需改仓库内文件时：派补修 agent 按报错原文补全 → git status 快照
 //   差集对账 → 显式路径 add → 重跑同一 commit，上限 maxRepairs 次）
 // 设计依据：commit content 补修子循环 = 路线 B 数据流（2026-10-23 落地；原始登记文档已删，见 git 历史）。
 
-/** 命令执行结果（平台注入统一形状：zcode 侧 world.run / pi 侧 execFileSync 包装） */
-export interface CmdResult { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+/** 命令执行结果（壳注入统一形状：execFileSync 包装） */
+export interface CmdResult { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   exitCode: number;
   stdout: string;
   stderr: string;
 }
 
 /** 补修 agent 的结构化返回契约（两平台共享；校验在 isValidRepairReport 单点） */
-export interface CommitRepairReport { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+export interface CommitRepairReport { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   /** 补修涉及的全部文件，不只报错点名文件——供对账核对越权改动（与修复前后 git status 增量交叉验证，不一致以实际为准并披露） */
   repairedFiles: string[];
   /** 一句补修说明 */
@@ -34,7 +33,7 @@ export interface CommitRepairReport { // oe-exempt:20261023:framework:双平台�
 }
 
 /** content 补修子循环的结果。repaired = 重跑 commit 成功；其余三值均由调用方转 fix-failure 终态。 */
-export interface ContentRepairResult { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+export interface ContentRepairResult { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   outcome: "repaired" | "exhausted" | "unrepairable" | "invalid-return";
   tries: number;
   allRepairFiles: string[];
@@ -46,7 +45,7 @@ export interface ContentRepairResult { // oe-exempt:20261023:framework:双平台
 }
 
 /** 平台注入面。壳（模板）负责装配；本文件不触碰平台 API。 */
-export interface ContentRepairCtx { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+export interface ContentRepairCtx { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   /** 轮次标签（日志与 prompt 语境，如「第 3 轮」「Batch 1 round 3」） */
   roundLabel: string;
   /** 补修尝试上限（循环头判定；达上限返回 exhausted） */

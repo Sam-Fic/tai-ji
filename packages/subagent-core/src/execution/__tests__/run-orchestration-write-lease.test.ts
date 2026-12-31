@@ -29,23 +29,21 @@ import * as path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentOutcome } from "../engine/types.ts";
-import { clearEngines } from "../engine/registry.ts";
-import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
+import { FakeRunnerPort } from "./helpers/fake-runner-port.ts";
 import { emptyRegistry } from "./helpers/model-registry-mock.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
 import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { SubagentStore } from "../persistence/subagent-store.ts";
 import { SubagentService } from "../subagent-service.ts";
-import { _resetCoreSpawnedChildrenMirrorForTest } from "../engine/host/spawned-children.ts";
+import { _resetCoreSpawnedChildrenMirrorForTest } from "../pi/process/spawned-children.ts";
 import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 
 interface ServiceInternals {
   store: SubagentStore;
   runOrchestration: {
     settleOneShotTurn: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
-    finalizeEngineOutcome: (record: SubagentState, outcome: AgentOutcome) => Promise<boolean>;
+    finalizeEngineOutcome: (record: SubagentState, outcome: import("../pi/types.ts").AgentOutcome) => Promise<boolean>;
   };
 }
 
@@ -54,21 +52,21 @@ function makeService(): {
   service: SubagentService;
   store: SubagentStore;
   pi: PiMock;
-  fake: FakePiEnginePort;
+  fake: FakeRunnerPort;
   runOrchestration: ServiceInternals["runOrchestration"];
 } {
   const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "write-lease-"));
   // 引擎数据目录指 tmp（run 链 tmp 隔离；测试红线：不触真实数据目录）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
-  clearEngines();
-  const fake = registerFakePiEngine();
+
+  const fake = new FakeRunnerPort();
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
   modelService.initModel({
     modelRegistry: emptyRegistry(),
     sessionId: "root-session",
     ctxModel: { id: "m", name: "M", provider: "prov", reasoning: false },
   });
-  const service = new SubagentService({ cwd: agentDir, modelService });
+  const service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
   const pi = makePi();
   service.initSession({ pi, sessionId: "root-session" });
   const { store, runOrchestration } = service as unknown as ServiceInternals;
@@ -120,7 +118,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
       expect(fs.existsSync(`${sessionFile}.binding`)).toBe(true);
     } finally {
       h.service.dispose();
-      clearEngines();
+
       fs.rmSync(h.agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
   });
@@ -155,7 +153,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
       expect(record.turnIndex).toBe(1);
     } finally {
       h.service.dispose();
-      clearEngines();
+
       fs.rmSync(h.agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
   });
@@ -179,7 +177,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
       expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: rec!.id });
     } finally {
       h.service.dispose();
-      clearEngines();
+
       fs.rmSync(h.agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
   });
@@ -234,7 +232,7 @@ describe("settleOneShotTurn SP-5 成功分支 → store.settleTurn 接线（U2b/
       });
     } finally {
       h.service.dispose();
-      clearEngines();
+
       fs.rmSync(h.agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
   });

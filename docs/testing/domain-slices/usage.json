@@ -41,7 +41,6 @@
   },
   "tests": [
     "packages/core/src/domain/usage/__tests__/stats-compare.test.ts",
-    "packages/core/src/domain/usage/__tests__/usage-analysis-math.test.ts",
     "packages/quota-fetchers/src/__tests__/**",
     "packages/renderer/src/__tests__/composables/quota-call-monitor.test.ts",
     "packages/renderer/src/__tests__/composables/quota-cookie-auto-refresh.test.ts",

@@ -949,19 +949,19 @@ fi
 # ============================================================================
 # 2f-5. 零特征共享池健康度检查（round6 Wave5 零特征 isolate:false 双池）
 #     scripts/check-zero-mock-pool.mjs：docs/testing/zero-mock-pool.json 是七包
-#     零特征登记表的单一权威源；subagent-core / core / zcode-subagent-cli / shared /
-#     subagent-engine-sdk 五包已接线共享池，runtime / renderer 两包只维护候选清单。已接线包的
-#     消费方 = test-guard/zero-mock-pool.ts（五包 vitest.config.ts 的 shared
+#     零特征登记表的单一权威源；subagent-core / core / shared 三包已接线共享池，
+#     runtime / renderer 两包只维护候选清单。已接线包的
+#     消费方 = test-guard/zero-mock-pool.ts（已接线包 vitest.config.ts 的 shared
 #     project include）。检查 G1-G7：结构 / 存在性 / 池内文件特征复扫（G3：给
 #     池内文件新增 vi.mock 等特征 = 共享 worker 污染源，红）/ 门控复扫（G4）/
 #     动态出场表 / 消费方接线 / 未登记漂移（已接线红 / 未接线警告）。触发条件 = 权威源 /
-#     检查脚本 / 加载器 / 七包 config / 七包测试文件任一 staged（测试文件并入触发：池内
+#     检查脚本 / 加载器 / 五包 config / 五包测试文件任一 staged（测试文件并入触发：池内
 #     文件被改出特征必须当场拦下；已接线包新增零特征文件漏登记也会在此红）。
 #     复用 SKIP_CODE_RULES_CHECK 开关（与 2f 族一致）。
 # ============================================================================
 
-if echo "$STAGED_FILES" | grep -E "^docs/testing/zero-mock-pool\.json$|^scripts/check-zero-mock-pool\.mjs$|^test-guard/zero-mock-pool\.ts$|^packages/(subagent-core|core|zcode-subagent-cli|shared|subagent-engine-sdk|runtime|renderer)/vitest\.config\.ts$" > /dev/null \
-    || echo "$STAGED_FILES" | grep -E "^packages/(subagent-core|core|zcode-subagent-cli|shared|subagent-engine-sdk|runtime|renderer)/.*(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)" > /dev/null; then
+if echo "$STAGED_FILES" | grep -E "^docs/testing/zero-mock-pool\.json$|^scripts/check-zero-mock-pool\.mjs$|^test-guard/zero-mock-pool\.ts$|^packages/(subagent-core|core|shared|runtime|renderer)/vitest\.config\.ts$" > /dev/null \
+    || echo "$STAGED_FILES" | grep -E "^packages/(subagent-core|core|shared|runtime|renderer)/.*(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)" > /dev/null; then
     print_section "[零特征共享池健康度检查]"
     if [ "$SKIP_CODE_RULES_CHECK" != "1" ]; then
         if [ ! -f "scripts/check-zero-mock-pool.mjs" ]; then
@@ -997,32 +997,6 @@ if [ "$SKIP_CODE_RULES_CHECK" != "1" ]; then
         echo -e "${RED}[ERROR] 慢用例本地门禁未通过——按上方明细处置（确定性同步化 / 缩数据量 / 挂 TAIJI_TEST_INTEGRATION 门控并在 e2e-map 登记）后重试${NC}"
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
-    fi
-fi
-
-# ============================================================================
-# 2g. review-fix-loop 双实现锁步检查
-#     scripts/check-rfl-parity.mjs：review+fix 循环有两份实现（pi 内置
-#     packages/subagent-core/workflows/review-fix-loop-utils.cjs / zcode 原生
-#     ~/.zcode/workflows/review-fix-loop.dwf.ts），共享语义靠注释文字约定维系同步。
-#     2026-09-20 比对证实该约定不可靠（调度去重修复只在 pi 侧、早退点清单守门
-#     只在 pi 侧），本检查用同一语料跑两侧 planReviewerOrder 对账调度结果 + 池/
-#     阈值常量，并把「order 恒为输入排列」去重不变量双侧断言。zcode 文件不存在
-#     时跳过双实现对账，但 pi 侧去重不变量仍照跑（该失败不被 SKIP 吞掉）。
-#     复用 SKIP_CODE_RULES_CHECK 开关。
-# ============================================================================
-
-if echo "$STAGED_FILES" | grep -qE "^packages/subagent-core/workflows/review-fix-loop|^scripts/check-rfl-parity\.mjs$"; then
-    print_section "[review-fix-loop 双实现锁步检查]"
-
-    if [ "$SKIP_CODE_RULES_CHECK" != "1" ]; then
-        if ! node scripts/check-rfl-parity.mjs; then
-            echo -e "${RED}[ERROR] 双实现已漂移——改一侧必须同步另一侧（pi: review-fix-loop-utils.cjs / zcode: ~/.zcode/workflows/review-fix-loop.dwf.ts）${NC}"
-            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-            exit 1
-        fi
-    else
-        echo -e "${YELLOW}[SKIP] review-fix-loop 双实现锁步检查已跳过${NC}"
     fi
 fi
 
@@ -1098,6 +1072,27 @@ if echo "$STAGED_FILES" | grep -qE "^packages/zcode-session-source/|^extensions/
         exit 1
     fi
     echo -e "${GREEN}[OK] P-bundle 门检查通过${NC}"
+fi
+
+# ============================================================================
+# 2h-4. runner 的 Bun 宿主兼容双跑（设计 R1，subagent-core execution）
+#     scripts/check-bun-runner.mjs：打包 pi 宿主是 Bun 编译二进制，runner
+#     （src/execution/pi/**）在其进程内运行——层 1 Bun 下 execution 单测
+#     （forks 池，threads 池在 bun 下崩）+ 层 2 进程内真 spawn 探针（事件驱动）。
+#     fail-open 仅限 bun 缺失场景（同 2h 段理由）；测试失败必红，无放行分支。
+#     触发范围 = runner/execution 源码与测试 / bun 专用 vitest config /
+#     pi-rpc（杀链与写入原语）/ 门禁脚本本体。不设独立 SKIP_* 开关。
+# ============================================================================
+
+if echo "$STAGED_FILES" | grep -qE "^packages/subagent-core/src/execution/|^packages/subagent-core/vitest\.bun\.config\.ts$|^packages/pi-rpc/|^scripts/check-bun-runner\.mjs$"; then
+    print_section "[runner Bun 宿主兼容双跑]"
+
+    if ! node scripts/check-bun-runner.mjs; then
+        echo -e "${RED}[ERROR] runner bun 趟未通过——Bun 宿主路径（打包 pi 宿主实际路径）有断言未过，按上方明细修复后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] runner Bun 宿主兼容双跑检查通过${NC}"
 fi
 
 # ============================================================================
@@ -1398,44 +1393,6 @@ else
         exit 1
     fi
     echo -e "${GREEN}[OK] runtime 子进程 env 出站契约检查通过${NC}"
-fi
-
-# ============================================================================
-# 引擎包边界检查（W9，subagent-engine-protocolization）
-#   ① check-engine-sdk-boundary（W1 检查，随 W9 挂载进链——此前未挂载）：
-#     SDK 源码 + dist 不得 import @zhushanwen/subagent-core（不变量：SDK 不得
-#     import core，否则 core → SDK → core 成环）；
-#   ② check-engine-package-boundary（W9 新检查）：packages/subagent-engine-* +
-#     pi/zcode-subagent-cli 不得依赖/导入 core 内部路径 + DoD#2（exports 无
-#     ./engines/ 子入口、barrel 无引擎重导出）。
-#   设计依据：docs/architecture/subagent-engine-protocolization.md §3.7 / impl-plan §2.9。
-#   注：不设独立跳过开关——新增 SKIP_* 逃生口须同步登记 AGENTS.md 的 SKIP_* 清单，
-#   故本段仅受既有 SKIP_ALL_CHECKS 总开关管辖。
-# ============================================================================
-
-ENGINE_SDK_BOUNDARY_CHECKER=".githooks/check-engine-sdk-boundary.mjs"
-ENGINE_PACKAGE_BOUNDARY_CHECKER="scripts/check-engine-package-boundary.mjs"
-# W9 第三支（CI invariants Engine boundary 步同源；缺口候选收编 2026-12-05）：spawn
-# 守卫与 SDK/引擎包边界同一触发面，链式执行保持同段语义。
-ENGINE_SPAWN_GUARD_CHECKER="packages/subagent-core/scripts/check-engine-spawn-guard.mjs"
-
-print_section "[引擎包边界检查]"
-echo -e "${BLUE}[INFO] 运行引擎 SDK / 引擎包边界检查...${NC}"
-
-if [ ! -f "$ENGINE_SDK_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_PACKAGE_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_SPAWN_GUARD_CHECKER" ]; then
-    echo -e "${YELLOW}[WARN] 找不到检查脚本（$ENGINE_SDK_BOUNDARY_CHECKER / $ENGINE_PACKAGE_BOUNDARY_CHECKER / $ENGINE_SPAWN_GUARD_CHECKER）${NC}"
-else
-    node "$ENGINE_SDK_BOUNDARY_CHECKER" && node "$ENGINE_PACKAGE_BOUNDARY_CHECKER" && node "$ENGINE_SPAWN_GUARD_CHECKER"
-    EXIT_CODE=$?
-
-    if [ $EXIT_CODE -ne 0 ]; then
-        echo ""
-        echo -e "${RED}[ERROR] 引擎包边界检查失败${NC}"
-        echo -e "${YELLOW}[INFO] 引擎包只依赖 @zhushanwen/subagent-engine-sdk；共享实现下沉 SDK（core → SDK 是合法方向）；修复指引见上方脚本输出${NC}"
-        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-        exit 1
-    fi
-    echo -e "${GREEN}[OK] 引擎包边界检查通过${NC}"
 fi
 
 # ============================================================================
@@ -2255,11 +2212,11 @@ fi
 # 对拍的第三源）/ base-tool-enhance registry 源（域 5 镜像）/ session-reader
 # tool-handler 源（域 6 镜像）/ session-reader discovery roots 源（域 9 镜像）/
 # 域 10 四源（session-reader archive-ledger / runtime archive-paths / shared
-# archive schema / renderer agent-reference-format）/ retry-rules 四源（runtime
-# remote-retry-rules 写侧 / pi-subagent-cli 引擎读侧 / llm-shared config /
+# archive schema / renderer agent-reference-format）/ retry-rules 三源（runtime
+# remote-retry-rules 写侧 / llm-shared config /
 # retry-rules package.json）——对拍源文件被删除也必须触发，脚本对文件缺失自带
 # fail 分支。不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tools/src/enhance/background/registry\.ts$|^extensions/universal/session/src/reader/tool-handler\.ts$|^extensions/universal/session/src/reader/discovery/roots\.ts$|^extensions/universal/session/src/reader/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^packages/pi-subagent-cli/src/retry-rules-classification\.ts$|^extensions/shared/ext-kit/src/config/config\.ts$|^extensions/universal/provider/package\.json$"; then
+if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tools/src/enhance/background/registry\.ts$|^extensions/universal/session/src/reader/tool-handler\.ts$|^extensions/universal/session/src/reader/discovery/roots\.ts$|^extensions/universal/session/src/reader/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^extensions/shared/ext-kit/src/config/config\.ts$|^extensions/universal/provider/package\.json$"; then
     echo -e "${BLUE}[INFO] 产物目录公式文件有变更，运行公式对拍检查...${NC}"
     if [ ! -f "scripts/check-artifact-dir-formula-sync.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-artifact-dir-formula-sync.mjs（D7 对拍机器检查交付物缺失）${NC}"
@@ -2439,8 +2396,8 @@ if echo "$DOMAIN_TYPE_PATH_STAGED" | grep -qE "^packages/subagent-core/src/|^scr
     echo -e "${GREEN}[OK] 领域类型路径单源检查通过${NC}"
 fi
 
-GLOBAL_SLOT_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src packages/subagent-engine-sdk/src extensions/universal/subagent-workflow/src scripts/check-global-slot-keys.mjs)
-if echo "$GLOBAL_SLOT_STAGED" | grep -qE "^packages/subagent-(core|engine-sdk)/src/|^extensions/universal/subagent-workflow/src/|^scripts/check-global-slot-keys\.mjs$"; then
+GLOBAL_SLOT_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src extensions/universal/subagent-workflow/src scripts/check-global-slot-keys.mjs)
+if echo "$GLOBAL_SLOT_STAGED" | grep -qE "^packages/subagent-core/src/|^extensions/universal/subagent-workflow/src/|^scripts/check-global-slot-keys\.mjs$"; then
     print_section "[进程级全局槽键归属检查]"
     if [ ! -f "scripts/check-global-slot-keys.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-global-slot-keys.mjs（C-state-20 检查缺失）${NC}"
@@ -2479,13 +2436,12 @@ fi
 
 # ============================================================================
 # 日志级别词表（LogLevel）单一声明源对拍检查（branch-review G3，2026-12）
-#   四文件变更时触发：scripts/check-log-level-ssot.mjs —— 唯一声明源（SDK logger.ts）
-#   ↔ HostLogParams.level 引用 ↔ core logger re-export ↔ extension-logger 本地副本
-#   （C-ext-04 依赖分层约束免 import，副本由对拍锁）。不设独立 SKIP_* 开关（总开关兜底）。
+#   scripts/check-log-level-ssot.mjs 变更时触发：LogLevel 词表对拍（core logger
+#   ↔ extension-logger 本地副本，对拍面以脚本头注为准）。不设独立 SKIP_* 开关（总开关兜底）。
 # ============================================================================
 
-LOG_LEVEL_SSOT_STAGED=$(git diff --cached --name-only -- packages/subagent-engine-sdk/src/logger.ts packages/subagent-engine-sdk/src/protocol/reverse-channels.ts packages/subagent-core/src/core/logger.ts extensions/shared/ext-kit/src/logger/index.ts scripts/check-log-level-ssot.mjs)
-if echo "$LOG_LEVEL_SSOT_STAGED" | grep -qE "^packages/subagent-engine-sdk/src/logger\.ts$|^packages/subagent-engine-sdk/src/protocol/reverse-channels\.ts$|^packages/subagent-core/src/core/logger\.ts$|^extensions/shared/ext-kit/src/logger/index\.ts$|^scripts/check-log-level-ssot\.mjs$"; then
+LOG_LEVEL_SSOT_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/core/logger.ts extensions/shared/ext-kit/src/logger/index.ts scripts/check-log-level-ssot.mjs)
+if echo "$LOG_LEVEL_SSOT_STAGED" | grep -qE "^packages/subagent-core/src/core/logger\.ts$|^extensions/shared/ext-kit/src/logger/index\.ts$|^scripts/check-log-level-ssot\.mjs$"; then
     print_section "[日志级别词表 SSOT 对拍检查]"
     if [ ! -f "scripts/check-log-level-ssot.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-log-level-ssot.mjs（日志级别词表对拍检查缺失）${NC}"
@@ -2575,14 +2531,14 @@ fi
 #   字仍在锚点。登记表即文档（FROZEN_ITEMS 每条携带 why + 迁移方案），后续改名
 #   批次（B1+）一律绕开冻结项；动到冻结名字或锚点漂移未登记即红。
 #   触发范围：冻结锚点所在的包目录 staged 变更（subagent-core / shared /
-#   extension-protocol / subagent-engine-sdk / runtime session 服务层 /
+#   extension-protocol / runtime session 服务层 /
 #   session-reader 与 subagent-workflow 扩展）+ 检查脚本自身（含 staged 删除——
 #   删除检查脚本也必须触发，同 record-write-surface 段惯例）。全量锚点存在性
 #   判定，不依赖 staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关
 #   （R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
 # ============================================================================
-RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session/src/reader/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
-if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
+RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session/src/reader/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
+if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
     print_section "[改名冻结白名单检查]"
     if [ ! -f "scripts/check-rename-freeze.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-rename-freeze.mjs（B0 检查交付物缺失）${NC}"
@@ -2777,37 +2733,6 @@ else
     echo -e "${GREEN}[OK] 无契约登记/扩展生产码变更，跳过契约双门检查${NC}"
 fi
 
-# ============================================================================
-# 引擎开发指南契约映射检查（docs/extensions/subagents/engine-development-guide.md §12 待建检查行落地）
-#   staged 命中指南或其映射源（errors.ts / error-codes.ts / engine-manifest.ts /
-#   contract-types.ts）或检查脚本自身时触发：scripts/check-guide-contract-projection.mjs
-#   ——指南 §3 能力位表 / §4 两层词表 ↔ 源码词表映射一致性（引擎子进程域，2026-09-18
-#   引擎开发指南立项时同步落地）。
-#   契约源码 staged 而指南未同批 staged → 软提示（AGENT SMELL：语义漂移机器不可判，
-#   靠 AGENTS.md 主题索引「更新触发」义务 + 提示兜底；误报率数据出来前不收紧为硬门）。
-#   不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-# ============================================================================
-
-GUIDE_PROJECTION_STAGED=$(git diff --cached --name-only -- docs/extensions/subagents/engine-development-guide.md packages/subagent-core/src/execution/engine/common/errors.ts packages/subagent-engine-sdk/src/protocol/error-codes.ts packages/subagent-core/src/execution/engine/engine-manifest.ts packages/subagent-engine-sdk/src/protocol/contract-types.ts packages/zcode-subagent-cli/package.json packages/zcode-subagent-cli/src/zcode-engine.ts scripts/check-guide-contract-projection.mjs)
-if echo "$GUIDE_PROJECTION_STAGED" | grep -qE "^docs/extensions/subagents/engine-development-guide\.md$|^packages/subagent-core/src/execution/engine/common/errors\.ts$|^packages/subagent-engine-sdk/src/protocol/error-codes\.ts$|^packages/subagent-core/src/execution/engine/engine-manifest\.ts$|^packages/subagent-engine-sdk/src/protocol/contract-types\.ts$|^packages/zcode-subagent-cli/package\.json$|^packages/zcode-subagent-cli/src/zcode-engine\.ts$|^scripts/check-guide-contract-projection\.mjs$"; then
-    print_section "[引擎指南契约映射检查]"
-    if [ ! -f "scripts/check-guide-contract-projection.mjs" ]; then
-        echo -e "${RED}[ERROR] 找不到 scripts/check-guide-contract-projection.mjs（检查脚本被删除）${NC}"
-        exit 1
-    fi
-    if ! node scripts/check-guide-contract-projection.mjs; then
-        echo -e "${RED}[ERROR] 指南契约表与源码词表映射失同步——按上方 ✗ 明细同 commit 更新指南（更新触发义务见根 AGENTS.md 主题索引）后重试${NC}"
-        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-        exit 1
-    fi
-    echo -e "${GREEN}[OK] 引擎指南契约映射一致${NC}"
-    if echo "$GUIDE_PROJECTION_STAGED" | grep -qE "^packages/subagent-core/src/execution/engine/common/errors\.ts$|^packages/subagent-engine-sdk/src/protocol/error-codes\.ts$|^packages/subagent-core/src/execution/engine/engine-manifest\.ts$|^packages/subagent-engine-sdk/src/protocol/contract-types\.ts$|^packages/zcode-subagent-cli/package\.json$|^packages/zcode-subagent-cli/src/zcode-engine\.ts$" \
-        && ! echo "$GUIDE_PROJECTION_STAGED" | grep -q "^docs/extensions/subagents/engine-development-guide\.md$"; then
-        echo -e "${BLUE}[INFO] 引擎契约范围源码已变更且指南未同批 staged——核对 docs/extensions/subagents/engine-development-guide.md 是否需同步（更新触发义务见根 AGENTS.md 主题索引行；纯实现改动可忽略本提示）${NC}"
-    fi
-else
-    echo -e "${GREEN}[OK] 无引擎契约范围/指南变更，跳过引擎指南契约映射检查${NC}"
-fi
 
 # ============================================================================
 # 消息流滚动跟随链路检查（约束 C-state-11，chat-pin-bottom-fix §4.4 护栏⑤）
@@ -3302,45 +3227,6 @@ else
 fi
 
 # ============================================================================
-# subagent-engine-sdk + subagent-core typecheck（协议演进宪法 D11 机器锁 + C-proc-23
-#   词表锁的执行点，workflow-architecture-redesign P7）
-#   staged 命中 packages/subagent-engine-sdk/ 或 packages/subagent-core/ 时触发：
-#   两包各跑 tsc --noEmit。
-#   SDK 侧锁：D11 的 C3 事件词表双向锁 / C4 task/ctx 双写禁令锁 / C2 能力位必填锁，
-#   全部是 SDK 包内编译期断言（contract-types.ts + contract-closure.test.ts）。
-#   core 侧锁：C-proc-23 四张词表锁的镜像副本——SDK SSOT ↔ core 镜像类型双向可赋值 +
-#   engine-manifest 两表键集互等，断言在 packages/subagent-core/src/execution/engine/
-#   __tests__/engine-manifest.test.ts（round5-g 合并产物，原 protocol-closure.test.ts 并入），
-#   只在 core 包 typecheck 下生效（SDK 类型
-#   改动只编译 SDK 恒绿，core 锚点不在其 include 内；缺 core 侧执行点则镜像锁为纸面）。
-#   检查路径自身变更不触发（typecheck 断言在两包内自持，由包 staged 必然连带触发）。
-#   触发范围用 pathspec 清单式（与相邻段同款；天然含 staged 删除，删除不构成风险敞口）。
-#   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-# ============================================================================
-
-SDK_CORE_TYPECHECK_STAGED=$(git diff --cached --name-only -- packages/subagent-engine-sdk/ packages/subagent-core/)
-if echo "$SDK_CORE_TYPECHECK_STAGED" | grep -qE "^packages/(subagent-engine-sdk|subagent-core)/"; then
-    print_section "[subagent-engine-sdk + subagent-core typecheck]"
-    if ! (cd packages/subagent-engine-sdk && npx tsc --noEmit 2>&1); then
-        echo ""
-        echo -e "${RED}[ERROR] subagent-engine-sdk typecheck 失败——协议演进宪法编译期锁（C3 词表 / C4 双写禁令 / C2 必填）检出漂移${NC}"
-        echo -e "${YELLOW}[INFO] 断言本体：packages/subagent-engine-sdk/src/protocol/contract-types.ts（AGENT_EVENT_TYPE_NAMES 双向锁）+ src/__tests__/contract-closure.test.ts（C3/C4/C2 const 锚点）；按上方 ✗ 明细修复后重试${NC}"
-        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-        exit 1
-    fi
-    if ! (cd packages/subagent-core && npx tsc --noEmit 2>&1); then
-        echo ""
-        echo -e "${RED}[ERROR] subagent-core typecheck 失败——C-proc-23 引擎协议词表锁 core 侧锚点检出漂移（SDK SSOT ↔ core 镜像类型双向可赋值 / 能力位两表键集互等）${NC}"
-        echo -e "${YELLOW}[INFO] 断言本体：packages/subagent-core/src/execution/engine/__tests__/engine-manifest.test.ts + src/execution/engine/engine-manifest.ts（CONSERVATIVE_CAPABILITIES / CAPABILITY_ENUMS 两表）；SDK 与 core 任一侧漏同步即在此红，按上方 ✗ 明细修复后重试${NC}"
-        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-        exit 1
-    fi
-    echo -e "${GREEN}[OK] subagent-engine-sdk + subagent-core typecheck 通过（协议宪法 + C-proc-23 词表锁在案）${NC}"
-else
-    echo -e "${GREEN}[OK] 无 SDK / subagent-core 变更，跳过双侧 typecheck${NC}"
-fi
-
-# ============================================================================
 # pi 引擎域资产模型引用漂移检查（workflow-architecture-redesign D8 机器检查）
 #   scripts/check-model-references.mjs：extensions/ 内 agent 资产 frontmatter 的
 #   model 声明 vs pi 内置 provider 目录快照（builtin-providers.json）diff——provider
@@ -3738,14 +3624,14 @@ echo -e "  ${GREEN}[+]${NC} 数据布局字面量检查（C-pi-14：pi/ 兄弟�
 echo -e "  ${GREEN}[+]${NC} e2e-map SSOT 结构校验（登记表 + 调度脚本变更时触发：结构/幽灵 asset 强校验 + select 匹配逻辑单测）"
 echo -e "  ${GREEN}[+]${NC} CI vitest 目标非空检查（ci.yml/检查变更时触发：vitest run 目标逐个 list 干跑非空，G2）"
 echo -e "  ${GREEN}[+]${NC} hook 脚本反模式检查（install-hooks.sh 变更时触发：VAR=\$(cmd)+EXIT=\$? 组合拦截，G3）"
-echo -e "  ${GREEN}[+]${NC} review-fix-loop 双实现锁步检查（workflows 变更时触发：pi/zcode 调度结果 + 池/阈值常量对账）"
-echo -e "  ${GREEN}[+]${NC} subagent-engine-sdk + subagent-core typecheck（两包变更时触发：D11 编译期机器锁 C3 词表 / C4 双写禁令 / C2 必填 + C-proc-23 词表锁 core 侧镜像锚点）"
+echo -e "  ${GREEN}[+]${NC} workflow 产物契约门禁（workflows 变更时触发：parseResourceMeta + 沙箱静态规则 + facade 形参构造检查）"
 echo -e "  ${GREEN}[+]${NC} pi 资产模型引用漂移检查（extensions .md / 快照变更时触发：D8 agent 资产 model 声明 vs builtin-providers 快照 diff）"
 echo -e "  ${GREEN}[+]${NC} oe-assert 过度设计自动初筛（code-overdesign-audit 三断言：no-reference / single-impl / pass-through，oe-exempt 豁免标记）"
 echo -e "  ${GREEN}[+]${NC} chat store facet 双清单对账（E2E-CHATOPS-01：store.ts ChatStoreOps × taste-lint OPS_FIELDS 双向差集，载体变更时触发）"
 echo -e "  ${GREEN}[+]${NC} useSessionScopedState 调用点 census 静态锁（E2E-CENSUS-01：ADR-0049 入口边界快照对账，.ts/.tsx/.vue 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（<!--taiji:msg: / taiji:revoked / taiji:edited 登记侧变更时触发：AST 字面量同串断言）"
-echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（七包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
+echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（登记包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
+echo -e "  ${GREEN}[+]${NC} runner Bun 宿主兼容双跑（subagent-core execution：forks 池单测 + 进程内真 spawn 探针，R1）"
 echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 改名冻结白名单检查（B0：23 条不可改名项逐条验证冻结名字仍在锚点，锚点路径变更时触发）"

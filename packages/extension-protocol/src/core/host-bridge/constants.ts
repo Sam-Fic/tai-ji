@@ -71,6 +71,7 @@ export const HOST_BRIDGE_METHODS = [
   'session.watch',
   'session.set_model',
   'message.manage',
+  'subagent.raw_stdout',
   // 命令式控制（runtime → pi 反向方法；pi 侧 registerMethod 面，runtime MethodRouter
   // 拒绝注册这些方法——direction 校验见 method-router）
   'system_prompt.get_current',

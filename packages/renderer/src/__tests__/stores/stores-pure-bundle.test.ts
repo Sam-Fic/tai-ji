@@ -41,7 +41,7 @@ import {
   type NodeState,
 } from '@/stores/fileTree'
 import { nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
-import { applyChunkFrame, applyDeltaFrame, applyResyncFrame } from '@/stores/subagent'
+import { applyChunkFrame, applyDegradedFrame, applyDeltaFrame, applyResyncFrame } from '@/stores/subagent'
 import type {
   FileNode,
   GitFileStatus,
@@ -1386,6 +1386,20 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
     expect(chunkOps.resync).toHaveBeenCalledTimes(0)
     applyResyncFrame({ type: 'session.subagentStreamResync', payload: { sessionId: 'main', subagentId: 'sa-1', gapFromSeq: 0, gapToSeq: 0 } }, { ...ctx, chunkOps: undefined } as unknown as Ctx)
     expect(chunkOps.resync).toHaveBeenCalledTimes(0)
+  })
+
+  it('degraded 帧（tee 放弃）旧键 subagentId → 主动 requestState 拉快照 + resync 重拉历史（无降级位：放弃态无 UI，内容以落盘为准）', () => {
+    const { ctx, chunkOps } = makeCtx()
+    applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'sa-1' } }, ctx as Ctx)
+    expect(chunkOps.requestState).toHaveBeenCalledWith('v-1', 'sa-1')
+    expect(chunkOps.resync).toHaveBeenCalledWith('v-1', 'sa-1')
+    // 非本 subagent 的降级帧不触发拉取
+    applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'other' } }, ctx as Ctx)
+    expect(chunkOps.requestState).toHaveBeenCalledTimes(1)
+    expect(chunkOps.resync).toHaveBeenCalledTimes(1)
+    // chunkOps 缺省时忽略（与 chunk / resync 帧同款兼容形态）
+    applyDegradedFrame({ type: 'session.subagentStreamDegraded', payload: { sessionId: 'main', subagentId: 'sa-1' } }, { ...ctx, chunkOps: undefined } as unknown as Ctx)
+    expect(chunkOps.requestState).toHaveBeenCalledTimes(1)
   })
 
   it('两键均不匹配 → 忽略（归属过滤不变）', () => {

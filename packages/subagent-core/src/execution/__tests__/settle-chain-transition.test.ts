@@ -70,9 +70,8 @@ import type { BgNotifyRecord } from "../notify/notifier.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
 import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 import type { AgentUsageTotal, ExecuteOptions, SubagentView, ToolCall } from "../assembly/types.ts";
-import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
+import { FakeRunnerPort } from "./helpers/fake-runner-port.ts";
 import { makePi } from "./helpers/pi-mock.ts";
-import { clearEngines } from "../engine/registry.ts";
 
 // ── helpers ──────────────────────────────────────────────────
 
@@ -640,11 +639,32 @@ function serialize(entry: SubagentEntryV2): string {
   return JSON.stringify(entry);
 }
 
-const ENGINE_HANDLE = {
-  sessionRef: { sessionId: "s-1", dbPath: "/tmp/db.sqlite" },
-} as const;
+const V2_SETTLED: SubagentSettledEntryData = {
+  v: 2,
+  kind: "settled",
+  id: "sa-1",
+  status: "idle",
+  stopReason: "completed",
+  turnOutcome: "completed",
+  endedAt: 1780000123000,
+  turns: 3,
+  totalTokens: 4500,
+  model: "prov/m1",
+  thinkingLevel: undefined,
+  sessionFile: "/tmp/sessions/sa-1.jsonl",
+  result: "done: 3 tests fixed",
+};
 
-// ── v2 载荷契约（手写形态 = 生产类型逐字段钉住）──────────────────────────
+describe("subagent-entry 常量面（customType / 版本 / kind 词表）", () => {
+  it("keeps SUBAGENT_RECORD_CUSTOM_TYPE stable", () => {
+    expect(SUBAGENT_RECORD_CUSTOM_TYPE).toBe("subagent-record");
+  });
+
+  it("版本常量 = 2；kind 词表恰为 registered/settled（D1：每实体两条小条目）", () => {
+    expect(SUBAGENT_RECORD_ENTRY_VERSION).toBe(2);
+    expect([...SUBAGENT_RECORD_ENTRY_KINDS]).toEqual(["registered", "settled"]);
+  });
+});
 
 const V2_REGISTERED: SubagentRegisteredEntryData = {
   v: 2,
@@ -661,35 +681,6 @@ const V2_REGISTERED: SubagentRegisteredEntryData = {
   depth: 1,
   startedAt: 1780000000000,
 };
-
-const V2_SETTLED: SubagentSettledEntryData = {
-  v: 2,
-  kind: "settled",
-  id: "sa-1",
-  status: "idle",
-  stopReason: "completed",
-  turnOutcome: "completed",
-  endedAt: 1780000123000,
-  turns: 3,
-  totalTokens: 4500,
-  model: "prov/m1",
-  thinkingLevel: undefined,
-  engine: "zcode",
-  engineHandle: ENGINE_HANDLE,
-  sessionFile: "/tmp/sessions/sa-1.jsonl",
-  result: "done: 3 tests fixed",
-};
-
-describe("subagent-entry 常量面（customType / 版本 / kind 词表）", () => {
-  it("keeps SUBAGENT_RECORD_CUSTOM_TYPE stable", () => {
-    expect(SUBAGENT_RECORD_CUSTOM_TYPE).toBe("subagent-record");
-  });
-
-  it("版本常量 = 2；kind 词表恰为 registered/settled（D1：每实体两条小条目）", () => {
-    expect(SUBAGENT_RECORD_ENTRY_VERSION).toBe(2);
-    expect([...SUBAGENT_RECORD_ENTRY_KINDS]).toEqual(["registered", "settled"]);
-  });
-});
 
 describe("v2 条目载荷形态", () => {
   it("注册条目 JSON round-trip：身份域在位，可选字段自然缺省（undefined 不落键）", () => {
@@ -721,10 +712,8 @@ describe("v2 条目载荷形态", () => {
       turns: 3,
       totalTokens: 4500,
       model: "prov/m1",
-      engine: "zcode",
       sessionFile: "/tmp/sessions/sa-1.jsonl",
     });
-    expect(revived.engineHandle).toEqual(ENGINE_HANDLE);
     expect(revived.result).toBe("done: 3 tests fixed");
     expect("thinkingLevel" in revived).toBe(false);
   });
@@ -767,8 +756,6 @@ describe("v2 播种辅助：SubagentView → 现行主 session 条目族", () =>
         stopReason: "completed",
         turnOutcome: "completed",
         endedAt: 2000,
-        engine: "zcode",
-        engineHandle: ENGINE_HANDLE,
         result: "done",
       }),
     );
@@ -783,11 +770,9 @@ describe("v2 播种辅助：SubagentView → 现行主 session 条目族", () =>
       turns: 1,
       totalTokens: 42,
       model: "prov/m1",
-      engine: "zcode",
       result: "done",
     });
-    expect(entry.engineHandle).toEqual(ENGINE_HANDLE);
-    // undefined 可选字段（error / thinkingLevel）不落键。
+    
     const revived = JSON.parse(serialize(entry)) as Record<string, unknown>;
     expect("error" in revived).toBe(false);
     expect("thinkingLevel" in revived).toBe(false);
@@ -1016,16 +1001,18 @@ const identity: ResolvedIdentity = {
   resolved: { model: undefined, thinkingLevel: undefined },
 };
 
-/** RunOrchestration 直构（仅注入被测路径消费的 deps——其余 cast 绕过完整装配）。
- *  deps 类型走字面量推断（单实现场景不起具名接口）。 */
-function makeOrchestration(result: SubagentResult) {
+
+function makeOrchestration(result: SubagentResult, runnerPort?: FakeRunnerPort) {
   const deps = {
-    disposeWindowEngine: vi.fn(),
+    getRunnerPort: vi.fn(() => runnerPort ?? new FakeRunnerPort()),
+    getUiRequestHandler: vi.fn(() => undefined),
+    getHostBridgeCallbacks: vi.fn(() => ({})),
+    getSendRawStdout: vi.fn(() => undefined),
     finalizeFailed: vi.fn(async () => result),
     finalizeRecord: vi.fn(async () => {}),
-    // runCtx 构造消费（mainSessionId 缺省不入 wire）
-    getMainSessionId: vi.fn(() => null),
-    // origin=tool 的 settleOneShotTurn 簿记（record.status=running 时走 settleTurn）
+    
+    getMainSessionId: vi.fn(() => "root-session"),
+    
     getStore: vi.fn(() => ({ settleTurn: vi.fn(), settleSession: vi.fn() })),
     // [subagent-observability §3.3.7② one-shot 通道放行（u4 并行接线）] 回合应答通知经
     // getNotifyHost().notifyComplete——本文件断言面是窗口收尾配对，替身 no-op 即可。
@@ -1041,13 +1028,13 @@ function makeOrchestration(result: SubagentResult) {
 
 describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
   afterEach(() => {
-    clearEngines();
+
     vi.restoreAllMocks();
   });
 
-  it("engine.run 失败 → disposeWindowEngine('one-shot-failed') + finalizeFailed 结果外返", async () => {
-    const fake: FakePiEnginePort = registerFakePiEngine();
-    const { orchestration, deps } = makeOrchestration(failResult);
+  it("engine.run 失败 → finalizeFailed 结果外返", async () => {
+    const fake = new FakeRunnerPort();
+    const { orchestration, deps } = makeOrchestration(failResult, fake);
     const record = makeToolRecord("sa-wd-fail-1");
 
     const runErr = new Error("engine run boom");
@@ -1066,17 +1053,12 @@ describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
     // swallow 语义：不 reject，sync 调用方拿到合成 failed result
     await expect(pending).resolves.toBe(failResult);
     expect(deps.finalizeFailed).toHaveBeenCalledWith(record, runErr);
-    // 失败路径同样收窗口（record.id 键）——不收即孤儿窗口实例
-    expect(deps.disposeWindowEngine).toHaveBeenCalledWith(
-      record.id,
-      "one-shot-failed",
-      "executeAndAwait runAndFinalize failure cleanup",
-    );
+
   });
 
-  it("engine.run 成功 → settle 后 disposeWindowEngine('one-shot-settled')（配对不变量）", async () => {
-    const fake: FakePiEnginePort = registerFakePiEngine();
-    const { orchestration, deps } = makeOrchestration(wdSuccessResult);
+  it("engine.run 成功 → settle 收尾", async () => {
+    const fake = new FakeRunnerPort();
+    const { orchestration, deps } = makeOrchestration(wdSuccessResult, fake);
     const record = makeToolRecord("sa-wd-ok-1");
 
     const pending = orchestration.runAndFinalize(
@@ -1091,12 +1073,8 @@ describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
 
     const result = await pending;
     expect(result.success).toBe(true);
-    expect(deps.disposeWindowEngine).toHaveBeenCalledWith(
-      record.id,
-      "one-shot-settled",
-      "executeAndAwait runAndFinalize settle cleanup",
-    );
-    // 失败路径未走：finalizeFailed 零调用
+
+    
     expect(deps.finalizeFailed).not.toHaveBeenCalled();
   });
 });
@@ -1193,8 +1171,6 @@ describe("deriveSubagentStatusFromEvents：状态承载事件决定投影", () =
         seq: 4,
         ts: 1_780_000_000_004,
         sessionFile: "/tmp/sa-d2.jsonl",
-        engine: "pi",
-        engineHandle: { sessionRef: {} },
         reopenGeneration: 0,
       },
     ];
@@ -1420,10 +1396,9 @@ describe("case-r3-07 / MF-3: settleOneShotTurn 落定 false 不发完成通知 +
     const notifyComplete = vi.fn();
     const settleTurn = vi.fn(() => false);
     const deps = {
-      disposeWindowEngine: vi.fn(),
-      finalizeFailed: vi.fn(async () => successResult),
+        finalizeFailed: vi.fn(async () => successResult),
       finalizeRecord: vi.fn(async () => {}),
-      getMainSessionId: vi.fn(() => null),
+      getMainSessionId: vi.fn(() => "root-session"),
       getStore: vi.fn(() => ({ settleTurn, settleSession: vi.fn() })),
       getNotifyHost: vi.fn(() => ({ notifyComplete })),
       getPool: vi.fn(() => ({ acquire: vi.fn(async () => {}), release: vi.fn(), maxConcurrent: 2 })),

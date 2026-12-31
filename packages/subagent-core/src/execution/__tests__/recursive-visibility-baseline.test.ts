@@ -45,10 +45,9 @@ vi.mock("../persistence/manifest-store.ts", () => manifestStoreModule());
 
 import { spawn } from "node:child_process";
 
-import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
+import { FakeRunnerPort } from "./helpers/fake-runner-port.ts";
 import { CTX_MODEL as ctxModel, emptyRegistry } from "./helpers/model-registry-mock.ts";
 import { makePi } from "./helpers/pi-mock.ts";
-import { clearEngines } from "../engine/registry.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import { ManifestStore } from "../persistence/manifest-store.ts";
 import { createSubagentState } from "../persistence/subagent-execution.ts";
@@ -70,16 +69,16 @@ function getLastSpawnEnv(): Record<string, string | undefined> {
   return (mockSpawn.mock.calls.at(-1)?.[2]?.env as Record<string, string | undefined>) ?? {};
 }
 
-/** [W3] 协议替身：execute → engine.run 挂起不 settle——子代理保持 running 在 store
- *  可观察（原 FakeChild 挂起不推进的等价形态）。 */
-function registerHangingEngine(): FakePiEnginePort {
-  clearEngines();
-  return registerFakePiEngine();
+
+function makeHangingRunner(): FakeRunnerPort {
+  const fake = new FakeRunnerPort();
+  fake.run = (_params, _callbacks) => new Promise(() => {});
+  return fake;
 }
 
 // ── 辅助：service 构造 ──
 
-function setup(env: Record<string, string>): { service: SubagentService; store: SubagentStore } {
+function setup(env: Record<string, string>, runnerPort?: FakeRunnerPort): { service: SubagentService; store: SubagentStore } {
   const agentDir = "/tmp/baseline-it";
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
   modelService.initModel({
@@ -91,6 +90,7 @@ function setup(env: Record<string, string>): { service: SubagentService; store: 
     cwd: agentDir,
     modelService,
     getMainSessionFile: () => "/mock/main-session.jsonl",
+    ...(runnerPort !== undefined ? { runnerPort } : {}),
   });
   service.initSession({ pi: makePi(), sessionId: "baseline-it" });
   const store = Reflect.get(service, "store") as SubagentStore;
@@ -126,8 +126,8 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     process.env[ENV_SELF_SUBAGENT_ID] = "sa-parent-record";
     process.env[ENV_DEPTH] = "1";
 
-    const { service, store } = setup({});
-    registerHangingEngine();
+    const hanging = makeHangingRunner();
+    const { service, store } = setup({}, hanging);
 
     // 不在 execCtxAls.run 内调用（模拟 ALS 断裂：事件回调上下文读不到 store）
     const handle = await service.execute({ task: "child of parent", slug: "test", ctxModel });
@@ -148,8 +148,8 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
   });
 
   it("[顶层] 无 env（根进程）：parentSubagentId undefined / depth 0", async () => {
-    const { service, store } = setup({});
-    registerHangingEngine();
+    const hanging = makeHangingRunner();
+    const { service, store } = setup({}, hanging);
 
     const handle = await service.execute({ task: "top level", slug: "test", ctxModel });
 
@@ -164,10 +164,10 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     process.env[ENV_SELF_SUBAGENT_ID] = "sa-baseline";
     process.env[ENV_DEPTH] = "0";
 
-    const { service, store } = setup({});
-    registerHangingEngine();
-    // [R1 深绑改写] execNesting 随域 #2 聚合迁入 SessionBaselines，深绑路径改为
-    // service → baselines 聚合实例（断言对象与强度不变，路径对齐终态结构）。
+    const hanging = makeHangingRunner();
+    const { service, store } = setup({}, hanging);
+    
+    
     const execNesting = (Reflect.get(service, "baselines") as { execNesting: ExecCtxAls }).execNesting;
 
     const handle = await execNesting.run({ subagentId: "sa-inline-parent", depth: 3 }, () =>
@@ -189,8 +189,8 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     process.env[ENV_DEPTH] = "0";
     process.env[ENV_FORK_DEPTH] = "1";
 
-    const { service } = setup({});
-    registerHangingEngine();
+    const hanging = makeHangingRunner();
+    const { service } = setup({}, hanging);
 
     // [R1 深绑改写] forkDepthBaseline 经 baselines 聚合路径读取（同一权威字段，等价强度）。
     expect((Reflect.get(service, "baselines") as { forkDepthBaseline: number }).forkDepthBaseline).toBe(1);
@@ -351,9 +351,7 @@ describe("TC-3: PI_SUBAGENT_MAIN_SESSION_ID env 贯穿正确", () => {
   });
 
   it("TC-3d: 子进程 execute 创建的 record.mainSessionId = env 贯穿的真 ROOT", async () => {
-    // [W3] 协议替身挂起（engine.run 不 settle）——子代理保持 running 在 store 可观察
-    clearEngines();
-    registerFakePiEngine();
+
     process.env[ENV_MAIN_SESSION_ID] = "root-main-session";
     process.env[ENV_SELF_SUBAGENT_ID] = "sa-parent";
     process.env[ENV_DEPTH] = "1";
@@ -555,12 +553,12 @@ describe("executeAndAwait worktree 失败收尾", () => {
 describe("execute(worktree:true) 创建即置 hadWorktree", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    clearEngines();
+
   });
 
   it("execute 主链（chatMode）：worktree 创建成功 → record.hadWorktree=true + handle 绑定", async () => {
     const { service, worktreeManager } = setupWorktree();
-    registerFakePiEngine();
+
     const handle = Object.freeze({
       path: "/tmp/wt-had-worktree",
       branch: "pi-sub-had-worktree",

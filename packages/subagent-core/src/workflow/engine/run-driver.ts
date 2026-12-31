@@ -88,6 +88,7 @@ export class RunDriver {
       payload,
       onMessage: (message) => this.handleMessage(message),
       onExit: (info) => this.handleExit(info),
+      log: (level, message, meta) => this.ports.log?.(level, message, { runId: this.actor.runId, ...meta }),
     });
     this.actor.attachWorker(worker);
     worker.start();
@@ -187,10 +188,10 @@ export class RunDriver {
         const stepIndex = actor.callOrdinal;
         const history = actor.replay?.steps[stepIndex];
         if (actor.replay !== undefined && history !== undefined) {
-          this.allocateFromHistory(ctx, actor, history, preparation, callId, frame.phase, state);
+          this.allocateFromHistory(ctx, actor, history, preparation, frame, state);
           return;
         }
-        this.allocateNewStep(ctx, actor, stepIndex, preparation, frame.phase, state);
+        this.allocateNewStep(ctx, actor, stepIndex, preparation, frame, state);
       });
     } catch (err) {
       this.ports.log?.("error", "workflow call allocation failed", {
@@ -278,10 +279,11 @@ export class RunDriver {
     actor: RunActor,
     history: Step,
     preparation: CallPreparation,
-    callId: number,
-    phase: string | undefined,
+    frame: CallFrame,
     state: { allocation: Allocation },
   ): void {
+    const callId = frame.callId;
+    const phase = frame.phase;
     const stepIndex = history.stepIndex;
     const mismatch = this.replayMismatchReason(history, preparation);
     if (mismatch !== undefined) {
@@ -345,6 +347,7 @@ export class RunDriver {
       ...(phase !== undefined ? { phase } : {}),
       inputHash: preparation.hash,
       model: model.model,
+      ...(frame.dispatchChain !== undefined ? { dispatchChain: frame.dispatchChain } : {}),
     });
     ctx.commit();
     actor.callOrdinal += 1;
@@ -356,7 +359,7 @@ export class RunDriver {
     actor: RunActor,
     stepIndex: number,
     preparation: CallPreparation,
-    phase: string | undefined,
+    frame: CallFrame,
     state: { allocation: Allocation },
   ): void {
     const declared = preparation.kind === "agent" ? preparation.declared : undefined;
@@ -373,9 +376,10 @@ export class RunDriver {
       kind: preparation.kind,
       attempt: 1,
       name: preparation.name,
-      ...(phase !== undefined ? { phase } : {}),
+      ...(frame.phase !== undefined ? { phase: frame.phase } : {}),
       inputHash: preparation.hash,
       model: model.model,
+      ...(frame.dispatchChain !== undefined ? { dispatchChain: frame.dispatchChain } : {}),
     });
     ctx.commit();
     actor.callOrdinal += 1;

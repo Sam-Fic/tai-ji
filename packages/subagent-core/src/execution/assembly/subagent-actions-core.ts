@@ -33,11 +33,7 @@ import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListR
 import { CLOSE_BUSY_HINT } from "./types.ts";
 
 import { ReopenDeniedError } from "../domain/subagent-types.ts";
-// [modeless 波1] message 资格 gate 的错误构造（文案/错误码/恢复指引单一权威，与
-// Continuation resume 翻边格写点②共用）+ 引擎路由裁决单点（engine 留痕缺省 = pi；
-// 带原生引擎锚却无 engine 字段 = 身份域损坏，显式抛错）。
-import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
-import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
+
 
 // ============================================================
 // 常量
@@ -105,12 +101,6 @@ export interface StartHandlerInput {
   worktree?: boolean;
   /** 覆盖子 agent 工作目录（默认 mainCwd）。 */
   cwd?: string;
-  /** 执行引擎（三层路由第一层：本参数 > agent frontmatter engine > config defaultEngine）。 */
-  engine?: string;
-  // [collect 退役] 原 collect 字段（sync 批通知路由选项）已随 collect 批机制整体删除：
-  // pi 对未知字段静默放行（typebox 无 additionalProperties），存量调用形态的 collect
-  // 值到达此处即被忽略——批量派发的并行聚合通道是 subagent_start 的 group 组追加机制
-  // （subagent-domain-redesign M3：subagent_batch 已退役），完成通知恒为逐条 async 投递。
 }
 
 /**
@@ -445,7 +435,6 @@ export async function startHandler(
     fork: input.fork,
     worktree: input.worktree,
     cwd: input.cwd,
-    engine: input.engine,
     ctxModel,
     signal,
     // background detached 运行，完成由 notify 驱动新 turn。
@@ -655,24 +644,20 @@ export async function messageHandler(
     );
   }
 
-  // [modeless 波1·升级路径删除] 「模式」不是子代理状态——message 对任何归属内
-  // 子代理直接续聊（无 one-shot → chatMode 升级概念，Mutable<> 置位 hack 消亡）。
-  // 引擎能力轴的 message 资格检查保留（与子代理无关：pi native / zcode cold 均
-  // 可续；unsupported 引擎硬拒 + fork/重派指引——与 Continuation resume 翻边格
-  // 写点②分工协同，改动这两处必须协同）。拒绝文案的引擎 id 经路由裁决单点解析：
-  // engine 缺省 = pi；带原生引擎锚却无 engine 字段（身份域损坏）→ 显式抛
-  // RecordEngineIdentityError，不按 pi 生成误导性拒绝文案。
-  if (!service.engineSupportsConversation(record)) {
-    throw engineConversationMessageUnsupportedError(resolveEngineRouteId(record, record.id));
-  }
-
-  // 统一投递：Continuation 编排（§3.4——两态分流 / [subagent-message-steer] busy
-  // 受理入队 + steer 送达）。
-  // [H1 U6] 旧「进程死活分流热/冷路径」消亡（每回合 = 新 run + resume 锚点），
-  // interrupt 参数随 D2 打断统一语义退役（在途回合存在即受理入队，不区分抢占/排队）。
-  // 受理回执词 v13.1（design 用户可见结果清单 / api §2）：delivered → accepted；
-  // [subagent-message-steer] R10 改裁决落地：回执新增 delivery 形态字段
-  //（dispatched / steer / queued），busy 不再 throw。
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
   const turnOutcome = await service.chatActions.deliverChatMessage(record, text, input?.clientUuid);
   return {
     kind: "message",
@@ -801,27 +786,13 @@ function assertAndLookupForkFromSource(service: SubagentService, id: string): Su
     );
   }
 
-  // 检查 3（[R5] zcode 早分流）：fork-from 通道未对 zcode 接入，先于异进程探针 /
-  // worktree / 锚判据按引擎恒拒并给出准确理由——zcode 会话历史在隔离 sqlite 会话库、
-  // 不随 pi retention 回收，检查 6 的「never started / transcript collected after
-  // retention expired」与检查 5 的「read its session file」行动语言对 zcode 均失实；
-  // 检查 4 探针判据基于 pi sessionFile（zcode 恒 undefined）天然跳过，无信息增量。
-  if (source.engine === "zcode") {
-    throw new Error(
-      `subagent ${id} runs on the zcode engine, whose fork-from channel is not wired up yet — ` +
-      `its session history lives in the engine's isolated sqlite session db (not a pi transcript file, ` +
-      `so it is never collected by retention). ` +
-      `Recovery: use action:'message' on this id — it reopens on the same id ` +
-      `(prior-task summary auto-injected); or start a fresh subagent (action:'start').`,
-    );
-  }
-
-  // 检查 4：异进程活跃（.alive 侧车指向另一进程的活 pid）。
-  // 双写防护：fork 虽 copy-on-write（历史 jsonl 只读），但源仍在异进程运行时接续容易
-  // 读到半截历史，等它结束再接更安全。判据 = findForeignLiveInstance 直接探针（同
-  // cold-lookup 准入判据；[U4b / D3b (a′)] 原读 rec.externalInstance 重建缓存换现查
-  // 探针——语义等价且比重建时点缓存更新鲜）。sessionFile 缺失（entry-born 孤儿）时
-  // 无从探活，天然无 foreign 声明，落检查 6 处置。
+  
+  
+  
+  
+  
+  
+  
   if (source.sessionFile !== undefined && findForeignLiveInstance(source.sessionFile) !== undefined) {
     throw new Error(
       `subagent ${id} is still running in another process (alive pid marker present). ` +

@@ -63,9 +63,7 @@ function startChildModePi({ agentDir, dataDir, label, selfRecordId }) {
         ...inheritedEnv,
         PI_CODING_AGENT_DIR: agentDir,
         TAIJI_AGENT_DATA_DIR: dataDir,
-        TAIJI_AGENT_PI_EXECUTABLE: join(repoRoot(), 'node_modules/.bin/pi'),
-        TAIJI_AGENT_ENGINE_ROOTS: join(repoRoot(), 'packages'),
-        // B19 的被测形态：被派发子进程身份键非空 → 扩展走早返回分支（零派发件）
+        
         PI_SUBAGENT_SELF_RECORD_ID: selfRecordId,
       },
       stdio: ['pipe', 'pipe', 'pipe'],

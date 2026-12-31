@@ -25,9 +25,6 @@
 | dist 发布包 | `@zhushanwen/extension-protocol` | `dist`（无尾斜杠） | tsup，正式/dev 两线均有显式 build 步骤 |
 | dist 发布包 | `@zhushanwen/session-delivery` | `dist`（无尾斜杠） | tsup，**仅正式线**有显式 build 步骤 |
 | dist 发布包 | `@zhushanwen/subagent-core` | `dist/` + `dist.bundle/`（双档） | tsup 两档（`build` / `build:bundle`），发布流程无显式步骤、由 smoke 副作用承载 |
-| dist 发布包 | `@zhushanwen/subagent-engine-sdk` | `src/`（排除 `__tests__`）+ `dist/` | tsup，正式/dev 两线均有显式 build 步骤（MF-4 批次接入） |
-| dist 发布包 | `@zhushanwen/pi-subagent-cli` | `bin/` + `dist/`（CLI 包：bin 是唯一 npm 消费方，不带 src/） | tsup，正式/dev 两线均有显式 build 步骤（MF-4 批次接入） |
-| dist 发布包 | `@zhushanwen/zcode-subagent-cli` | `bin/` + `dist/`（CLI 包：bin 是唯一 npm 消费方，不带 src/） | tsup，正式/dev 两线均有显式 build 步骤（MF-4 批次接入） |
 | dist 发布包 | `@zhushanwen/pi-rpc` | `src/`（排除 `__tests__`）+ `dist/`（库包双形态：workspace 走 exports import 条件 → src，npm 走 publishConfig → dist） | tsup，正式/dev 两线均有显式 build 步骤（2026-09 pi-subagent-cli 依赖可解析性缺口批次接入） |
 
 TS 源直发类不存在本缺口（声明的都是 git 里就有的文件）；风险集中在 dist 发布包。

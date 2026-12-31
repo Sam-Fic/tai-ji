@@ -241,29 +241,10 @@ export interface SubagentAbandonedTurnMark { // oe-exempt:20260930:framework:领
   readonly turn: number;
 }
 
-/** pi 引擎锚：子 session jsonl 文件（口径与 SubagentState.sessionFile 一致）。 */
-export interface PiTranscriptRef { // oe-exempt:20260930:framework:领域值对象——pi 会话谱系引用（§2.4 归位搬迁，非新增抽象）
-  readonly engine: "pi";
+export interface TranscriptRef { // oe-exempt:20260930:framework:领域值对象——pi 会话谱系引用（§2.4 归位搬迁，非新增抽象）
   readonly sessionFile: string;
 }
 
-/** zcode 引擎锚：隔离会话库条目（sessionId + dbPath 二元组，§3.2.6）。 */
-export interface ZcodeTranscriptRef { // oe-exempt:20260930:framework:领域值对象——zcode 会话谱系引用（§2.4 归位搬迁，非新增抽象）
-  readonly engine: "zcode";
-  readonly sessionId: string;
-  readonly dbPath: string;
-}
-
-/**
- * 对话记录指针（§3.2.6 引擎中立锚，判别联合以 engine 字段判别）：会话历史的物理
- * 定位。与 SDK 协议层 EngineHandleData.sessionRef 是同一概念的两层派生视图——传输层
- * 弱类型Record<string,string>，领域层强类型判别联合。锚的可解析性表达资源维度
- * （在 / 被回收），无独立字段；失效时 message 走 reopen 降级（§3.2.3）。
- */
-export type TranscriptRef = PiTranscriptRef | ZcodeTranscriptRef;
-
-/** alive marker：跨进程写权声明载体（写者 = 宿主进程；acquire/release 见
- *  alive-store 模块头；startedAt 仅载体字段，判活不消费——pid 单判据）。 */
 export interface AliveClaim { // oe-exempt:20260930:framework:领域值对象——子代理存活标记（§2.4 归位搬迁，非新增抽象）
   readonly pid: number;
   readonly id: string;

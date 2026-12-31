@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { defineStateMachine } from '@zhushanwen/state-machine'
+// 宿主 × 平台执行器矩阵的 env 键单源（ext-kit node-executor；本文件生产、ext-kit 判定消费）
+import { NODE_EXEC_ENV, NODE_EXEC_RUN_AS_NODE_ENV } from '@zhushanwen/pi-ext-kit/node-executor'
 import { getPiAgentDir } from './pi-paths.js'
 import { getSessionLogsDir } from '@taiji/shared/paths'
 import { redactArgv } from './argv-redact.js'
@@ -57,6 +59,30 @@ export { attachLfOnlyLineReader } from '@zhushanwen/pi-rpc'
  * 留在 infra/pi 内部（check_pi_type_leak / runtime-layering 边界规则），
  * 对上导出的翻译类型用内部命名（pi-events 翻译范式）。
  */
+// 键名单源 = @zhushanwen/pi-ext-kit node-executor（宿主 × 平台执行器矩阵的同一对键：
+// 生产者（本文件注入）/消费者（ext-kit 判定）跨包共享同一常量，无镜像漂移面）。
+// NODE_EXEC_ENV_KEY / NODE_EXEC_RUN_AS_NODE_KEY 为既有引用方兼容别名导出。
+export { NODE_EXEC_ENV as NODE_EXEC_ENV_KEY, NODE_EXEC_RUN_AS_NODE_ENV as NODE_EXEC_RUN_AS_NODE_KEY }
+/**
+ * pi 宿主内扩展（如 quota-watch）自身需要 node 执行器跑 JS CLI，而 pi 宿主进程是编译二进制。
+ * runtime 自身的 execPath 恒是真 node 执行器：执行器形态经私有标记键传给 ext-kit 判定，
+ * 绝不把 ELECTRON_RUN_AS_NODE 本体写进宿主 env——宿主内 bash 工具子进程全量继承宿主 env，
+ * 带上它会把用户 bash 里启动的 Electron GUI app 静默转成 node 模式；私有键对 bash 无任何语义。
+ * 两种 runtime 形态都统一剥 ELECTRON_RUN_AS_NODE：堵住 Electron-as-node runtime 自身
+ * 从父进程 ambient 继承来的 '1' 经 env 构建链泄进宿主。
+ */
+export function applyNodeExecSpawnEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  opts: { isElectronRuntime?: boolean; execPath?: string } = {},
+): NodeJS.ProcessEnv {
+  const env = { ...baseEnv }
+  env[NODE_EXEC_ENV] = opts.execPath ?? process.execPath
+  const isElectronRuntime = opts.isElectronRuntime ?? process.versions.electron !== undefined
+  if (isElectronRuntime) env[NODE_EXEC_RUN_AS_NODE_ENV] = '1'
+  else delete env[NODE_EXEC_RUN_AS_NODE_ENV]
+  delete env.ELECTRON_RUN_AS_NODE
+  return env
+}
 export interface AvailableModelSnapshot {
   id: string
   /** pi Model.provider（provider id，如 'zai-coding-cn'）。 */
@@ -408,13 +434,13 @@ export class RpcClient implements IPiEngine {
     // extras 过滤 + TAIJI_AGENT_EXT_LOG 恒注入 + PI_CODING_AGENT_DIR 隔离（<dataDir>/agent/）。
     // 实例凭据 `$ENV` 引用名经实例清单读通道现取后注入（pi-rpc 不读实例清单——清单读侧
     // 只有 runtime 与 pi 侧实例桥；见 getProviderInstanceCredentialEnvNames）。
-    const env = buildPiOutboundEnv({
+    const env = applyNodeExecSpawnEnv(buildPiOutboundEnv({
       parentEnv: process.env,
       extras: this.options.env,
       instanceEnvNames: getProviderInstanceCredentialEnvNames(),
       buildChildEnv: buildOutboundChildEnv,
       piAgentDir: getPiAgentDir(),
-    })
+    }))
     // argv 构造（pi-rpc spawn-args 主 agent 模板；基座 flag 语义与顺序与迁移前逐字节一致）。
     const args = buildPiMainAgentArgs(this.options, model)
     // W0 子开关派生快照：spawn 前把「已声明 features 的包 × 生效布尔表」覆盖写进

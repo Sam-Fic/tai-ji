@@ -66,7 +66,7 @@ export type LedgerRowType = (typeof LEDGER_ROW_TYPES)[number]
 /**
  * 消耗来源词表（分析页的来源筛选维度，同时决定入账源清单）。
  *
- * 四类而非三类：`workflow` 自身不产生消耗（workflow run 记录只有 durationMs，无 token
+ * `workflow` 自身不产生消耗（workflow run 记录只有 durationMs，无 token
  * 字段），它的消耗全落在它派出的 agent 会话；单独成类是因为用户可见的筛选语义是
  * 「workflow 派发的消耗」，由行上的 `run` 字段归因实现，与 `subagent` 共用入账源但
  * 不共用分组键。
@@ -74,7 +74,7 @@ export type LedgerRowType = (typeof LEDGER_ROW_TYPES)[number]
  * 词表即筛选契约：新增来源 = 加一个值 + 各聚合器补一个分组，漏补会编译错（
  * Record<UsageSource, …> 形态的聚合视图强制穷举）。
  */
-export const USAGE_SOURCES = ['main', 'subagent', 'workflow', 'zcode'] as const
+export const USAGE_SOURCES = ['main', 'subagent', 'workflow'] as const
 
 /** 消耗来源（从 {@link USAGE_SOURCES} 派生）。 */
 export type UsageSource = (typeof USAGE_SOURCES)[number]
@@ -83,10 +83,10 @@ export type UsageSource = (typeof USAGE_SOURCES)[number]
 /**
  * 执行引擎（账本记录来自哪种 agent 运行时）。
  *
- * 不做成常量表：引擎只有两类且不参与 UI 枚举（不像 sources 那样要遍历渲染筛选器），
+ * 不做成常量表：单引擎（pi）且不参与 UI 枚举（不像 sources 那样要遍历渲染筛选器），
  * 直接写字面量联合即可；新增引擎时编译器会在所有 `eng` 赋值点报错。
  */
-export type UsageEngine = 'pi' | 'zcode'
+export type UsageEngine = 'pi'
 
 // ── 行格式 ───────────────────────────────────────────────────────────────────
 
@@ -522,7 +522,7 @@ export interface UsageStatsRow { // oe-exempt:20261218:framework:账本契约类
    * 思考特征组（全部由 m 行直接累加，口径 = `th > 0` 的非空思考回复）：
    * `thinkTurns` = `th > 0` 的回复次数（注意与 `thinkingCount`（`tc > 0` 块存在数）区分——
    * 部分端点会落空 `thinking: ''` 块，块存在不等于真思考了，故思考率分子用 `thinkTurns`；
-   * 分母在 stats-behavior 侧取非 zcode 回复数 `observedCalls`，纯 zcode 无样本时给 null）；
+   * 分母在 stats-behavior 侧取有效回复数 `observedCalls`）；
    * `thinkingCharsSq` = m 行 `th` 的平方和（配合 `thinkingChars` 与 `thinkTurns` 可按桶
    * 精确合并均值与总体标准差 `sqrt(E[x²]-E[x]²)`，无需把原始样本数组送出 runtime）。
    */
@@ -548,9 +548,6 @@ export interface UsageStatsRow { // oe-exempt:20261218:framework:账本契约类
    * （`th > 0`）」×「是否带工具调用（`tw === true`）」落入且仅落入一类——
    * `replyTextOnly` = `th <= 0` 且无工具、`replyThinkOnly` = `th > 0` 且无工具、
    * `replyToolOnly` = `th <= 0` 且带工具、`replyThinkTool` = `th > 0` 且带工具。
-   * zcode 行 `th` 硬编码 0 且历史行无 `tw`，计数照常累加，但消费方（stats-behavior
-   * 画像）只取非 zcode 行计数（与思考/工具比率的 `observedCalls` 分母一致），
-   * 纯 zcode 模型的四象限占比为 null——历史数据不可靠就不展示，不产假构成。
    */
   replyTextOnly: number
   replyThinkOnly: number

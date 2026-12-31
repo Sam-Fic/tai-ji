@@ -21,6 +21,32 @@ import {
   isUpdateRpcRequestPayload,
   type UpdateStatusSnapshot,
 } from '../update-domain'
+import {
+  B1_UPDATE_CHECK_REQUEST_TYPE,
+  B1_UPDATE_DOWNLOAD_REQUEST_TYPE,
+  B1_UPDATE_INSTALL_REQUEST_TYPE,
+  B1_UPDATE_INSTALL_ACCEPTED_TYPE,
+  B1_UPDATE_RESULT_TYPE,
+  B1_UPDATE_PROGRESS_TYPE,
+  B1_UPDATE_MESSAGE_TYPES,
+  B1_UPDATE_FRAME_DIRECTIONS,
+  B1_MAIN_TO_RUNTIME_MESSAGE_TYPES,
+  B1_RUNTIME_TO_MAIN_MESSAGE_TYPES,
+  B1_UPDATE_ACTIONS,
+  B1_RESULT_ACTION_DIRECTIONS,
+  B1_UPDATE_OUTCOMES,
+  B1_UPDATE_RESULT_REF_KINDS,
+  isB1UpdateCheckResult,
+  isB1UpdateResultRef,
+  isB1UpdateCheckRequest,
+  isB1UpdateDownloadRequest,
+  isB1UpdateInstallRequest,
+  isB1UpdateInstallAccepted,
+  isB1UpdateProgressFrame,
+  isB1UpdateResultFrame,
+  isB1UpdateMessage,
+  type B1UpdateResultFrame,
+} from '../update-b1-ipc'
 
 function latestRelease(version = '0.14.0') {
   return {
@@ -296,34 +322,7 @@ describe('isUpdateCheckRequestPayload', () => {
 // ======== 来源：update-b1-ipc.test.ts（2026-12 并簇，test-growth 文件数棘轮恢复动作）========
 // B1 委托升级 IPC 帧契约（主进程 ↔ runtime 帧字面量 / 方向集合 / 词表 / 守卫）。
 // 同目录零 mock 同域并簇：B1 帧族是 update 域的 IPC 方言，与上方 update-domain 节同被测域。
-
-import {
-  B1_UPDATE_CHECK_REQUEST_TYPE,
-  B1_UPDATE_DOWNLOAD_REQUEST_TYPE,
-  B1_UPDATE_INSTALL_REQUEST_TYPE,
-  B1_UPDATE_INSTALL_ACCEPTED_TYPE,
-  B1_UPDATE_RESULT_TYPE,
-  B1_UPDATE_PROGRESS_TYPE,
-  B1_UPDATE_MESSAGE_TYPES,
-  B1_UPDATE_FRAME_DIRECTIONS,
-  B1_MAIN_TO_RUNTIME_MESSAGE_TYPES,
-  B1_RUNTIME_TO_MAIN_MESSAGE_TYPES,
-  B1_UPDATE_ACTIONS,
-  B1_RESULT_ACTION_DIRECTIONS,
-  B1_UPDATE_OUTCOMES,
-  B1_UPDATE_RESULT_REF_KINDS,
-  isB1UpdateCheckResult,
-  isB1UpdateResultRef,
-  isB1UpdateCheckRequest,
-  isB1UpdateDownloadRequest,
-  isB1UpdateInstallRequest,
-  isB1UpdateInstallAccepted,
-  isB1UpdateProgressFrame,
-  isB1UpdateResultFrame,
-  isB1UpdateMessage,
-  type B1UpdateResultFrame,
-} from '../update-b1-ipc'
-
+// （B1 常量与守卫 import 在文件顶部，与 update-domain 同块）
 const INSTALL_ACCEPTED = {
   type: B1_UPDATE_INSTALL_ACCEPTED_TYPE,
   accepted: true as const,

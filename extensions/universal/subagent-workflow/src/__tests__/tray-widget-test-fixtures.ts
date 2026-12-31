@@ -96,7 +96,6 @@ export function makeFailedRecord(over: Partial<SubagentView> = {}): SubagentView
     status: "idle",
     stopReason: "error",
     lastTurn: {
-      engineStopReason: "error",
       failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
     },
     ...over,

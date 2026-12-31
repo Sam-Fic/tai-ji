@@ -100,7 +100,6 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "idle",
         stopReason: "error",
         lastTurn: {
-          engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
       }),
@@ -210,7 +209,6 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "idle",
         stopReason: "error",
         lastTurn: {
-          engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
       }),
@@ -227,7 +225,6 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "idle",
         stopReason: "aborted",
         lastTurn: {
-          engineStopReason: "aborted",
           failure: { class: "harness", kind: "turn_budget_exhausted", retryable: false, raw: "budget" },
         },
       }),
@@ -249,7 +246,6 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "idle",
         stopReason: "aborted",
         lastTurn: {
-          engineStopReason: "aborted",
           failure: { class: "user", kind: "cancelled", retryable: false, raw: "user aborted" },
         },
       }),
@@ -280,7 +276,6 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "idle",
         stopReason: "error",
         lastTurn: {
-          engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
       }),
@@ -313,7 +308,6 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "idle",
         stopReason: "error",
         lastTurn: {
-          engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
       }),

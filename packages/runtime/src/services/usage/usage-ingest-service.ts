@@ -4,10 +4,9 @@
  * 触发方式 = 拉取驱动（`usage.getAnalysis` 到达时执行一次），**没有 watch / 轮询 /
  * 常驻任务**——统计页是查询场景，按需入账即可（项目 ADR-0122「禁止监视存储模拟实时」）。
  *
- * 三类源（用户裁决「subagent 和 workflow 都是消耗的，都要记录」）：
+ * 两类源（用户裁决「subagent 和 workflow 都是消耗的，都要记录」）：
  * - s-main：主会话（getSessionsDir 两层）
  * - s-sub-pi：pi 引擎 subagent 会话（同构 JSONL，复用同一提取器）
- * - s-zcode：zcode 引擎库 turn_usage/tool_usage（只读 SQL，pi 会话文件里没有）
  */
 
 import { readdir, stat, unlink } from 'node:fs/promises'
@@ -36,7 +35,6 @@ import {
   type LedgerCursor,
   type LedgerCursors,
 } from './usage-ledger-store.js'
-import { ingestZcode } from './usage-zcode-source.js'
 
 /** 入账可观测计数（RPC 响应透传，失败必须可见）。 */
 export interface IngestCounters {
@@ -491,21 +489,7 @@ interface IngestState { // oe-exempt:20261201:framework:账本契约类型（记
   inFlight: Promise<IngestResult> | null
 }
 
-/** zcode 游标在 cursors.json 里的保留键（双下划线避免与 fk 哈希键冲突）。 */
-const ZCODE_CURSOR_KEY = '__zcode'
 
-interface ZcodeCursorSlot { // oe-exempt:20261201:framework:账本契约类型（记录/RPC 形态的唯一声明处，非可替代实装）
-  turnUsageRowId: number
-  toolUsageRowId: number
-}
-
-/**
- * 入账编排状态（进程级单例；账本只有一个写者 = 本 runtime）。
- *
- * zcode 游标**不放在这里**——它持久化在 cursors.json 的 `__zcode` 键（与文件游标同一次
- * 原子写）。放内存会让每次 runtime 重启后重追全表（G3-07 实测：两进程各一次，
- * 记录数翻倍、用量翻倍）。
- */
 const state: IngestState = {
   inFlight: null,
 }
@@ -557,23 +541,6 @@ async function runIngest(): Promise<IngestResult> {
 
   await ingestSource(MAIN_SOURCE, cursors, ledger.records, pending, counters)
   await ingestSource(SUBAGENT_SOURCE, cursors, ledger.records, pending, counters)
-
-  // zcode 源（游标与文件游标同一次原子写，见 ZCODE_CURSOR_KEY 注释）
-  const storedZcode = (cursors[ZCODE_CURSOR_KEY] as unknown as ZcodeCursorSlot | undefined) ?? {
-    turnUsageRowId: 0,
-    toolUsageRowId: 0,
-  }
-  const zcode = await ingestZcode({ turnUsageRowId: storedZcode.turnUsageRowId, toolUsageRowId: storedZcode.toolUsageRowId })
-  if (zcode.unavailable) counters.failed++
-  else {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursors 是Record<string, LedgerCursor>，zcode 槽形态不同
-    ;(cursors as any)[ZCODE_CURSOR_KEY] = zcode.cursors
-    counters.skippedLines += zcode.skippedRows
-    if (zcode.records.length > 0) {
-      pending.push(...zcode.records)
-      counters.appended++
-    }
-  }
 
   if (pending.length > 0) await appendRecords(pending)
   await writeCursors(cursors)

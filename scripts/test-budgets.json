@@ -84,14 +84,6 @@
         "status": "pending-calibration"
       },
       {
-        "key": "packages/pi-subagent-cli",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "packages/renderer",
         "metric": "cpu-seconds",
         "tier": "coverage",
@@ -140,14 +132,6 @@
         "status": "pending-calibration"
       },
       {
-        "key": "packages/subagent-engine-sdk",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "packages/ui",
         "metric": "cpu-seconds",
         "tier": "coverage",
@@ -157,14 +141,6 @@
       },
       {
         "key": "packages/zcode-session-source",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "packages/zcode-subagent-cli",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,

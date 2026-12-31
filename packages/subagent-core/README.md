@@ -3,7 +3,7 @@
 跨宿主共享的 subagent 执行层与 workflow 编排核心：pi extension（`@zhushanwen/pi-subagent-workflow`）与 zcode 插件（zsw）双宿主引用同一实现，消灭两套平行实现导致的逻辑漂移。
 
 - **双形态包（D4）**：workspace 消费 TS 源（exports 的 `import` 条件指向 `src/`），npm 消费 tsup 产物（dist ESM + CJS，`publishConfig` 在 publish 时整体替换 `exports`）。CJS 产物对 `@zhushanwen/extension-protocol` 设 tsup noExternal bundle 边界（生效边界，非防御性占位）——其 npm dist 仅 ESM，而 CJS 宿主（zsw，node>=20）的 require 链不能承载外部 ESM 依赖（设计 D4，见本仓 `docs/architecture/subagent-core-package-extraction.md` §3.3；pending 复活登记接线起 entry 闭包已实际引用 protocol 运行时常量，dist 实测常量在 bundle 内、零外部 require）。其余依赖（ajv / yaml / acorn）保持外部依赖形态，均为常规 CJS 可 require 的双格式包。
-- **依赖闭包（D3）**：`@zhushanwen/extension-protocol` + `@zhushanwen/state-machine` + `@zhushanwen/subagent-engine-sdk` + `ajv` + `yaml` + `acorn`；跨进程文件锁零依赖（`src/shared/file-lock.ts` 目录锁协议，proper-lockfile 依赖已移除）。宿主服务（日志 / 数据根 / 发现根 / 通知）经 `HostServices` 端口注入，core 闭包不含 pi SDK。
+- **依赖闭包（D3）**：`@zhushanwen/extension-protocol` + `@zhushanwen/state-machine` + `ajv` + `yaml` + `acorn`；跨进程文件锁零依赖（`src/shared/file-lock.ts` 目录锁协议，proper-lockfile 依赖已移除）。宿主服务（日志 / 数据根 / 发现根 / 通知）经 `HostServices` 端口注入，core 闭包不含 pi SDK。
 - **workflows 资产（D1）**：内置 workflow 脚本（`review-fix-loop.js`，自包含单文件）不参与编译，包内 `workflows/` 目录 src=dist 同字节直发，经 `./workflows/*` 子入口按原文件访问。
 - **workflow 编排面**：现行 workflow 域（8 类 run log 事件、五态状态机、RunLogWriter / RunRepository / WorkflowEngine / WorkflowService）经 `./workflow` 语义子入口承载（见下表），主入口 barrel 不承载 run 编排。
 - **公共 API 面即 semver 契约（D5）**：breaking 走 major；导出范围收窄不放宽，新增导出走 minor。**0.x 例外**：`<1.0.0` 阶段按 npm 0.x 惯例 minor 可携带 breaking（caret 消费者被锁定在 `0.x` 精确版本，破坏面可控；已声明的行为变更如 `normalizeRef` 拒绝 `..` 段即以此承载）；1.0 起 breaking 严格走 major。
@@ -24,33 +24,23 @@
 | `CoreLogger`, `LogLevel` | type | logger 端口类型（`HostServices.log` 契约成员） |
 | `configureNotifyDomain(ports)` | fn | 注入通知域窄端口（投递内核工厂 + pending 活跃计数），成员可选、缺席降级 |
 | `NotifyDomainPorts` | type | 通知域端口结构（结构化签名，core 不 import 通知实现包） |
-| `EnginePort` | type | subagent 执行引擎唯一契约点（run / interact / read / probe 四能力侧） |
-| `RunContext`, `EngineRunResult` | type | `EnginePort.run` 的运行期上下文与结果 |
-| `AgentTaskSpec`, `AgentOutcome`, `AgentEvent` | type | 任务声明 / 执行结果 / 事件流（引擎中立） |
-| `SessionView`, `ReplayedTurn`, `EngineHandle`, `EngineHandleData` | type | 会话视图 / 回放轮次 / 运行句柄 |
-| `EngineCapabilities`, `ProbeReport`, `PersonaSpec` | type | 能力声明 / 探针报告 / persona 声明 |
-| `InteractAction`, `InteractResult` | type | 交互控制范围（chatMode message/close/cancel + idle） |
+| `AgentEvent`, `AgentOutcome` | type | 事件流 / 执行结果 |
+| `PiRunnerPort` | type | pi runner 执行端口契约（子代理由 pi 引擎执行的唯一执行面） |
 | `ModelInfo`, `SubagentStream` | type | `RunContext` 成员类型（type-only，`SubagentStream` 由 core 内部构造） |
-| `routeEngine(opts)` | fn | 三层路由（调用参数 > frontmatter > 全局默认）+ probe fallback 编排的单一权威点 |
-| `EngineRouteOptions`, `EngineRouteResult`, `EngineRouting`, `EngineRoutingInput`, `EngineRoutingSource` | type | 路由层类型 |
 | `WorkflowScriptRegistryImpl` | class | 脚本注册表 Infra 实现（config-loader 之上包装 `WorkflowScript` 实体） |
 | `loadWorkflowScriptByPath(path)` | fn | 按路径加载 `WorkflowScript` 实体（第三宿主零复刻脚本加载） |
 | `discoverWorkflows(configOrCwd?)`, `loadWorkflows()`, `getWorkflow(name)`, `getWorkflowByPath(ref)`, `invalidateCache()` | fn | workflow 发现/加载/缓存失效（宿主 list 面与 registry 构造消费） |
 | `WorkflowScanConfig`, `CachedWorkflowMeta`, `WorkflowMeta`, `WorkflowSource` | type | 发现层类型（扫描目录声明 / 缓存 meta / 资源 meta / 来源标签） |
 | `resolvePiWorkflowRunsDir` | fn | workflow runs 目录推导（`<root>/<rootSid>/workflow/runs/`，sessionId 过 isPiSessionId 同域校验） |
-| `runRetentionMaintenanceRound` | fn | 保留期维护回合单入口（run log prune + record 事件文件 prune 同回合幂等扫描） |
+| `runRetentionMaintenanceSweep` | fn | 保留期维护回合单入口（run log prune + record 事件文件 prune 同回合幂等扫描） |
 | `collapseToSingleLine(raw)` | fn | 多行文本折叠单行（控制字符/换行归一；run 视图回显与通知首行消费） |
-| `registerZcodeEngine(engineDataDir?)` | fn | 把 `zcode` 引擎登记进 registry（组合根调用，幂等、工厂惰性） |
-| `createZcodeEngine(deps)` | fn | zcode 引擎 DI 工厂（测试/宿主注入 `ZcodeEngineDeps`） |
-| `markAllSpawnedChildrenDead()` | fn | 全量收割记账（宿主 shutdown 钩子消费）：镜像整体置死，返回记账条数；实际终止经协议 cancel/close / EngineClient killAll，本函数不直接发任何进程信号 |
+| `markAllSpawnedChildrenDead()` | fn | 全量收割记账（宿主 shutdown 钩子消费）：镜像整体置死，返回记账条数；实际终止经协议 cancel/close 完成，本函数不直接发任何进程信号 |
 | `CORE_PACKAGE_VERSION` | const | 包版本常量（与 package.json 同步维护） |
 
 ### 语义子入口（双端复用链专用）
 
 | 子入口 | 内容 |
 |--------|------|
-| `@zhushanwen/subagent-core/engine/paths` | 引擎数据目录路径推导（engines 根 / 池目录 / 运行日志 路径） |
-| `@zhushanwen/subagent-core/engine/engine-discovery-scan` | 引擎发现扫描（runtime 冷启动回退链深路径消费：`session-records.ts`） |
 | `@zhushanwen/subagent-core/workflow` | workflow 域出口：领域契约与纯函数（8 类事件 / 五态状态机 / ops 与可续判定派生）、run log 存储与 spill、`RunRepository` / `WorkflowEngine` / `WorkflowService`、effect 注册表、沙箱静态检查 `checkScriptStatic`、owner 活性与 run 锁。workflow 域唯一消费面，不入主 barrel（closure 检查把关） |
 
 ### 资产子入口
@@ -115,7 +105,7 @@ logger.debug("host configured");
 ## 构建
 
 ```bash
-pnpm run build         # tsup 多入口：主入口 + 3 语义子入口保形输出（dist/<entry> 与 src 同构，d.ts/d.cts 全覆盖）
+pnpm run build         # tsup 多入口：主入口 + workflow 语义子入口保形输出（dist/<entry> 与 src 同构，d.ts/d.cts 全覆盖）
 pnpm run build:bundle  # 自包含 CJS bundle：dist.bundle/index.cjs（见下节）
 pnpm run test
 pnpm run typecheck

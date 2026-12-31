@@ -288,8 +288,6 @@ function projectV2Subagent(id: string, pair: V2SubagentPair): Subagent | null {
     parentRunId: registered.parentRunId,
     stepIndex: registered.stepIndex,
     ...v2SettledProjection(settled),
-    ...(settled?.engine !== undefined ? { engine: settled.engine } : {}),
-    ...(settled?.engineHandle !== undefined ? { engineHandle: settled.engineHandle } : {}),
   }
 }
 

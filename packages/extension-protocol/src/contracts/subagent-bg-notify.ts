@@ -1,13 +1,22 @@
 import { Type, type Static } from 'typebox'
 
 const FailureRetryability = Type.Union([Type.Literal(true), Type.Literal(false), Type.Literal('conditional')])
-const FailureCause = Type.Union([
+
+// [S-1-4] FailureCause 单源权威：wire 校验 schema 与 TS 类型（Static）同出处导出，
+// subagent-core execution/pi/types.ts（别名 re-export）与 shared subagent.ts（双向
+// 可赋值类型锁）均对齐到本处，不再各自手写副本。engine kind 用 TemplateLiteral
+// （编译为 ^engine_.*$）而非 minLength：与 TS 模板 `engine_${string}` 值域逐字对齐——
+// 允许空后缀 'engine_'（minLength:8 误拒的模板合法下界），拒绝非 engine_ 前缀串
+// （minLength:8 误放行的模板外值）；engine 前缀的运行时对偶 = retry-rules
+// narrowClassificationRule 的 startsWith('engine_') 准入门。
+export const FailureCauseSchema = Type.Union([ // oe-exempt:20261201:framework:契约索引经 spread 单源消费，导出名由判定器按文件约定加载
   Type.Object({ class: Type.Literal('provider'), kind: Type.Union([Type.Literal('rate_limited'), Type.Literal('protocol_unsupported')]), retryable: FailureRetryability, retryAfterMs: Type.Optional(Type.Number()), raw: Type.String() }, { additionalProperties: false }),
   Type.Object({ class: Type.Literal('harness'), kind: Type.Union([Type.Literal('turn_budget_exhausted'), Type.Literal('timeout')]), retryable: FailureRetryability, retryAfterMs: Type.Optional(Type.Number()), raw: Type.String(), budget: Type.Optional(Type.Object({ used: Type.Number(), limit: Type.Number() }, { additionalProperties: false })) }, { additionalProperties: false }),
   Type.Object({ class: Type.Literal('agent'), kind: Type.Literal('no_deliverable'), retryable: FailureRetryability, retryAfterMs: Type.Optional(Type.Number()), raw: Type.String() }, { additionalProperties: false }),
   Type.Object({ class: Type.Literal('user'), kind: Type.Literal('cancelled'), retryable: FailureRetryability, retryAfterMs: Type.Optional(Type.Number()), raw: Type.String() }, { additionalProperties: false }),
-  Type.Object({ class: Type.Literal('engine'), kind: Type.String({ minLength: 8 }), retryable: FailureRetryability, retryAfterMs: Type.Optional(Type.Number()), raw: Type.String() }, { additionalProperties: false }),
+  Type.Object({ class: Type.Literal('engine'), kind: Type.TemplateLiteral([Type.Literal('engine_'), Type.String()]), retryable: FailureRetryability, retryAfterMs: Type.Optional(Type.Number()), raw: Type.String() }, { additionalProperties: false }),
 ])
+export type FailureCauseContract = Static<typeof FailureCauseSchema>
 
 function recordSchema(legacy: boolean) {
   // [Batch B/C 改名] wire 键 outcome→turnOutcome / round→turn / epoch→reopenGeneration /
@@ -38,10 +47,10 @@ function recordSchema(legacy: boolean) {
     dedupKey: Type.Optional(Type.String()),
     totalTurns: Type.Optional(Type.Number()),
     totalRounds: Type.Optional(Type.Number()),
-    lastTurnFailure: Type.Optional(FailureCause),
+    lastTurnFailure: Type.Optional(FailureCauseSchema),
     lastTurnStopReason: Type.Optional(Type.Union([Type.Literal('stop'), Type.Literal('error'), Type.Literal('aborted')])),
     lastTurnDisposition: Type.Optional(Type.Union([Type.Literal('started'), Type.Literal('queued'), Type.Literal('handled')])),
-    lastRoundFailure: Type.Optional(FailureCause),
+    lastRoundFailure: Type.Optional(FailureCauseSchema),
     lastRoundStopReason: Type.Optional(Type.Union([Type.Literal('stop'), Type.Literal('error'), Type.Literal('aborted')])),
     lastRoundDisposition: Type.Optional(Type.Union([Type.Literal('started'), Type.Literal('queued'), Type.Literal('handled')])),
   }, { additionalProperties: false })

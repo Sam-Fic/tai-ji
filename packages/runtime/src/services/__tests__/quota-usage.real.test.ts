@@ -146,7 +146,7 @@ async function aggSources(rangeDays: UsageAnalysisFilter['rangeDays'] = 0) {
     project: null,
     withThinking: false,
     withTools: false,
-    sources: ['main', 'subagent', 'workflow', 'zcode'],
+    sources: ['main', 'subagent', 'workflow'],
   })
 }
 

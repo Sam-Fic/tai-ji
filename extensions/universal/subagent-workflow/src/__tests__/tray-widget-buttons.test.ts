@@ -135,7 +135,6 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
         status: "idle",
         stopReason: "aborted",
         lastTurn: {
-          engineStopReason: "aborted",
           failure: { class: "user", kind: "cancelled", retryable: false, raw: "user aborted" },
         },
       }),

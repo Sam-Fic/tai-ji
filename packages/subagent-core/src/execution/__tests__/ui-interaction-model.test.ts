@@ -14,7 +14,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { DIALOG_METHODS as SDK_DIALOG_METHODS } from "@zhushanwen/subagent-engine-sdk";
+import { DIALOG_METHODS } from "../ui/ui-types.ts";
 import { EXTENSION_INTERACT_METHODS } from "@taiji/shared";
 
 import { isDialogMethod } from "../ui/ui-interaction-model.ts";
@@ -75,7 +75,7 @@ describe("isDialogMethod — 未知 method 默认 fire-and-forget", () => {
 // 而 SDK 漏同步时，SDK 侧会静默把它归入 fire-and-forget（不发第一段 ack、不串行排队）。
 describe("DIALOG_METHODS 跨包 SSOT 对拍（SDK ui-types ↔ shared ExtensionInteractMethod）", () => {
   it("两侧 dialog method 集合逐项一致（shared 扩型时 SDK 必须同批同步）", () => {
-    expect([...SDK_DIALOG_METHODS].sort()).toEqual([...EXTENSION_INTERACT_METHODS].sort());
+    expect([...DIALOG_METHODS].sort()).toEqual([...EXTENSION_INTERACT_METHODS].sort());
   });
 
   it("isDialogMethod 对 shared 全集为 true、对非 dialog method 为 false", () => {

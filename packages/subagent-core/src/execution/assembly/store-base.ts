@@ -14,7 +14,7 @@
 // → env TAIJI_AGENT_DATA_DIR（taiji 宿主注入，dev/打包两形态都恒在场）→ 宿主数据根
 // （getHostServices().dataRoot()，pi 壳 = getAgentDir()——独立 pi 用户不漂目录）。
 
-import { getEngineDataDir } from "../engine/common/data-dir.ts";
+import { getEngineDataDir } from "../pi/process/data-dir.ts";
 
 /**
  * session 存储树数据根（`<dataDir>/ext-sessions/` 的基址）。

@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BridgeCallContext } from '@zhushanwen/extension-protocol/host-bridge'
 import { MethodRouter } from '../method-router'
+import { createHostBridgeRuntime, registerSubagentRawStdoutBridgeMethod } from '../wiring'
+import { SubagentStreamHub } from '../../pi/subagent-tee.js'
 import {
   registerTransportHostBridgeMethods,
   type HostBridgeMethodRegistration,
@@ -8,6 +10,8 @@ import {
 import type { ArtifactFeatureMessageHandler } from '../../../transport/artifact-feature-message-handler'
 import type { CanvasMessageHandler } from '../../../transport/canvas-message-handler'
 import type { SessionManagerHandler } from '../../../transport/session-manager-handler'
+import { HOST_BRIDGE_METHOD_POLICIES } from '@zhushanwen/extension-protocol/host-bridge'
+import type { ServerMessage } from '@taiji/shared'
 import { PLAN_REVIEW_MARKER, SCHEDULE_CREATE_MARKER, UI_FORM_MARKER } from '@zhushanwen/extension-protocol'
 
 function ctx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
@@ -326,5 +330,237 @@ describe('MF-10 frame parity（event-adapter ↔ bridge）', () => {
     const draft = { kind: 'recurring', schedule: '* * * * *', prompt: 'echo hi', name: 'n', models: [] }
     await router.dispatch('scheduler.create', { scheduleDraft: draft }, ctx({ ownerSessionId: sid }))
     expect(bridgePayload).toMatchObject({ expectTurn: false, scheduleCreate: true, form: true, scheduleDraft: draft })
+  })
+})
+
+
+
+const FEATURES = ['commands'] as const
+
+function rawStdoutCtx(overrides: Partial<BridgeCallContext> = {}): BridgeCallContext {
+  return {
+    principal: { kind: 'main', processInstanceId: 'p1', runtimeEpoch: 'e' },
+    processInstanceId: 'p1',
+    ownerSessionId: 'main-A',
+    callerSessionId: 'main-A',
+    actor: { kind: 'main' },
+    signal: new AbortController().signal,
+    features: [...FEATURES],
+    ...overrides,
+  }
+}
+
+function childCtx(rootSessionId: string): BridgeCallContext {
+  return {
+    principal: {
+      kind: 'subagent',
+      processInstanceId: 'c1',
+      runtimeEpoch: 'e',
+      rootProcessInstanceId: 'p1',
+      parentProcessInstanceId: 'p1',
+      rootSessionId,
+      subagentId: 'child-caller',
+      runId: 'run-1',
+      depth: 1,
+    },
+    processInstanceId: 'c1',
+    ownerSessionId: rootSessionId,
+    callerSessionId: 'child-caller',
+    actor: { kind: 'subagent', subagentId: 'child-caller', runId: 'run-1' },
+    signal: new AbortController().signal,
+    features: [...FEATURES],
+  }
+}
+
+const deltaLine = (delta: string): string => JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } })
+const startLine = JSON.stringify({ type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } })
+
+describe('host-bridge subagent.raw_stdout wiring', () => {
+  const hubs: SubagentStreamHub[] = []
+
+  afterEach(() => {
+    for (const hub of hubs.splice(0)) hub.disposeAll()
+  })
+
+  function makeHub(published: Array<{ sid: string; msg: ServerMessage }> = []): SubagentStreamHub {
+    const hub = new SubagentStreamHub({
+      publish: (sid, msg) => published.push({ sid, msg }),
+      createLog: () => ({ write: () => {}, end: () => {} }),
+      warn: () => {},
+    })
+    hubs.push(hub)
+    return hub
+  }
+
+  it('createHostBridgeRuntime 的 router 自带 subagent.raw_stdout 且策略与闭集声明一致', () => {
+    const bridge = createHostBridgeRuntime({
+      dataDir: '/tmp/unused-host-bridge-raw-stdout',
+      resolveSessionIdOf: () => 'main-A',
+      onSubagentRawStdout: () => {},
+    })
+    expect(bridge.router.has('subagent.raw_stdout')).toBe(true)
+    expect(bridge.router.policyOf('subagent.raw_stdout')).toMatchObject(HOST_BRIDGE_METHOD_POLICIES['subagent.raw_stdout'])
+  })
+
+  it('mainSessionId 路由：与 principal 根会话核对一致后按 payload.mainSessionId 分区；缺 mainSessionId 或跨会话不一致一律拒绝', async () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = makeHub(published)
+    const router = new MethodRouter()
+    registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
+    const subagentId = 'rec-shared'
+
+    await router.dispatch('subagent.raw_stdout', { subagentId, mainSessionId: 'main-A', lines: [startLine, deltaLine('A')] }, rawStdoutCtx({ ownerSessionId: 'main-A' }))
+    await router.dispatch('subagent.raw_stdout', { subagentId, mainSessionId: 'main-B', lines: [startLine, deltaLine('B')] }, rawStdoutCtx({ ownerSessionId: 'main-B' }))
+
+    expect(hub.getStreamStateByRecord('main-A', subagentId)).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['A'] })
+    expect(hub.getStreamStateByRecord('main-B', subagentId)).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['B'] })
+
+    // 子代理 principal：mainSessionId 与 principal.rootSessionId 一致才受理；ctx.ownerSessionId 被伪造也不影响
+    const child = childCtx('root-main-R')
+    const forged = { ...child, ownerSessionId: 'forged-other-session' }
+    const res = await router.dispatch('subagent.raw_stdout', { subagentId, mainSessionId: 'root-main-R', lines: [startLine, deltaLine('R')] }, forged)
+    expect(res.ok).toBe(true)
+    expect(hub.getStreamStateByRecord('root-main-R', subagentId)).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['R'] })
+    expect(hub.getStreamStateByRecord('forged-other-session', subagentId)).toBeUndefined()
+
+    // 跨会话迟到帧 / 缺失 mainSessionId：一律拒绝，不串流到其它会话
+    const crossSession = await router.dispatch('subagent.raw_stdout', { subagentId, mainSessionId: 'main-A', lines: [deltaLine('late')] }, childCtx('root-main-R'))
+    expect(crossSession.ok).toBe(false)
+    if (!crossSession.ok) expect(crossSession.error.code).toBe('not_authorized')
+    const missingMain = await router.dispatch('subagent.raw_stdout', { subagentId, lines: [deltaLine('no-main')] }, childCtx('root-main-R'))
+    expect(missingMain.ok).toBe(false)
+    if (!missingMain.ok) expect(missingMain.error.code).toBe('not_authorized')
+
+    // 主桥 ctx.ownerSessionId 动态切走（rekey/switch_session）后，旧 mainSessionId 迟到帧拒绝路由到新会话
+    const mainLate = await router.dispatch('subagent.raw_stdout', { subagentId, mainSessionId: 'main-A', lines: [deltaLine('late-main')] }, rawStdoutCtx({ ownerSessionId: 'main-B' }))
+    expect(mainLate.ok).toBe(false)
+    expect(hub.getStreamStateByRecord('main-B', subagentId)).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['B'] })
+
+    const appendedSids = published.filter((p) => p.msg.type === 'subagent.stream_chunk').map((p) => p.sid)
+    expect(appendedSids).toEqual(['main-A', 'main-B', 'root-main-R'])
+  })
+
+  it('子桥授权子树校验：伪造在册兄弟 subagentId 拒绝；自身 / 后代子树 / 未连桥新子代理放行；非法字符集拒绝', async () => {
+    const feed = vi.fn()
+    const bridge = createHostBridgeRuntime({
+      dataDir: '/tmp/unused-host-bridge-subtree',
+      resolveSessionIdOf: () => 'root-main-1',
+      onSubagentRawStdout: feed,
+    })
+    const registry = bridge.server.registry
+    registry.registerMain('main-root-pid', () => 'root-main-1')
+    const grantA = registry.issueChild({ parentProcessInstanceId: 'main-root-pid', subagentId: 'sa-a', runId: 'sa-a' })
+    registry.issueChild({ parentProcessInstanceId: 'main-root-pid', subagentId: 'sa-sibling', runId: 'sa-sibling' })
+    registry.issueChild({ parentProcessInstanceId: grantA.processInstanceId, subagentId: 'sa-grandchild', runId: 'sa-grandchild' })
+
+    const subCtx = childCtx('root-main-1')
+    subCtx.processInstanceId = grantA.processInstanceId
+    subCtx.principal = { ...subCtx.principal, kind: 'subagent', processInstanceId: grantA.processInstanceId, subagentId: 'sa-a' } as typeof subCtx.principal
+
+    // 伪造在册兄弟 sa-sibling → not_authorized
+    const forgedSibling = await bridge.router.dispatch('subagent.raw_stdout', { subagentId: 'sa-sibling', mainSessionId: 'root-main-1', lines: ['l'] }, subCtx)
+    expect(forgedSibling.ok).toBe(false)
+    if (!forgedSibling.ok) expect(forgedSibling.error.code).toBe('not_authorized')
+    expect(feed).not.toHaveBeenCalled()
+
+    // 自身 / 桥后代孙代理 / 未连桥的新子代理 → 放行
+    for (const target of ['sa-a', 'sa-grandchild', 'sa-new-unconnected']) {
+      const r = await bridge.router.dispatch('subagent.raw_stdout', { subagentId: target, mainSessionId: 'root-main-1', lines: ['l'] }, subCtx)
+      expect(r.ok).toBe(true)
+    }
+    expect(feed).toHaveBeenCalledTimes(3)
+
+    // 非法 record id 字符集（路径分隔/清洗碰撞）→ invalid_params
+    const badId = await bridge.router.dispatch('subagent.raw_stdout', { subagentId: '../sa-sibling', mainSessionId: 'root-main-1', lines: ['l'] }, subCtx)
+    expect(badId.ok).toBe(false)
+    if (!badId.ok) expect(badId.error.code).toBe('invalid_params')
+  })
+
+  it('sessionId 未绑定（空串）→ not_authorized，不落 tee', async () => {
+    const hub = makeHub()
+    const router = new MethodRouter()
+    registerSubagentRawStdoutBridgeMethod(router, (sid, payload) => hub.feed(sid, payload))
+    const mainUnbound = await router.dispatch('subagent.raw_stdout', { subagentId: 'r', mainSessionId: 'main-A', lines: ['x'] }, rawStdoutCtx({ ownerSessionId: '' }))
+    const childUnbound = await router.dispatch('subagent.raw_stdout', { subagentId: 'r', mainSessionId: 'root-main-R', lines: ['x'] }, childCtx(''))
+    expect(mainUnbound.ok).toBe(false)
+    if (!mainUnbound.ok) expect(mainUnbound.error.code).toBe('not_authorized')
+    expect(childUnbound.ok).toBe(false)
+    if (!childUnbound.ok) expect(childUnbound.error.code).toBe('not_authorized')
+    expect(hub.recordCount).toBe(0)
+  })
+
+  it('未协商 commands feature → method_unavailable，handler 不执行', async () => {
+    const feed = vi.fn()
+    const hub = makeHub()
+    const router = new MethodRouter()
+    registerSubagentRawStdoutBridgeMethod(router, feed)
+    const outcome = await router.dispatch('subagent.raw_stdout', { subagentId: 'r', mainSessionId: 'main-A', lines: ['x'] }, rawStdoutCtx({ features: [] }))
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.error.code).toBe('method_unavailable')
+    expect(feed).not.toHaveBeenCalled()
+    expect(hub.recordCount).toBe(0)
+  })
+
+  it('onSubagentRawStdout 注入回调接收按序批次并携带 producerProcessInstanceId；多批按调用顺序连续喂入同一 tee', async () => {
+    const feed = vi.fn()
+    const bridge = createHostBridgeRuntime({
+      dataDir: '/tmp/unused-host-bridge-raw-stdout',
+      resolveSessionIdOf: () => 'main-A',
+      onSubagentRawStdout: feed,
+    })
+    const r1 = await bridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-cb', mainSessionId: 'main-cb', lines: ['l1'] }, rawStdoutCtx({ ownerSessionId: 'main-cb' }))
+    const r2 = await bridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-cb', mainSessionId: 'main-cb', lines: ['l2', 'l3'] }, rawStdoutCtx({ ownerSessionId: 'main-cb' }))
+    expect(r1.ok && r2.ok).toBe(true)
+    expect(feed.mock.calls).toEqual([
+      ['main-cb', { subagentId: 'rec-cb', mainSessionId: 'main-cb', lines: ['l1'] }, 'p1'],
+      ['main-cb', { subagentId: 'rec-cb', mainSessionId: 'main-cb', lines: ['l2', 'l3'] }, 'p1'],
+    ])
+
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = makeHub(published)
+    const defaultBridge = createHostBridgeRuntime({
+      dataDir: '/tmp/unused-host-bridge-raw-stdout-default',
+      resolveSessionIdOf: () => 'main-seq',
+      onSubagentRawStdout: (sid, payload) => hub.feed(sid, payload),
+    })
+    await defaultBridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-seq', mainSessionId: 'main-seq', lines: [startLine, deltaLine('你')] }, rawStdoutCtx({ ownerSessionId: 'main-seq' }))
+    await defaultBridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-seq', mainSessionId: 'main-seq', lines: [deltaLine('好')] }, rawStdoutCtx({ ownerSessionId: 'main-seq' }))
+    expect(hub.getStreamStateByRecord('main-seq', 'rec-seq')).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 1, lines: ['你好'] })
+
+    await defaultBridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-seq', mainSessionId: 'main-seq', lines: [deltaLine('！')] }, rawStdoutCtx({ ownerSessionId: 'main-seq' }))
+    expect(hub.getStreamStateByRecord('main-seq', 'rec-seq')).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 2, lines: ['你好！'] })
+    const deltas = published.filter((p) => p.msg.type === 'subagent.stream_chunk')
+      .map((p) => (p.msg.payload as { deltaSeq: number; delta: string }))
+    expect(deltas.map((d) => [d.deltaSeq, d.delta])).toEqual([[0, '你'], [1, '好'], [2, '！']])
+  })
+
+  it('降级标记帧与 end 结束帧穿透零行守卫投递 hub', async () => {
+    const feed = vi.fn()
+    const bridge = createHostBridgeRuntime({
+      dataDir: '/tmp/unused-host-bridge-raw-stdout-marker',
+      resolveSessionIdOf: () => 'main-mk',
+      onSubagentRawStdout: feed,
+    })
+    await bridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-mk', mainSessionId: 'main-mk', lines: [], degraded: true }, rawStdoutCtx({ ownerSessionId: 'main-mk' }))
+    expect(feed).toHaveBeenCalledWith('main-mk', { subagentId: 'rec-mk', mainSessionId: 'main-mk', lines: [], degraded: true }, 'p1')
+
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = makeHub(published)
+    const fullBridge = createHostBridgeRuntime({
+      dataDir: '/tmp/unused-host-bridge-raw-stdout-marker-hub',
+      resolveSessionIdOf: () => 'main-mk2',
+      onSubagentRawStdout: (sid, payload, pid) => hub.feed(sid, payload, pid),
+    })
+    await fullBridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-mk2', mainSessionId: 'main-mk2', lines: [], degraded: true }, rawStdoutCtx({ ownerSessionId: 'main-mk2' }))
+    expect(hub.getStreamStateByRecord('main-mk2', 'rec-mk2')).toEqual({
+      found: false,
+      msgSeq: 0,
+      lastDeltaSeq: 0,
+      lines: [],
+      degraded: true,
+    })
+    await fullBridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-mk2', mainSessionId: 'main-mk2', lines: [], end: true }, rawStdoutCtx({ ownerSessionId: 'main-mk2' }))
+    expect(hub.getStreamStateByRecord('main-mk2', 'rec-mk2')).toBeUndefined()
+    expect(hub.recordCount).toBe(0)
   })
 })

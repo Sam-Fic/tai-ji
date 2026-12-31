@@ -713,7 +713,6 @@ describe('单模型特征趋势卡', () => {
       }),
     ),
     makeStatsRow({ date: daysAgo(0), provider: 'pb', model: 'm2', calls: 1, thinkTurns: 0, toolCallTurns: 0, output: 20 }),
-    makeStatsRow({ date: daysAgo(0), provider: 'pz', model: 'zm', src: 'zcode', calls: 3, thinkTurns: 0, toolCallTurns: 0 }),
   ]
 
   function pointCount(wrapper: VueWrapper, feature: string): number {
@@ -782,16 +781,16 @@ describe('单模型特征趋势卡', () => {
     expect(wrapper.find('[data-testid="stats-timeline-chart"]').text()).toContain('100%')
   })
 
-  it('模型切换：切到 pb/m2 后单点（仅当天有数据），再切到 zcode 模型显示不可观测空态', async () => {
+  it('模型切换：切到 pb/m2 后单点（仅当天有数据），再切回 pa/m1 恢复 14 点', async () => {
     const wrapper = await mountPage()
     await wrapper.find('[data-testid="stats-timeline-model-pb/m2"]').trigger('click')
     expect(wrapper.find('[data-testid="stats-timeline-model-pb/m2"]').attributes('aria-pressed')).toBe('true')
     expect(wrapper.find('[data-testid="stats-timeline-model-pa/m1"]').attributes('aria-pressed')).toBe('false')
     expect(pointCount(wrapper, 'thinkRate')).toBe(1)
 
-    await wrapper.find('[data-testid="stats-timeline-model-pz/zm"]').trigger('click')
-    expect(wrapper.find('[data-testid="stats-timeline-empty-data"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="stats-timeline-chart"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="stats-timeline-model-pa/m1"]').trigger('click')
+    expect(wrapper.find('[data-testid="stats-timeline-model-pa/m1"]').attributes('aria-pressed')).toBe('true')
+    expect(pointCount(wrapper, 'thinkRate')).toBe(14)
   })
 
   it('悬停显示 tooltip 原始值（比率带百分号）', async () => {

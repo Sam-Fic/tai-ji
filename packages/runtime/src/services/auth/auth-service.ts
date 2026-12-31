@@ -59,7 +59,7 @@ export class AuthService implements IAuthService {
    * 启动 OAuth login（异步执行，立即返回 started 状态）。
    * 已有进行中 flow 或 provider 无 oauthConfig → 返回 started:false + error。
    * onAuthenticated（可选）：flow 成功把凭据写入 auth.json 后回调（凭据域变更事件，
-   * 供 zcode provider 镜像等联动消费方重跑——见 IAuthService.login 注释）。
+   * 供联动消费方重跑——见 IAuthService.login 注释）。
    */
   login(providerId: string, onAuthenticated?: () => void): { started: boolean; error?: string } {
     const config = this.deps.getOAuthConfig(providerId)
@@ -181,7 +181,7 @@ export class AuthService implements IAuthService {
       if (signal.aborted) return
       this.broadcastAuth('auth.success', { providerId })
       // 凭据域变更事件（login 成功 = auth.json 已写入 oauth 凭据 + models.json apiKey 已清）：
-      // 联动消费方（zcode provider 镜像）在此重跑，事件驱动不做时间轮询（ADR-0122）。
+      // 联动消费方在此重跑，事件驱动不做时间轮询（ADR-0122）。
       // 回调隔离：回调自身抛错不得污染 flow 终态（否则会走 catch 广播 auth.error，与已落盘凭据矛盾）。
       try {
         onAuthenticated?.()

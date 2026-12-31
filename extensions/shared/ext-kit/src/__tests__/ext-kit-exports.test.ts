@@ -18,6 +18,7 @@ import * as llm from "../llm/index.ts";
 import * as uiLocale from "../llm/ui-locale.ts";
 import * as uiDictionary from "../llm/ui-dictionary.ts";
 import * as config from "../config/index.ts";
+import * as nodeExecutor from "../node-executor.ts";
 
 const PKG_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
@@ -30,6 +31,7 @@ const EXPECTED_SUBPATHS = [
 	"./llm/ui-locale",
 	"./llm/ui-dictionary",
 	"./config",
+	"./node-executor",
 ] as const;
 
 const EXPECTED_SYMBOLS: Record<string, readonly string[]> = {
@@ -73,6 +75,12 @@ const EXPECTED_SYMBOLS: Record<string, readonly string[]> = {
 		"isFeatureEnabled",
 		"ExtensionFeaturesFileError",
 	],
+	"./node-executor": [
+		"NODE_EXEC_ENV",
+		"NodeExecutorError",
+		"resolveEngineNodeLaunch",
+		"hostKindOf",
+	],
 };
 
 const EXPORTED_KEYS: Record<string, readonly string[]> = {
@@ -84,6 +92,7 @@ const EXPORTED_KEYS: Record<string, readonly string[]> = {
 	"./llm/ui-locale": Object.keys(uiLocale),
 	"./llm/ui-dictionary": Object.keys(uiDictionary),
 	"./config": Object.keys(config),
+	"./node-executor": Object.keys(nodeExecutor),
 };
 
 type ExportsMap = Record<string, { types?: string; import?: string } | string>;
@@ -101,7 +110,7 @@ function readManifestExports(): ExportsMap {
 }
 
 describe("pi-ext-kit 子路径导出面", () => {
-	it("package.json exports 暴露 8 个子路径且目标文件真实存在", () => {
+	it("package.json exports 暴露 9 个子路径且目标文件真实存在", () => {
 		const exportsField = readManifestExports();
 		expect(Object.keys(exportsField).sort()).toEqual([...EXPECTED_SUBPATHS].sort());
 		for (const subpath of EXPECTED_SUBPATHS) {

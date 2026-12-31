@@ -330,58 +330,6 @@ export const PLUGIN_NOTIFY_LIMITS = {
   NOTIFY_MESSAGE_MAX_BYTES: 8 * 1024,
 } as const
 
-/**
- * 引擎子进程 env 契约常量 SSOT（W12）。
- *
- * 消费形态：@zhushanwen/subagent-engine-sdk 的 src/env.ts 内联镜像本块（构建期生成物，
- * SDK 不得运行时 import @taiji/shared——F9：zsw 宿主链不可依赖 shared）；
- * 逐项相等由 .githooks/check_env_whitelist_sync.py 断言（漂移即红）。
- * 两处改动必须同批提交。
- */
-export const ENGINE_ENV_PREFIXES: readonly string[] = [
-  // L2 manifest 放行的保留前缀拒绝表：manifest envPrefixes 声明这些前缀 = 试图
-  // 越过 L0/L1 基础设施面自配 TAIJI_ 族变量，一律拒绝 + warn（引擎基础设施键只经 L0 注入）
-  'TAIJI_', 'TAIJI_AGENT_', 'TAIJI_SUBAGENT_',
-]
-
-export const ENGINE_ENV_DENY_LIST: readonly string[] = [
-  // 出站 deny 清单。前两键与 spawn-env-contract.ts SPAWN_ENV_OUTBOUND_DENY_LIST 同成员
-  // （引擎 spawn 面同样不得携带生命周期标志 / WS 令牌；此处单列因 SDK 不能 import shared）；
-  // 其余为引擎面特有的 deny 项（见各条注释）。
-  'TAIJI_AGENT_PACKAGED',
-  'TAIJI_RUNTIME_TOKEN',
-  // 凭证键：引擎凭据不跨进程（设计不变量 5），泄漏面与 WS 令牌同级
-  'TAIJI_AGENT_API_KEY',
-  // 「进程生命周期标志不出站」同族（env 名 SSOT = 下方 PRESET_FALLBACK_ENV_KEYS，
-  // 此处按字面量镜像：guard 只提取引号条目，且本常量声明先于该对象）。模式回落事实是
-  // runtime 直接 spawn 的那个 pi 的「本进程本次运行」事实；引擎一跳（主 pi → 引擎 CLI
-  // → 子 agent pi）继承陈旧值会让子 agent pi 的 trace 扩展记一个从未发生的
-  // presetFallback 假披露——故在引擎出站环节一律剥除。
-  'TAIJI_PRESET_FALLBACK_FROM',
-  'TAIJI_PRESET_FALLBACK_TO',
-  // [connection-datasync-ssot §6.1] runtime 实例标识（env 名 SSOT = 下方 RUNTIME_ID_ENV，
-  // 此处按字面量镜像，形态对齐上方 PRESET_FALLBACK 两键）：supervisor 每次 spawn 签发、
-  // 只有 runtime 进程自身消费（auth 成功应答回传）。引擎一跳继承陈旧值 = 后代进程持有
-  // 已死实例标识——生命周期标志族同害，引擎出站环节一并剥除。
-  'TAIJI_RUNTIME_ID',
-]
-
-/**
- * 引擎启动 env 名 SSOT（W9 生成块挂载，impl-plan §2.9；与上方 W12 的 ENGINE_ENV_*
- * 生成块同文件、行区间互斥——串行边 W12→W9 保证）。
- *
- * 两个 env 名的写入方/读取方（跨包镜像登记，勿单独改动）：
- * - ROOTS（L1 引擎发现根，path.delimiter 分隔绝对路径列表）：写入 =
- *   packages/runtime/src/services/session/engine-roots.ts（本 SSOT import 消费）；
- *   读取 = core engine-discovery-roots.ts（parseEngineRootsEnv，W4 字面量）。
- * - NODE（引擎 node 执行器）：写入 =
- *   runtime engine-roots.ts（打包态注入 pi 子进程）；读取 = SDK
- *   src/node-executor.ts（字面量镜像——SDK 不得 import shared，F9 同上方 W12 块）。
- */
-export const ENGINE_LAUNCH_ENV_KEYS = {
-  ROOTS: 'TAIJI_AGENT_ENGINE_ROOTS',
-  NODE: 'TAIJI_AGENT_ENGINE_NODE',
-} as const
 
 /**
  * taiji 设置页「子代理 → 加载路径」目录的 pi 注入 env 名 SSOT（agent-dir-bridge）。
@@ -607,7 +555,7 @@ export const TTS_CACHE_MAX_BYTES: number = 512 * 1024 * 1024
  * 字节 hex），经本 env 注入 runtime 进程；runtime 在 WS auth 成功应答中回传自己的
  * runtimeId，renderer 连接控制器与目标快照（RuntimeTargetSnapshot）比对做实例核对。
  * 与 TAIJI_RUNTIME_TOKEN 同属「进程生命周期标志」族：出站剥除清单（spawn-env-contract
- * 的 SPAWN_ENV_OUTBOUND_DENY_LIST / 本文件 ENGINE_ENV_DENY_LIST）须一并登记该成员，
+ * 的 SPAWN_ENV_OUTBOUND_DENY_LIST）须一并登记该成员，
  * 漏登记则随 spawn 链泄漏到全部 pi 子进程 env。
  */
 export const RUNTIME_ID_ENV = 'TAIJI_RUNTIME_ID' as const

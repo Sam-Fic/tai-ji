@@ -39,8 +39,7 @@
     "test": "vitest run --pool=threads"
   },
   "dependencies": {
-    "@zhushanwen/session-core": "workspace:*",
-    "@zhushanwen/subagent-engine-sdk": "workspace:*"
+    "@zhushanwen/session-core": "workspace:*"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.12",

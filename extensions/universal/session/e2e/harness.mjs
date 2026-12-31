@@ -822,7 +822,7 @@ async function waitSessionInfoEntryOf(readLines, timeoutMs = 10_000) {
 
 /** RPC client 域装配（spawnPi 的 in-process 桥）：send/request/waitFor + stdout 分派 + 退出兜底。
  * readLines 延迟注入（spawnPi 内 readSessionLines 依赖 request → getState 链，调用时已初始化）。 */
-function createRpcClient({ proc, timeline, isAlive, exitInfoOf, readLines }) {
+function createRpcClient({ proc, isAlive, exitInfoOf, readLines }) {
 	let reqSeq = 0;
 	const pending = new Map(); // id → {resolve, reject}
 	const eventWaiters = []; // {match(ev), resolve, reject, timer}

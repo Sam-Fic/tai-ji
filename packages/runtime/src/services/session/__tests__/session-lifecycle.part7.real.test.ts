@@ -1,11 +1,8 @@
-/** @real-impl src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/session/engine-roots.ts, src/services/session/message-dispatcher.ts, src/services/session/session-internal.ts, src/services/session/types.ts, src/services/workspace/workspace-service.ts */
-// 机械合并产物（跨目录合并，相对路径已重算）；源文件见各节横幅。
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+/** @real-impl src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/session/message-dispatcher.ts, src/services/session/session-internal.ts, src/services/session/types.ts, src/services/workspace/workspace-service.ts */
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
-import { ENGINE_NODE_ENV, ENGINE_ROOTS_ENV, getEngineRootsSpawnEnv, getStagedEnginesDir } from '../engine-roots.js'
 import { MessageDispatcher } from '../message-dispatcher.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IPiEngine, IProcessManager } from '../../ports/pi-engine.js'
@@ -206,62 +203,3 @@ let tmpRoot: string
 
 
 let savedEnv: Record<string, string | undefined>
-
-describe('process-manager-bundle', () => {
-describe('engine-roots', () => {
-beforeEach(() => {
-  tmpRoot = mkdtempSync(join(tmpdir(), 'engine-roots-test-'))
-  savedEnv = {
-    TAIJI_AGENT_PACKAGED: process.env.TAIJI_AGENT_PACKAGED,
-    [ENGINE_ROOTS_ENV]: process.env[ENGINE_ROOTS_ENV],
-  }
-  delete process.env.TAIJI_AGENT_PACKAGED
-  delete process.env[ENGINE_ROOTS_ENV]
-})
-afterEach(() => {
-  rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
-})
-describe('getStagedEnginesDir（dev/打包双形态）', () => {
-  it('dev：projectRoot/resources/engines 存在 → 返回绝对路径', () => {
-    const staged = join(tmpRoot, 'resources', 'engines')
-    mkdirSync(staged, { recursive: true })
-    expect(getStagedEnginesDir(tmpRoot)).toBe(staged)
-  })
-
-  it('dev：目录不存在 → undefined（不注入，发现回落 L2/L3）', () => {
-    expect(getStagedEnginesDir(tmpRoot)).toBeUndefined()
-  })
-
-  it('打包：<cwd>/engines 推导与 projectRoot 无关（不真实创建 cwd 目录——fs-guard 纪律）', () => {
-    process.env.TAIJI_AGENT_PACKAGED = '1'
-    // cwd = packages/runtime（vitest 运行处），不含 engines → undefined；
-    // 关键断言：打包态不再回退 dev 形态路径（projectRoot/resources/engines 恒不返回）
-    expect(getStagedEnginesDir(tmpRoot)).not.toBe(join(tmpRoot, 'resources', 'engines'))
-  })
-})
-describe('getEngineRootsSpawnEnv（注入点矩阵）', () => {
-  it('dev：staged 存在 → 只注入 ROOTS，不注入执行器两键', () => {
-    const staged = join(tmpRoot, 'resources', 'engines')
-    mkdirSync(staged, { recursive: true })
-    expect(getEngineRootsSpawnEnv(tmpRoot)).toEqual({ [ENGINE_ROOTS_ENV]: staged })
-  })
-
-  it('dev：staged 不存在 → 空对象', () => {
-    expect(getEngineRootsSpawnEnv(tmpRoot)).toEqual({})
-  })
-
-  it('打包：执行器两键恒注入（TAIJI_AGENT_ENGINE_NODE=process.execPath + RUN_AS_NODE），ROOTS 仅在 staged 存在时', () => {
-    process.env.TAIJI_AGENT_PACKAGED = '1'
-    // staged（<cwd>/engines）不存在：ROOTS 缺席、执行器两键仍在
-    const env = getEngineRootsSpawnEnv(tmpRoot)
-    expect(env[ENGINE_ROOTS_ENV]).toBeUndefined()
-    expect(env[ENGINE_NODE_ENV]).toBe(process.execPath)
-    expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
-  })
-})
-});
-})

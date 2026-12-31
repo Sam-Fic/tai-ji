@@ -24,9 +24,9 @@ import {
 const POOL = {
   'packages/runtime': [
     'src/__tests__/equivalence/equivalence-bundle.test.ts',
-    'src/infra/subagent-control/__tests__/subagent-control.real.test.ts',
+    'src/services/session/subagent-stream/__tests__/subagent-raw-stdout.real.test.ts',
   ],
-  'packages/pi-subagent-cli': ['src/__tests__/protocol-bin-e2e.test.ts'],
+  'packages/zcode-session-source': ['src/__tests__/read-schema-version.test.ts'],
 }
 
 describe('extractVitestRunTargets', () => {
@@ -60,10 +60,10 @@ describe('extractVitestRunTargets', () => {
 
   it('散文+命令混合形态：env 紧跟全角冒号仍判有（E2E-INTEG-35 首跑实证）', () => {
     const r = extractVitestRunTargets(
-      '前置：pnpm --filter @zhushanwen/pi-subagent-cli build。执行：TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-subagent-cli exec vitest run src/__tests__/protocol-bin-e2e.test.ts',
+      '前置：pnpm --filter @zhushanwen/zcode-session-source build。执行：TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/zcode-session-source exec vitest run src/__tests__/read-schema-version.test.ts',
     )
     expect(r.hasEnv).toBe(true)
-    expect(r.targets).toEqual(['src/__tests__/protocol-bin-e2e.test.ts'])
+    expect(r.targets).toEqual(['src/__tests__/read-schema-version.test.ts'])
   })
 
   it('根 cwd scripts 目标照常收集（池外目标由命中判定自然放行）', () => {
@@ -96,9 +96,9 @@ describe('resolveScopes', () => {
 
 describe('resolvePoolHits', () => {
   it('文件 token 在 scope 内精确命中', () => {
-    const hits = resolvePoolHits(['src/__tests__/protocol-bin-e2e.test.ts'], ['packages/pi-subagent-cli'], POOL)
+    const hits = resolvePoolHits(['src/__tests__/read-schema-version.test.ts'], ['packages/zcode-session-source'], POOL)
     expect(hits).toEqual([
-      { token: 'src/__tests__/protocol-bin-e2e.test.ts', poolPath: 'packages/pi-subagent-cli/src/__tests__/protocol-bin-e2e.test.ts', kind: 'file' },
+      { token: 'src/__tests__/read-schema-version.test.ts', poolPath: 'packages/zcode-session-source/src/__tests__/read-schema-version.test.ts', kind: 'file' },
     ])
   })
 
@@ -110,7 +110,7 @@ describe('resolvePoolHits', () => {
 
   it('packages/ 前缀仓库相对路径跨池包对账', () => {
     const hits = resolvePoolHits(
-      ['packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts'],
+      ['packages/runtime/src/services/session/subagent-stream/__tests__/subagent-raw-stdout.real.test.ts'],
       [],
       POOL,
     )
@@ -119,7 +119,7 @@ describe('resolvePoolHits', () => {
   })
 
   it('scope 外目标与池外目标零命中', () => {
-    expect(resolvePoolHits(['src/__tests__/protocol-bin-e2e.test.ts'], ['packages/runtime'], POOL)).toEqual([])
+    expect(resolvePoolHits(['src/__tests__/subagent-raw-stdout-elsewhere.test.ts'], ['packages/runtime'], POOL)).toEqual([])
     expect(resolvePoolHits(['scripts/__tests__/a.test.mjs'], [], POOL)).toEqual([])
   })
 })
@@ -127,21 +127,21 @@ describe('resolvePoolHits', () => {
 describe('validateRunEnvConsistency', () => {
   const baseRule = {
     id: 'E2E-X-99',
-    run: 'cd packages/pi-subagent-cli && npx vitest run src/__tests__/protocol-bin-e2e.test.ts',
+    run: 'cd packages/zcode-session-source && npx vitest run src/__tests__/read-schema-version.test.ts',
   }
 
   it('未带 env 命中池登记 → 一条红，错误含池路径与恢复动作', () => {
     const errors = []
     validateRunEnvConsistency(baseRule, 'E2E-X-99', errors, { pkgs: POOL })
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toContain('packages/pi-subagent-cli/src/__tests__/protocol-bin-e2e.test.ts')
+    expect(errors[0]).toContain('packages/zcode-session-source/src/__tests__/read-schema-version.test.ts')
     expect(errors[0]).toContain('TAIJI_TEST_INTEGRATION=1')
   })
 
   it('带 env 前缀 → 绿', () => {
     const errors = []
     validateRunEnvConsistency(
-      { ...baseRule, run: 'cd packages/pi-subagent-cli && TAIJI_TEST_INTEGRATION=1 npx vitest run src/__tests__/protocol-bin-e2e.test.ts' },
+      { ...baseRule, run: 'cd packages/zcode-session-source && TAIJI_TEST_INTEGRATION=1 npx vitest run src/__tests__/read-schema-version.test.ts' },
       'E2E-X-99',
       errors,
       { pkgs: POOL },

@@ -37,15 +37,6 @@ export const SPAWN_ENV_OUTBOUND_DENY_LIST: readonly string[] = [
    */
   'TAIJI_RUNTIME_TOKEN',
   /**
-   * [M3 relay-spawn-transport D4/D6] 引擎 raw mirror 通道标志：runtime 交给引擎进程
-   * 的「fd 3 是 raw stdout 镜像通道」L0 注入键，合法消费者只有引擎进程自身（引擎
-   * tap child.stdout 写 fd 3 供 GUI 实时流）。task pi（顶层/嵌套）零消费——泄漏会把
-   * 镜像语义误推给任务侧并暴露 runtime 引擎托管拓扑，出站一律剥除。引擎自身收取
-   * 不受影响（runtime 在 buildEngineChildEnv 之后 L0 显式注入，剥除发生在注入之前）；
-   * 刻意不进 ENGINE_ENV_DENY_LIST（引擎自己要读，deny 即自断）。
-   */
-  'TAIJI_ENGINE_RAW_MIRROR',
-  /**
    * [connection-datasync-ssot §6.1] runtime 实例标识：supervisor 每次 spawn 与 token
    * 同点签发的生命周期标志（main 写入 runtime env），合法消费者只有 runtime 进程自身
    * （auth 成功应答回传），pi 子树零消费——泄漏会让后代进程持有已死实例的陈旧标识，
@@ -176,15 +167,13 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     // 非 TAIJI_ 前缀，白名单 PI_ 整域准入后 ambient 值可随链流转，但目录权威值恒由
     // 各派发链终态强制写入覆盖（见 injectionPath），不依赖白名单继承
     injectionPath: '主会话链 = B3 显式追加（pi-rpc buildPiOutboundEnv env.PI_CODING_AGENT_DIR = piAgentDir，'
-      + 'rpc-client.ts start() 接线）；引擎链 = core 发现管线 EngineClient identityEnv L0 注入'
-      + '（engine-inspect-package.ts piHostedAgentDirIdentityEnv，2026-10-23 裁决：taiji 派发的'
+      + 'rpc-client.ts start() 接线；2026-10-23 裁决：taiji 派发的'
       + 'pi 参数一切由 taiji 控制，配置目录对齐 <dataDir>/agent）；builtin 插件宿主链 = '
       + 'plugin-host.ts pluginHostPiAgentDirEnv（fork 与 Worker 两宿主，值经 shared '
       + 'getPiAgentDir() 现算，extras/spread 后置覆盖 ambient 值）',
     piConsumerAnchors: [
       'extensions/taiji/host-bridge/src/system-prompt/index.ts:77（process.env.PI_CODING_AGENT_DIR 直读，上推两级同源推导 dataDir）',
       '全 extensions 面经 pi 导出的 getAgentDir() 间接消费（如 llm-shared/src/config.ts:8 注释点名禁止自实现路径推导，须尊重 PI_CODING_AGENT_DIR）',
-      'pi-subagent-cli engine-query.ts resolvePiAgentDir（引擎查询范围数据目录）',
     ],
     nonPiConsumerAnchors: [
       // 2026-11-01 dmg-r1-12：scheduler-manager 任务库面板原经相对路径直引 shared
@@ -206,17 +195,6 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     injectionPath: 'B3 白名单放行（裸 TAIJI_ 前缀）',
     piConsumerAnchors: [
       'extensions/taiji/host-bridge/src/system-prompt/index.ts:91（resolveGlobalAgentsDir 全局 agents 目录 override）',
-    ],
-  },
-  {
-    name: 'TAIJI_ZCODE_CLI',
-    injectionPath: 'B3 白名单放行（裸 TAIJI_ 前缀）',
-    // [W11] 锚点回写（W12 拖尾子项①）：core 内建 engines/zcode 已删，生产消费点
-    // 迁引擎包（registration.ts 的缺省 deps 组装）+ core D8 薄壳 createZcodeEngine
-    // 的 deps.cliPath 等价通道（原 inproc 回退分支的 env 读取已删）。
-    piConsumerAnchors: [
-      'packages/zcode-subagent-cli/src/registration.ts:40（zcode CLI 路径 override，引擎孵化外部 CLI）',
-      'packages/subagent-core/src/execution/engine/d8-compat.ts createZcodeEngine deps.cliPath（D8 薄壳等价通道）',
     ],
   },
   {

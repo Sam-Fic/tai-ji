@@ -19,9 +19,6 @@ packages/runtime/node_modules/<pkg> symlink realpath 解析实体，实体落在
 存量豁免（权威 guard 实现豁免，本规则的参照实现，key = 仓库相对路径）：
 - packages/runtime/src/services/plugin-service/plugin-host.ts——双形态（CJS/ESM）路径
   解析的权威 guard（typeof __dirname / typeof import.meta 双检查 + 清晰报错）。
-- packages/subagent-core/src/execution/engine/d8-compat.ts——corePackageDir() 双形态
-  guard（try/catch import.meta.url 后回落 __dirname；src TS 源码包的 ESM 消费方走
-  import.meta 分支，runtime CJS bundle 内联后走 __dirname 分支）。
 
 退出码: 0 通过 / 2 违规
 """
@@ -42,7 +39,6 @@ WORKSPACE_DIR_PREFIXES = ("packages/", "apps/", "extensions/")
 # 权威 guard 实现豁免（本规则的参照实现；key = 仓库相对路径）
 ALLOWLIST_FILES = {
     "packages/runtime/src/services/plugin-service/plugin-host.ts",
-    "packages/subagent-core/src/execution/engine/d8-compat.ts",
 }
 
 META_URL_RE = re.compile(r"import\.meta\.")

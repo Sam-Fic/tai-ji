@@ -802,16 +802,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d7-'))
       let fx: PiFixture | undefined
       try {
-        const { buildChildEnv } = await import('../../../../pi-subagent-cli/src/child-env.ts')
-        // 身份键名 SSOT = SDK identity-env 常量（设计文档写的 PI_SUBAGENT_ID 是宽泛提法，
-        // 实装键 = PI_SUBAGENT_SELF_SUBAGENT_ID；核实项以实装为准）
-        const { SUBAGENT_IDENTITY_ENV } = await import('../../../../subagent-engine-sdk/src/identity-env.ts')
+        const { buildChildEnv } = await import('../../../../subagent-core/src/execution/pi/runner/child-env.ts')
+        const { SUBAGENT_IDENTITY_ENV } = await import('../../../../subagent-core/src/execution/pi/process/identity-env.ts')
         const TASK_MAX = 2_000
         const fullTask = `D7-${'x'.repeat(2_500)}-TAIL`
         const childEnv = buildChildEnv(
           {
             subagentId: 'sa-d7',
-            runId: 'run-d7',
             agent: 'explore',
             task: fullTask,
             model: undefined,

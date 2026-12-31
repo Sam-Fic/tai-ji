@@ -41,7 +41,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } 
 
 import { generateTableTests } from "@zhushanwen/state-machine/testing";
 import { collectActivePendingIds } from "@zhushanwen/extension-protocol";
-import { EngineSdkError } from "@zhushanwen/subagent-engine-sdk";
 
 // [teardown 竞态修复] 多个来源区块的被测链传递性 logger 输出经 console 落 stderr——同步
 // 用例的刷写落在文件结束的 teardown 窗口，与 worker rpc 关闭竞态 → vitest
@@ -53,15 +52,6 @@ const { loggerMock } = vi.hoisted(() => ({
 }));
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
-import {
-  DEFAULT_CONFIG,
-  getGlobalConfigPath,
-  loadGlobalConfig,
-  readEngineDefaults,
-  readGlobalConfig,
-  sanitizeEngineDefaults,
-  type GlobalConfigReadResult,
-} from "../assembly/config.ts";
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
@@ -101,11 +91,10 @@ import {
   updateBinding,
   writeBinding,
   BINDING_SIDECAR_EXT,
-  zcodeAnchorBasePath,
   type RecordBinding,
 } from "../persistence/state-marker.ts";
 
-import { isPiTranscriptRef, isZcodeTranscriptRef, isValidStopReason, type SubagentResult as ExecutionAgentResult, type SubagentState } from "../domain/subagent-model.ts";
+import { isValidStopReason, type SubagentResult as ExecutionAgentResult, type SubagentState } from "../domain/subagent-model.ts";
 import { permanentSessionStatusMachine } from "../domain/subagent-status-machine.ts";
 import { NEW_STOP_REASONS, TURN_TERMINAL_STOP_REASONS, ReopenDeniedError, STOP_REASONS, type SubagentReopenGeneration, type TranscriptRef } from "../domain/subagent-types.ts";
 
@@ -126,15 +115,12 @@ import {
 } from "../service/member-reuse-pool.ts";
 import type { UiRequest, UiRequestHandler } from "../ui/dialog-queue.ts";
 
-import { clearEngines, registerEngine } from "../engine/registry.ts";
-import { _resetCoreSpawnedChildrenMirrorForTest, coreSpawnedChildrenMirror, registerSpawnedChildForRecord } from "../engine/host/spawned-children.ts";
-import type { EngineCapabilities } from "../engine/types.ts";
-import type { EnginePort } from "../engine/port.ts";
+import { _resetCoreSpawnedChildrenMirrorForTest, coreSpawnedChildrenMirror, registerSpawnedChildForRecord } from "../pi/process/spawned-children.ts";
 
 import { createMemberRecord } from "./helpers/subagent-fixture.ts";
 import { seedTerminalRecord } from "./helpers/seed-terminal-subagent.ts";
 import { v2Entries, v2RegisteredEntry, v2SettledEntry } from "./helpers/v2-subagent-entry.ts";
-import { registerFakePiEngine, type FakePiEnginePort, type FakeRun } from "./helpers/fake-engine-port.ts";
+import { FakeRunnerPort } from "./helpers/fake-runner-port.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
 import { CTX_MODEL, CTX_MODEL as ctxModel, emptyRegistry } from "./helpers/model-registry-mock.ts";
 
@@ -159,7 +145,7 @@ let tmpDir: string;
 
 /** 写入 config.json（自动创建 subagents/ 子目录）。 */
 function writeConfig(agentDir: string, content: string): void {
-  const configPath = getGlobalConfigPath(agentDir);
+  const configPath = `${agentDir}/subagents/config.json`;
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, content, "utf-8");
 }
@@ -168,353 +154,6 @@ function writeConfig(agentDir: string, content: string): void {
 // loadGlobalConfig
 // ============================================================
 
-describe("loadGlobalConfig", () => {
-beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-test-"));
-});
-afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  it("returns default config when file does not exist", () => {
-    const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg.version).toBe(1);
-    expect(cfg).toEqual({ version: 1 });
-  });
-
-  it("returns default config when JSON is corrupt", () => {
-    writeConfig(tmpDir, "{not valid json");
-    const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg.version).toBe(1);
-    expect(cfg).toEqual({ version: 1 });
-  });
-
-  it("deep-merges with defaults: missing fields fall back to defaults", () => {
-    writeConfig(tmpDir, JSON.stringify({ version: 1 }));
-    const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg.version).toBe(1);
-    expect(cfg).toEqual({ version: 1 });
-  });
-
-  it("legacy maxConcurrent is ignored (parameter deleted — no limit)", () => {
-    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 8 }));
-    const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg).not.toHaveProperty("maxConcurrent");
-  });
-
-  it("ignores legacy categories/fallback/yoloByDefault/maxConcurrent fields", () => {
-    // 旧 config.json 仍可能含这些字段——读取时不报错，但 SubagentsGlobalConfig
-    // 类型上已不含它们，loadGlobalConfig 只取 version（+ 可选引擎路由字段）。
-    writeConfig(
-      tmpDir,
-      JSON.stringify({
-        version: 1,
-        maxConcurrent: 6,
-        yoloByDefault: true,
-        categories: { coding: { label: "C", model: "x/y" } },
-        fallback: { model: "anthropic/x" },
-      }),
-    );
-    const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg.version).toBe(1);
-    expect(Object.keys(cfg).sort()).toEqual(["version"]);
-  });
-});
-
-// ============================================================
-// readGlobalConfig 三态（设计 D5：明确值 / 明确缺省 / 读失败）
-// ============================================================
-
-describe("readGlobalConfig 三态（设计 D5）", () => {
-beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-test-"));
-});
-afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  beforeEach(() => {
-    loggerMock.warn.mockClear();
-  });
-
-  it("明确缺省：文件不存在（ENOENT）→ absent 态 + 缺省配置，非失败、无 warn", () => {
-    const result = readGlobalConfig(tmpDir);
-    expect(result.status).toBe("absent");
-    if (result.status !== "absent") return; // 判别联合收窄（运行时 guard）
-    expect(result.config).toEqual({ ...DEFAULT_CONFIG });
-    // 缺省态是用户意图（删配置切回缺省 pi），不是故障——不落 warn
-    expect(loggerMock.warn).not.toHaveBeenCalled();
-  });
-
-  it("明确值：合法 JSON 透传 defaultEngine（sanitize 后）", () => {
-    writeConfig(
-      tmpDir,
-      JSON.stringify({ version: 1, maxConcurrent: 8, defaultEngine: "zcode" }),
-    );
-    const result = readGlobalConfig(tmpDir);
-    expect(result.status).toBe("ok");
-    if (result.status !== "ok") return;
-    expect(result.config.defaultEngine).toBe("zcode");
-    expect(result.config).not.toHaveProperty("maxConcurrent");
-    expect(loggerMock.warn).not.toHaveBeenCalled();
-  });
-
-  it("明确值：defaultEngine 坏值被 sanitize 剔除（undefined，缺省语义留给路由层）", () => {
-    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "   " }));
-    const result = readGlobalConfig(tmpDir);
-    expect(result.status).toBe("ok");
-    if (result.status !== "ok") return;
-    expect(result.config.defaultEngine).toBeUndefined();
-  });
-
-  it("读失败：坏 JSON → failed 态 + 携带原因 + warn 恰一次（含路径）", () => {
-    writeConfig(tmpDir, "{not valid json");
-    const result = readGlobalConfig(tmpDir);
-    expect(result.status).toBe("failed");
-    if (result.status !== "failed") return;
-    expect(result.reason).not.toBe("");
-    // read-failure warn 日志是 D5 第 3 态的验收侧（现状 loadGlobalConfig catch 静默）
-    expect(loggerMock.warn).toHaveBeenCalledTimes(1);
-    const warnMsg = String(loggerMock.warn.mock.calls[0]?.[0]);
-    expect(warnMsg).toContain(getGlobalConfigPath(tmpDir));
-  });
-
-  it("读失败：config.json 位置是目录（EISDIR，非 ENOENT）→ failed 态", () => {
-    fs.mkdirSync(getGlobalConfigPath(tmpDir), { recursive: true });
-    const result = readGlobalConfig(tmpDir);
-    expect(result.status).toBe("failed");
-    expect(loggerMock.warn).toHaveBeenCalledTimes(1);
-  });
-
-  it("loadGlobalConfig 既有行为不回归：ENOENT 与坏 JSON 同归默认配置（静默回落形态保持）", () => {
-    expect(loadGlobalConfig(tmpDir)).toEqual({ ...DEFAULT_CONFIG });
-    writeConfig(tmpDir, "{not valid json");
-    expect(loadGlobalConfig(tmpDir)).toEqual({ ...DEFAULT_CONFIG });
-  });
-});
-
-// ============================================================
-// ModelConfigService.reloadGlobalConfig（设计 D2：从 initModel 提取）
-// ============================================================
-
-function makeModel(over: Partial<ModelInfo> = {}): ModelInfo {
-  return {
-    id: over.id ?? "GLM-5.3",
-    name: over.name ?? "GLM 5.3",
-    provider: over.provider ?? "zai-coding-cn",
-    reasoning: over.reasoning ?? false,
-  };
-}
-
-function makeRegistry(models: ModelInfo[]): ModelRegistryLike {
-  return {
-    getAvailable: () => models,
-    find: (provider, modelId) => models.find((m) => m.provider === provider && m.id === modelId),
-    hasConfiguredAuth: () => true,
-  };
-}
-
-describe("ModelConfigService.reloadGlobalConfig（设计 D2）", () => {
-beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-test-"));
-});
-afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  it("重载生效：写新 defaultEngine 后 reload，getGlobalConfig 反映新值", () => {
-    const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    service.initModel({
-      modelRegistry: makeRegistry([makeModel()]),
-      sessionId: "s1",
-    });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
-    service.reloadGlobalConfig();
-    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
-  });
-
-  it("幂等可重入：连续两次 reload 结果一致且不抛错", () => {
-    const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
-    service.reloadGlobalConfig();
-    service.reloadGlobalConfig();
-    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
-  });
-
-  it("initModel 行为零变化：内部走 reloadGlobalConfig，注入的 modelRegistry 可用", () => {
-    const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode", engineDefaults: { zcode: "p/m" } }));
-    service.initModel({
-      modelRegistry: makeRegistry([makeModel()]),
-      sessionId: "s1",
-    });
-    // initModel 首步重载配置 → 构造后写入的 config 值在 initModel 后可见
-    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
-    expect(service.getGlobalConfig().engineDefaults).toEqual({ zcode: "p/m" });
-    expect(() => service.getModelRegistry()).not.toThrow();
-  });
-
-  it("三态返回：文件存在 → ok 且返回值含文件值；文件删除 → absent 且缓存变缺省", () => {
-    const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
-    const okResult = service.reloadGlobalConfig();
-    expect(okResult.status).toBe("ok");
-    if (okResult.status !== "ok") return; // 判别联合收窄（运行时 guard）
-    expect(okResult.config.defaultEngine).toBe("zcode");
-    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
-
-    fs.rmSync(getGlobalConfigPath(tmpDir));
-    const absentResult = service.reloadGlobalConfig();
-    expect(absentResult.status).toBe("absent");
-    // absent = 用户删配置切回缺省（合法意图）：缓存覆盖为缺省，不当作故障保持
-    expect(service.getGlobalConfig()).toEqual({ ...DEFAULT_CONFIG });
-  });
-
-  it("failed 保持缓存：坏 JSON 重读返回 failed 且缓存保持上次值，不被打回缺省", () => {
-    const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
-    service.reloadGlobalConfig();
-    writeConfig(tmpDir, "{not valid json");
-    const result = service.reloadGlobalConfig();
-    expect(result.status).toBe("failed");
-    if (result.status !== "failed") return;
-    expect(result.reason).not.toBe("");
-    // 旧缺陷回归锁定：旧实现用静默 loadGlobalConfig，读失败把好缓存打回 DEFAULT_CONFIG
-    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
-  });
-
-  it("applyGlobalConfig：ok/absent 覆盖缓存、failed 保持，返回值 === 入参（纯赋值幂等）", () => {
-    const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    // 手工构造 read 结果（绕过读取层 sanitize）：锁定「提交什么缓存什么」的纯赋值语义
-    const okRead: GlobalConfigReadResult = {
-      status: "ok",
-      config: { version: 1, defaultEngine: "zcode" },
-    };
-    expect(service.applyGlobalConfig(okRead)).toBe(okRead);
-    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
-
-    const absentRead: GlobalConfigReadResult = {
-      status: "absent",
-      config: { version: 1 },
-    };
-    expect(service.applyGlobalConfig(absentRead)).toBe(absentRead);
-    expect(service.getGlobalConfig()).toEqual({ version: 1 });
-
-    // failed 保持：缓存停在最近一次成功提交的值
-    const failedRead: GlobalConfigReadResult = { status: "failed", reason: "EACCES" };
-    expect(service.applyGlobalConfig(failedRead)).toBe(failedRead);
-    expect(service.getGlobalConfig()).toEqual({ version: 1 });
-  });
-});
-
-// ============================================================
-// engineDefaults 键 sanitize（engine-provider-unification D5）
-// ============================================================
-
-describe("sanitizeEngineDefaults（设计 D5）", () => {
-beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-test-"));
-});
-afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  it("合法形态透传：Record<engineId, 模型全 ref>（经 loadGlobalConfig 间接覆盖）", () => {
-    writeConfig(
-      tmpDir,
-      JSON.stringify({ version: 1, engineDefaults: { zcode: "prov/plan-model" } }),
-    );
-    const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg.engineDefaults).toEqual({ zcode: "prov/plan-model" });
-  });
-
-  it("非法形态：非对象（字符串/数字/null/数组）→ 整键丢弃（undefined）", () => {
-    expect(sanitizeEngineDefaults("not-an-object")).toBeUndefined();
-    expect(sanitizeEngineDefaults(42)).toBeUndefined();
-    expect(sanitizeEngineDefaults(null)).toBeUndefined();
-    expect(sanitizeEngineDefaults(["zcode", "prov/plan-model"])).toBeUndefined();
-  });
-
-  it("非法形态：值非字符串（数字/对象/null）→ 剔除该条目，合法条目保留", () => {
-    expect(
-      sanitizeEngineDefaults({
-        zcode: "prov/plan-model",
-        brokenNum: 123,
-        brokenObj: { ref: "x/y" },
-        brokenNull: null,
-      }),
-    ).toEqual({ zcode: "prov/plan-model" });
-  });
-
-  it("非法形态：空串/空白值与空白键剔除（沿 sanitizeDefaultEngine 非空判定先例）", () => {
-    expect(sanitizeEngineDefaults({ zcode: "", pi: "   ", "  ": "x/y" })).toEqual({});
-  });
-
-  it("空对象 → 空对象（非 undefined：键存在且合法，无偏好条目是合法形态）", () => {
-    expect(sanitizeEngineDefaults({})).toEqual({});
-  });
-
-  it("经 readGlobalConfig 间接覆盖：坏条目 sanitize 后进 ok 态 config", () => {
-    writeConfig(
-      tmpDir,
-      JSON.stringify({ version: 1, engineDefaults: { zcode: "a/b", bad: 1 } }),
-    );
-    const result = readGlobalConfig(tmpDir);
-    expect(result.status).toBe("ok");
-    if (result.status !== "ok") return;
-    expect(result.config.engineDefaults).toEqual({ zcode: "a/b" });
-  });
-});
-
-// ============================================================
-// readEngineDefaults 派发时点直读（engine-provider-unification D6）
-// ============================================================
-
-/** seed + 直读断言单源（D6 直读语义的装载路径：写盘后立即可读得同值）。 */
-function seedEngineDefaults(tmpDir: string, engineDefaults: Record<string, string>): void {
-  writeConfig(tmpDir, JSON.stringify({ version: 1, engineDefaults }));
-  expect(readEngineDefaults(tmpDir)).toEqual(engineDefaults);
-}
-
-describe("readEngineDefaults 派发时点直读（设计 D6）", () => {
-beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-test-"));
-});
-afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  beforeEach(() => {
-    loggerMock.warn.mockClear();
-  });
-
-  it("直读语义：改盘后再读得新值（零缓存——每次调用读盘）", () => {
-    seedEngineDefaults(tmpDir, { zcode: "a/old" });
-    // 模拟 settings 保存（RPC 写盘）后活跃 session 的下一次派发：不改任何缓存、
-    // 也不重启进程，直接再读——必须拿到新值（D6 场景 S2 的核心断言）
-    writeConfig(tmpDir, JSON.stringify({ version: 1, engineDefaults: { zcode: "a/new" } }));
-    expect(readEngineDefaults(tmpDir)).toEqual({ zcode: "a/new" });
-  });
-
-  it("直读语义：键删除后再读无该条目（偏好清除即生效）", () => {
-    seedEngineDefaults(tmpDir, { zcode: "a/old" });
-    writeConfig(tmpDir, JSON.stringify({ version: 1 }));
-    expect(readEngineDefaults(tmpDir)).toEqual({});
-  });
-
-  it("absent：文件不存在 → {}（无偏好，非故障、无 warn）", () => {
-    expect(readEngineDefaults(tmpDir)).toEqual({});
-    expect(loggerMock.warn).not.toHaveBeenCalled();
-  });
-
-  it("failed：坏 JSON → {}（偏好层降级为无偏好；读失败 warn 由 readGlobalConfig 落）", () => {
-    writeConfig(tmpDir, "{not valid json");
-    expect(readEngineDefaults(tmpDir)).toEqual({});
-    expect(loggerMock.warn).toHaveBeenCalledTimes(1);
-  });
-
-  it("非法条目在直读链同样被 sanitize 剔除", () => {
-    writeConfig(tmpDir, JSON.stringify({ version: 1, engineDefaults: { zcode: "a/b", bad: [] } }));
-    expect(readEngineDefaults(tmpDir)).toEqual({ zcode: "a/b" });
-  });
-});
-
-}
 
 // ══════ 来源: src/execution/__tests__/subagent-finalize.test.ts ══════
 
@@ -2218,7 +1857,7 @@ afterEach(() => {
   it("markReopened CAS：非 idle 拒绝重开（running 在途 = 非法迁移）", () => {
     const store = newStore();
     const rec = runningRecord();
-    const ref: TranscriptRef = { engine: "pi", sessionFile: path.join(sessionsDir, "new.jsonl") };
+    const ref: TranscriptRef = { sessionFile: path.join(sessionsDir, "new.jsonl") };
     expect(store.markReopened(rec, ref)).toBe(false);
     expect(rec.reopenGeneration).toBeUndefined();
     expect(rec.transcriptRef).toBeUndefined();
@@ -2386,7 +2025,7 @@ afterEach(() => {
     rec.lastAbandonedTurn = { reopenGeneration: 0, turn: 4 };
     rec.status = "idle";
     await store.register(rec);
-    const ref: TranscriptRef = { engine: "pi", sessionFile: path.join(sessionsDir, "new.jsonl") };
+    const ref: TranscriptRef = { sessionFile: path.join(sessionsDir, "new.jsonl") };
     expect(store.markReopened(rec, ref)).toBe(true);
     expect(rec.transcriptRef).toEqual(ref);
     expect(rec.turnIndex).toBe(0);
@@ -2401,32 +2040,15 @@ afterEach(() => {
     rec.status = "idle";
     await store.register(rec);
     const newFile = path.join(sessionsDir, "reopened.jsonl");
-    store.markReopened(rec, { engine: "pi", sessionFile: newFile });
+    store.markReopened(rec, { sessionFile: newFile });
     const binding = readBinding(newFile);
     expect(binding).toBeDefined();
     expect(binding?.reopenGeneration).toBe(1);
     expect(binding?.turn).toBe(0);
-    expect(binding?.transcriptRef).toEqual({ engine: "pi", sessionFile: newFile });
+    expect(binding?.transcriptRef).toEqual({ sessionFile: newFile });
     expect(binding?.subagentId).toBe("bg-1");
   });
 
-  it("zcode 锚：内存侧照常重开，binding 随锚键基底落盘（U6 会话库锚承接）", async () => {
-    const store = newStore();
-    const rec = runningRecord();
-    rec.status = "idle";
-    await store.register(rec);
-    // dbPath 对齐真实形态：zcode 锚的 binding 落 `<dbPath>.<sessionId>` 旁（session-db
-    // 目录由引擎创建，真实环境恒存在）——binding 写失败会被 markReopened 拒绝（epoch
-    // 硬要求），fixture 目录必须真实存在。
-    const zcodeDbDir = path.join(dir, "session-db");
-    fs.mkdirSync(zcodeDbDir, { recursive: true });
-    const dbPath = path.join(zcodeDbDir, "db.sqlite");
-    const ref: TranscriptRef = { engine: "zcode", sessionId: "sess-abc", dbPath };
-    expect(store.markReopened(rec, ref)).toBe(true);
-    expect(rec.reopenGeneration).toBe(1);
-    expect(rec.transcriptRef).toEqual(ref);
-    expect(readBinding(`${dbPath}.sess-abc`)?.reopenGeneration).toBe(1);
-  });
 
   it("binding 写失败（新锚目录不存在）：拒绝重开 + 内存侧回滚（epoch 随 binding 持久化是硬要求，防二次 reopen 击穿）", async () => {
     const store = newStore();
@@ -2435,11 +2057,9 @@ afterEach(() => {
     rec.stopReason = "interrupted";
     rec.status = "idle";
     await store.register(rec);
-    // 失败注入：新锚落在不存在的子目录——writeBinding 的 tmp 独占创建 ENOENT
-    //（warn 留痕不抛），markReopened 必须拒绝而非吞错续跑。
-    const badRef: TranscriptRef = {
-      engine: "pi",
-      sessionFile: path.join(sessionsDir, "no-such-dir", "reopened.jsonl"),
+    
+    
+    const badRef: TranscriptRef = { sessionFile: path.join(sessionsDir, "no-such-dir", "reopened.jsonl"),
     };
     expect(store.markReopened(rec, badRef)).toBe(false);
     // 内存侧逐字段还原（子代理保持重开前 idle 形态——拒绝情形不留半重开状态）
@@ -2448,8 +2068,8 @@ afterEach(() => {
     expect(rec.reopenGeneration).toBeUndefined();
     expect(rec.stopReason).toBe("interrupted");
     expect(rec.status).toBe("idle");
-    // 拒绝后子代理可重试：合法新锚重开成功（epoch 从重开前基线推进）
-    const goodRef: TranscriptRef = { engine: "pi", sessionFile: path.join(sessionsDir, "reopened.jsonl") };
+    
+    const goodRef: TranscriptRef = { sessionFile: path.join(sessionsDir, "reopened.jsonl") };
     expect(store.markReopened(rec, goodRef)).toBe(true);
     expect(rec.reopenGeneration).toBe(1);
     expect(readBinding(goodRef.sessionFile!)?.reopenGeneration).toBe(1);
@@ -2478,10 +2098,10 @@ afterEach(() => {
 
     const fileA = path.join(sessionsDir, "gen-a.jsonl");
     const fileB = path.join(sessionsDir, "gen-b.jsonl");
-    store.markReopened(rec, { engine: "pi", sessionFile: fileA });
+    store.markReopened(rec, { sessionFile: fileA });
     expect(rec.reopenGeneration).toBe(1);
     rec.status = "idle";
-    store.markReopened(rec, { engine: "pi", sessionFile: fileB });
+    store.markReopened(rec, { sessionFile: fileB });
     expect(rec.reopenGeneration).toBe(2);
     // 跨重启恢复：新锚旁 binding 携带 epoch，读侧可复原单调计数
     expect(readBinding(fileB)?.reopenGeneration).toBe(2);
@@ -2493,16 +2113,16 @@ afterEach(() => {
     const store = newStore();
     await store.register(rec);
     const fileA = path.join(sessionsDir, "gen-a.jsonl");
-    store.markReopened(rec, { engine: "pi", sessionFile: fileA });
-    // 模拟跨重启：新 store 实例 + 子代理从 binding 重建（epoch 读回）
+    store.markReopened(rec, { sessionFile: fileA });
+    
     const restored = readBinding(fileA)?.reopenGeneration ?? 0;
     const rec2 = runningRecord();
     rec2.reopenGeneration = restored;
     rec2.status = "idle";
     const store2 = newStore();
     await store2.register(rec2);
-    store2.markReopened(rec2, { engine: "pi", sessionFile: path.join(sessionsDir, "gen-b.jsonl") });
-    expect(rec2.reopenGeneration).toBe(2); // 不被二次 reopen 击穿（丢 epoch 会撞回 1）
+    store2.markReopened(rec2, { sessionFile: path.join(sessionsDir, "gen-b.jsonl") });
+    expect(rec2.reopenGeneration).toBe(2); 
   });
 });
 
@@ -2600,48 +2220,6 @@ function baseRecord() {
 
 // ── ① TranscriptRef 判别联合 ─────────────────────────────────────────────────
 
-describe("TranscriptRef 判别联合收窄守卫", () => {
-beforeEach(() => {
-  psDir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-types-"));
-});
-afterEach(() => {
-  fs.rmSync(psDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  const piRef: TranscriptRef = { engine: "pi", sessionFile: "2026-09-13-a.jsonl" };
-  const zcodeRef: TranscriptRef = {
-    engine: "zcode",
-    sessionId: "sess-abc",
-    dbPath: "/data/engines/zcode/session-db/db.sqlite",
-  };
-
-  it("两锚经守卫收窄后各只暴露引擎专有字段（类型穷尽 + 运行时判别）", () => {
-    for (const ref of [piRef, zcodeRef]) {
-      if (isPiTranscriptRef(ref)) {
-        // 收窄后 sessionFile 可达（TS 层验证）；zcode 专有字段在窄类型上不存在。
-        expect(ref.engine).toBe("pi");
-        expect(typeof ref.sessionFile).toBe("string");
-        expect(ref.sessionFile).toBe("2026-09-13-a.jsonl");
-      } else if (isZcodeTranscriptRef(ref)) {
-        expect(ref.engine).toBe("zcode");
-        expect(typeof ref.sessionId).toBe("string");
-        expect(typeof ref.dbPath).toBe("string");
-      } else {
-        // 联合穷尽：两守卫覆盖全部成员，此分支不可达（收窄守卫完备性的构造性验证）。
-        throw new Error("unreachable: TranscriptRef union not exhausted by guards");
-      }
-    }
-  });
-
-  it("守卫交叉判别互斥（pi 锚不为 zcode，反之亦然）", () => {
-    expect(isPiTranscriptRef(piRef)).toBe(true);
-    expect(isZcodeTranscriptRef(piRef)).toBe(false);
-    expect(isPiTranscriptRef(zcodeRef)).toBe(false);
-    expect(isZcodeTranscriptRef(zcodeRef)).toBe(true);
-  });
-});
-
-// ── ② SubagentStopReason 枚举完整性 ──────────────────────────────────────────────────
-
 describe("SubagentStopReason 枚举完整性", () => {
 beforeEach(() => {
   psDir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-types-"));
@@ -2731,18 +2309,14 @@ afterEach(() => {
     writeBinding(sessionFile, {
       ...baseBinding(),
       reopenGeneration: 3,
-      transcriptRef: { engine: "zcode", sessionId: "sess-abc", dbPath: "/x/db.sqlite" },
+      transcriptRef: { sessionFile: "sess-abc" },
       lastAbandonedTurn: { reopenGeneration: 2, turn: 5 },
     });
 
     const read = readBinding(sessionFile);
     expect(read).toBeDefined();
     expect(read?.reopenGeneration).toBe(3);
-    expect(read?.transcriptRef).toEqual({
-      engine: "zcode",
-      sessionId: "sess-abc",
-      dbPath: "/x/db.sqlite",
-    });
+    expect(read?.transcriptRef).toEqual({ sessionFile: "sess-abc" });
     expect(read?.lastAbandonedTurn).toEqual({ reopenGeneration: 2, turn: 5 });
   });
 
@@ -2754,7 +2328,7 @@ afterEach(() => {
     expect(readBinding(sessionFile)?.lastAbandonedTurn).toBeNull();
   });
 
-  it("损坏载荷守卫归一：非 number epoch / 未知 engine / 缺字段标记 → undefined", () => {
+  it("损坏载荷守卫归一：非 number epoch / transcriptRef 缺 sessionFile / 缺字段标记 → undefined", () => {
     const sessionFile = path.join(psDir, "sess.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
     fs.writeFileSync(
@@ -2762,8 +2336,8 @@ afterEach(() => {
       JSON.stringify({
         ...baseBinding(),
         reopenGeneration: "3",
-        transcriptRef: { engine: "anthropic", sessionFile: "x.jsonl" },
-        lastAbandonedTurn: { reopenGeneration: 1 }, // 缺 round
+        transcriptRef: { sessionId: "x" },
+        lastAbandonedTurn: { reopenGeneration: 1 }, 
       }),
       "utf-8",
     );
@@ -2810,12 +2384,12 @@ afterEach(() => {
     rec.stopReason = "interrupted-by-parent";
     rec.reopenGeneration = 1;
     rec.lastAbandonedTurn = { reopenGeneration: 0, turn: 3 };
-    rec.transcriptRef = { engine: "pi", sessionFile: "a.jsonl" };
+    rec.transcriptRef = { sessionFile: "a.jsonl" };
 
     expect(rec.stopReason).toBe("interrupted-by-parent");
     expect(rec.reopenGeneration).toBe(1);
     expect(rec.lastAbandonedTurn).toEqual({ reopenGeneration: 0, turn: 3 });
-    expect(rec.transcriptRef).toEqual({ engine: "pi", sessionFile: "a.jsonl" });
+    expect(rec.transcriptRef).toEqual({ sessionFile: "a.jsonl" });
   });
 });
 
@@ -2933,20 +2507,7 @@ function appendRecordEntryLine(mainSessionFile: string, data: unknown): void {
   fs.appendFileSync(mainSessionFile, `${line}\n`, "utf-8");
 }
 
-/** zcode 锚子代理（engineHandle.sessionRef 单源形态——transcriptAnchorOf 派生链）。 */
-function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partial<SubagentState> = {}): SubagentState {
-  const rec = createSubagentState(id, {
-    agent: "general-purpose",
-    model: "test/model",
-    task: "do zcode things",
-    slug: "zcode-things",
-    startedAt: 1,
-    mainSessionId: "root-1",
-    engine: "zcode",
-  });
-  rec.engineHandle = { sessionRef: { sessionId, dbPath } };
-  return Object.assign(rec, over) as SubagentState;
-}
+
 
 // ── ① revive 前回合统计保留（事件流折叠基准 + 跨回合连续）──────────────────
 
@@ -3088,12 +2649,9 @@ afterEach(() => {
       type: "subagent-turn-ended",
       ts: 900,
       turn: 1,
-      stopReason: "failed",
-      engineStopReason: "error",
-      // [bound 事件退役] 晚知锚字段并入回合落定事件。
+      stopReason: "error",
+      
       sessionFile: child,
-      engine: "pi",
-      engineHandle: { sessionRef: { sessionFile: child } },
       failure: {
         class: "provider",
         kind: "rate_limited",
@@ -3114,13 +2672,12 @@ afterEach(() => {
 
     // 回合落定事实 + lastError 恢复（fold 单源——水合后内存读侧权威源在场）。
     expect(rec.lastTurn).toMatchObject({
-      engineStopReason: "error",
       failure: { kind: "rate_limited", retryable: "conditional" },
     });
     expect(rec.lastError).toBe("429: tier_limit_exceeded");
     // 派生视图直读（list 消费链的输入形态——recordToSubagent 透传）。
     const view = recordToSubagent(rec);
-    expect(view.lastTurn).toMatchObject({ engineStopReason: "error" });
+    expect(view.lastTurn).toMatchObject({ stopReason: "error" });
     expect(view.lastError).toBe("429: tier_limit_exceeded");
   });
 
@@ -3207,188 +2764,6 @@ afterEach(() => {
 });
 
 // ── ③ zcode 锚 settle 快照收编 + 重启锚恢复（B-restart store 面）──────────────
-
-describe("U7③ zcode 锚 settle 快照与重启恢复", () => {
-beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-stats-baseline-"));
-  sessionsDir = path.join(dir, "sessions");
-  manifestDir = path.join(dir, "records");
-  fs.mkdirSync(sessionsDir, { recursive: true });
-  fs.mkdirSync(manifestDir, { recursive: true });
-});
-afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  it("settleSession（zcode 锚）：锚键 binding 落盘（epoch/统计终值/transcriptRef），无 .state 面（无文件锚）", async () => {
-    const dbPath = path.join(dir, "db.sqlite");
-    const store = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1", { turnIndex: 2 });
-    rec.turnCount = 6;
-    rec.totalTokens = 800;
-    rec.reopenGeneration = 1;
-    await store.register(rec);
-    expect(store.settleSession(rec, "gc")).toBe(true);
-
-    // 锚键 = `<dbPath>.<sessionId>` + .binding（zcodeAnchorBasePath）。
-    const base = zcodeAnchorBasePath({ sessionId: "s-1", dbPath });
-    const binding = readBinding(base);
-    expect(binding).toBeDefined();
-    expect(binding?.subagentId).toBe("zc-1");
-    expect(binding?.turns).toBe(6);
-    expect(binding?.totalTokens).toBe(800);
-    expect(binding?.turn).toBe(2);
-    expect(binding?.reopenGeneration).toBe(1);
-    expect(binding?.transcriptRef).toEqual({ engine: "zcode", sessionId: "s-1", dbPath });
-    // .state / pi binding 面 zero（无子 session 文件锚）。
-    expect(fs.readdirSync(dir).filter((f) => f.endsWith(".state"))).toEqual([]);
-  });
-
-  it("重启：主 session entry（engine zcode + engineHandle.sessionRef）→ entry 源可见 + 锚派生 + 统计恢复", async () => {
-    const dbPath = path.join(dir, "db.sqlite");
-    // 宿主 A settle（锚键 binding 落盘）。
-    const storeA = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1", { turnIndex: 2 });
-    rec.turnCount = 6;
-    rec.totalTokens = 800;
-    rec.reopenGeneration = 1;
-    await storeA.register(rec);
-    storeA.settleSession(rec, "gc");
-
-    // 主 session entry 族（v2 派生视图：注册 + 终态两条登记条目——settle 条目承载统计/引擎锚；
-    // v1 全量快照形态已随兼容层删除）。
-    const mainSessionFile = path.join(dir, "main-session.jsonl");
-    const settled: SubagentView = {
-      id: "zc-1",
-      agent: "general-purpose",
-      task: "do zcode things",
-      slug: "zcode-things",
-      status: "idle",
-      stopReason: "gc",
-      startedAt: 1,
-      mainSessionId: "root-1",
-      parentSubagentId: undefined,
-      depth: 0,
-      endedAt: 2,
-      turns: 6,
-      totalTokens: 800,
-      model: "test/model",
-      thinkingLevel: undefined,
-      eventLog: [],
-      displayItems: [],
-      engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "s-1", dbPath } },
-    };
-    appendRecordEntryLine(mainSessionFile, v2RegisteredEntry(settled));
-    appendRecordEntryLine(mainSessionFile, v2SettledEntry(settled));
-
-    // 重启：新 store + initSession 恢复入口（recoverOrphanRecords 记忆 mainSessionFile）。
-    const storeB = newStore();
-    storeB.recoverOrphanRecords(undefined, mainSessionFile);
-    const found = storeB.collectRecords(10, "all").find((r) => r.id === "zc-1");
-    expect(found).toBeDefined();
-    expect(found?.engine).toBe("zcode");
-    expect(found?.turns).toBe(6);
-    expect(found?.totalTokens).toBe(800);
-    expect(found?.status).toBe("idle");
-    // 锚恢复（cold-lookup 链等价断言）：engineHandle.sessionRef → zcode 锚。
-    const anchor = transcriptAnchorOf(found ?? {});
-    expect(anchor).toEqual({ engine: "zcode", sessionId: "s-1", dbPath });
-  });
-
-  it("markResumed（zcode 锚）：锚键 acquire + binding 水合（epoch/统计）+ register", async () => {
-    const dbPath = path.join(dir, "db.sqlite");
-    const storeA = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1", { turnIndex: 2 });
-    rec.turnCount = 6;
-    rec.totalTokens = 800;
-    rec.reopenGeneration = 1;
-    await storeA.register(rec);
-    storeA.settleSession(rec, "gc");
-
-    const storeB = newStore();
-    // 冷查重建链最小等价形态：createSubagentState 归零 + transcriptRef 水合（transcriptAnchorOf
-    // 产物——resurrectColdRecord 职责）。
-    const rec2 = zcodeRecord("zc-1", dbPath, "s-1");
-    rec2.transcriptRef = { engine: "zcode", sessionId: "s-1", dbPath };
-    storeB.markResumed(rec2, true);
-
-    // 写权声明键 = 锚基底 + .alive（与 pi `${sessionFile}.alive` 同构）。
-    expect(fs.existsSync(`${zcodeAnchorBasePath({ sessionId: "s-1", dbPath })}.alive`)).toBe(true);
-    // 统计/epoch 基线水合（不再被「no sessionFile anchor」硬拒）。
-    expect(rec2.turnCount).toBe(6);
-    expect(rec2.totalTokens).toBe(800);
-    expect(rec2.reopenGeneration).toBe(1);
-    expect(rec2.status).toBe("running");
-    expect(storeB.getMutable("zc-1")).toBe(rec2);
-  });
-
-  it("markResumed（zcode 锚）：异进程持有时 ReopenDeniedError（acquire 点探针收编）", () => {
-    const dbPath = path.join(dir, "db.sqlite");
-    const base = zcodeAnchorBasePath({ sessionId: "s-1", dbPath });
-    // 预写异宿主声明（pid 1 = launchd，恒活且非 self——findForeignLiveInstance 拦截形态）。
-    fs.writeFileSync(`${base}.alive`, `${JSON.stringify({ pid: 1, id: "zc-1", startedAt: 1000 })}\n`, "utf-8");
-
-    const store = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1");
-    rec.transcriptRef = { engine: "zcode", sessionId: "s-1", dbPath };
-    expect(() => store.markResumed(rec, true)).toThrow(ReopenDeniedError);
-    expect(() => store.markResumed(rec, true)).toThrow(/pid 1/);
-  });
-
-  it("markReopened（zcode 锚）：新 sessionId 键下 binding 落盘（epoch 单调持久化）", async () => {
-    const dbPath = path.join(dir, "db.sqlite");
-    const store = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1");
-    rec.turnCount = 6;
-    rec.totalTokens = 800;
-    rec.reopenGeneration = 1;
-    await store.register(rec);
-    // 旧锚（s-1）先经 settle 落 binding（reopen 前提：锚失效但历史键留存）。
-    store.settleSession(rec, "gc");
-
-    const newRef: TranscriptRef = { engine: "zcode", sessionId: "s-2", dbPath };
-    expect(store.markReopened(rec, newRef)).toBe(true);
-    expect(rec.reopenGeneration).toBe(2);
-    expect(rec.transcriptRef).toEqual(newRef);
-
-    const binding = readBinding(zcodeAnchorBasePath({ sessionId: "s-2", dbPath }));
-    expect(binding).toBeDefined();
-    expect(binding?.reopenGeneration).toBe(2);
-    expect(binding?.turns).toBe(6);
-    expect(binding?.transcriptRef).toEqual(newRef);
-    // 旧锚键 binding 保留（历史锚回溯，与 pi 侧旧文件 binding 同族）。
-    expect(readBinding(zcodeAnchorBasePath({ sessionId: "s-1", dbPath }))).toBeDefined();
-  });
-
-  it("settleOut（zcode 锚）：release 分派（锚键 .alive 删除）", async () => {
-    const dbPath = path.join(dir, "db.sqlite");
-    const base = zcodeAnchorBasePath({ sessionId: "s-1", dbPath });
-    const store = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1");
-    rec.transcriptRef = { engine: "zcode", sessionId: "s-1", dbPath };
-    await store.register(rec);
-    store.markResumed(rec, false); // 接管形态 acquire（running 候选）
-    expect(fs.existsSync(`${base}.alive`)).toBe(true);
-
-    store.settleOut(rec);
-    expect(fs.existsSync(`${base}.alive`)).toBe(false);
-    expect(rec.status).toBe("running"); // 收尾写入运行日志记录不动占用位
-  });
-
-  it("双锚皆缺（spawn 窗口期）→ markResumed 维持响亮硬拒（现行语义保留）", () => {
-    const store = newStore();
-    const rec = createSubagentState("na-1", {
-      agent: "general-purpose",
-      model: "test/model",
-      task: "t",
-      slug: "t",
-      startedAt: 1,
-    });
-    expect(() => store.markResumed(rec, true)).toThrow(/no sessionFile anchor/);
-  });
-});
-
-// ── ④ 归零覆盖回归（GUI 快修批次⑤根因）──────────────────────────────────────
 
 describe("U7④ 归零覆盖回归：冷复活 entry 派生视图不再以归零值覆盖磁盘原值", () => {
 beforeEach(() => {
@@ -3519,6 +2894,13 @@ function writeLegacyBinding(sessionFile: string, id: string, startedAt: number):
     model: "test/model",
     worktree: false,
   });
+}
+
+/** 读侧新进程 manifest 源回读（metrics 重复块消重收敛）。 */
+function collectBackRecord(sessionsDir: string, manifestDir: string, id: string): { rec: ReturnType<InstanceType<typeof SubagentStore>['collectRecords']>[number] | undefined; reader: SubagentStore } {
+  const reader = new SubagentStore(() => sessionsDir, new ManifestStore(() => manifestDir));
+  const rec = reader.collectRecords(10, "all").find((r) => r.id === id);
+  return { rec, reader };
 }
 
 function makeRecordExecutionState(id: string, overrides: Partial<SubagentState> = {}): SubagentState {
@@ -3679,8 +3061,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
     expect(readManifest("sa-roundtrip").status).toBe("running");
 
     // 读侧：新进程（manifest 源兜底——磁盘组无子 session 文件）
-    const reader = new SubagentStore(() => sessionsDir, new ManifestStore(() => manifestDir));
-    const rec = reader.collectRecords(10, "all").find((r) => r.id === "sa-roundtrip");
+    const { rec, reader } = collectBackRecord(sessionsDir, manifestDir, "sa-roundtrip");
     expect(rec?.status).toBe("idle"); // executionStatus 优先（双写回读权威词）
     expect(rec?.closedReason).toBeUndefined();
     reader.dispose();
@@ -3694,99 +3075,12 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
     writer.settleOut(record);
     writer.dispose();
 
-    const reader = new SubagentStore(() => sessionsDir, new ManifestStore(() => manifestDir));
-    const rec = reader.collectRecords(10, "all").find((r) => r.id === "sa-arch-rt");
+    const { rec, reader } = collectBackRecord(sessionsDir, manifestDir, "sa-arch-rt");
     expect(rec?.status).toBe("idle");
     reader.dispose();
   });
 
-  it("[B-restart] engine/engineHandle 域随 manifest 下行 + manifest 源回读（zcode 锚兜底）", async () => {
-    // zcode 锚基底目录真实存在（settleSession 的 binding 快照写点——U7 锚键 sidecar）
-    fs.mkdirSync(path.join(tmpDir, "session-db"), { recursive: true });
-    const engineHandle = {
-      sessionRef: { sessionId: "z-sess-1", dbPath: path.join(tmpDir, "session-db", "db.sqlite") },
-    };
-    const writer = new SubagentStore(() => sessionsDir, undefined, undefined, () => manifestDir);
-    const record = makeRecordExecutionState("sa-zc", {
-      engine: "zcode",
-      engineHandle,
-    });
-    await writer.register(record);
-    writer.settleSession(record, "gc");
-    writer.dispose();
-
-    // 写侧下行：manifest 携带 engine 域（旧 session-reader 未知字段跳过，无破坏）
-    const manifest = readManifest("sa-zc");
-    expect(manifest.engine).toBe("zcode");
-    expect(manifest.engineHandle).toEqual(engineHandle);
-
-    // 读侧回读：manifest 源投影恢复引擎身份与锚（重启可见性兜底）
-    const reader = new SubagentStore(() => sessionsDir, new ManifestStore(() => manifestDir));
-    const rec = reader.collectRecords(10, "all").find((r) => r.id === "sa-zc");
-    expect(rec?.engine).toBe("zcode");
-    expect(rec?.engineHandle).toEqual(engineHandle);
-    reader.dispose();
-  });
-
-  it("残留 intent 键被忽略（[u-arch] 停读证明）→ manifest 补建投 running、engine 域仍下行", () => {
-    // 离线形态：主 session 末条 subagent-record entry 族（v2 注册 + 终态两条登记条目）携带
-    // 旧数据残留 intent 键（收起概念删除前 close 落盘形态），manifest 缺失 →
-    // rebuildIndexes 惰性补建。v1 全量快照形态已随兼容层删除：残留键在 v2 读侧按
-    // 契约字段集重建时自然忽略（与 chatMode 消亡同款先例），补建不再按 intent 派生
-    // legacy closed——按 §3.4 方案 A 判定投 running。
-    const mainSessionFile = path.join(tmpDir, "main-session.jsonl");
-    const archived: SubagentView = {
-      id: "sa-entry-arch",
-      agent: "worker",
-      task: "entry arch task",
-      slug: "entryarch",
-      status: "idle",
-      stopReason: "gc",
-      startedAt: 1000,
-      mainSessionId: "root-session",
-      parentSubagentId: undefined,
-      depth: 0,
-      endedAt: 2000,
-      turns: 1,
-      totalTokens: 10,
-      model: "test/model",
-      thinkingLevel: undefined,
-      eventLog: [],
-      displayItems: [],
-      engine: "zcode",
-    };
-    // 残留旧键 intent 手写入注册条目载荷（v2 契约无此字段——读侧零携带证明）。
-    const seeded = [
-      { ...v2RegisteredEntry(archived), intent: "archived" },
-      v2SettledEntry(archived),
-    ];
-    const lines = seeded.map((data) =>
-      JSON.stringify({
-        type: "custom",
-        id: "seed-1",
-        parentId: null,
-        timestamp: new Date(1000).toISOString(),
-        customType: "subagent-record",
-        data,
-      }),
-    );
-    fs.writeFileSync(mainSessionFile, `${lines.join("\n")}\n`, "utf-8");
-
-    // 锚定 entry 源（recoverEntryOnlyOrphans 的 mainSessionFile 记忆点；非 interrupted
-    // 终态条目在场 → 不触发纠偏 append），随后 collectRecords 经 mergedRecords 1.7
-    //（zcode entry 源）→ 惰性 manifest 补建。
-    const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => manifestDir);
-    store.recoverEntryOnlyOrphans(mainSessionFile, "root-session");
-    const visible = store.collectRecords(10, "all").find((r) => r.id === "sa-entry-arch");
-    expect(visible?.engine).toBe("zcode");
-
-    const manifest = readManifest("sa-entry-arch");
-    expect(manifest.status).toBe("running"); // 残留 intent 键不再派生 closed（§3.4 方案 A）
-    expect(manifest.intent).toBeUndefined(); // 补建停写 intent
-    expect(manifest.executionStatus).toBe("idle");
-    expect(manifest.engine).toBe("zcode"); // entry 重建的 engine 域随补建下行
-    store.dispose();
-  });
+  
 });
 
 }
@@ -4994,8 +4288,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
     sessionsDir = getSubagentSessionDir(PARTITION_SID, agentDir);
     recordsDir = getSubagentRecordsDir(PARTITION_SID, agentDir);
     fs.mkdirSync(sessionsDir, { recursive: true });
-    clearEngines();
-    registerFakePiEngine();
+
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
     service = new SubagentService({ cwd: agentDir, modelService });
     service.initSession({ pi: makePi(), sessionId: "root-session" });
@@ -5003,7 +4296,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     vi.unstubAllEnvs();
@@ -5138,7 +4431,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
   let sessionsDir: string;
   let service: SubagentService;
   let store: SubagentStore;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
   let readOnlyDir: string | undefined;
 
   beforeEach(() => {
@@ -5149,17 +4442,17 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
     sessionsDir = getSubagentSessionDir(PARTITION_SID, agentDir);
     fs.mkdirSync(sessionsDir, { recursive: true });
-    clearEngines();
-    fake = registerFakePiEngine();
+
+    fake = new FakeRunnerPort();
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
-    service = new SubagentService({ cwd: agentDir, modelService });
+    service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
     service.initSession({ pi: makePi(), sessionId: "root-session" });
     store = (service as unknown as ServiceInternals).store;
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     _resetCoreSpawnedChildrenMirrorForTest();
     // 只读目录先恢复权限再删（⑤用例的绑定写失败情形）
     if (readOnlyDir !== undefined) {
@@ -5248,9 +4541,8 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     // chat 会话形态参数挂在 EngineRunContext（协议 run.params.chat 的承载位），非 task。
     await service.chatActions.deliverChatMessage(record, "resume after restart");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    const chatParams = fake.runs[0]!.ctx.resume;
-    expect(chatParams?.resume?.sessionRef["sessionFile"]).toBe(file);
-    expect(chatParams?.subagentId).toBe("sa-bind-1");
+    expect(fake.runs[0]!.params.resumeSessionFile).toBe(file);
+    expect(fake.runs[0]!.params.subagentId).toBe("sa-bind-1");
   });
 
   it("④ [U4 万物可续] 折叠终态（settled 落定）→ getRecordForAction 重建放行（终态单向语义随终态概念消亡）", async () => {
@@ -6044,17 +5336,17 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
   let agentDir: string;
   let service: SubagentService;
   let record: SubagentState;
-  let fake: FakePiEnginePort;
-  // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
+  let fake: FakeRunnerPort;
+  
   const resumeAnchorDirs: string[] = [];
 
   beforeEach(async () => {
     agentDir = makeTmpAgentDir();
     resumeAnchorDirs.push(agentDir);
-    clearEngines();
-    fake = registerFakePiEngine();
+
+    fake = new FakeRunnerPort();
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
-    service = new SubagentService({ cwd: agentDir, modelService });
+    service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
     service.initSession({ pi: makePi(), sessionId: "root-session" });
     record = makeIdleRecord();
     // sessionFile 用 agentDir 下路径（finalizeRoundToIdle 写 .idle sidecar 不留 /tmp 垃圾）
@@ -6069,7 +5361,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
   });
 
   afterAll(() => {
@@ -6087,13 +5379,8 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     // detached：等协议 run 被调（续聊 = ctx.resume 锚点）
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
     const run = fake.runs[0]!;
-    expect(run.task.prompt).toBe("next round msg");
-    expect(run.ctx.resume).toEqual({
-      subagentId: record.id,
-      resume: {
-        sessionRef: { subagentId: record.id, sessionFile: record.sessionFile },
-      },
-    });
+    expect(run.params.task).toBe("next round msg");
+    expect(run.params.resumeSessionFile).toBe(record.sessionFile);
 
     // 模拟引擎 agent_settled 应答（回合末分流 = run 应答驱动，D7）
     run.settle({ content: "round text" });
@@ -6155,7 +5442,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     expect(record.result).toBeUndefined();
     // 新回合派发：fake 引擎收到续回合 run（resume 续写原文件）
     await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
-    expect(fake.runs[1]!.task.prompt).toBe("revive after idle round");
+    expect(fake.runs[1]!.params.task).toBe("revive after idle round");
     expect(entrySnapshots).toHaveLength(2);
   });
 
@@ -6186,8 +5473,8 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     // 派发承接（新锚由 run 应答回填）。
     await service.chatActions.deliverChatMessage(record, "msg");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    expect(fake.runs[0]!.ctx.resume?.resume).toBeUndefined();
-    expect(fake.runs[0]!.task.prompt).toBe("msg"); // 无锚无历史，不注入 reopen 摘要
+    expect(fake.runs[0]!.params.resumeSessionFile).toBeUndefined();
+    expect(fake.runs[0]!.params.task).toBe("msg"); 
   });
 
   it("子代理无 controller → 投递 throw 行动语言（MF-4），不触发 kickOff", async () => {
@@ -6205,17 +5492,17 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
   let agentDir: string;
   let service: SubagentService;
   let record: SubagentState;
-  let fake: FakePiEnginePort;
-  // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
+  let fake: FakeRunnerPort;
+  
   const deliverDirs: string[] = [];
 
   beforeEach(async () => {
     agentDir = makeTmpAgentDir();
     deliverDirs.push(agentDir);
-    clearEngines();
-    fake = registerFakePiEngine();
+
+    fake = new FakeRunnerPort();
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
-    service = new SubagentService({ cwd: agentDir, modelService });
+    service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
     service.initSession({ pi: makePi(), sessionId: "root-session" });
     record = makeIdleRecord(); // chatMode:true, running, round=1
     // sessionFile：续聊锚点需要
@@ -6228,7 +5515,7 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
   });
 
   afterAll(() => {
@@ -6243,10 +5530,10 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
     // [H1 U2] 每回合 = 新 run + resume 锚点（§3.4 dispatchRound）
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
     const run = fake.runs[0]!;
-    expect(run.task.prompt).toBe("after you finish");
-    expect(run.ctx.resume?.subagentId).toBe(record.id);
-    expect(run.ctx.resume?.resume?.sessionRef["sessionFile"]).toBe(record.sessionFile);
-    // 回合开始执行态信号清除（§5.4 isStreaming 公式）+ 迁移上报
+    expect(run.params.task).toBe("after you finish");
+    expect(run.params.subagentId).toBe(record.id);
+    expect(run.params.resumeSessionFile).toBe(record.sessionFile);
+    
     expect(record.status).toBe("running");
     expect(record.result).toBeUndefined();
   });
@@ -6264,17 +5551,17 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
   let agentDir: string;
   let service: SubagentService;
   let record: SubagentState;
-  let fake: FakePiEnginePort;
-  // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
+  let fake: FakeRunnerPort;
+  
   const mf1Dirs: string[] = [];
 
   beforeEach(async () => {
     agentDir = makeTmpAgentDir();
     mf1Dirs.push(agentDir);
-    clearEngines();
-    fake = registerFakePiEngine();
+
+    fake = new FakeRunnerPort();
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
-    service = new SubagentService({ cwd: agentDir, modelService });
+    service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
     service.initSession({ pi: makePi(), sessionId: "root-session" });
     record = makeIdleRecord();
     record.sessionFile = path.join(agentDir, "fake-session.jsonl");
@@ -6286,7 +5573,7 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
   });
 
   afterAll(() => {
@@ -6307,7 +5594,7 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
       /busy with an in-flight execution/,
     );
     expect(fake.runs.length).toBe(1);
-    expect(fake.runs[0]!.ctx.signal?.aborted ?? false).toBe(false);
+    expect(fake.runs[0]!.params.signal?.aborted ?? false).toBe(false);
 
     // 在途回合正常收敛（无队列可 drain → 无后续派发）
     fake.runs[0]!.settle({ content: "done" });
@@ -6331,7 +5618,7 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
       deduped: false,
     });
     await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
-    expect(fake.runs[1]!.ctx.resume?.subagentId).toBe(recordB.id);
+    expect(fake.runs[1]!.params.subagentId).toBe(recordB.id);
 
     fake.runs[0]!.settle({ content: "A done" });
     fake.runs[1]!.settle({ content: "B done" });
@@ -6374,6 +5661,7 @@ function setup(initOverrides: Partial<{ isIdle: () => boolean }> = {}): {
   service: SubagentService;
   store: SubagentStore;
   pi: MockPi;
+  fake: FakeRunnerPort;
 } {
   const agentDir = makeTmpAgentDir();
   // 子代理树落盘隔离（同本文件 initSession describe 的 stubEnv 先例——不注入则
@@ -6381,11 +5669,12 @@ function setup(initOverrides: Partial<{ isIdle: () => boolean }> = {}): {
   // 补投进本用例的 pi，计数断言漂移）。
   vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
-  const service = new SubagentService({ cwd: agentDir, modelService });
+  const fake = new FakeRunnerPort();
+  const service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
   const pi = makePi();
   service.initSession({ pi, sessionId: "root-session", isIdle: initOverrides.isIdle });
   const store = (service as unknown as ServiceInternals).store;
-  return { agentDir, service, store, pi };
+  return { agentDir, service, store, pi, fake };
 }
 
 describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余放行）", () => {
@@ -6411,9 +5700,8 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
   });
 
   it("kickOffChatRound 迟到应答回注不注入已编排性关闭的子代理（放弃回合标记 gate 承接，[u-arch] gate ①删除后主防线）", async () => {
-    const { agentDir, service, store, pi } = setup();
-    clearEngines();
-    const fake = registerFakePiEngine();
+    const { agentDir, service, store, pi, fake } = setup();
+
     const record = createSubagentState("sa-gate-new", {
       agent: "general-purpose",
       model: "test/model",
@@ -6440,14 +5728,13 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
     await Promise.resolve();
     expect(pi.sendMessage).not.toHaveBeenCalled();
     service.dispose();
-    clearEngines();
+
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
   it("[modeless 波1] 旧终态遗留形态（idle + gc 展示位）message 续聊 → 回合结束通知仍送达（revive 清遗留位，gate 无阻断）", async () => {
-    const { agentDir, service, store, pi } = setup();
-    clearEngines();
-    const fake = registerFakePiEngine();
+    const { agentDir, service, store, pi, fake } = setup();
+
     const record = createSubagentState("sa-gate-gc", {
       agent: "general-purpose",
       model: "test/model",
@@ -6469,7 +5756,7 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
     fake.runs[0]!.settle({ content: "round" });
     await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalled(), { interval: 1 });
     service.dispose();
-    clearEngines();
+
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 });
@@ -6747,20 +6034,7 @@ describe("SubagentService.setModel 壳接线（§7.2 目标 5）", () => {
     expect(record.model).toBe("zai-coding-cn/glm-5.3");
   });
 
-  it("活进程 + 引擎解析转发（pi 未注册 → 不可用 stub 的 native 位与方法缺席组合）→ 装配损坏检查抛出，编排写记录 + 错误应答（不虚构生效值）", async () => {
-    const record = await makeRecord("sa-shell-switch-2");
-    // 宿主活进程镜像注册（hasLiveProcessHandle 判真 → 走引擎转发分支）
-    registerSpawnedChildForRecord(record.id, { pid: 424242, killed: false } as unknown as ChildProcess);
-    const reply = await service.setModel({ domain: "chat", record }, TARGET_MODEL);
-    expect(reply.scope).toBe("chat");
-    if (reply.scope !== "chat" || reply.reply.kind !== "error") {
-      throw new Error(`expected chat error reply, got: ${JSON.stringify(reply)}`);
-    }
-    expect(reply.reply.message).toMatch(/setModel=native/);
-    // 检查路径仍写记录（处置表行 3/7 形态——意图已表达，生效值未知如实报错）
-    expect(record.modelOverride?.ref).toEqual({ provider: "zai-coding-cn", modelId: "glm-5.3-flash" });
   });
-});
 
 }
 
@@ -7079,7 +6353,7 @@ afterEach(() => {
   let service: SubagentService;
   let pi: PiMock;
   let internals: ServiceInternals;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -7094,13 +6368,13 @@ afterEach(() => {
       sessionId: "root-session",
       ctxModel: CTX_MODEL,
     });
-    service = new SubagentService({ cwd: agentDir, modelService });
+    fake = new FakeRunnerPort();
+    service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
     pi = makePi();
     service.initSession({ pi, sessionId: "root-session" });
     internals = service as unknown as ServiceInternals;
-    fake = registerFakePiEngine();
-    // fake port 装配（闭包读 let pi——用例内换 pi 后注入点随新 spy）：非 merge 条目
-    // 受理即注入 pi.sendMessage。
+    
+    
     currentFakePort = makeFakePort((message) => {
       pi.sendMessage(message as never, { triggerTurn: true });
     });
@@ -7108,8 +6382,7 @@ afterEach(() => {
 
   afterEach(() => {
     service.dispose();
-    // registry 是 globalThis 进程单例——清空防替身引擎泄漏进其他测试文件。
-    clearEngines();
+
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
@@ -7124,7 +6397,7 @@ afterEach(() => {
     });
     await vi.waitFor(() => expect(fake.runs).toHaveLength(1), { interval: 1 });
     const run = fake.runs[0];
-    expect(run.ctx.resume?.subagentId).toBe(handle.subagentId);
+    expect(run.params.subagentId).toBe(handle.subagentId);
 
     // 真实事件链（[H1 U6] 协议时序）：回合内流式 delta（text 增量 → stream widget 面）→
     // run 应答 settle（= agent_settled，outcome.content = 本回合增量权威 → record.result
@@ -7181,7 +6454,7 @@ afterEach(() => {
   let agentDir: string;
   let service: SubagentService;
   let internals: ServiceInternals;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
   let pi: PiMock;
 
   beforeEach(() => {
@@ -7195,10 +6468,10 @@ afterEach(() => {
       sessionId: "root-session",
       ctxModel: CTX_MODEL,
     });
-    service = new SubagentService({ cwd: agentDir, modelService });
+    fake = new FakeRunnerPort();
+    service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
     service.initSession({ pi: makePi(), sessionId: "root-session" });
     internals = service as unknown as ServiceInternals;
-    fake = registerFakePiEngine();
     pi = makePi();
     // fake port 装配（闭包读 let pi——用例内换 pi 后注入点随新 spy）。
     currentFakePort = makeFakePort((message) => {
@@ -7209,8 +6482,7 @@ afterEach(() => {
   afterEach(() => {
     service.dispose();
     _resetCoreSpawnedChildrenMirrorForTest();
-    // registry 是 globalThis 进程单例——清空防替身引擎泄漏进其他测试文件。
-    clearEngines();
+
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
@@ -7896,4 +7168,5 @@ afterEach(() => {
   });
 });
 
+}
 }

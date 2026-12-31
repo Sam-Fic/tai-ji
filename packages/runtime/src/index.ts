@@ -99,11 +99,9 @@ import { trash, trashDirectory } from './infra/system/trash.js'
 
 import { ProcessManager } from './infra/pi/process-manager.js'
 import type { RpcClient } from './infra/pi/rpc-client.js'
-import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, initProviderInstancesReader, cleanLeakedPackages, sanitizeInvalidProviders, isModelsStoreCorrupted, readModels } from './infra/pi/pi-provider-store.js'
-// engine-provider-unification u2：pi→zcode provider 启动同步接线（路径拼装 + D7 降级
-// 包装收敛在该模块——组合根 import 即执行 main()，降级分支抽独立模块才可单测，
-// run-extras-migration 同族先例）。
-import { createZcodeProviderMirrorSync, runZcodeProviderStartupSync, type ZcodeProviderStartupSyncDeps } from './services/zcode-provider-sync-wiring.js'
+import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, initProviderInstancesReader, cleanLeakedPackages, sanitizeInvalidProviders, readModels } from './infra/pi/pi-provider-store.js'
+
+
 import { getExtensionsDir, getNpmDir, getTmpDir, getProviderExtrasPath, getConfigDir } from './infra/pi/pi-paths.js'
 import { getPiGlobalAgentDir, syncBundledResources } from './infra/pi/pi-maintenance.js'
 import { runCodemodeStartupMigration } from './infra/pi/pi-codemode-settings.js'
@@ -224,21 +222,14 @@ import { migrateProviderEnabledToWhitelist } from './services/migration/legacy-p
 import { TaijiProviderStore } from './services/provider-extras-store.js'
 import { ProviderInstancesStore, guardCredentialWriter } from './services/provider-instances-store.js'
 import { getProviderInstancesPath } from '@taiji/shared/provider-store-paths'
-import { getEngineRootsSpawnEnv } from './services/session/engine-roots.js'
-// M3（relay-spawn-transport §3.4.3）：subagent control server——引擎进程 spawn 权收归
-// runtime 的承接面（u-m3-control）。env 注入在 process-manager（getControlSpawnEnv，
-// 与 server 激活状态联动）。
-import { initControlServer, deinitControlServer, getActiveControlServer } from './infra/subagent-control/control-server.js'
+import { SubagentStreamHub } from './infra/pi/subagent-tee.js'
 import { createHostBridgeRuntime } from './infra/host-bridge/wiring.js'
 import { setHostBridgeRuntime } from './infra/host-bridge/dispatch.js'
 import { toErrorMessage } from './utils/errors.js'
 import { spawnDataDirContractViolation } from './utils/runtime-env.js'
-// W8 宿主接线：runtime 协议客户端的自持引擎实例 dispose 钩子（idle 5min 复用的
-// 回收路径之外，进程退出的兜底回收——设计 §3.6 退出钩子落点）。
-import { disposeRuntimeEngineClients } from './services/session/subagent-engine-history.js'
-
 // 组合根 argv 解析（remote-access D9）：解析逻辑与单测在 utils/runtime-args.ts（本文件
 // import 即执行 main() 不可直测，故提取；`=` 形态取值按首个 = 切分防路径含 = 截断）。
+
 import { parseRuntimeArgs } from './utils/runtime-args.js'
 
 function parseArgs(): ReturnType<typeof parseRuntimeArgs> {
@@ -416,24 +407,6 @@ function exitOnListenFailure(err: unknown, port: number): never {
   process.exit(1)
 }
 
-/** M3：subagent control server 初始化（server.start() 之前（先初始化再 listen）；listen 失败
- *  fatal——「以为 runtime 在管、实际 local spawn」的静默分裂比启动失败更危险，D9）。
- *  engineNodeEnv 由组合根注入（getEngineRootsSpawnEnv 产物；infra 不 import services）。
- *  publish = raw mirror 帧出口（§3.4.4：镜像字节 → SubagentTee → WS 帧）。 */
-async function initControlServerOrExit(projectRoot: string, messageBus: MessageBus): Promise<void> {
-  try {
-    await initControlServer({
-      projectRoot,
-      engineNodeEnv: getEngineRootsSpawnEnv(projectRoot),
-      publish: (sid, msg) => messageBus.publish(sid, msg),
-    })
-  } catch (err) {
-    console.error('[runtime] fatal: subagent control server init failed:', err)
-    process.exit(1)
-  }
-}
-
-
 /** 默认会话目录启动即确保存在（landing「默认会话」固定入口，用户裁决 2026-10-22，与
  *  <dataDir> 配置目录同一保障时机）。失败不阻塞启动——后续经 workspace.defaultSessionDir
  *  RPC 幂等重试自愈，仍失败则前端隐藏入口。 */
@@ -566,12 +539,17 @@ async function main(): Promise<void> {
     dataDir: getDataDir(),
     resolveSessionIdOf: (target) => pm.getSessionIdByClient(target as RpcClient),
     onLog: (msg, detail) => console.warn(`[host-bridge] ${msg}`, detail ?? ''),
+    // 惰性闭包：bridge 在 subagentStreamHub 声明前创建，但 handler 仅在实际收到帧时触发
+    onSubagentRawStdout: (sid, payload, producerPid) => subagentStreamHub.feed(sid, payload, producerPid),
   })
   setHostBridgeRuntime(hostBridge)
   // MF-5：桥接断连收尸——连接断开/撤销时取消该来源的对话框（current 经 onCurrentCancelled
-  // 摘挂起表 + respond(null) + 失效帧；queued 直接 reject）。
+  // 摘挂起表 + respond(null) + 失效帧；queued 直接 reject）。流记录回收按 hub 维护的
+  // producer→keys 索引释放该 processInstanceId 桥实际喂入的键集合（不按 binding.subagentId
+  // 猜测销毁——子桥断连不误杀主桥喂入的同名/父级流；正常终态由 sender end 帧精确回收）。
   hostBridge.setConnectionClosedHandler((processInstanceId) => {
     server.cancelBridgeDialogsByOrigin(processInstanceId)
+    subagentStreamHub.disposeProducer(processInstanceId)
   })
 
   // Transport layer
@@ -1119,6 +1097,12 @@ async function main(): Promise<void> {
     }
   })
 
+  const subagentStreamHub = new SubagentStreamHub({
+    publish: (sid, msg) => messageBus.publish(sid, msg),
+    // 惰性闭包：sessionService 在下方才声明，首个子代理帧到达时必然已就绪
+    resolveModel: (sid, subagentId) => sessionService.getSubagentModel(sid, subagentId),
+  })
+
   const createAdapter = (sessionId: string, send: (msg: import('@taiji/shared').ServerMessage) => void, cwd?: string) => {
     const reader = (): ReturnType<typeof tailReaders.ensure> => tailReaders.ensure(sessionId)
     // EventInterpreter 持有业务态（currentMessageId/writeContents/diffChain 帧序三件套）+ 业务回调，
@@ -1550,26 +1534,6 @@ async function main(): Promise<void> {
   // 的 authCredentialWriter）。AuthService 依赖 configService（getOAuthConfig），构造在
   // configService 之后——setter 回填（回填前无 RPC 处理，server.start 在全部装配后，无窗口期）。
   configService.setCredentialWriter(authService)
-  // engine-provider-unification §3.3 D1：pi→zcode provider 启动同步。时序下界 =
-  // sanitizeInvalidProviders 之后（同为「启动时一次性配置自愈」先例位）；实际落点在
-  // authService 构造后——同步消费 resolver 的 async 路径（resolveProviderCredential），
-  // 其 auth.json 源经上方 providerCredentialResolver 构造的闭包延迟引用 authService，
-  // 早于此点会 TDZ（wiring 的 catch 降级能兜住但同步功能整体失效，不可接受）。
-  // D7 降级语义在 wiring 模块收敛：任何异常 warn 不阻断启动（副本是可用性增强不是启动
-  // 前置）。路径缺省拼装与 catalog 单点直传均收在 runZcodeProviderStartupSync。
-  // S-12（dev-0.11.7 review residue）：三依赖在此单点组装——本处启动同步与下方
-  // createZcodeProviderMirrorSync（server setServices）两个消费点共用同一份，杜绝
-  // 字面量手抄两份漂移。
-  const zcodeProviderSyncDeps: ZcodeProviderStartupSyncDeps = {
-    configStore,
-    credentialResolver: providerCredentialResolver,
-    isModelsCorrupted: isModelsStoreCorrupted,
-    // zcode 镜像纳入实例（provider-instances 设计 G10）：同一个 providerInstancesStore 单例
-    //（与 resolver 第三源 / listProviders 实例源同源）——实例变更的 write-through 重跑
-    //（provider-message-handler.mirrorAfterMutation）与本启动同步读同一份实例清单。
-    instances: providerInstancesStore,
-  }
-  await runZcodeProviderStartupSync(zcodeProviderSyncDeps)
   const fileService = new FileService({
     sessionService,
     executor: new FsExecutor(),
@@ -2055,13 +2019,6 @@ async function main(): Promise<void> {
     // 走旧 prompt + 结果文件链（同 session-service 模式）。
     callPiBridge: (sessionId, method, params) => pm.callPiBridge(sessionId, method, params),
   })
-  // zcode 镜像同步 write-through 触发面实例（ADR-0142 镜像架构）：唯一实例、三触发面共用
-  // 同一串行化队列（latest-wins，顺序契约见 createZcodeProviderMirrorSync 头注释）——
-  // ① settings 域 provider 变更（server.setServices 注入，write-through）；② 凭据域 OAuth
-  // 事件（handler 侧同实例消费）；③ 启动后台 legacy provider 迁移完成后（下方
-  // runStartupBackgroundInit 注入，S-9：迁移写入的 provider 配置不在启动同步快照内，须
-  // 触发镜像重跑）。三依赖 = 上方 zcodeProviderSyncDeps 单点（S-12）。
-  const zcodeProviderMirrorSync = createZcodeProviderMirrorSync(zcodeProviderSyncDeps)
   // C1 对话框域装配（hostDialog）：挂起 UI 单表 + bridge dialog 串行队列成对构造注入
   // （队列跨队列互斥数据源 = 同一挂起单表；runtime-layering §2：transport 不构造状态ful
   // services 实例）。
@@ -2093,11 +2050,6 @@ async function main(): Promise<void> {
     // （aggregationRoutesMutated / routeModelBound）依赖——触发点③回合收尾由组合根
     // agentSettledListeners 订阅（上方构造处），不经 server。
     aggregationQuotaRefresher,
-    // zcode 镜像同步 write-through（ADR-0142 镜像架构）：settings 域 provider 变更成功后
-    // 与启动同步同源同实现地重跑镜像（同一判定链，副本天然对账；失败只 warn 不阻断配置写入）。
-    // 实例与三依赖均为上方单点（zcodeProviderMirrorSync / zcodeProviderSyncDeps，S-12）；
-    // trigger='mutation' 使日志措辞按来源分流（不冒用启动同步文案）。
-    zcodeProviderMirrorSync,
     // ai-voice-tts：tts 四 RPC 路由（TtsMessageHandler 装配 + buildRoutes 展开 handles）。
     tts: ttsService,
     handoff: handoffService,
@@ -2191,16 +2143,7 @@ async function main(): Promise<void> {
       // 资源再关门。空表 no-op，双信号重入安全。步骤本体提取在
       // dispose-terminal-ptys-step（本文件 import 即执行 main() 不可直测，单步语义经其单测锁定）。
       disposeTerminalPtysStep(terminalService)
-      // E-2 + W8：引擎受托资源优雅关停与引擎协议客户端 dispose **并行**——
-      // 串行会把引擎进程消失时间拖后；并行发起后 dispose 单侧上界 3s（EngineClient
-      // dispose 帧超时即杀）+ 聚合上界 3s。先收割自己受托的子进程与引擎再关传输层
-      // （原「先于 server.stop」语义不变）。
-      // 落点约束（设计 §3.6）：钩子在 shutdown() 内、与 deinitControlServer() **并行发起**
-      // （dispose 不等通道收敛，上两条注释的时序契约）；不用 process.on('exit')
-      // （回调不能 await，异步 dispose 会被 process.exit 截断）。
-      const engineClientsDisposed = disposeRuntimeEngineClients()
-      await deinitControlServer()
-      await engineClientsDisposed
+      subagentStreamHub.disposeAll()
       await server.stop()
       // terminal-multi-instance u4（设计 §0.5 P5 正常退出清理）：全量杀终端 PTY——与上方
       // server.stop→destroyAll 同语义（先关入口再杀子进程），挂点紧随 server-stop：此刻
@@ -2214,8 +2157,7 @@ async function main(): Promise<void> {
       // 是进程级 globalThis 状态）：server.stop 的 destroyAll 向全部 pi 发 SIGTERM →
       // pi 优雅关闭（session_shutdown 派发给 extension 做真实清理：terminateRunningRuns
       // + SubagentService.dispose），zcode appserver 常驻进程的回收 = 引擎侧 stdin-EOF
-      // 自灭链（宿主死 → 引擎 stdin 断源自灭）+ 本文件上方 disposeRuntimeEngineClients
-      // 的协议客户端 dispose。runtime 进程注册表当前恒空（无引擎注册），本步骤保留
+      // 自灭链（宿主死 → 引擎 stdin 断源自灭）。runtime 进程注册表当前恒空（无引擎注册），本步骤保留
       // 序列位置（server.stop 之后、closeLogger 之前）；未来引擎宿主迁移 runtime 侧时
       // 此处是杀链接线点。
     // eslint-disable-next-line taste/no-silent-catch -- shutdown: best-effort stop, process exits regardless
@@ -2288,17 +2230,6 @@ async function main(): Promise<void> {
     void shutdown('uncaughtException', 1)
   })
 
-  // ── M3：subagent control server（listen 前初始化）──────────
-  // [D4 启动顺序 / D9 / m-rt-6] 必须先于 WS listen：init 内部的跨代 socket 探活最多
-  // 每个残留 1s，窗口内到达的 session.create/restore 会直接走进主 pi spawn——若
-  // control server 尚未激活，getControlSpawnEnv 返回 {}，该会话整个生命周期静默
-  // 回落 local transport（D9 禁止的「以为 runtime 在管、实际 local spawn」分裂）。
-  // 代价 = listen 就绪最多延后残留探活时长（远小于「托管态静默分裂」的代价）。
-  await initControlServerOrExit(effectiveRoot, messageBus)
-
-  // D8-1（perf W29）：先 listen（端口即就绪）——迁移/探测等无 listen 前依赖的后置项
-  // 全部移入下方后台初始化块（06 §3.3 D8-1）。listen 前仅剩：同步迁移 + 服务构造 +
-  // setServices + control server 初始化（后者顺序约束见上方 m-rt-6 注释）。
   const tListen = performance.now()
   try {
     await hostBridge.start()
@@ -2357,7 +2288,10 @@ async function main(): Promise<void> {
   //  有状态 IO infra）；闭包按调用时刻解析——未启用/测试形态为 undefined，service 侧
   //  归一 found:false 缺省形态。
   sessionService.setSubagentStreamStateSource((sessionId, subagentId) =>
-    getActiveControlServer()?.getStreamStateByRecord(sessionId, subagentId))
+    subagentStreamHub.getStreamStateByRecord(sessionId, subagentId))
+  sessionService.setOnSessionDestroyed((summary) => {
+    subagentStreamHub.disposeSession(summary.id)
+  })
 
   // 启动耗时分解探针（06 §5 m-7）：listen-ready 各段耗时（baseline 对比见汇报——
   // 改造前 getPiVersion 占 listen 延迟 1.1-1.3s，重排后该段归零）。
@@ -2408,13 +2342,9 @@ async function main(): Promise<void> {
     },
     // 加固轮：spawn 清单 tmp 残片清扫（infra 实现经 port 注入，同上闭包形态）
     sweepSpawnMarkerTmpResidue: () => sweepStaleSpawnMarkerTmpFiles(getDataDir()),
-    // S-9：legacy provider 迁移完成后触发镜像重跑——迁移写入的配置不在启动同步快照内，
-    // 不触发则副本陈旧至下次 mutation/重启。与 settings 域共用上方同一实例（串行化队列）。
-    zcodeProviderMirrorSync,
-    // provider-instances 设计「删除中断」：上一进程里中断的实例删除按恢复记录续删（序列位置与
-    // 镜像重跑见 startup-background-init 步骤 ①b）。续删清掉了 auth.json 残留条目等 provider
-    // 状态：listen 后已拉过 provider 列表的 renderer 视图里还带残留行，补一次列表广播
-    // （删除链步骤 ⑧ 在 RPC handler 层，启动期没有 handler 可依托）。
+    // provider-instances 设计「删除中断」：上一进程里中断的实例删除按恢复记录续删。续删清掉了
+    // auth.json 残留条目等 provider 状态：listen 后已拉过 provider 列表的 renderer 视图里还带
+    // 残留行，补一次列表广播（删除链步骤 ⑧ 在 RPC handler 层，启动期没有 handler 可依托）。
     resumeInterruptedInstanceDeletes: async () => {
       const report = await configService.resumeInterruptedInstanceDeletes()
       if (report.resumed.length > 0) server.broadcastProviderList()

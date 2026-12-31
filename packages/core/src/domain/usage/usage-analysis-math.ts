@@ -292,7 +292,6 @@ export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date 
     main: zeroMetrics(),
     subagent: zeroMetrics(),
     workflow: zeroMetrics(),
-    zcode: zeroMetrics(),
   }
   const perRunMetrics = new Map<string, MetricsLike>()
 

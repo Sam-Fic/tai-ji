@@ -11,10 +11,8 @@
  *   恒订阅 stream（E-4 / R3 消解：不依赖 isRunning 陈旧缓存判定订阅时机；B2 后该订阅
  *   承担 delta/chunk/clear 三路分派 + 触发点①接入拉取——本文件是三触发点唯一生产
  *   接线点，见 loadSubagentVirtualPartition 内 B2 注释）
- *   + 客户端 outcome-only 兜底派生视图（U4 A8，判定先行）
- *   + 空历史时 task 用户气泡种入（drawer-blank u2：outcome 先行、seed 复用分区空检查随后，
- *   判定顺序即优先级）
- * - 三段式管线的消费方除 drawer 外还有 workflow-viz agent tab（经独立 streamScope
+ *   + 空历史时 task 用户气泡种入（drawer-blank u2：分区空检查 × task 非空判定）
+ * - 三段式管线的消费方除 drawer 外还有 workflow-next 步骤对话 pane（经独立 streamScope
  *   接入，组件卸载自停）——同一套拉历史 + 订阅 + 兜底编排，零新链
  */
 import { ref, type ComputedRef } from 'vue'
@@ -25,18 +23,17 @@ import {
   extractSubagentId,
   extractMainSessionId,
 } from '@/stores/subagent'
-import type { Message, Subagent } from '@taiji/shared'
-import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
+import type { Subagent } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
 
 export interface SubagentTabDataDeps {
   /** 当前选中 subagent 的子代理（组件 computed） */
   currentRecord: ComputedRef<Subagent | null>
-  /** 兜底派生视图的「无结果」文案（i18n key 由组件注入，composable 不绑 useI18n） */
-  noOutcomeText: () => string
+  /** 「无结果」文案（i18n key 由组件注入；历史非 pi 引擎 outcome 兜底已随多引擎退役，现为可选——仅对话 pane 调用点仍传入） */
+  noOutcomeText?: () => string
   /**
    * 流式订阅 scope token（可选；缺省 STREAM_SCOPE = drawer 单例语义）。多消费方并存
-   * 时必须各持独立 token——workflow-viz agent tab 与 drawer 可能同时挂载（overlay 盖在
+   * 时必须各持独立 token——workflow-next 步骤对话 pane 与 drawer 可能同时挂载（overlay 盖在
    * 面板之上，drawer 不卸载），共用 token 会互相停掉对方的订阅。
    */
   streamScope?: string
@@ -49,34 +46,6 @@ export interface SubagentTabDataDeps {
  * 再 subscribeStream 起新（同 token 覆盖，store 内部先 stop 再 set）。
  */
 const STREAM_SCOPE = 'drawer:subagent'
-
-/** 子代理实际执行引擎（缺省映射 pi，与 runtime extractRecordEngine 同语义，D5） */
-function recordEngine(record: Subagent): string {
-  return record.engine || DEFAULT_ENGINE_ID
-}
-
-/**
- * 客户端 outcome-only 兜底派生视图（读链空结果时，U4 A8）：形状对齐 runtime
- * subagent-engine-history 的 ③级 outcomeOnlyMessages（user task + result/error 摘要）。
- */
-function outcomeFallbackMessages(record: Subagent, noOutcomeText: string): Message[] {
-  const base = record.startedAt ?? Date.now()
-  // 优先级：result（v2 终态全文）> error（终态失败事实，压过摘要）> lastTurn.result（轮终摘要）
-  const outcome = record.result ?? record.error ?? record.lastTurn?.result
-  const isErrorOutcome = record.result === undefined && record.error !== undefined
-  const messages: Message[] = []
-  if (record.task.length > 0) {
-    messages.push({ id: `outcome-u-${record.subagentId}`, role: 'user', content: record.task, status: 'complete', timestamp: base })
-  }
-  messages.push({
-    id: `outcome-a-${record.subagentId}`,
-    role: 'assistant',
-    content: outcome ?? noOutcomeText,
-    status: isErrorOutcome ? 'error' : 'complete',
-    timestamp: record.endedAt ?? base,
-  })
-  return messages
-}
 
 export function useSubagentTabData(deps: SubagentTabDataDeps) {
   const chatStore = useChatStore()
@@ -94,8 +63,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
    *   消费走 routeInbound 兜底链不依赖 drawer，订阅打开即挂，非 running 时空转零成本；B2 后
    *   同一订阅承担 delta/chunk/clear 三路分派 + 触发点①接入拉取，见 loadSubagentVirtualPartition
    *   内 B2 注释）
-   *   空历史时兜底判定顺序即优先级（drawer-blank-fix 设计 §7.2）：①outcome 派生视图（非 pi）先行
-   *   ②task 用户气泡种入随后——两判定共用分区空检查，①命中或 E-4 已派生时②自然跳过
+   *   空历史 × 分区空 × task 非空 → task 用户气泡种入（drawer-blank-fix 设计 §7.2）
    */
   async function loadSubagentData(vid: string): Promise<void> {
     loadError.value = null
@@ -108,29 +76,15 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
     }
   }
 
-  /** subagent 三段式主体：拉历史 + 空历史两段兜底 + 恒订阅。 */
+  /** subagent 三段式主体：拉历史 + 空历史 task 种入 + 恒订阅。 */
   async function loadSubagentVirtualPartition(vid: string): Promise<void> {
     const mainSessionId = extractMainSessionId(vid)
     const subId = extractSubagentId(vid)
     const history = await subagentStore.fetchAndInject(mainSessionId, subId, (id, msgs) => chatStore.seedSubagentHistory(id, msgs))
-    // 空历史兜底判定顺序即优先级（drawer-blank-fix 设计 §7.2，顺序写死禁止颠倒）：
-    // ① outcome 先行 → ② task 种入随后；①命中后分区非空 → ②自然跳过（靠分区空检查）。
-    // ① U4 A8 兜底：非 pi 子代理读链异常返回空（③级保底失效等异常形态）→ 客户端
-    // outcome 派生视图顶上，详情页不白屏。pi 空结果行为不变（正常空 session 也可能是空）。
     const record = deps.currentRecord.value
-    if (
-      record &&
-      recordEngine(record) !== DEFAULT_ENGINE_ID &&
-      chatStore.getMessages(vid).length === 0 &&
-      (record.result !== undefined || record.lastTurn?.result !== undefined || record.error !== undefined)
-    ) {
-      chatStore.setMessages(vid, outcomeFallbackMessages(record, deps.noOutcomeText()))
-    }
-    // ② task 种入判定随后（drawer-blank-fix 设计 §7.2）：空历史 × 分区空 × task 非空 →
-    // 种入 record.task 用户气泡（来自侧边栏已在子代理，零额外 RPC 秒开初始态）。①命中或
-    // E-4 已派生（u1 空历史不擦）时分区非空 → 自然跳过，不加额外排除条件。
-    // history.length === 0 即「空历史」前提（fetchAndInject 返回值消费点）；非 pi 无 outcome
-    // 的 seed 可达场景 = runtime 磁盘扫描滞后窗口（设计 §5.1 变体）。
+    // task 种入判定（drawer-blank-fix 设计 §7.2）：空历史 × 分区空 × task 非空 →
+    // 种入 record.task 用户气泡（来自侧边栏已在子代理，零额外 RPC 秒开初始态）。
+    // history.length === 0 即「空历史」前提（fetchAndInject 返回值消费点）。
     if (
       record &&
       history.length === 0 &&
@@ -164,7 +118,9 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
         seal: (id, recId, msgSeq) => chatStore.sealSubagentStream(id, recId, msgSeq),
         requestState: (id, recId) => chatStore.requestSubagentStreamState(id, recId),
         // subagent-live-stream-resync：session.subagentStreamResync 广播经本订阅 handler 分派
-        // 到此——清 chunk 中间态 + 历史重拉（空洞经客户端补读收敛，ADR-0122 ③）。
+        // 到此——清 chunk 中间态 + 历史重拉（空洞经客户端补读收敛，ADR-0122 ③）。tee 放弃
+        // （session.subagentStreamDegraded）同样经此重拉落盘历史：放弃态无 UI 呈现，内容以
+        // 落盘为准，重开/reload 恢复完整历史。
         resync: (id, recId) => chatStore.resyncSubagentStream(id, recId),
       },
     )
@@ -175,5 +131,5 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
     subagentStore.stopStream(streamScope)
   }
 
-  return { loadError, loadSubagentData, stopSubagentStream, recordEngine }
+  return { loadError, loadSubagentData, stopSubagentStream }
 }

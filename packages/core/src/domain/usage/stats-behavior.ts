@@ -214,18 +214,16 @@ function createAcc(provider: string, model: string): BehaviorAcc {
 
 function accumulate(acc: BehaviorAcc, r: UsageStatsRow): void {
   acc.calls += r.calls
-  if (r.src !== 'zcode') {
-    acc.observedCalls += r.calls
-    acc.thinkTurns += r.thinkTurns
-    acc.thinkingCount += r.thinkingCount
-    acc.thinkingChars += r.thinkingChars
-    acc.thinkingCharsSq += r.thinkingCharsSq
-    acc.toolCallTurns += r.toolCallTurns
-    acc.replyTextOnly += r.replyTextOnly
-    acc.replyThinkOnly += r.replyThinkOnly
-    acc.replyToolOnly += r.replyToolOnly
-    acc.replyThinkTool += r.replyThinkTool
-  }
+  acc.observedCalls += r.calls
+  acc.thinkTurns += r.thinkTurns
+  acc.thinkingCount += r.thinkingCount
+  acc.thinkingChars += r.thinkingChars
+  acc.thinkingCharsSq += r.thinkingCharsSq
+  acc.toolCallTurns += r.toolCallTurns
+  acc.replyTextOnly += r.replyTextOnly
+  acc.replyThinkOnly += r.replyThinkOnly
+  acc.replyToolOnly += r.replyToolOnly
+  acc.replyThinkTool += r.replyThinkTool
   acc.toolCalls += r.toolCalls
   acc.toolErrors += r.toolErrors
   acc.textCalls += r.textCalls
@@ -237,7 +235,6 @@ function accumulate(acc: BehaviorAcc, r: UsageStatsRow): void {
   acc.cacheWrite += r.cacheWrite
   for (const t of r.tools) {
     acc.tools.set(t.name, (acc.tools.get(t.name) ?? 0) + t.count)
-    if (r.src === 'zcode') continue
     const family = toolFamilyOf(t.name)
     acc.familyCounts.set(family, (acc.familyCounts.get(family) ?? 0) + t.count)
   }

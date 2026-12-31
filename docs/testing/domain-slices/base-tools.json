@@ -23,7 +23,6 @@
   "contracts": [],
   "e2eRules": [
     "E2E-BTW-01",
-    "E2E-BATCH-12",
-    "E2E-BATCH-13"
+    "E2E-BATCH-12"
   ]
 }

@@ -28,7 +28,6 @@ import type { TranscriptRef } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import type { SubagentView } from "./types.ts";
 import { ReopenDeniedError } from "../domain/subagent-types.ts";
-import { isZcodeTranscriptRef } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -70,8 +69,6 @@ export interface ColdLookupDeps {
 export interface AnchorProbeShape {
   sessionFile?: string;
   transcriptRef?: TranscriptRef;
-  engine?: string;
-  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**
@@ -84,70 +81,13 @@ export interface AnchorProbeShape {
  */
 export function transcriptAnchorOf(record: AnchorProbeShape): TranscriptRef | undefined {
   if (record.transcriptRef !== undefined) return record.transcriptRef;
-  const sessionRef = record.engineHandle?.sessionRef;
-  if (
-    record.engine === "zcode" &&
-    typeof sessionRef?.["sessionId"] === "string" &&
-    sessionRef["sessionId"] !== "" &&
-    typeof sessionRef?.["dbPath"] === "string" &&
-    sessionRef["dbPath"] !== ""
-  ) {
-    return { engine: "zcode", sessionId: sessionRef["sessionId"], dbPath: sessionRef["dbPath"] };
-  }
   if (record.sessionFile !== undefined && record.sessionFile !== "") {
-    return { engine: "pi", sessionFile: record.sessionFile };
+    return { sessionFile: record.sessionFile };
   }
   return undefined;
 }
 
-/**
- * [U6 / §3.2.6 判据一] zcode 锚存在性：隔离库 session 条目在（内嵌只读查询——
- * node:sqlite 零依赖，与 zcode-subagent-cli reader 同选型；subagent-core 不开引擎
- * CLI 包的生产 import（仓内零生产 import 约定），任务书钦点的「内嵌只读查询」形态）。
- * 同步经 process.getBuiltinModule（Node ≥22.3，仓根 engines node>=22.19 满足）。
- * [U3] 非降级消费方：本函数是通用锚探测（isAnchorResolvable）的 zcode 判据单点，
- * fork 检查等消费点经后者取判据；续聊降级链已不消费它——zcode 库派生预检查退役
- *（app-server 入库滞后于 create 应答，分钟级窗 + 部分行永不入库，滞后窗内查询
- * 恒 false，会把完全有效的锚误降级 reopen，理由详见 conversation-continuation
- * resumeOrThrow 注）。fail-closed（运行时不支持 / db 缺失 / 查询异常 = false）的
- * 保守方向保留：误判可解析仍是有害方向，宁报失效不虚报在库。降级留痕分档——驱动
- * 缺席 / 库文件缺失 = 正常降级面（静默或既有 warn）；查询抛错 = warn（库不可读是
- * 故障，且下游按锚失效重开对话基线，代价大）。
- */
-function zcodeSessionEntryExists(dbPath: string, sessionId: string): boolean {
-  try {
-    if (!fs.existsSync(dbPath)) return false;
-    const getBuiltin = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
-    if (typeof getBuiltin !== "function") {
-      logger.warn("[subagents] zcode 锚存在性检查不可用（process.getBuiltinModule 缺席，需 Node ≥22.3）——按锚失效降级");
-      return false;
-    }
-    const mod = getBuiltin("node:sqlite") as { DatabaseSync?: unknown } | undefined;
-    if (typeof mod?.DatabaseSync !== "function") return false;
-    type DbLike = {
-      prepare: (sql: string) => { get: (...a: unknown[]) => unknown };
-      close: () => void;
-    };
-    const db = new (mod.DatabaseSync as new (path: string, opts: { readOnly: boolean }) => DbLike)(dbPath, {
-      readOnly: true,
-    });
-    try {
-      return db.prepare("SELECT id FROM session WHERE id = ? LIMIT 1").get(sessionId) !== undefined;
-    } finally {
-      db.close();
-    }
-  } catch (err) {
-    // 查询异常（库不可读 / SQL 结构不符 / 驱动异常）≠「锚不存在」：消费方按 false 会把
-    // 该 record 判为锚失效并重开对话基线（换基线，代价大）。warn 带定位面（库路径 +
-    // sessionId）与恢复指向——排查方向是「会话库为何读不到」而非「会话被清了」。
-    logger.warn(
-      `[subagents] zcode 锚存在性查询异常（按锚失效降级 → 该 record 将重开对话基线；` +
-        `请检查会话库可读性与 schema）: ${err instanceof Error ? err.message : String(err)}`,
-      { dbPath, sessionId },
-    );
-    return false;
-  }
-}
+
 
 /**
  * [U4 / §3.2.3 判据一单点 → U6 引擎分派] transcript 锚可解析性（通用锚探测侧——
@@ -164,7 +104,6 @@ function zcodeSessionEntryExists(dbPath: string, sessionId: string): boolean {
 export function isAnchorResolvable(record: AnchorProbeShape): boolean {
   const anchor = transcriptAnchorOf(record);
   if (anchor === undefined) return false;
-  if (isZcodeTranscriptRef(anchor)) return zcodeSessionEntryExists(anchor.dbPath, anchor.sessionId);
   return fs.existsSync(anchor.sessionFile);
 }
 
@@ -261,21 +200,6 @@ function resumeColdRecord(
     mainSessionId: found.mainSessionId,
     parentSubagentId: found.parentSubagentId,
     depth: found.depth,
-    // [modeless 波1] chatMode 水合丢弃：磁盘残留值不进内存 record（万物可续，
-    // message 资格只看引擎 conversation 能力轴，与 record 无关）。
-    // [round2-notify-fix 合并注] 分支侧的 chatMode/collectMode 冷水合不再适用：
-    // [collect 退役] 原 sync 批成员身份迁登记态机制已整体删除，collectMode 字段
-    // 出 record，分支针对的「冷水合缺失绕过 messageHandler 硬拒」面结构性消亡。
-    // [A3/S3 修复] 引擎域透传：跨重启重建不透传 engine 时 record.engine=undefined，
-    // resolveRoundEnginePort 按 record.engine ?? DEFAULT_ENGINE_ID 把 zcode record
-    // 错投 pi 引擎（engine_not_found）。engine 属 identity 域经 createSubagentState 重建；
-    // engineHandle 是可变回填域（run resolve 后回填的形态，不在 createSubagentState 签名），
-    // 与 sessionFile 同列水合。
-    engine: found.engine,
-    // [A3/S3 修复] 来源身份透传（同 engine 惯例走 createSubagentState 而非水合）：workflow 批
-    // 成员收尾归档出内存后，message 冷 resume 漏传 origin 会让检查读 undefined 放行，
-    // 成员真的收到消息并回话（违反 one-shot 批成员契约，S3 反向断言）。tool 来源
-    // record 两字段本就 undefined，透传无害。
     origin: found.origin,
     parentRunId: found.parentRunId,
     // [conformance MF-1 / G1] 组身份透传（同 origin 惯例）：漏传则冷 resume 成员
@@ -287,7 +211,6 @@ function resumeColdRecord(
     controller: new AbortController(),
   });
   record.sessionFile = found.sessionFile;
-  record.engineHandle = found.engineHandle;
   record.turnIndex = found.turnIndex;
   // [U6 / §3.2.6] transcript 锚水合：SubagentView（entry engineHandle.sessionRef）
   // → SubagentState.transcriptRef（zcode 锚经 transcriptAnchorOf 派生单点——与

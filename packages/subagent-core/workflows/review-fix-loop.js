@@ -1,5 +1,5 @@
 // review-fix-loop.js — 通用多批审查-修复循环（内置 workflow）
-// coverage-file-gate-exempt: 构建期壳模板——文件含字面 @@STITCH@@ 占位行且整体是脚本体（顶层 return），语法上不可 import；可执行语义只在与 shared 段拼接后的单文件脚本体内存在（该脚本体由 pi worker 承载）。行为验证由产物一致性门禁（review-fix-loop-build.test.ts）与双实现对账（scripts/check-rfl-parity.mjs）承担，单测无加载面
+// coverage-file-gate-exempt: 构建期壳模板——文件含字面 @@STITCH@@ 占位行且整体是脚本体（顶层 return），语法上不可 import；可执行语义只在与 shared 段拼接后的单文件脚本体内存在（该脚本体由 pi worker 承载）。行为验证由产物一致性门禁（review-fix-loop-build.test.ts）承担，单测无加载面
 //
 // 模式：多批（batch）串行，批内循环（round）：并行 review（4 个一批分批并行，
 // REVIEWER_BATCH）→ aggregate（去重合并 + 修复分组，独立 phase）→ fix（按分组
@@ -2619,21 +2619,20 @@ function countDiffPackages(files) {
 //    buildRepairFailureMessage / inheritCarryoverFields / refreshTrackedFields / contentRepairLoop）。
 //    inheritCarryoverFields / applyCarryoverRegression 已从 utils.cjs 迁出（前者单源化，后者
 //    依赖单源版随模板迁入）——构建注入，勿手改本段 ──
-// review-fix-loop.shared.ts — review-fix-loop 双平台单源机制段（zcode / pi 产物共用）
+// review-fix-loop.shared.ts — review-fix-loop 单源机制段（构建拼接进 pi 产物）
 //
-// 单源纪律（对齐 zsw-skills build-workflows 管线）：本文件是唯一实现源，经
-// scripts/build-review-fix-loop.mjs 拼进两侧产物——zcode 产物（.dwf.ts）原文拼接，
-// pi 产物（review-fix-loop.js）经 TS 剥离后拼接。改本文件必须重跑构建，两产物
-// 不得手改（--check 拦截漂移）。
+// 单源纪律：本文件是唯一实现源，经包构建器单入口 scripts/build-workflows.mjs 拼进
+// pi 产物（review-fix-loop.js，经 TS 剥离后拼接）。改本文件必须重跑构建，产物不得手改
+//（--check 拦截漂移）。
 //
 // 形态约束：TS 子集（类型注解/interface/泛型可用，enum/namespace 禁用——
 // transpileModule 剥离）；无 import/require（单文件自包含）；无字面 agent( 调用
-// （平台 agent 形态差异经 ctx 注入，zcode GUI 泳道分析依赖壳内字面调用点）。
+// （agent 形态差异经 ctx 注入，字面调用点由壳模板承载）。
 //
 // 承载机制（2026-10-23 收编，源自空壳缺陷 + 补修子循环双版本漂移治理）：
 // - inheritCarryoverFields / refreshTrackedFields：跨轮条目字段级安全合并
 //   （空壳缺陷修复——wf-1792073055433：聚合器延续条目无 title/severity 时
-//   旧 zcode 版无条件覆盖把已追踪字段抹成空壳，跨轮身份锚点断链）
+//   旧版无条件覆盖把已追踪字段抹成空壳，跨轮身份锚点断链）
 // - contentRepairLoop：统一 commit 的 content 补修子循环（commit 被 pre-commit
 //   拦截且恢复需改仓库内文件时：派补修 agent 按报错原文补全 → git status 快照
 //   差集对账 → 显式路径 add → 重跑同一 commit，上限 maxRepairs 次）

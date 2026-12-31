@@ -644,9 +644,6 @@ export class SessionMessageHandler {
     'session.abortPlan': (msg, ws) => this.handleSessionAbortPlan(msg, ws),
     'session.getSubagentHistory': (msg, ws) => this.handleSessionGetSubagentHistory(msg, ws),
     'session.getSubagentStreamState': (msg, ws) => this.handleSessionGetSubagentStreamState(msg, ws),
-    'session.getSubagentEngineConfig': (msg, ws) => this.handleSessionGetSubagentEngineConfig(msg, ws),
-    'session.setSubagentDefaultEngine': (msg, ws) => this.handleSessionSetSubagentDefaultEngine(msg, ws),
-    'session.setSubagentEngineDefaultModel': (msg, ws) => this.handleSessionSetSubagentEngineDefaultModel(msg, ws),
     'session.workflowAction': (msg, ws) => this.handleSessionWorkflowAction(msg, ws),
     'session.workflowNextList': (msg, ws) => this.handleSessionWorkflowNextList(msg, ws),
     'session.subagentAction': (msg, ws) => this.handleSessionSubagentAction(msg, ws),
@@ -1380,25 +1377,6 @@ export class SessionMessageHandler {
     // found:false 合法回执（协议无独立错误码词表），透传不加工。
     const { sessionId, subagentId } = msg.payload
     return this.ctx.reply(ws, msg.id, 'session.getSubagentStreamState', this.ctx.sessionService.getSubagentStreamState(sessionId, subagentId))
-  }
-
-  // [U7] 子代理引擎配置：get（engines 动态清单 + defaultEngine）/ set（读改写 config.json，新 session 生效）
-  private async handleSessionGetSubagentEngineConfig(msg: Extract<ClientMessage, { type: 'session.getSubagentEngineConfig' }>, ws: WsType): Promise<void> {
-    const config = await this.ctx.sessionService.getSubagentEngineConfig()
-    return this.ctx.reply(ws, msg.id, 'session.subagentEngineConfig', config)
-  }
-
-  private async handleSessionSetSubagentDefaultEngine(msg: Extract<ClientMessage, { type: 'session.setSubagentDefaultEngine' }>, ws: WsType): Promise<void> {
-    await this.ctx.sessionService.setSubagentDefaultEngine(msg.payload.engineId)
-    return this.ctx.reply(ws, msg.id, 'session.subagentDefaultEngineSet', { engineId: msg.payload.engineId })
-  }
-
-  // engine-provider-unification D5：per-engine 默认模型偏好写入（写入校验 + 同锁 RMW 在
-  // session-records；reply 回显 engineId/modelRef——mutation 分支二原样存储）
-  private async handleSessionSetSubagentEngineDefaultModel(msg: Extract<ClientMessage, { type: 'session.setSubagentEngineDefaultModel' }>, ws: WsType): Promise<void> {
-    const { engineId, modelRef } = msg.payload
-    await this.ctx.sessionService.setSubagentEngineDefaultModel(engineId, modelRef)
-    return this.ctx.reply(ws, msg.id, 'session.subagentEngineDefaultModelSet', { engineId, modelRef })
   }
 
   /** workflow 生命周期操作（next 域四动词 stop / discard / resume / setModel）：薄转发到

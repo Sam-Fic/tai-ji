@@ -15,6 +15,8 @@ export default {
     subagentLastTurnFailure: '上一轮失败分类：{cause}',
     /** 被接管标注悬停提示（§3.3.1 P6 第三形态：prompt 未启动 run，无停因与成败） */
     subagentHandledPrompt: '本条任务未启动执行（被扩展接管），无停因与结果',
+    /** 步骤对话窗无结果占位（WorkflowStepConversationPane：子代理记录无 outcome 文本时的 fallback） */
+    subagentNoOutcome: '本轮尚无执行结果',
     /** agent 完整引用悬停浮层标题（tab 条与标题栏短名 hover 出 `.md` 绝对路径 + 复制） */
     subagentAgentRef: 'agent 引用',
     /** 空态「重新打开 <最近关闭的>」按钮（G9/F19：仅保留最近关闭的 1 个实例） */

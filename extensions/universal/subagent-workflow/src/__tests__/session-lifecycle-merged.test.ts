@@ -221,7 +221,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(fakeService.recoverManifestTmpFiles).toHaveBeenCalledTimes(1);
     // 装配结果回传：sessionId/lastEngine（absent → 归一 'pi'）+ SAR 委托目标在场
     expect(result.sessionId).toBe("session-svc-1");
-    expect(result.lastEngine).toBe("pi");
+    expect("lastEngine" in result).toBe(false);
     expect(result.runner).toBeDefined();
   });
 

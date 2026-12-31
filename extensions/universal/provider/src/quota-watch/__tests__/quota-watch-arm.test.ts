@@ -129,8 +129,8 @@ vi.mock('@zhushanwen/extension-protocol/background-task', async (importOriginal)
     getProcessStartTimeSec: (pid: number) => (pidProbe.startSec.has(pid) ? pidProbe.startSec.get(pid)! : actual.getProcessStartTimeSec(pid)),
   }
 })
-vi.mock('@zhushanwen/subagent-engine-sdk', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@zhushanwen/subagent-engine-sdk')>()
+vi.mock('@zhushanwen/pi-ext-kit/node-executor', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@zhushanwen/pi-ext-kit/node-executor')>()
   return {
     ...actual,
     resolveEngineNodeLaunch: vi.fn(async () => ({ command: process.execPath, args: ['fake-cli-entry.js'], electronRunAsNode: false })),
@@ -2050,9 +2050,43 @@ describe('arm 编排失败短路补口', () => {
     expect(second.providerId).toBe(PROVIDER)
   })
 
+  it('注入 TAIJI_AGENT_NODE_EXEC 时按 pi-extension 宿主解析执行器（未注入时归 standalone）', async () => {
+    const { NODE_EXEC_ENV } = await import('@zhushanwen/pi-ext-kit/node-executor')
+    const prevNew = process.env[NODE_EXEC_ENV]
+    try {
+      process.env[NODE_EXEC_ENV] = process.execPath
+      seedWatchSurface()
+      const sdk = await import('@zhushanwen/pi-ext-kit/node-executor')
+      const launchMock = vi.mocked(sdk.resolveEngineNodeLaunch)
+      launchMock.mockClear()
+      const { service } = makeService()
+      const receipt = await service.arm(armInput())
+      expect(receipt.level).toBe('info')
+      expect(launchMock.mock.calls.at(-1)?.[0].hostKind).toBe('pi-extension')
+
+      delete process.env[NODE_EXEC_ENV]
+      const secondDataDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-unit-data-'))
+      try {
+        process.env.TAIJI_AGENT_DATA_DIR = secondDataDir
+        seedWatchSurface(agentDir, secondDataDir)
+        launchMock.mockClear()
+        const secondService = makeService().service
+        const second = await secondService.arm(armInput())
+        expect(second.level).toBe('info')
+        expect(launchMock.mock.calls.at(-1)?.[0].hostKind).toBe('standalone')
+      } finally {
+        process.env.TAIJI_AGENT_DATA_DIR = dataDir
+        rmSync(secondDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      }
+    } finally {
+      if (prevNew === undefined) delete process.env[NODE_EXEC_ENV]
+      else process.env[NODE_EXEC_ENV] = prevNew
+    }
+  })
+
   it('执行器解析抛错 → 找不到可用 node 执行器回执零进程启动', async () => {
     seedWatchSurface()
-    const sdk = await import('@zhushanwen/subagent-engine-sdk')
+    const sdk = await import('@zhushanwen/pi-ext-kit/node-executor')
     vi.mocked(sdk.resolveEngineNodeLaunch).mockRejectedValueOnce(new Error('launch matrix unavailable'))
     const { service } = makeService()
     const receipt = await service.arm(armInput())

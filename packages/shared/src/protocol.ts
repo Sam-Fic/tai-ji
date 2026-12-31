@@ -103,9 +103,7 @@ import type { ReadinessSnapshot, SessionsRecoveryProgressPayload } from './readi
 // 直接引用 PlanLifecycleState（canonical = packages/extension-protocol/src/extensions/plan/state-machine，barrel 已 re-export），
 // type-only 零运行时面（shared 不因此获得对该包的运行时依赖；类型解析由 devDependency 承载，
 // plan-protocol.test.ts 的跨包 AssertExact 锁镜像漂移）。
-// SubagentEngineModelInfo 同款直引：单源 = extension-protocol subagent-engine 契约范围，
-// 消除 shared 侧双声明漂移（engine-provider-unification D5）。
-import type { PlanLifecycleState, SubagentEngineModelInfo } from '@zhushanwen/extension-protocol'
+import type { PlanLifecycleState } from '@zhushanwen/extension-protocol'
 import type {
   ArtifactInvalidation,
   ArtifactKey,
@@ -241,11 +239,6 @@ export type ClientMessageType =
   // abortPlan：PlanModeBar 左区退出按钮（确认 Popover 后）→ runtime 经 ensureActive 恢复后
   // client.prompt('/plan abort') 直发（绕 busy 预检，streaming 中可用）。
   | 'session.getPlanState' | 'session.abortPlan'
-  // [U7] 子代理引擎配置（Settings 引擎选择器：动态引擎列表 + defaultEngine 读写）
-  | 'session.getSubagentEngineConfig' | 'session.setSubagentDefaultEngine'
-  // engine-provider-unification D5：settings per-engine 默认模型写入（engine-provider-unification
-  // 设计 §3.3 D5）。payload：engineId 定位引擎，modelRef = 模型全 ref（zcode 形态 providerId/modelId）。
-  | 'session.setSubagentEngineDefaultModel'
   | 'session.workflowAction' | 'session.subagentAction'
   // workflow 域重做（next）run 列表拉取 RPC（B5/G5-3 定义、G5-4 消费）：request/reply 同名
   //（session.list / session.import 同款 payload 消费型先例）：读面 = 只读投影 + run log
@@ -635,7 +628,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.fork', 'session.getCommands',
   'session.getContext', 'session.getGenStats', 'session.getMessageCount', 'session.getModelTiers',
   'session.getPlanState',
-  'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
+  'session.getState', 'session.getSubagentHistory',
   'session.setModelTiers',
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries',
   'session.handoff', 'session.history', 'session.import',
@@ -653,8 +646,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.restore',
   'session.revokeMessage',
   'session.setProject',
-  'session.setSubagentDefaultEngine',
-  'session.setSubagentEngineDefaultModel', 'session.setThinkingLevel', 'session.subagentAction',
+  'session.setThinkingLevel', 'session.subagentAction',
   'session.subscribe', 'session.switch', 'session.unarchive', 'session.unsubscribe', 'session.workflowAction',
   'session.writeImage',
   // ── subagent 域 ──
@@ -1394,12 +1386,6 @@ export interface ClientMessageMap {
   // reply ack——退出结果经派生视图链 session.planState 广播推回，失败走 error envelope（E9）。
   'session.getPlanState': { sessionId: string }
   'session.abortPlan': { sessionId: string }
-  // [U7] 子代理引擎配置读写（payload：set 带 engineId；get 无参）
-  'session.getSubagentEngineConfig': Record<string, never>
-  'session.setSubagentDefaultEngine': { engineId: string }
-  // engine-provider-unification D5：per-engine 默认模型写入（runtime 写 config.json engineDefaults
-  // 键，写入前校验 modelRef ∈ 该引擎模型清单；engineId/modelRef 回显见 mutation reply）。
-  'session.setSubagentEngineDefaultModel': { engineId: string; modelRef: string }
   // workflow 生命周期操作（stop / discard / resume / setModel）：runtime control 薄转发
   // /workflows <verb> <runId> --__req <uuid> 到该会话 pi 扩展 slash command（命令轮无模型
   // 调用），经 action-replies/<uuid>.json 结果文件回执等待真实执行结果。
@@ -2126,12 +2112,6 @@ export type ServerMessageType =
   //（last-value 语义——重连/切回经 stateSnapshot 回放自动恢复）；冷启动/切换首次拉取走
   // session.getPlanState RPC，reply 复用本 payload。
   | 'session.planState'
-  // [U7] 子代理引擎配置（Settings 引擎选择器；形状 = @zhushanwen/extension-protocol SubagentEngineConfigView 扩展 + engineModels/engineDefaults 两键（engine-provider-unification D5），契约 SSOT 在彼处）
-  | 'session.subagentEngineConfig' | 'session.subagentDefaultEngineSet'
-  // engine-provider-unification D5：setSubagentEngineDefaultModel 的 reply type（与 request
-  // 同名配对模式，setSubagentDefaultEngine → subagentDefaultEngineSet 先例）。
-  | 'session.subagentEngineDefaultModelSet'
-  // E 方案（subagent-realtime-channel §4.3）：runtime SubagentTee 产出的 subagent entry 增量帧
   | 'session.subagentEntriesAppended'
   // tee 放弃（连续翻译失败）的一次性广播信号（observability，无前端消费）——runtime
   // SubagentMirrorHub notifyTeeAbandoned 时发布；payload 见 ServerMessageMapBase 对应条目
@@ -2714,23 +2694,6 @@ export interface PresetMutationReply {
   preset: PiLaunchPreset
 }
 
-/** session.setSubagentDefaultEngine 的 reply：写 config.json 后的确认回显。 */
-export interface SubagentDefaultEngineMutationReply {
-  engineId: string
-}
-
-/** 引擎可选模型清单条目——单源 = @zhushanwen/extension-protocol subagent-engine 契约范围
- *  （顶部 type-only 直引 + 此处 re-export，shared 协议出口对下游形态不变，双声明漂移以
- *  单源收敛结构性消除）。值形状镜像 = zcode-subagent-cli preparer listZcodeModels 返回形态。
- *  engine-provider-unification D5：settings per-engine 模型清单与写入校验共用该形态。 */
-export type { SubagentEngineModelInfo }
-
-/** session.setSubagentEngineDefaultModel 的 reply：写 config.json engineDefaults 后的确认回显
- *  （分支二原样存储，engineId/modelRef 回显必需——setSubagentDefaultEngine reply 同款）。 */
-export interface SubagentEngineDefaultModelMutationReply {
-  engineId: string
-  modelRef: string
-}
 
 /** session.rename 的 reply：回显请求名（原样存储）。本类型同时是广播帧形状（broadcastSessionList）。 */
 export interface SessionRenameMutationReply {
@@ -3675,24 +3638,6 @@ export interface ServerMessageMapBase {
   // truncated：u4b（D5①）巨型 subagent JSONL（高发源）超预检阈值后逆序窗口降级标志
   //（optional——mock / 旧 runtime 不带此键，消费方按 false 处理）。
   'session.subagentHistory': { sessionId: string; subagentId: string; messages: import('./message').Message[]; truncated?: boolean }
-  // [U7] getSubagentEngineConfig 的 reply（engines = extension engines.json 动态清单；基础形状 =
-  // @zhushanwen/extension-protocol SubagentEngineConfigView）。engine-provider-unification D5 扩展：
-  // engineModels（per-engine 可选模型清单，值形状 = SubagentEngineModelInfo[]）与 engineDefaults
-  //（per-engine 默认模型偏好，值 = 模型全 ref）。两键 optional——旧 runtime / mock / 广播帧不带时
-  // 消费方按空表与「无偏好」处理（oversize?/found? 同款缺省惯例）；契约 SSOT 仍在 extension-protocol
-  // view，runtime 侧跟随扩展属下游单元连带。
-  'session.subagentEngineConfig': {
-    engines: string[]
-    defaultEngine: string
-    engineModels?: Record<string, SubagentEngineModelInfo[]>
-    engineDefaults?: Record<string, string>
-  }
-  // [U7] setSubagentDefaultEngine 的 reply（写 config.json 后确认；新 session 生效）。
-  // [C-pi-14/ADR-0065] mutation reply（分支二原样存储）：engineId 回显必需。
-  'session.subagentDefaultEngineSet': SubagentDefaultEngineMutationReply
-  // engine-provider-unification D5：setSubagentEngineDefaultModel 的 reply（写 config.json
-  // engineDefaults 键后确认回显）。
-  'session.subagentEngineDefaultModelSet': SubagentEngineDefaultModelMutationReply
   // session.subagentEntriesAppended（E 方案，subagent-realtime-channel §4.3/§6）：runtime
   // SubagentTee 翻译层产出的 subagent entry 增量帧——子进程 stdout 事件经 event-adapter 独立实例
   // 翻译 + entry 化（与主对话流 message.message_end / tool_call_* 帧的 entry 形态同构，
@@ -4787,11 +4732,6 @@ export interface ReplyPayloadMap {
   // session.getSubagentStreamState：payload 消费型（同名 reply——session.subscribe 模式）。
   // renderer 读 found/msgSeq/lastDeltaSeq/lines 做水位去重与全量替换（B2 subagent-stream-chunk §4.3）。
   'session.getSubagentStreamState': ServerMessageMap['session.getSubagentStreamState']
-  'session.getSubagentEngineConfig': ServerMessageMap['session.subagentEngineConfig']
-  'session.setSubagentDefaultEngine': ServerMessageMap['session.subagentDefaultEngineSet']
-  // engine-provider-unification D5：per-engine 默认模型写入的 reply（mutation 分支二回显，
-  // 运行时契约测试 MUTATION_RPC_REGISTRY 登记义务在 handler 单元承接）。
-  'session.setSubagentEngineDefaultModel': ServerMessageMap['session.subagentEngineDefaultModelSet']
   'session.getSubagents': ServerMessageMap['session.subagents']
   // plan 模式（D1-⑥ 冷启动首次拉取）：reply 复用 session.planState 广播 payload（同 getSubagents 先例）
   'session.getPlanState': ServerMessageMap['session.planState']

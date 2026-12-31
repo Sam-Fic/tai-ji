@@ -51,17 +51,14 @@ describe('scanSourceViolations：依赖方向与 node 内置禁令', () => {
     const vs = scanSourceViolations([
       ['c.ts', `import { x } from '@zhushanwen/subagent-core'`],
       ['d.ts', `import { y } from '@zhushanwen/random-helper'`],
-      ['ok.ts', `import type { FailureCause } from '@zhushanwen/subagent-engine-sdk'`],
       ['ok2.ts', `import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'`],
       ['ok3.ts', `import type { X } from '@zhushanwen/extension-protocol/background-task'`],
     ])
     expect(vs.some((v) => v.includes('c.ts') && v.includes('@zhushanwen/subagent-core'))).toBe(true)
     expect(vs.some((v) => v.includes('d.ts') && v.includes('@zhushanwen/random-helper'))).toBe(true)
-    expect(vs.some((v) => v.includes('ok.ts'))).toBe(false)
     expect(vs.some((v) => v.includes('ok2.ts'))).toBe(false)
     expect(vs.some((v) => v.includes('ok3.ts'))).toBe(false)
     expect(ALLOWED_WORKSPACE_DEPS.has('@zhushanwen/extension-protocol')).toBe(true)
-    expect(ALLOWED_WORKSPACE_DEPS.has('@zhushanwen/subagent-engine-sdk')).toBe(true)
   })
 
   it('node 内置检出（node: 与非 IO 内置同判据），存量白名单文件放行', () => {

@@ -397,10 +397,10 @@ const SINGLE_SINK_SESSION_DOMAIN = ['packages/runtime/src/services/session', 'pa
 const SINGLE_SINK_ROSTER = new Map([
   // 运维与诊断文件
   ['packages/runtime/src/infra/logger.ts', '运行日志与 pi stdout tee（诊断副本）'],
+  ['packages/runtime/src/infra/pi/extension-features-file.ts', '扩展特性清单快照 JSON（spawn 注入面配置，非会话事实）'],
+  ['packages/runtime/src/utils/secret-write.ts', '凭据/secret 文件统一写入口（0600 状态文件，非会话事实）'],
   ['packages/runtime/src/infra/crash-log.ts', '崩溃运行日志（进程诊断行）'],
   ['packages/runtime/src/infra/system/uncaught-policy.ts', 'uncaught 兜底日志'],
-  ['packages/runtime/src/infra/subagent-control/pid-file.ts', '子代理 pid 文件'],
-  ['packages/runtime/src/infra/subagent-control/late-stdout-spill.ts', '迟到引擎帧无损外置溢出文件（会话树 logs/ 域诊断副本，帧 params 不进主日志）'],
   ['packages/runtime/src/infra/single-instance-guard.ts', '单实例锁记录'],
   ['packages/runtime/src/infra/pi/spawn-markers.ts', 'pi spawn 标记文件'],
   ['packages/runtime/src/infra/pi/extension-features-file.ts', 'extension-features.json spawn 期派生快照（子开关生效表，非会话事实）'],

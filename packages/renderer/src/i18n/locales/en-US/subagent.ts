@@ -16,6 +16,8 @@ export default {
     subagentLastTurnFailure: 'Last round failure: {cause}',
     /** Handled-prompt hover title (§3.3.1 P6 third form: prompt never started a run; no stop reason or outcome) */
     subagentHandledPrompt: 'Prompt was handled without starting a run (taken over); no stop reason or result',
+    /** Step conversation pane empty-outcome placeholder (WorkflowStepConversationPane: fallback when the subagent record has no outcome text) */
+    subagentNoOutcome: 'No outcome yet for this round',
     /** Agent reference hover title (short name in tab/header opens the full `.md` path + copy) */
     subagentAgentRef: 'Agent reference',
     /** Empty-state reopen button (G9/F19: only the most recently closed instance is kept) */

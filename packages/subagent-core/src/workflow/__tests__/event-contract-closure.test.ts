@@ -14,7 +14,12 @@ import type {
   WorkflowEventType as ProtocolWorkflowEventType,
 } from "@zhushanwen/extension-protocol/workflow-contract";
 import { WORKFLOW_EVENT_TYPES as PROTOCOL_WORKFLOW_EVENT_TYPES } from "@zhushanwen/extension-protocol/workflow-contract";
-import type { AssertMutuallyAssignable } from "@zhushanwen/subagent-engine-sdk";
+type AssertMutuallyAssignable<A, B> = [A] extends [B]
+  ? [B] extends [A]
+    ? true
+    : never
+  : never;
+
 import { describe, expect, it } from "vitest";
 
 import { WORKFLOW_EVENT_TYPES } from "../domain/events.ts";

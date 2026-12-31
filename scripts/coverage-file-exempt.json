@@ -12,11 +12,7 @@
     },
     {
       "file": "packages/subagent-core/workflows/src/review-fix-loop.pi.tpl.js",
-      "reason": "构建期壳模板（pi 侧，与 zcode.tpl.ts 同理由：文件含 @pi-meta 头与拼接标记，单测无独立加载面；行为验证由产物一致性门禁与双实现对账承担）"
-    },
-    {
-      "file": "packages/subagent-core/workflows/src/review-fix-loop.zcode.tpl.ts",
-      "reason": "构建期壳模板——文件含字面 @@STITCH@@ 占位行，语法上不可 import；可执行语义只在与 shared 段拼接后的单文件脚本体内存在（该脚本体由 zcode 工作流引擎承载）。行为验证由产物一致性门禁（review-fix-loop-build.test.ts）与双实现对账（scripts/check-rfl-parity.mjs）承担，单测无加载面"
+      "reason": "构建期壳模板（pi 侧：文件含 @pi-meta 头与拼接标记，单测无独立加载面；行为验证由产物一致性门禁承担）"
     },
     {
       "file": "packages/runtime/src/index.ts",

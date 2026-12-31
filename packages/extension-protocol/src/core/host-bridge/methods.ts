@@ -58,6 +58,40 @@ export type BridgeCallContext = {
   features: readonly HostBridgeFeature[]
 }
 
+export interface SubagentRawStdoutPayload {
+  /** 子代理 record id（合法字符集 [A-Za-z0-9_-]+，防日志文件名清洗碰撞与路径注入）。 */
+  subagentId: string
+  /**
+   * 发送侧已知的根会话 id：逐帧携带（含 degraded/end 标记帧），runtime wiring 校验其
+   * 与 principal 根会话一致后按它路由，不采信 ctx.ownerSessionId 动态现值跨会话路由。
+   */
+  mainSessionId?: string
+  lines: string[]
+
+  /**
+   * 子代理当前已验证生效模型（canonical "provider/id"）：发送侧进程内 stamp 逐帧读取，
+   * 只来自 get_state 回执回读（get_state 先于 prompt 下发、先于 assistant entry 定稿）与 set_model switched 回读
+   * （绝不写未回执的 model 覆盖意图），tee 填进 entries 帧 model 供额度归因。
+   */
+  model?: string
+
+  /**
+   * 上游降级标记帧：true = 发送链已丢批（积压超限 / 桥断连期间送达失败），本帧 lines
+   * 恒为空。读侧（runtime tee）据此复位帧态并发
+   * session.subagentStreamResync 触发重同步（tee 连续翻译失败放弃时才置 degraded）——
+   * 丢批不静默缺内容。正常数据帧不带该字段；标记帧与数据帧同通道同序（标记先于后续
+   * 数据帧送达），sticky 补发由发送侧 sender 负责。
+   */
+  degraded?: boolean
+
+  /**
+   * 显式流结束标记：sender 在队列 drain 完成后于同一 FIFO 链尾发出（lines 恒空），
+   * 驱动 runtime 精确 disposeRecord(mainSessionId, subagentId) 并 log.end()——
+   * 释放镜像日志句柄与 tee 状态，不靠桥断连猜测子代理归属。
+   */
+  end?: boolean
+}
+
 export type MethodPolicy = {
   /**
    * 通信方向（MF-9）：`pi-to-runtime` = 入站方法（runtime MethodRouter 注册消费）；
@@ -103,6 +137,11 @@ export const HOST_BRIDGE_METHOD_POLICIES: Readonly<Record<HostBridgeMethod, Meth
   'session.watch': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
   'session.set_model': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
   'message.manage': { direction: 'pi-to-runtime', allow: 'any', feature: 'session-manager' },
+  // allow 保持 'any'：除主 pi 内嵌 runner 外，嵌套子代理进程内 runner 也会经其自身子桥
+  // 上报其子 task pi 的 stdout（一刀切 allow:'main' 会误杀嵌套子代理实时流）。越权防线在
+  // runtime wiring handler：mainSessionId 与 principal 根会话核对 + 子桥目标 subagentId
+  // 限定自身/桥后代子树（拒绝伪造兄弟）+ record id 字符集白名单。
+  'subagent.raw_stdout': { direction: 'pi-to-runtime', allow: 'any', feature: 'commands' },
   // ── 命令式控制（runtime → pi 反向方法；pi 侧注册面 = host-bridge registerMethod +
   // 各扩展 deferred providers；runtime MethodRouter 对这些方法拒绝注册）──
   'system_prompt.get_current': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },

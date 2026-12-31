@@ -1,37 +1,6 @@
-// src/execution/__tests__/worktree-reconcile.integration.test.ts
-//
-// [round5-g 合并产物] 吸收同 harness（fakeIo fake-git）姊妹件：
-// - worktree-reconcile-aging.test.ts（对账歧义跳过老化 PS-12）。共享 harness
-//   （ORIG_TMPDIR/fakeIo/git/createFakeGit/useFakeGit）字节级相同已去重；其
-//   logger 桩提升为文件级（本文件原用真实 logger，仅静默无断言影响）。
-// - worktree-stale-recovery.integration.test.ts（[1.2/1.3] 陈旧 git 元数据恢复，
-//   集成池合并 M2 2→1）。同 harness（TMPDIR 重定向 + ORIG_TMPDIR 还原 + 真 git
-//   execFileSync）字节级相同已去重；其 execFileSync 不在本文件 child_process mock
-//   的替换面（mock 只换 execFile，`{...actual}` 透传其余，fakeIo.git=false 时
-//   execFile 也走真实实现）——stale-recovery 的 describe 全程走真实 git/execFile
-//   分支，行为与独立文件零差异；其 describe 继承本文件 logger 桩（同 aging 先例，
-//   仅静默无断言影响）。e2e-map E2E-INTEG-29 的显式路径命令随本合并失效（登记
-//   同步归主会话收口）。
-//
-// D5b 对账双向 diff：物理（磁盘）侧 ↔ 注册表。
-//
-// 两种形态道（判据三档：只测逻辑、高负载极快）：
-//   1. 默认组道（本文件上半）：in-process fixture——git 经 execFile 桩脚本化响应、
-//      pid 探活经 alive-store 桩注入，物理侧 checkout 目录 / .alive marker 走真实
-//      tmpdir 小文件。六个收敛方向的判定逻辑全部同步可断言，无真进程、无真 git。
-//   2. CI-only 轨道（本文件下半，TAIJI_TEST_INTEGRATION=1 才跑）：真实 git repo +
-//      真实 `git worktree add`，端到端验证上面 fixture 化的判定在真 git 元数据上成立。
-//
-// 覆盖四个收敛方向（判据见 worktree-manager.ts reconcileWithPhysical）：
-//   1. 物理有 + 注册无 + 无活 pid + 超 grace → 清分支与目录
-//   2. 物理有 + 注册无 + 恰好 1 活 pid + 1 残留 → 补写回注册表（自愈）
-//   3. 注册有（pid 活）+ 物理无 → 移除幻影条目
-//   4. 多活 pid / 多残留（对应歧义）→ 跳过不动（宁延迟勿误删）
-//
-// 隔离手段：TMPDIR env 重定向到测试私有目录——WorktreeManager 的物理（磁盘）侧扫描
-// 根 = os.tmpdir()/pi-subagents（跟随 TMPDIR），避免扫到本机其他进程的真实残留。
 
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -44,7 +13,12 @@ import {
 } from "../../../../../test-guard/integration-gate.ts";
 import { encodeCwd, getSessionSubagentSessionsDir } from "@taiji/shared/paths";
 import { WorktreeRegistry } from "../worktree/worktree-registry.ts";
-import { RECONCILE_SKIP_ESCALATION_CYCLES, WorktreeManager } from "../worktree/worktree-manager.ts";
+import {
+  RECONCILE_SKIP_ESCALATION_CYCLES,
+  WorktreeManager,
+  isGitRepoRedirectEnvKey,
+  stripGitRepoEnv,
+} from "../worktree/worktree-manager.ts";
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: {
     debug: vi.fn(),
@@ -87,7 +61,8 @@ vi.mock("node:child_process", async (importOriginal) => {
       return;
     }
     const script = fakeIo.gitScript;
-    const result = script === null ? "" : script([...args], (options as { cwd: string }).cwd);
+    const cmdArgs = args[0] === "-C" ? args.slice(2) : [...args];
+    const result = script === null ? "" : script(cmdArgs, (options as { cwd: string }).cwd);
     if (result instanceof Error) {
       callback(Object.assign(result, { code: 128 }), "", result.message);
       return;
@@ -106,9 +81,79 @@ vi.mock("../persistence/alive-store.ts", async (importOriginal) => {
   };
 });
 
-/** git 辅助：repo 内执行（输出 trim）。CI-only 真实 git 轨道专用。 */
+
+/**
+ * fixture 专用 git 包装：双保险限定 git 操作只能落在 fixture repo 自身。
+ *
+ * [HISTORICAL] 2026-12-31 实测事故：bun 门禁趟（pre-commit 语境）下本文件 fixture 的
+ * git 调用曾漂移到宿主真实仓库（init 形态 commit 写进宿主 HEAD + 清空宿主索引，
+ * committer = 本 fixture 身份）。根因已定位：pre-commit 钩子注入 GIT_DIR /
+ * GIT_INDEX_FILE 等 git 仓库重定向 env（env 覆盖优先于 -C 与 cwd）；修复 =
+ * WorktreeManager.gitRunAsync 经 stripGitRepoEnv 剥 env + 显式 -C，本文件同步做
+ * 双保险：-C 与 cwd 同指 repo（任一失效另一兜住）+ realpath 化绝对路径 + 剥
+ * GIT_* 重定向 env（含 beforeEach/afterEach 测试进程 env 净化）+ 非 init 命令断言
+ * <repo>/.git 在场（漂移即 fail-fast，不静默落到外层仓库）+ toplevel 断言。
+ */
+const FIXTURE_GIT_ENV = (): NodeJS.ProcessEnv => stripGitRepoEnv(process.env);
+
+/** 测试进程 process.env 级 GIT_* 净化：根级 beforeEach 剥除并记录原值，afterEach 原样恢复。 */
+const ambientGitEnvBackup = new Map<string, string | undefined>();
+
+beforeEach(() => {
+  ambientGitEnvBackup.clear();
+  for (const key of Object.keys(process.env)) {
+    if (isGitRepoRedirectEnvKey(key)) {
+      ambientGitEnvBackup.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
+});
+
+afterEach(() => {
+  for (const key of Object.keys(process.env)) {
+    if (isGitRepoRedirectEnvKey(key)) delete process.env[key];
+  }
+  for (const [key, value] of ambientGitEnvBackup) {
+    if (value !== undefined) process.env[key] = value;
+  }
+  ambientGitEnvBackup.clear();
+});
+
+/** fixture 仓初始化（init/config/初始提交/toplevel 断言——metrics 重复块消重收敛）。 */
+function initFixtureRepo(repo: string): void {
+  git(repo, "init", "-q");
+  git(repo, "config", "user.email", "test@test.local");
+  git(repo, "config", "user.name", "test");
+  fs.writeFileSync(path.join(repo, "a.txt"), "init\n", "utf-8");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  assertFixtureToplevel(repo);
+}
+
+function assertFixtureToplevel(repo: string): void {
+  const canonical = fs.realpathSync(repo);
+  const out = execFileSync("git", ["-C", canonical, "rev-parse", "--show-toplevel"], {
+    encoding: "utf-8",
+    cwd: canonical,
+    env: FIXTURE_GIT_ENV(),
+  }).trim();
+  if (fs.realpathSync(out) !== canonical) {
+    throw new Error(`fixture git toplevel 断言失败：期望 ${canonical}，实得 ${out}——拒绝执行破坏性测试操作`);
+  }
+}
+
 function git(repo: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", repo, ...args], { encoding: "utf-8" }).trim();
+  const canonical = fs.realpathSync(repo);
+  // init 是 .git 的创建者，豁免在场断言；其余命令（add/commit/config…）前断言
+  // <repo>/.git 在场——fixture git 只准操作已 init 的 fixture repo，漂移即 fail-fast。
+  if (args[0] !== "init" && !fs.existsSync(path.join(canonical, ".git"))) {
+    throw new Error(`fixture git() 前置断言失败：<repo>/.git 不存在（漂移防护 fail-fast）: ${canonical}`);
+  }
+  return execFileSync("git", ["-C", canonical, ...args], {
+    encoding: "utf-8",
+    cwd: canonical,
+    env: FIXTURE_GIT_ENV(),
+  }).trim();
 }
 
 /** 脚本化 git 的磁盘状态（分支全集 + branch↔checkout 反查 + 命令流水）。 */
@@ -360,12 +405,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       agentDir = path.join(baseDir, "agent");
       repo = path.join(baseDir, "repo");
       fs.mkdirSync(repo, { recursive: true });
-      git(repo, "init", "-q");
-      git(repo, "config", "user.email", "test@test.local");
-      git(repo, "config", "user.name", "test");
-      fs.writeFileSync(path.join(repo, "a.txt"), "init\n", "utf-8");
-      git(repo, "add", "-A");
-      git(repo, "commit", "-q", "-m", "init");
+      initFixtureRepo(repo);
 
       enc = encodeCwd(repo);
       registry = new WorktreeRegistry(agentDir);
@@ -676,12 +716,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       agentDir = path.join(outerDir, "agent");
       repo = path.join(outerDir, "repo");
       fs.mkdirSync(repo, { recursive: true });
-      git(repo, "init", "-q");
-      git(repo, "config", "user.email", "test@test.local");
-      git(repo, "config", "user.name", "test");
-      fs.writeFileSync(path.join(repo, "a.txt"), "init\n", "utf-8");
-      git(repo, "add", "-A");
-      git(repo, "commit", "-q", "-m", "init");
+      initFixtureRepo(repo);
 
       enc = encodeCwd(repo);
       registry = new WorktreeRegistry(agentDir);
@@ -884,16 +919,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       agentDir = path.join(outerDir, "agent");
       repo = path.join(outerDir, "repo");
       fs.mkdirSync(repo, { recursive: true });
-      git(repo, "init", "-q");
-      git(repo, "config", "user.email", "test@test.local");
-      git(repo, "config", "user.name", "test");
       // node_modules 目录 + gitignore：主树保持 clean（create 的脏树前置校验），
       // 同时让 node_modules 软链路径真实走到。
       fs.mkdirSync(path.join(repo, "node_modules"), { recursive: true });
       fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n", "utf-8");
-      fs.writeFileSync(path.join(repo, "a.txt"), "init\n", "utf-8");
-      git(repo, "add", "-A");
-      git(repo, "commit", "-q", "-m", "init");
+      initFixtureRepo(repo);
 
       registry = new WorktreeRegistry(agentDir);
       mgr = new WorktreeManager(agentDir);
@@ -980,6 +1010,95 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       });
       // 既有分支是重建依据——恢复链不删（deleteStaleBranch=false）
       expectWorktreeRebuilt(handle);
+    });
+  },
+);
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  "WorktreeManager GIT_* 环境污染隔离（受害仓 A vs fixture 仓 B，均在 /tmp mkdtemp）",
+  () => {
+    function listFilesRel(dir: string, base = dir): string[] {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...listFilesRel(full, base));
+        else out.push(path.relative(base, full));
+      }
+      return out.sort();
+    }
+
+    it("注入指向受害仓 A 的 GIT_DIR/INDEX/OBJECT_DIR/CONFIG_* 后，create/cleanup/reconstruct 只写 B 且 B 不受 GIT_CONFIG_PARAMETERS 干扰", async () => {
+      const outerDir = fs.mkdtempSync(path.join(ORIG_TMPDIR, "wt-git-pollution-"));
+      const prevTmp = process.env.TMPDIR;
+      const prevDataDir = process.env.TAIJI_AGENT_DATA_DIR;
+      try {
+        process.env.TMPDIR = outerDir;
+        process.env.TAIJI_AGENT_DATA_DIR = path.join(outerDir, "engine-data");
+        const victim = path.join(outerDir, "victim-a");
+        const fixture = path.join(outerDir, "fixture-b");
+        for (const d of [victim, fixture]) {
+          fs.mkdirSync(d, { recursive: true });
+          git(d, "init", "-q");
+          git(d, "config", "user.email", "test@test.local");
+          git(d, "config", "user.name", "test");
+          fs.writeFileSync(path.join(d, "a.txt"), `init-${d}\n`, "utf-8");
+          git(d, "add", "-A");
+          git(d, "commit", "-q", "-m", "init");
+          assertFixtureToplevel(d);
+        }
+        git(victim, "branch", "pi-sub-victim-only");
+
+        const victimGitDir = git(victim, "rev-parse", "--absolute-git-dir");
+        const victimIndex = path.join(victimGitDir, "index");
+        const victimObjects = path.join(victimGitDir, "objects");
+        const branchesBefore = git(victim, "branch", "--list");
+        const headBefore = git(victim, "rev-parse", "HEAD");
+        const worktreesBefore = git(victim, "worktree", "list", "--porcelain");
+        const indexHashBefore = createHash("sha256").update(fs.readFileSync(victimIndex)).digest("hex");
+        const objectsBefore = listFilesRel(victimObjects);
+
+        // 注入全套重定向 env 指向受害仓 A（保留 author/committer/PATH 等正常变量）。
+        process.env.GIT_DIR = victimGitDir;
+        process.env.GIT_WORK_TREE = victim;
+        process.env.GIT_COMMON_DIR = victimGitDir;
+        process.env.GIT_INDEX_FILE = victimIndex;
+        process.env.GIT_OBJECT_DIRECTORY = victimObjects;
+        process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = victimObjects;
+        process.env.GIT_CONFIG_COUNT = "1";
+        process.env.GIT_CONFIG_KEY_0 = "core.bare";
+        process.env.GIT_CONFIG_VALUE_0 = "true";
+        process.env.GIT_CONFIG_PARAMETERS = "'core.bare'=true";
+
+        const mgr = new WorktreeManager(path.join(outerDir, "agent"));
+        const subagentId = "git-iso-1";
+        const branch = `pi-sub-${subagentId}`;
+
+        const handle = await mgr.create(fixture, subagentId);
+        expect(handle.branch).toBe(branch);
+        expect(git(fixture, "branch", "--list", branch)).toContain(branch);
+        expect(git(victim, "branch", "--list", branch)).toBe("");
+
+        await mgr.cleanup(handle, { keepBranch: true });
+        const outcome = await mgr.reconstruct(fixture, subagentId);
+        expect(outcome.kind).toBe("rebuilt");
+
+        // 受害仓 A 完全未被写入：分支、HEAD、worktree 登记、索引字节、objects 清单逐项守恒。
+        expect(git(victim, "branch", "--list")).toBe(branchesBefore);
+        expect(git(victim, "rev-parse", "HEAD")).toBe(headBefore);
+        expect(git(victim, "worktree", "list", "--porcelain")).toBe(worktreesBefore);
+        expect(createHash("sha256").update(fs.readFileSync(victimIndex)).digest("hex")).toBe(indexHashBefore);
+        expect(listFilesRel(victimObjects)).toEqual(objectsBefore);
+
+        // fixture 仓 B 的 git 操作未被注入的 GIT_CONFIG_PARAMETERS / GIT_CONFIG_KEY_0 干扰（core.bare 仍 false）
+        expect(git(fixture, "config", "--get", "core.bare")).toBe("false");
+        expect(git(fixture, "worktree", "list", "--porcelain")).toContain(branch);
+      } finally {
+        if (prevTmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = prevTmp;
+        if (prevDataDir === undefined) delete process.env.TAIJI_AGENT_DATA_DIR;
+        else process.env.TAIJI_AGENT_DATA_DIR = prevDataDir;
+        fs.rmSync(outerDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+      }
     });
   },
 );

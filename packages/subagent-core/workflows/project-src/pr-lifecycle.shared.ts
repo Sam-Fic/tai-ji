@@ -1,13 +1,12 @@
 
 // pr-lifecycle — PR 全生命周期单 workflow 单源公共体（PR 全生命周期单脚本）
-// 单源在 packages/subagent-core/workflows/project-src/（本文件不直接发起）；zcode 与 pi
-// 两平台产物由 packages/subagent-core/scripts/build-project-workflows.mjs 从本文件 + 各平台
-// 壳模板生成（zcode = .agents/skills/pr-cr-fix/workflows/pr-lifecycle.dwf.ts（薄壳同步），pi =
-// 本仓 scripts/workflows/pr-lifecycle.js，不进 npm 包与 <available_workflows>），生成物不得手工维护。平台差异（agent 调用、
+// 单源在 packages/subagent-core/workflows/project-src/（本文件不直接发起）；pi
+// 产物由 packages/subagent-core/scripts/build-workflows.mjs 从本文件 + pi
+// 壳模板生成（本仓 scripts/workflows/pr-lifecycle.js，不进 npm 包与 <available_workflows>），生成物不得手工维护。平台差异（agent 调用、
 // world.run、files.read、report、artifact、args 承载形态、结构化 schema 声明）全部由
-// 壳适配；本文件保持 zcode 原生形态（字面 agent( 调用点 + ask<T> 泛型）。循环机制与
-// 全局 saved workflow review-fix-loop.dwf.ts 的循环本体同源（cr-fix step 内联），
-// 改循环语义须同步 saved 版。
+// 壳适配；本文件保持原生 TS 形态（字面 agent( 调用点 + ask<T> 泛型）。循环机制与
+// 内置 workflow review-fix-loop 的循环本体同源（cr-fix step 内联），
+// 改循环语义须同步内置版。
 //
 // 3 个粗 step 执行序（cr-fix 代码审查维度默认不派，显式 reviewers 参数是唯一开启方式，
 // 流程不读分支名做决策）：
@@ -21,8 +20,7 @@
 //   开启方式。type-safety / test-coverage 已按设计裁决退役，不进任何集合。
 //
 // 机制语义（平台无关，两平台产物同此文承载）：
-// - 断点恢复：run 被中断时 zcode 侧 ResumeWorkflowRun（引擎 journal 重放）；pi 侧无
-//   对应物，中断与 failed 终态处置后都重新发起（cr-fix 重跑 = loop 整体重跑，fix
+// - 断点恢复：中断与 failed 终态处置后都重新发起（cr-fix 重跑 = loop 整体重跑，fix
 //   commit 已进历史，已修复问题不再报出，通常 1-2 轮收敛）。
 // - 失败终态：一律 return {status:"failed"}（不 throw——throw 的 errored run 不可
 //   resume 且丢失结构化 error；failed-as-return 保持 completed 终态可读）。
@@ -36,7 +34,7 @@
 // + push 动作本身承接。
 
 // ── 显式 worktree 根（可选参数 worktree，绝对路径）──
-// zcode 宿主的命令执行 cwd 绑会话工作目录；会话目录是 workspace 根（bare 容器，非
+// 宿主的命令执行 cwd 绑会话工作目录；会话目录是 workspace 根（bare 容器，非
 // git 仓库）时本 workflow 的相对路径脚本与 git 调用全部失效（exit 128 not a git
 // repository）——该形态必须传 worktree，全部命令经 bash -c 'cd <worktree> && exec
 // "$@"' 包装执行；不传 = 沿用环境 cwd（宿主目录即 feature worktree 的形态，pi 宿主常态）。
@@ -45,8 +43,8 @@
 // 子进程 node 与 PATH 由宿主 proc.exec 环境契约保证，脚本不自行探测。
 let wt = "";
 const shellQuote = (p: string): string => `'${p.replaceAll("'", "'\\''")}'`;
-// 恒经 world.run("bash", ...) 字面量命令（zcode 编译器要求 world.run 首参为编译期字面量，
-// 命令名不可变量化）：wt 为空时脚本为 exec "$@" 直执行（语义 = 环境 cwd 透传），
+// 恒经 world.run("bash", ...) 字面量命令（首参恒编译期字面量，命令名不可变量化）：
+// wt 为空时脚本为 exec "$@" 直执行（语义 = 环境 cwd 透传），
 // 非空时前置 cd。业务参数走位置参数（"$@"），零 shell 转义面。opts 省略时不得显式传
 // undefined 第三参（引擎将其规范化为 null 后拒绝：arg 3 must be options or omitted）。
 const runSh = (cmd: string, a: readonly string[] = [], opts?: { timeoutMs?: number }): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
@@ -69,16 +67,6 @@ const runNode = (nodeArgs: string[], opts?: { timeoutMs?: number }): Promise<{ e
 const commitGit = (msg: string): Promise<{ exitCode: number; stdout: string; stderr: string }> =>
   runSh("git", ["commit", "-m", msg], { timeoutMs: 7_200_000 });
 
-// 观测层源 hash 探针（B-1 跨仓产物过期防线）：现算安装位观测层源文件 sha256 与构建器
-// 注入的 OBS_LAYER_SHA256 常量比对；源缺失报 "missing" 判定，node 未执行报空判定
-//（消费侧据此区分「源缺失」与「node 不可执行」两类恢复动作，见 setup 首步比对块）。
-// 本文件为线性顶层脚本，声明必须先于下方 B-1 检查块（const 暂时性死区）
-const NODE_OBS_HASH =
-  "const fs=require('fs'),c=require('crypto'),p=require('path');" +
-  "const f=p.join(require('os').homedir(),'.agents','scripts','workflow-observability.shared.ts');" +
-  "try{process.stdout.write(c.createHash('sha256').update(fs.readFileSync(f)).digest('hex'))}" +
-  "catch{process.stdout.write('missing')}";
-
 // ── 参数窄化 + 白名单（拼错键静默回落默认值比报错危险，fail-fast） ──
 // taskId/executionId/sampleType 是阶段观测参数（O 区公共观测层消费）：可选，缺省不启用
 // 观测（旧调用零变化）；合法性校验（两 id 同给、路径安全、sampleType 词表）在公共层
@@ -99,25 +87,6 @@ await obsEmit("execution", null, "start", null);
 async function failObs(kind: string, msg: string): Promise<never> {
   await obsCloseExecution(kind);
   throw new Error(msg);
-}
-// B-1 跨仓产物过期防线（setup 首步）：公共观测层（~/.agents/scripts/
-// workflow-observability.shared.ts，zsw 仓安装 symlink）在构建期全文拼入产物——源更新
-// 而产物未重建时，产物内嵌的还是旧观测层语义。现算源 sha256 与构建器注入的
-// OBS_LAYER_SHA256 常量比对，不一致即终止（重建后重新发起），不静默带旧层跑。
-{
-  const r = await runNode(["-e", NODE_OBS_HASH]);
-  const actual = r.exitCode === 0 ? r.stdout.trim() : "";
-  if (actual === "") {
-    // 探针未产出判定（exit 非零且无输出 = node 子进程未正常执行）。报 node 不可执行，
-    // 不落入「观测层源缺失」误报——源在盘只是无从校验时同文案会带偏恢复方向
-    await failObs("setup-failure", `观测层源 hash 探针未产出判定（node exit ${r.exitCode}：${(r.stderr.trim() || "无 stderr").slice(0, 120)}）——引擎 PATH 无 node 时本探针必然如此。恢复：确认宿主 node 可用后重新发起`);
-  }
-  if (actual === "missing") {
-    await failObs("setup-failure", "观测层源文件缺失（安装位 ~/.agents/scripts/workflow-observability.shared.ts）——观测层源已更新而本 workflow 产物未重建。恢复：node .agents/workflows/scripts/build-workflows.mjs 后重新发起");
-  }
-  if (actual !== OBS_LAYER_SHA256) {
-    await failObs("setup-failure", `观测层源现算 sha256=${actual.slice(0, 12)}… ≠ 产物内嵌 ${OBS_LAYER_SHA256.slice(0, 12)}…——观测层源已更新而本 workflow 产物未重建。恢复：node .agents/workflows/scripts/build-workflows.mjs 后重新发起`);
-  }
 }
 const VALID_ARG_KEYS = new Set(["base", "maxRounds", "worktree", "reviewers", "simplifyMode", "skipSteps", "skipCrFix", "taskId", "executionId", "sampleType"]);
 for (const key of Object.keys(args)) {
@@ -147,7 +116,7 @@ if (rawWorktree !== "") {
   }
 }
 // base 必填：缺省 main 曾让 feature→dev 的 PR 增量口径静默含整条 dev 线未发布内容
-// （coverage / metrics / changeset 全部按错口径出数）。与 dev-merge-gates 同款入口校验；
+// （coverage / metrics / changeset 全部按错口径出数）；
 // dev→main 终局 PR 的调用方显式传 "main"（pr-cr-fix SKILL 的 PR_BASE 约定本就必传）。
 // 不按分支名推断目标：2026-09-26 用户裁决「流程不按分支名做决策」。
 const baseRaw = typeof args.base === "string" ? args.base.trim() : "";
@@ -243,7 +212,7 @@ const CR_FIX_RETRY_TERMINATED = new Set(["review-failure", "aggregator-failure",
 const CR_FIX_STUCK_TERMINATED = new Set(["stuck", "max-rounds", "needs-redesign", "needs-human"]);
 const CR_FIX_MAX_ATTEMPTS = 2; // cr-fix 环境类失败自动重试 1 次（同 zsw 版）
 // content 类 commit 拦截的补修子循环上限（最多派 2 个补修 agent，超限 fix-failure 交人工；
-// 对齐 dev-merge-gates 同名常量语义——设计 commit-content-self-heal §3.1）
+// 设计 commit-content-self-heal §3.1）
 const MAX_COMMIT_REPAIRS = 2;
 // test-growth 门快照路径。声明必须在 preamble：static-gate 与 gate-suite 共用的 gate 修复
 // prompt 模板内插本常量，而模板在 static-gate 段执行——早于 gate-suite 段的声明点执行
@@ -323,6 +292,7 @@ function extractGateFailureDetail(res: { stdout?: string; stderr?: string } | nu
   }
   return out;
 }
+
 // 当前分支名仅作披露（PR 规模展示等），不参与任何行为分流——流程不按分支名做决策
 let crFixBranch = "";
 // skill-data 产物根（环境预检后探针填充）：rflReportRoot = cr-fix 循环报告根
@@ -342,8 +312,9 @@ let reviewModeNote: string | null = null;
 report({ stage: "preflight" });
 
 function tailLines(text: string, n: number): string {
-  const lines = String(text || "").trimEnd().split("\n");
-  return lines.length <= n ? String(text || "").trimEnd() : lines.slice(-n).join("\n");
+  const trimmed = String(text || "").trimEnd();
+  const all = trimmed.split("\n");
+  return all.length <= n ? trimmed : all.slice(-n).join("\n");
 }
 
 // porcelain 过滤 .review/（脚本自持目录，gitignore 假设与 zsw 版一致——未 gitignore 的仓
@@ -512,7 +483,7 @@ async function endStep(id: string): Promise<void> {
 }
 
 // ── 定向复跑（P1-1 ②）：修复子循环复跑轮经 gate-scope-map 计算 --only 门集 ──
-// 与 dev-merge-gates 同款决策两源各自实现（src/ 下无共享模块承载，改任一侧须同步对侧）。
+// prl 侧独立实现（src/ 下无共享模块承载）。
 // prl 侧消费面 = final-gates 重门闭包，可裁门 = metrics / test-growth 两个：
 // - coverage 恒跑：pr-pre-merge.sh --test-result 开头校验 coverage.json 的 base+headCommit
 //   双锚（HEAD 前移后产物必须 fresh），裁 coverage 必致 premerge exit 2 被误判工具错误；
@@ -526,7 +497,7 @@ const GATE_SCOPE_MAP_SCRIPT = "scripts/gate-scope-map.mjs";
 const ALL_GROUPS_TEXT = "coverage,metrics,test,test-growth,typecheck";
 /** 复跑轮 --only 决策：only = null 表示全量。fromSha = 上一轮 fixer 提交前 HEAD。
  *  调用失败（非零退出）/ 映射外 / 解析失败 / 空集 / 等于全量集一律保守回退全量并记一行
- *  披露，不中断流程（空集不传 --only：与 dev-merge-gates 同语义，门禁面必须有一轮判定）。 */
+ *  披露，不中断流程（空集不传 --only：门禁面必须有一轮判定）。 */
 async function resolveGateOnlyScope(failedGroups: string[], fromSha: string | null, base: string): Promise<{ only: string[] | null; text: string }> {
   if (fromSha === null || fromSha === "") return { only: null, text: "全量" };
   const r = await runNode([GATE_SCOPE_MAP_SCRIPT, "--failed", failedGroups.join(","), "--from-sha", fromSha, "--base", base, "--json"]);
@@ -630,7 +601,7 @@ async function gateFixLoop<R>(
   ), { detail: extractGateFailureDetail(last) });
 }
 
-// ══ cr-fix 内联主体（与 ~/.zcode/workflows/review-fix-loop.dwf.ts 循环语义同源；
+// ══ cr-fix 内联主体（与内置 workflow review-fix-loop 循环语义同源；
 //     已登记差异：args→函数入参、agent 名带 attempt 段、topic 前缀 prl-、终态返回值化、
 //     base 锁定（prl 由 preflight 前 throw，saved 循环内降级 ref+warn）、reviewer prompt
 //     增 constraints.md 消费行与统一 commit 降级路径说明；其余机制改任一侧须同步） ══
@@ -910,7 +881,7 @@ const findIssue = (issues: IssueRecord[], rawId: unknown): IssueRecord | undefin
 };
 
 
-// 问题清单条目 id 归一（与 dev-merge-gates normIssueId 同源：小写 + 剥尾部括号尾注——
+// 问题清单条目 id 归一（normIssueId：小写 + 剥尾部括号尾注——
 // LLM 引用 id 的漂移形态归一到同一等值域；2026-11-04 审查修正：删除标题猜通道时误删了
 // 本定义，5 个使用点悬空）
 const normIssueId = (s2: unknown): string =>
@@ -1002,11 +973,11 @@ async function crFixFinish(
       mustFixTrajectory: [...criticalTrajectory],
     };
     // run.json：统一 run manifest（设计 §5.1）；model 脚本内不可得（run 级 subagent_model
-    // 承载，zcode 无脚本侧读取口）置 null
+    // 承载）置 null
     const runDoc = {
       workflow: "prl-cr-fix",
       segment: "review-fix-loop",
-      host: "zcode",
+      host: "pi",
       projectRoot: runProjectRoot,
       worktreePath: runProjectRoot,
       branch: crFixBranch,
@@ -1144,7 +1115,7 @@ async function crFixAskReviewer(
   reconBlock: string,
   rDir: string,
 ): Promise<ReviewerVerdict> {
-  // 结构化返回失败防御（对齐 review-fix-loop / dev-merge-gates 同源机制 2026-09-30）：
+  // 结构化返回失败防御（对齐 review-fix-loop 同源机制 2026-09-30）：
   // 同一 reviewer 回注失败原因重试一次——报告通常已写盘，重试只需重出有效 JSON；
   // 两次均败才抛给外层 catch 走 review-failure 终态。
   const reviewer = agent(`reviewer-${d.name}-a${attempt}-r${round}`, "你是资深代码评审员：只读审查，绝不修改任何文件；每个发现都要有你亲自读到的代码证据。");
@@ -1377,7 +1348,7 @@ function crFixAlignAggIssue(
   round: number,
   seq: number,
 ): { rec: IssueRecord; seq: number } {
-  // 身份对齐（2026-11-04 结构化改造，与 dev-merge-gates 同款）：唯一判据 = id 等值
+  // 身份对齐（2026-11-04 结构化改造）：唯一判据 = id 等值
   // 命中（上轮活跃清单已注入聚合 prompt，延续必须复用原 id），第二锚 = files 集合
   // 交集（替代旧标题前缀互含兼容检查）；id 命中但零文件交集 = 疑似编号撞车，拒绝
   // 沿用按新条目处理。旧 L2「无 id 按标题归一唯一命中自动合并」的猜通道退役——
@@ -1930,7 +1901,7 @@ async function crFixRunContentRepairLoop(
   // ── content 补修子循环（设计 commit-content-self-heal §3.1）──
   // env 恢复后重跑仍被拦截 = 恢复需要修改仓库内文件（如 e2e-map 补登记）。
   // 按报错原文派补修 agent → 对账 → 显式路径 add → 重跑同一条 commit；
-  // 上限 MAX_COMMIT_REPAIRS 次（循环头判定，对齐 dev-merge-gates 补修循环）；
+  // 上限 MAX_COMMIT_REPAIRS 次（循环头判定）；
   // 补修 agent 返回空 repairedFiles = 判不可修，立即 fix-failure 不空耗剩余次数。
   // 终态恒带补修全记录（次数/文件/note + 末次报错 + staged 位置 + env 回复末段），
   // 人工 git status 盘点后显式路径处置。ask 调用异常不 catch——provider 类失败
@@ -2014,7 +1985,7 @@ async function crFixCommitRoundChanges(
   let commitRes = await commitGit(commitMsg);
   if (commitRes.exitCode !== 0) {
     // 提交前自动检查（pre-commit hook）拦截 → 环境恢复 agent 读报错、执行报错写明的
-    // 环境恢复命令后重跑同一 commit（对齐 review-fix-loop / dev-merge-gates 同源机制
+    // 环境恢复命令后重跑同一 commit（对齐 review-fix-loop 同源机制
     // 2026-09-30）。git 命令仍由脚本执行，重跑结果即裁判；需改文件/检查器本体的
     // 失败照常终止交人工。
     const firstErr = (commitRes.stderr.trim() || commitRes.stdout.trim()).slice(0, 4000);
@@ -2278,7 +2249,7 @@ phase("环境预检");
     // 与恢复动作都不同，报错拆开写（基线登记归类：git 工具 stderr 错误信号归因，
     // format-validation，非 agent 输出证据搜索）
     if (wt === "" && /not a git repository/i.test(topRes.stderr)) {
-      await failObs("setup-failure", "宿主会话目录不是 git 仓库（workspace 根形态）且未传 worktree 参数。恢复：CreateWorkflow args.worktree = <feature worktree 绝对路径> 后重新发起（pi 宿主对应 workflow run --args worktree=<feature worktree 绝对路径>）");
+      await failObs("setup-failure", "宿主会话目录不是 git 仓库（workspace 根形态）且未传 worktree 参数。恢复：使用 workflow_run 工具重新发起本 workflow（name 传 <目标 worktree 根>/scripts/workflows/pr-lifecycle.js 绝对路径，args 传 { worktree: \"<feature worktree 绝对路径>\" }）");
     }
     await failObs("setup-failure", `无法解析项目根（git rev-parse --show-toplevel 失败，exit ${topRes.exitCode}）：${topRes.stderr.trim() || "无 stderr"}；确认在仓库根发起后重新发起`);
   }
@@ -2322,7 +2293,7 @@ await runSubStage("preflight", async () => {
   // 仓库根检查（对齐 zsw 版 Gate B S1）：workspace 非仓库根时后续全部相对路径脚本
   // ENOENT，且 git 命令向上找 .git 会审错仓库——以门禁脚本存在性为根判据提前拦截
   if (!(await existsViaNode("scripts/pr-pre-merge.sh"))) {
-    failures.push("当前 workspace 不是本仓库根（scripts/pr-pre-merge.sh 不存在）；CreateWorkflow 须在仓库根（git rev-parse --show-toplevel）发起");
+    failures.push("当前 workspace 不是本仓库根（scripts/pr-pre-merge.sh 不存在）；请使用 workflow_run 工具在仓库根（git rev-parse --show-toplevel）发起（name 传 <目标 worktree 根>/scripts/workflows/pr-lifecycle.js 绝对路径，args 传 { worktree: \"<feature worktree 绝对路径>\" }）");
   }
   const dirt = await dirtyWorktree();
   if (dirt !== "") log(`[preflight] 工作区存在未提交改动（轻量模式不拦截，将随终态清扫提交并披露）：\n${dirt}`);

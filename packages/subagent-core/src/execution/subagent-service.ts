@@ -6,34 +6,21 @@
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../shared/agent-call-types.ts";
 import { type ConcurrencyPool, UnlimitedConcurrencyPool } from "./assembly/concurrency-pool.ts";
-// [R4] subagent-execution 消费（project/updateFromEvent）已随 run 域迁
-// service/run-orchestration.ts（+ workflow-dispatch.ts 的 updateFromEvent）——壳内零消费。
-// [R4] settleTurnToIdle（finalizeTurnToIdle wrapper）已随 run 域迁
-// service/run-orchestration.ts——壳内零消费。
-// [R4] ConversationContinuation 装配（continuations 队列 + continuationFor）已随
-// Continuation 协作范围迁 service/chat-turns.ts（2026-09-13 design-code-sync 接线）——
-// 壳内零消费（装配侧 = ChatTurns deps）。
-// [R1] 转发 getter 返回类型标注（值构造已迁聚合，仅 type 引用）。
-import type { ExecutionNestingContext } from "./engine/common/nesting-guard.ts";
-// [R4] mergeRunSignals / executeOptionsToEngineTaskSpec / SLUG_MAX_LENGTH / 运行日志接线 /
-// capability 预检等消费已随 R4 域迁 service/run-orchestration.ts +
-// service/workflow-dispatch.ts——壳内零消费（机制注释随消费主体迁移）。
-import {
-  setHostUiRequestEndpoint,
-  syncHostUiRequestEndpoint,
-} from "./engine/host/host-ui-endpoint.ts";
-import { setHostBridgeEndpoint } from "./engine/host/host-bridge-endpoint.ts";
+
+import type { ExecutionNestingContext } from "./pi/process/nesting-guard.ts";
+
 import { awaitChildBridgeReady, getHostBridgeChannel } from "@zhushanwen/extension-protocol/host-bridge";
-import { disposeWorkflowWindowEngineState } from "./engine/routing.ts";
-// [W6 宿主侧下沉 → W3 纯镜像] killAll / killRecord / register 三函数经
-// spawnedChildren 状态镜像公共部分（engine/host/spawned-children.ts）——子进程活在
-// 引擎进程内，本模块只做镜像记录（终止意图位），实际终止经协议 interact cancel/close。
-// [R4] killRecordChildWithEscalation / registerSpawnedChildForRecord 消费已随 run 域迁
-// service/run-orchestration.ts + workflow-dispatch.ts——壳内剩 markAllSpawnedChildrenDead
-//（dispose 收割兜底）。
-import { markAllSpawnedChildrenDead } from "./engine/host/spawned-children.ts";
-// [R4] 引擎路由/registry/model-validation/engine-sdk 消费已随 run 域与 workflow 族迁
-// 两个聚合文件——壳内零消费。
+
+import {
+  createBridgeRawStdoutSender,
+  isHostBridgeRawStdoutAvailable,
+  type BridgeRawStdoutSender,
+  type RawStdoutSender,
+} from "./pi/runner/raw-stdout-relay.ts";
+import { createPiRunnerPort } from "./pi/runner-port.ts";
+import type { PiRunnerPort } from "./pi/port.ts";
+import type { ChildBridgeBootstrapCallbacks } from "./pi/runner/host-bridge-bootstrap.ts";
+
 import { ManifestStore } from "./persistence/manifest-store.ts";
 import { type ModelConfigService } from "./assembly/model-config-service.ts";
 import type { AgentConfig, ModelInfo, ResolvedModel } from "./assembly/model-resolver.ts";
@@ -64,9 +51,8 @@ import type { StreamSink } from "./assembly/stream-sink.ts";
 import type { SubagentClosedReason } from "./domain/subagent-types.ts";
 import type { SubagentState } from "./domain/subagent-model.ts";
 import type { AgentEvent, CloseSubagentResult, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentView } from "./assembly/types.ts";
-// [subagent-model-switch §7.2] setModel 编排（目标 5 壳接线——本体纯函数 + deps 装配）。
-import type { HostOpenHostBridgeResult, ModelRef } from "@zhushanwen/subagent-engine-sdk";
-import { SET_MODEL_NOT_ACTIVE_CODE } from "@zhushanwen/subagent-engine-sdk";
+
+import type { ModelRef } from "./pi/types.ts";
 import { setModel } from "./service/model-switch.ts";
 import type { ModelSwitchTarget, SetModelReply } from "./service/model-switch.ts";
 // [R4] ForkDepthExceededError / DEFAULT_AGENT_NAME / WorktreeHandle 消费（ExecutionMode 随 Batch B-4 删除）
@@ -90,7 +76,6 @@ import { ENV_SELF_SUBAGENT_ID } from "./service/service-constants.ts";
 // [subagent-message-steer] 忙时受理承诺队列（init 端口 → 队列装配单点）。
 import { ChatDeliveryQueue, type ChatDeliveryStorePort, type ChatMessageDeliveryForm } from "./service/chat-delivery-queue.ts";
 import {
-  disposedUiRequestStub,
   SessionBaselines,
   type SubagentServiceSessionInit,
 } from "./service/session-baselines.ts";
@@ -188,12 +173,12 @@ export class SubagentService {
    */
   private readonly createChatDeliveryStore: ((subagentId: string) => ChatDeliveryStorePort | undefined) | undefined;
 
-  /** [D4-①] 通知簇 host 面（notifyComplete/notifyClosed/pending 注册注销 + notifier
-   *  实例封装，原私有通知簇四方法与模块函数的搬移落点——notify-host.ts）。
-   *  deps 惰性求值（pi/session 级状态运行时可变），行为与原 constructor 内
-   *  createNotifier(this.piAdapter()) 逐字节等价。session_start resume，shutdown dispose。
-   *  [collect 退役] 原 toNotifyRecord/notify/notifyBatch 随批路由的 host 导出中
-   *  notifyBatch 已删——成功回合完成通知收敛为 notifyComplete 单通道。 */
+  
+  private readonly runnerPort: PiRunnerPort;
+
+  private readonly hostBridgeCallbacks: ChildBridgeBootstrapCallbacks;
+
+  
   private readonly notifyHost: NotifyHost = createNotifyHost({
     getPi: () => this.pi,
     getIsIdle: () => this.isIdleFn,
@@ -317,30 +302,27 @@ export class SubagentService {
         runGroupSessionReconcile: () => this.runGroupSessionReconcile(),
       },
     );
-    // [W6 R3 MF-A] 壳侧应答端登记：cli 形态引擎经 host/askUser 反向请求消费（discovery
-    // portFactory 构造 EngineClient 时读取该登记）。三态映射走 syncHostUiRequestEndpoint
-    // 单源（init.uiRequestHandler === null → 缺失态 headless，构造期直构 headless 不当
-    // GUI 接线缺口告警）。
-    syncHostUiRequestEndpoint(init.uiRequestHandler);
-    // Host Bridge 孙 bootstrap 应答端（Host Bridge 全量迁移 §8）：壳进程（主 pi）内
-    // 引擎反向请求 host/openHostBridge / host/bridgeReady → 本进程 Host Bridge 通道
-    // → runtime（host.issue_child_bootstrap / child.ready 事件）。通道未 READY 或
-    // 未协商 child-bootstrap → {unsupported:true}（引擎走 legacy 降级）。
-    setHostBridgeEndpoint({
-      openChildBridge: async (params) => {
+    
+    
+    
+    
+    this.hostBridgeCallbacks = {
+      openHostBridge: async (params) => {
         const channel = getHostBridgeChannel();
         if (channel === undefined || channel.state !== "ready" || !channel.features().includes("child-bootstrap")) {
           return { unsupported: true };
         }
-        return (await channel.call("host.issue_child_bootstrap", params)) as HostOpenHostBridgeResult;
+        return await channel.call("host.issue_child_bootstrap", params);
       },
-      awaitChildReady: async (params) => {
+      bridgeReady: async (params) => {
         const settlement = await awaitChildBridgeReady(params.processInstanceId);
         if (settlement.state === "failed") throw new Error(settlement.reason);
         return { ready: true };
       },
-    });
-    // 用户裁决：子代理并发不限制（maxConcurrent 配置参数已删除）——池恒立即放行。
+    };
+
+    this.runnerPort = init.runnerPort ?? createPiRunnerPort();
+
     this.pool = new UnlimitedConcurrencyPool();
     this.worktreeManager = new WorktreeManager(this.modelService.getAgentDir());
     // [session-store-layout-inversion D2/D3] 目录分区键 = mainSessionId（session 存储
@@ -448,8 +430,10 @@ export class SubagentService {
       getMainSessionId: () => this.mainSessionId,
       getExecNesting: () => this.execNesting,
       resolveIdentity: (opts, pre) => this.recordAccess.resolveIdentity(opts, pre),
-      resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
-        this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
+      getRunnerPort: () => this.runnerPort,
+      getUiRequestHandler: () => this.baselines.currentUiRequestHandler(),
+      getHostBridgeCallbacks: () => this.hostBridgeCallbacks,
+      getSendRawStdout: (subagentId: string) => this.sendRawStdoutLinesFor(subagentId),
       createRegisteredRecord: (identity, opts, originFields, groupId) =>
         this.recordAccess.createRegisteredRecord(identity, opts, originFields, groupId),
       buildEarlyFailedHandle: (record) => this.recordAccess.buildEarlyFailedHandle(record),
@@ -457,16 +441,6 @@ export class SubagentService {
         this.recordLifecycle.finalizeRecord(record, result, status, closedReason),
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       finalizeAborted: (record) => this.recordLifecycle.finalizeAborted(record),
-      // [D3-A4 窗口键自管] executeAndAwait one-shot 窗口收尾（runAndFinalize 独占
-      // 路径的 dispose 配对方——record origin=tool 不经 finalizeRun/ChatTurns 的
-      // 窗口 dispose）。fire-and-forget：收尾释放是异步 best-effort（与 ChatTurns
-      // 的 round idle dispose 同款 void 形态），失败留痕不阻塞子代理终态。
-      disposeWindowEngine: (windowKey, reason, context) => {
-        void disposeWorkflowWindowEngineState(windowKey, reason, context);
-      },
-      // [2026-09-13 design-code-sync 接线 / modeless 波1 四象限合并退化] 首回合派发回调
-      //（本体在 ChatTurns——executeViaEngine 的唯一派发调用点经此编排，G2「经壳
-      // 编排」；one-shot 直派回调随分支消亡删除）。
       startFirstChatTurn: (record, opts) => this.chatTurns.startFirstChatTurn(record, opts),
     });
     // [2026-09-13 design-code-sync 兑现] chat 域回合编排聚合（Continuation 协作范围 +
@@ -501,9 +475,10 @@ export class SubagentService {
       writeBindingForRecord: (record) => this.runOrchestration.writeBindingForRecord(record),
       effectiveMaxConcurrentFor: (record) =>
         this.runOrchestration.effectiveMaxConcurrentFor(record),
-      resolveChatEnginePort: () => this.runOrchestration.resolveChatEnginePort(),
-      // [subagent-message-steer] 忙时受理承诺队列工厂（宿主注入端口转发；缺席 =
-      // undefined → busy 回落 v13.1 D1 忙时拒绝）。
+      getRunnerPort: () => this.runnerPort,
+      getUiRequestHandler: () => this.baselines.currentUiRequestHandler(),
+      getHostBridgeCallbacks: () => this.hostBridgeCallbacks,
+      getSendRawStdout: (subagentId: string) => this.sendRawStdoutLinesFor(subagentId),
       getChatDeliveryQueue: (subagentId) => this.createChatDeliveryQueue(subagentId),
     });
     // [R4 / D-R4-1 拆分] workflow 族聚合（executeWorkflowAgent + runWorkflowEngineTask
@@ -514,12 +489,11 @@ export class SubagentService {
       assertReady: () => this.assertReady(),
       getExecNesting: () => this.execNesting,
       getModelService: () => this.modelService,
-      // [U2 pi-workflow-run-resource-model] 窗口键透传——workflow 成员派发的 piEngine
-      // 注入位携带 parentRunId（见 WorkflowDispatch.routeWorkflowEngine 注释）。
-      resolveChatEnginePort: (windowKey) => this.runOrchestration.resolveChatEnginePort(windowKey),
+      getRunnerPort: () => this.runnerPort,
+      getUiRequestHandler: () => this.baselines.currentUiRequestHandler(),
+      getHostBridgeCallbacks: () => this.hostBridgeCallbacks,
+      getSendRawStdout: (subagentId: string) => this.sendRawStdoutLinesFor(subagentId),
       resolveIdentity: (opts) => this.recordAccess.resolveIdentity(opts),
-      resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
-        this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
       createRegisteredRecord: (identity, opts, originFields, groupId) =>
         this.recordAccess.createRegisteredRecord(identity, opts, originFields, groupId),
       // [resume 前置核实] 断点成员活态事实读取（内存 getMutable；WorkflowDispatch.
@@ -605,6 +579,26 @@ export class SubagentService {
   private get streamSink(): StreamSink | null { return this.baselines.streamSink; }
   private get isIdleFn(): (() => boolean) | undefined { return this.baselines.isIdleFn; }
   private get execNesting(): ExecutionNestingContext { return this.baselines.execNesting; }
+
+  
+  // 按 subagentId 缓存复用同一 bridge sender（跨轮共享单一 FIFO 队列与 pump，杜绝轮 2 并发 pump 超车）。
+  private readonly rawStdoutSenders = new Map<string, BridgeRawStdoutSender>();
+
+  private sendRawStdoutLinesFor(subagentId: string): RawStdoutSender | undefined {
+    // widget 抑制与 raw stdout 供数绑定同一事实：bridge 通道不可用（未 ready / 无 commands
+    // 特性）或服务已 dispose 时返回 undefined——不创建必丢批 sender、不缓存死 sender，
+    // createBackgroundStream 同步保留 SubagentStream widget 兜底。逐帧携带 mainSessionId
+    // 与模型 stamp（由 sender 从进程级 stamp 表读取）。
+    if (this._disposed || !isHostBridgeRawStdoutAvailable()) return undefined;
+    const existing = this.rawStdoutSenders.get(subagentId);
+    if (existing !== undefined) return existing;
+    const mainSessionId = this.mainSessionId ?? this.sessionId;
+    const created = createBridgeRawStdoutSender(subagentId, {
+      ...(mainSessionId !== null ? { mainSessionId } : {}),
+    });
+    this.rawStdoutSenders.set(subagentId, created);
+    return created;
+  }
   private get rootCwd(): string { return this.baselines.rootCwd; }
   private get uiObservability(): UiRequestObservability { return this.baselines.uiObservability; }
 
@@ -810,12 +804,17 @@ export class SubagentService {
   // 回调随域迁 RunOrchestration，经 deps 直指 recordLifecycle；壳内与全仓零剩余
   // 消费，删转发判据满足）。
 
-  /**
-   * close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。
-   * 本体已迁 SubagentLifecycle；壳纯转发，签名不变。
-   */
-  private closeSubagent(record: SubagentState, force: boolean): Promise<CloseSubagentResult> {
-    return this.recordLifecycle.closeSubagent(record, force);
+  
+  private async closeSubagent(record: SubagentState, force: boolean): Promise<CloseSubagentResult> {
+    const result = await this.recordLifecycle.closeSubagent(record, force);
+    if (result.closed) {
+      const sender = this.rawStdoutSenders.get(record.id);
+      if (sender !== undefined) {
+        await sender.drain();
+        if (this.rawStdoutSenders.get(record.id) === sender) this.rawStdoutSenders.delete(record.id);
+      }
+    }
+    return result;
   }
 
   // [v13.1 D1] closeAfterRound 挂起机制已整体退役：close 在途执行 = 忙时拒绝
@@ -942,19 +941,7 @@ export class SubagentService {
       {
         getModelService: () => this.modelService,
         markModelOverride: (record, override) => this.store.markModelOverride(record, override),
-        resolveEnginePort: (record) => this.chatTurns.resolveEnginePortForSwitch(record),
-        engineSetModel: (port, params) => {
-          if (port.setModel === undefined) {
-            throw new Error(
-              `engine '${port.id}' declares capabilities.setModel=native (precheck passed) ` +
-                `but exposes no setModel method — integration bug, report this`,
-            );
-          }
-          return port.setModel(params);
-        },
-        isEngineNotActiveError: (err: unknown): boolean =>
-          err instanceof Error &&
-          (err as { code?: unknown }).code === SET_MODEL_NOT_ACTIVE_CODE,
+        resolveRunnerPort: () => this.chatTurns.runnerPortForSwitch(),
       },
       target,
       model,
@@ -1013,17 +1000,12 @@ export class SubagentService {
     this.workflowDispatch.clearMemberReusePoolForRun(runId);
   }
 
-  /** run 非 running 边沿释放该 run 的 per-window 引擎实例（终止窗口下驻留的后台引擎子进程；后续 resume 按需重建窗口实例）。 */
-  releaseWorkflowRunEngines(runId: string, reason: string): void {
-    void disposeWorkflowWindowEngineState(runId, reason, "workflow run non-running cleanup");
-  }
-
-  /**
-   * [modeless 波1] message 资格的引擎能力轴检查（conversation 位——与子代理无关）。
-   *  本体在 ChatTurns；壳纯转发（subagent-actions-core 消费）。
-   */
-  engineSupportsConversation(record: Pick<SubagentState, "engine">): boolean {
-    return this.chatTurns.engineSupportsConversation(record);
+  
+  releaseWorkflowRunEngines(runId: string, _reason: string): void {
+    // run 级残留子进程收割（unregisterPending 边沿）：按 runner 账本 parentRunId 关联
+    // 终止本 run 的活跃 task pi（含 record 已非 running 但进程仍驻留的形态）。不调
+    // runnerPort.dispose——那会把本服务其它并发 run 的 task pi 一并杀掉。
+    void this.runnerPort.cancelRun?.(runId);
   }
 
   /**
@@ -1080,14 +1062,12 @@ export class SubagentService {
     // [R1/C-3] 原直写聚合字段两行（handler 换 stub + 缺失告警去重重置）收敛为显式接口
     // 方法 disposeSessionUi()——字段所有权在聚合（时序契约注释随迁）。
     this.baselines.disposeSessionUi();
-    // [W6 R3 MF-A] dispose 后壳侧应答端同步换 stub（trailing host/askUser 干净降级为
-    // cancelled，与 inproc inproc UI 请求队列（已删） 的 trailing 语义同构）。
-    setHostUiRequestEndpoint(disposedUiRequestStub);
-    setHostBridgeEndpoint(undefined);
-    // [R0/C1 孤儿进程修复] 先 abort running controllers + kill spawned children，再 dispose 资源。
-    // abortRunningControllers 需要在 disposeAllRecords archive 之前执行（archive 后 store 找不到子代理）。
     this.store.abortRunningControllers();
-    markAllSpawnedChildrenDead();
+    // C-ext-17 真实收割本实例 task pi：实例私有 activeChildren 账本逐个 killPiProcess，
+    // 幂等（本方法 _disposed 守卫 + runnerPort.dispose 内部幂等 promise）。不再先调
+    // markAllSpawnedChildrenDead 清镜像——镜像移除交给子进程 close 时的 unregisterChild，
+    // 防止真实进程仍活而 hasLiveProcessHandle 提前误报 false。
+    void this.runnerPort.dispose();
     // [H1 U2/U6] Continuation 实例全量清理（路由注销侧已随 interact 面退役）——
     // dispose 后容器不应再收 message。
     // [R4 / C-4 兑现 / 2026-09-13 接线] 原直调 this.continuations.clear() 的跨聚合写边
@@ -1103,6 +1083,16 @@ export class SubagentService {
     // flush 待发通知（session_shutdown 尽力投递一次）。
     this.notifyHost.flushPendingNotifications();
 
+    // 先对各 sender 触发 drain（尾批与 end 帧在各自串行链上泵完），drain 全部落定后再
+    // 清缓存表；_disposed 守卫已让 sendRawStdoutLinesFor 提前返回 undefined，窗口内无新 sender。
+    const closingSenders = [...this.rawStdoutSenders.entries()];
+    if (closingSenders.length > 0) {
+      void Promise.allSettled(closingSenders.map(([, sender]) => sender.drain())).then(() => {
+        for (const [id, sender] of closingSenders) {
+          if (this.rawStdoutSenders.get(id) === sender) this.rawStdoutSenders.delete(id);
+        }
+      });
+    }
     this.store.dispose();
     // [§1.4 (a)] dispose 收尾显式作废 pi 句柄绑定（flush/persist 链之后的最后一步——
     // 排在其前的关停投递链保留对旧句柄的最后一次尽力写；此后 late-bound 读侧统一

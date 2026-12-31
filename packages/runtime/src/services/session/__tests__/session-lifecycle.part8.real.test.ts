@@ -1,4 +1,4 @@
-/** @real-impl src/infra/pi/event-adapter.ts, src/infra/pi/pi-config-store.ts, src/infra/pi/pi-paths.ts, src/infra/pi/session-store.ts, src/interfaces.ts, src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/session/engine-roots.ts, src/services/session/message-dispatcher.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-lifecycle.ts, src/services/session/session-service.ts, src/services/workspace/workspace-service.ts */
+/** @real-impl src/infra/pi/event-adapter.ts, src/infra/pi/pi-config-store.ts, src/infra/pi/pi-paths.ts, src/infra/pi/session-store.ts, src/interfaces.ts, src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/session/message-dispatcher.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-lifecycle.ts, src/services/session/session-service.ts, src/services/workspace/workspace-service.ts */
 // 机械合并产物（跨目录合并，相对路径已重算）；源文件见各节横幅。
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,7 +11,6 @@ import { PiConfigStore } from '../../../infra/pi/pi-config-store.js'
 import { PiSessionStore } from '../../../infra/pi/session-store.js'
 import { EventAdapter } from '../../../infra/pi/event-adapter.js'
 import type { IExtensionService } from '../../../interfaces.js'
-import { ENGINE_ROOTS_ENV, ensureRuntimeEngineRootsEnv } from '../engine-roots.js'
 import { createSessionDeliveryRegistry, type SessionDeliveryDeps } from '../session-delivery-registry.js'
 import { SessionService } from '../session-service.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
@@ -23,59 +22,6 @@ import { flushDelivery } from '../../../../test/helpers/flush-delivery.js'
 // ← src/__tests__/engine-roots.test.ts（wiring-bundle 内嵌节）
 // ======================================================================
 
-let tmpRoot: string
-
-let savedEnv: Record<string, string | undefined>
-
-describe('process-manager-bundle', () => {
-describe('engine-roots', () => {
-beforeEach(() => {
-  tmpRoot = mkdtempSync(join(tmpdir(), 'engine-roots-test-'))
-  savedEnv = {
-    TAIJI_AGENT_PACKAGED: process.env.TAIJI_AGENT_PACKAGED,
-    [ENGINE_ROOTS_ENV]: process.env[ENGINE_ROOTS_ENV],
-  }
-  delete process.env.TAIJI_AGENT_PACKAGED
-  delete process.env[ENGINE_ROOTS_ENV]
-})
-afterEach(() => {
-  rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
-})
-describe('ensureRuntimeEngineRootsEnv（幂等补齐）', () => {
-  it('staged 存在 + env 未设 → 写入并返回 true；二次调用幂等 false', () => {
-    const staged = join(tmpRoot, 'resources', 'engines')
-    mkdirSync(staged, { recursive: true })
-    writeFileSync(join(staged, '.keep'), '')
-    expect(ensureRuntimeEngineRootsEnv(tmpRoot)).toBe(true)
-    expect(process.env[ENGINE_ROOTS_ENV]).toBe(staged)
-    expect(ensureRuntimeEngineRootsEnv(tmpRoot)).toBe(false)
-  })
-
-  it('已有显式值 → 不覆盖（返回 false）', () => {
-    const staged = join(tmpRoot, 'resources', 'engines')
-    mkdirSync(staged, { recursive: true })
-    process.env[ENGINE_ROOTS_ENV] = '/explicit/user/value'
-    expect(ensureRuntimeEngineRootsEnv(tmpRoot)).toBe(false)
-    expect(process.env[ENGINE_ROOTS_ENV]).toBe('/explicit/user/value')
-  })
-
-  it('staged 不存在 → 不写 env', () => {
-    expect(ensureRuntimeEngineRootsEnv(tmpRoot)).toBe(false)
-    expect(process.env[ENGINE_ROOTS_ENV]).toBeUndefined()
-  })
-})
-});
-})
-
-// ======================================================================
-// ← test/workspace-message-handler.test.ts（mcp-codemode-bundle 内嵌节）
-// ======================================================================
-
-/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
 function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {

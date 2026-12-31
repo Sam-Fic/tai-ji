@@ -21,8 +21,6 @@ docs/architecture/
 │
 │  ── 机制域规格（按域分组）──
 │  zcode 引擎域
-├── zcode-engine-appserver-resident.md   # zcode 引擎 app-server 常驻化（共享 HOME / 无降级链）
-├── zcode-session-db-isolation.md        # zcode 会话库隔离（ZCODE_SESSION_DB_PATH，GUI 侧边栏零污染）
 │  pi 边界域 / 稳定性域
 ├── pi-boundary-reliability.md           # pi 语义吸收层四支柱（附录 D：派发域切片决策索引）
 ├── long-run-stability-architecture.md   # 长跑稳定性架构决策索引（D1-D7，E1-E7 已全部交付）
@@ -30,8 +28,6 @@ docs/architecture/
 ├── env-propagation-boundary.md          # 子进程 env 出站契约（C-proc-09，deny-by-default）
 │  subagent core 域
 ├── subagent-core-package-extraction.md  # core 抽包 + 双宿主统一
-├── subagent-engine-protocolization.md   # 引擎协议化（协议范围权威 = engine-sdk protocol 源码，本文载决策）
-├── engine-adaptation/                   # 外部 coding-agent 引擎适配映射（六引擎 × 协议 v1 的 type 级映射，入口 README.md）
 ├── subagent-chat-run-unification.md     # H1：chat 域统一进 run 域（resume 锚点续聊）
 ├── subagent-workflow-record-unification.md  # H2：workflow agent() record 归位
 ├── subagent-service-decomposition.md    # H3：SubagentService 上帝类拆分

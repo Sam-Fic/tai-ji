@@ -35,7 +35,7 @@ usage: |
     超时 = 带各条件终态的停回报告（被等待方可能卡在人工裁决环节）
   - 命令词表：全部判定经 bash 包装（git / test / grep / sleep），argv 传参无注入面
 */
-// 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
+// 构建产物注记：本文件由 packages/subagent-core/scripts/build-workflows.mjs 生成
 //（源 = workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），勿手工维护。
 
 // ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──

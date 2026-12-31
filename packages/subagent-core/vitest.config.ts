@@ -48,34 +48,17 @@ export default taijiTestConfig({
           name: "shared",
           include: shared,
           isolate: false,
-          // 每个测试文件加载前净化引擎宿主链路泄漏 env（ZCODE_ENG_* 前缀，
-          // 见 vitest.setup.ts）。projects 内 setupFiles 不继承 root 级，逐 project 挂。
-          setupFiles: ["./vitest.setup.ts"],
         }),
       },
       {
-        // 隔离池：特征/门控/出场文件，每文件新进程（分池前行为）；live 手动门文件已
-        // 划入下方 live 池，此处 exclude 防跨池重复收集（显式路径模式同文件双跑）
+        // 隔离池：特征/门控/出场文件，每文件新进程（分池前行为）
         test: guardProjectSetup({
           name: "isolated",
           include: ["src/**/*.test.ts"],
           exclude: [
             ...defaultExclude,
             ...shared,
-            "src/execution/engine/__tests__/conformance/engine-conformance.live.test.ts",
           ],
-          setupFiles: ["./vitest.setup.ts"],
-          sequence: { groupOrder: 1 },
-        }),
-      },
-      {
-        // live 池：ENGINE_CONFORMANCE_LIVE 手动门资产（隔离语义对齐 isolated：每文件
-        // 新进程、同组串行）；全量门禁以 --project '!live' 排除本池（env 未设时收集即
-        // skip 的计数不再进全量输出），真机执行 = e2e-map E2E-INTEG-71 的显式路径命令
-        test: guardProjectSetup({
-          name: "live",
-          include: ["src/execution/engine/__tests__/conformance/engine-conformance.live.test.ts"],
-          setupFiles: ["./vitest.setup.ts"],
           sequence: { groupOrder: 1 },
         }),
       },

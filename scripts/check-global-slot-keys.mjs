@@ -8,12 +8,10 @@
  *
  * 判据：
  *   1. `Symbol.for("<字面量>")` 只允许出现在两处声明文件：
- *      packages/subagent-core/src/shared/global-slots.ts（core + 壳侧托管槽）与
- *      packages/subagent-engine-sdk/src/global-slots.ts（SDK 自有槽，SDK 不得 import
- *      core 故保留自有前缀）。其余源码里必须写 `Symbol.for(<常量>)`。
- *   2. 两文件内的键前缀分别只能是 `@zhushanwen/subagent-core.` 与
- *      `@zhushanwen/subagent-engine-sdk.`。
- *   3. 键字符串全仓唯一（跨两文件也不得重复）。
+ *      packages/subagent-core/src/shared/global-slots.ts（core + 壳侧托管槽）。
+ *      其余源码里必须写 `Symbol.for(<常量>)`。
+ *   2. 该文件内的键前缀只能是 `@zhushanwen/subagent-core.`。
+ *   3. 键字符串全仓唯一。
  *
  * 用法：node scripts/check-global-slot-keys.mjs [--root <dir>]（--root 供 fixture 单测）
  * 退出码：0 = 合规；1 = 违规（逐条打印文件:行与修复动作）。
@@ -27,19 +25,17 @@ const ROOT_FLAG = ARGS.indexOf("--root");
 const BASE = resolve(process.cwd(), ROOT_FLAG >= 0 ? ARGS[ROOT_FLAG + 1] : ".");
 
 /**
- * 扫描范围 = subagent 体系三包（§2.6 的范围：core + engine SDK + 壳）。
+ * 扫描范围 = subagent-core 与壳侧扩展（多引擎退役后内置 pi runner 单一链路）。
  * 其他 extension（如 goal/plan 共享的 `@zhushanwen/pi-goal.goalInit`）的槽键前缀与
  * 归属包一致，不属本约束范围。
  */
 const SCAN_ROOTS = [
   "packages/subagent-core/src",
-  "packages/subagent-engine-sdk/src",
   "extensions/universal/subagent-workflow/src",
 ].map((p) => join(BASE, p));
 
 const ALLOWED = new Map([
   ["packages/subagent-core/src/shared/global-slots.ts", "@zhushanwen/subagent-core."],
-  ["packages/subagent-engine-sdk/src/global-slots.ts", "@zhushanwen/subagent-engine-sdk."],
 ]);
 
 const LITERAL_RE = /Symbol\.for\(\s*"([^"]*)"\s*,?\s*\)/g;
@@ -84,7 +80,7 @@ for (const root of SCAN_ROOTS) {
         if (allowedPrefix === undefined) {
           violations.push(
             `${rel}:${index + 1} 槽键字面量散落在声明文件之外（"${literal}"）——` +
-            `改用 Symbol.for(GLOBAL_SLOT_KEYS.<槽名>) / Symbol.for(ENGINE_SDK_SLOT_KEYS.<槽名>)`,
+            `改用 Symbol.for(GLOBAL_SLOT_KEYS.<槽名>)`,
           );
         }
       }
@@ -123,9 +119,9 @@ if (violations.length > 0) {
   for (const v of violations) console.error(`  - ${v}`);
   console.error(
     "[global-slot-keys] 单一声明处 = packages/subagent-core/src/shared/global-slots.ts" +
-    "（core + 壳侧托管槽）与 packages/subagent-engine-sdk/src/global-slots.ts（SDK 自有槽）",
+    "（core + 壳侧托管槽）",
   );
   process.exit(1);
 }
-console.log(`[global-slot-keys] OK：${seen.size} 个槽键全部集中在两处声明文件，前缀与唯一性合规`);
+console.log(`[global-slot-keys] OK：${seen.size} 个槽键全部集中在单处声明文件，前缀与唯一性合规`);
 process.exit(0);

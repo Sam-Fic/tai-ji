@@ -49,29 +49,7 @@ export interface SubagentManifest {
    * （全景① SubagentStatus+SubagentClosedReason）在 manifest 写侧的过渡锚。
    */
   executionStatus?: SubagentStatus;
-  /**
-   * [U8 / B-restart manifest 契约范围] 实际执行引擎 id（引擎域下行）。zcode record
-   * 无子 session 文件（磁盘扫描缺员），manifest 是其重启可见性的兜底承载——
-   * 缺 engine 域则 manifest 源派生视图丢引擎身份，U8b 与重启恢复无法路由读链。
-   * 缺省 = pi。旧版 session-reader 未知字段跳过，无破坏。
-   */
-  engine?: string;
-  /**
-   * [U8 / B-restart] 引擎自描述定位符（与 SubagentView.engineHandle 同形）：
-   * sessionRef 整体透传不枚举内部键（zcode = { sessionId, dbPath }）。
-   * zcode 子代理重启续聊的锚恢复数据源之一
-   * （entry engineHandle.sessionRef 为主，本字段为 manifest 孤儿兜底）。
-   * [引擎运行日志退役] eventsPath 字段删除。
-   */
-  engineHandle?: { sessionRef: Record<string, string> };
-  /**
-   * [H2 W1 / D3 缺陷五] 来源身份三字段（与 SubagentView 同名同形——origin/parentRunId/
-   * stepIndex）。manifest 源派生视图（manifestToSubagent）缺 parentRunId 时，workflow 成员
-   * 对 run 级查询（collectRecordsByParentRunId）不可见——zcode 成员无子 session 文件
-   * （磁盘扫描缺员），bound 落盘的 manifest 是其 spawn 后唯一的磁盘兜底载体，派生视图缺
-   * 字段 = run 级全切成员清单漏成员（聚合 members=[] 静默漏切面）。旧 manifest 无此
-   * 字段（undefined = tool 语义），读侧检查归一，零迁移。
-   */
+  
   origin?: "workflow";
   parentRunId?: string;
   stepIndex?: number;
@@ -448,8 +426,7 @@ export function materializeBoundRecordManifest(
   if (manifest.sessionFile !== undefined) {
     // pi 分支检查：子 session 文件已在盘才落盘（家族扫描孤儿判定的前提不变量）。
     if (!fs.existsSync(manifest.sessionFile)) return false;
-  } else if (manifest.engineHandle === undefined) {
-    // 双缺（spawn 窗口期未确立任何锚）：无锚可落盘——静默跳过（非降级，正常空窗）。
+  } else {
     return false;
   }
   try {

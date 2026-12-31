@@ -39,9 +39,8 @@ import { getLogger } from "../../core/logger.ts";
 // 共用同一实现体，差异经策略注入——本文件只提供子代理域策略）。
 import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
 import { normalizeLegacyMainParentKeys } from "./subagent-legacy-keys.ts";
-// [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
-// = SDK 协议词表家址——type-only 引用零运行时依赖）。
-import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
+
+import type { AgentUsageTotal, FailureCause } from "../pi/types.ts";
 import type { SubagentReopenGeneration, TurnOutcome, SubagentStatus, SubagentOrigin, SubagentStopReason, TranscriptRef } from "../domain/subagent-types.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
 import type { SubagentAbandonedTurnMark } from "../domain/subagent-types.ts";
@@ -176,7 +175,7 @@ export function isSubagentEventHeaderLine(line: string): boolean {
 /** 事件类型全集（判别键）。恰好 6 个——created / turn-started / turn-ended /
  *  settled / reopened / model-override。
  *  [bound 事件退役 2026-12-20] 原第 2 类 `subagent-bound` 退役（第 7 类是
- *  subagent-model-override）：锚字段（sessionFile / engine / engineHandle）并入
+ *  subagent-model-override）：锚字段（sessionFile）并入
  *  created（创建即知）与 turn-ended / settled（晚知）的锚字段；存量 `.events` 里
  *  的旧 bound 行经 {@link RETIRED_SUBAGENT_EVENT_TYPES} 读侧折算（词表不含退役名、
  *  写侧永不产出——SubagentEventInput 类型层构造性保证）。
@@ -261,18 +260,16 @@ export interface SubagentEventEnvelope {
 }
 
 /**
- * 引擎锚（子代理会话定位三件：sessionFile / engine / engineHandle）。
+ * 子代理会话锚（sessionFile）。
  *
- * 承载面 = subagent-created（创建期已知的锚：pi 常规派发发起即知）与
- * subagent-turn-ended / subagent-settled（晚知锚：fork 运行中发现 / zcode 回合末
- * 回填 / 取消前提升）的载荷字段，以及第四代兼容读折算的退役 bound 事件；fold 把
+ * 承载面 = subagent-created（创建期已知：pi 常规派发发起即知）与
+ * subagent-turn-ended / subagent-settled（晚知锚：fork 运行中发现 / 取消前提升）
+ * 的载荷字段，以及第四代兼容读折算的退役 bound 事件；fold 把
  * 这些字段归并进 {@link SubagentEventFoldState.anchor} 单槽位（后写覆盖，缺席保旧）。
  * 三字段均可缺席（= 该维尚未知）：sessionFile 缺席与空串同义（未知）。
  */
 export interface SubagentEventAnchor {
   sessionFile?: string;
-  engine?: string;
-  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**
@@ -309,14 +306,11 @@ export interface SubagentCreatedEvent extends SubagentEventEnvelope { // oe-exem
   depth: number;
   startedAt: number;
   /**
-   * [bound 事件退役 2026-12-20] 引擎锚（创建期已知形态）：sessionFile 发起即知
-   *（pi 常规派发）；engine 恒写（resolveEngineRouteId 归一，缺省 pi）；engineHandle
-   * 创建期通常未确立（缺席）。fork 派发 / zcode 的晚知锚由 turn-ended / settled 承载。
+   * [bound 事件退役 2026-12-20] 会话锚（创建期已知形态）：sessionFile 发起即知
+   *（pi 常规派发）。fork 派发的晚知锚由 turn-ended / settled 承载。
    */
   sessionFile?: string;
-  engine?: string;
-  engineHandle?: { sessionRef: Record<string, string> };
-  /** 创建时写权世代（恒 0；旧 bound 事件读侧折算同槽位）。 */
+  
   reopenGeneration?: SubagentReopenGeneration;
   /**
    * 模型留痕（与 .binding 的 model 同源；undefined = 用户未指定模型，
@@ -338,7 +332,7 @@ export interface SubagentCreatedEvent extends SubagentEventEnvelope { // oe-exem
  * `subagent-bound`——**已退役**（[bound 事件退役 2026-12-20]）：不再属于事件词表
  *（SUBAGENT_EVENT_TYPES 6 类）、写侧永不产出；仅作为第四代兼容读的折算载体
  *（parseSubagentEventLine 对存量 `.events` 旧 bound 行的解析产物）。fold 把
- * sessionFile / engine / engineHandle 折算进锚槽位、reopenGeneration 折算进世代槽位
+ * sessionFile 折算进锚槽位、reopenGeneration 折算进世代槽位
  *（等价于旧版 bound 事件的折叠效果）。候选字段形态归一在
  * normalizeRetiredBoundEvent 内完成（缺省/坏值不炸读）。
  */
@@ -346,11 +340,7 @@ export interface SubagentRetiredBoundEvent extends SubagentEventEnvelope {
   type: "subagent-bound";
   /** 子 session 文件绝对路径（旧行缺失/坏值归一为 "" = 未知）。 */
   sessionFile: string;
-  /** 实际执行引擎 id（旧行缺失归一为缺省 pi）。 */
-  engine: string;
-  /** 引擎自描述定位符（旧行缺失/坏值归一为 { sessionRef: {} }）。 */
-  engineHandle: { sessionRef: Record<string, string> };
-  /** 绑定生效的世代（旧行缺失归一为 0；旧键 `epoch` 按 C-5 裁决读侧忽略）。 */
+  
   reopenGeneration: SubagentReopenGeneration;
 }
 
@@ -380,8 +370,8 @@ export interface SubagentTurnStartedEvent extends SubagentEventEnvelope { // oe-
  * 对应现状写点（D3 表行 4）：settleTurn（.state 写点）。.state 降级为本事件
  * 的落盘落盘派生视图（D2 sidecar 裁决表 .state 行）。
  *
- * [subagent-observability §3.3.3] 事件停因事实链：`engineStopReason`/`failure`/
- * `promptDisposition` 承载引擎原值 + 失败分类 + 接管三态；`stopReason` 与内存
+ * [subagent-observability §3.3.3] 事件停因事实链：`failure`/
+ * `promptDisposition` 承载失败分类 + 接管三态；`stopReason` 与内存
  * rec.stopReason 同源（写点 = turnStopReasonOf——引擎原值优先，旧引擎无事实时
  * 回落 kind 派生展示词，被接管回合不写）。消费方先读事实字段、缺省回落本值；历史事件
  * 解析按解析词表纪律放行（旧事件只有 stopReason，事实字段缺席）。
@@ -398,16 +388,7 @@ export interface SubagentTurnEndedEvent extends SubagentEventEnvelope { // oe-ex
    * undefined = 无停因可言的回合结束（被接管回合——引擎未执行，§3.3.1 P6 第三形态）。
    */
   stopReason?: SubagentStopReason;
-  /**
-   * [u3 事实字段] 引擎停因原值（值域 = TURN_TERMINAL_STOP_REASONS 三态 stop/error/
-   * aborted；产出方 = u1 判定链接线）。undefined = 引擎停因不可得（迁移期回落事件 /
-   * 被接管回合——引擎未执行无停因）。
-   */
-  engineStopReason?: SubagentStopReason;
-  /**
-   * [u3 事实字段] 失败分类（收尾边沿一次产出，写入后不可替换——§3.3.2 三硬规则；
-   * 结构 = SDK FailureCause 判别联合）。undefined = 无失败发生（成功回合 / 被接管回合）。
-   */
+  
   failure?: FailureCause;
   /**
    * [u3 事实字段] pi 接管三态（started/queued/handled；handled = 本条 prompt 未启动
@@ -468,13 +449,11 @@ export interface SubagentTurnEndedEvent extends SubagentEventEnvelope { // oe-ex
    */
   stderrTeePath?: string;
   /**
-   * [bound 事件退役 2026-12-20] 晚知引擎锚（回合落定时点已知形态）：fork 运行中
-   * 发现 / zcode 回合末回填的 sessionFile / engine / engineHandle 并入本事件
+   * [bound 事件退役 2026-12-20] 晚知会话锚（回合落定时点已知形态）：fork 运行中
+   * 发现的 sessionFile 并入本事件
    * （created 创建期未带时的晚知锚落点；旧 bound 事件已退役）。
    */
   sessionFile?: string;
-  engine?: string;
-  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**
@@ -505,8 +484,6 @@ export interface SubagentSettledEvent extends SubagentEventEnvelope { // oe-exem
    * 发现 / 取消前锚提升），保证终态事件仍可单独给出会话锚。
    */
   sessionFile?: string;
-  engine?: string;
-  engineHandle?: { sessionRef: Record<string, string> };
 }
 
 /**
@@ -614,24 +591,7 @@ export function parseSubagentEventLine(value: unknown): SubagentEvent | null {
     : keyNormalized;
 }
 
-/** engineHandle 值域护栏（未知 JSON 不裸收；sessionRef 值全 string；旧键 eventsPath/
- *  poolKey 读侧忽略——归一产物只留 sessionRef）。 */
-function isEngineHandleLike(v: unknown): v is { sessionRef: Record<string, string> } {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const rec = v as { sessionRef?: unknown };
-  if (typeof rec.sessionRef !== "object" || rec.sessionRef === null || Array.isArray(rec.sessionRef)) return false;
-  for (const entry of Object.values(rec.sessionRef as Record<string, unknown>)) {
-    if (typeof entry !== "string") return false;
-  }
-  return true;
-}
 
-/**
- * [第四代兼容读] 退役 bound 事件归一：旧行字段折算为读侧载体（缺省/坏值归一，
- * 不因旧载荷形状差异炸读）：sessionFile 非 string → ""；engine 非空串 → 缺省 "pi"；
- * engineHandle 形状不合法 → { sessionRef: {} }；reopenGeneration 非数值 → 0
- *（旧键 `epoch` 仍按 C-5 裁决忽略）。
- */
 function normalizeRetiredBoundEvent(event: SubagentEvent): SubagentRetiredBoundEvent {
   const raw = event as unknown as Record<string, unknown>;
   return {
@@ -639,8 +599,6 @@ function normalizeRetiredBoundEvent(event: SubagentEvent): SubagentRetiredBoundE
     seq: event.seq,
     ts: event.ts,
     sessionFile: typeof raw.sessionFile === "string" ? raw.sessionFile : "",
-    engine: typeof raw.engine === "string" && raw.engine.length > 0 ? raw.engine : "pi",
-    engineHandle: isEngineHandleLike(raw.engineHandle) ? raw.engineHandle : { sessionRef: {} },
     reopenGeneration:
       typeof raw.reopenGeneration === "number" && Number.isFinite(raw.reopenGeneration)
         ? raw.reopenGeneration
@@ -790,17 +748,11 @@ export const INITIAL_RECORD_EVENT_FOLD_STATE: SubagentEventFoldState = {
 /** 事件载荷中的锚字段抽取（created / turn-ended / settled 共用；全缺返回 undefined）。 */
 function anchorOfEvent(event: {
   sessionFile?: unknown;
-  engine?: unknown;
-  engineHandle?: unknown;
 }): SubagentEventAnchor | undefined {
   const anchor: SubagentEventAnchor = {
     ...(typeof event.sessionFile === "string" ? { sessionFile: event.sessionFile } : {}),
-    ...(typeof event.engine === "string" ? { engine: event.engine } : {}),
-    ...(isEngineHandleLike(event.engineHandle) ? { engineHandle: event.engineHandle } : {}),
   };
-  return anchor.sessionFile === undefined && anchor.engine === undefined && anchor.engineHandle === undefined
-    ? undefined
-    : anchor;
+  return anchor.sessionFile === undefined ? undefined : anchor;
 }
 
 /** 锚槽位归并（后写覆盖、缺席保旧）。 */
@@ -813,8 +765,6 @@ function mergeAnchor(
   return {
     ...prev,
     ...(next.sessionFile !== undefined ? { sessionFile: next.sessionFile } : {}),
-    ...(next.engine !== undefined ? { engine: next.engine } : {}),
-    ...(next.engineHandle !== undefined ? { engineHandle: next.engineHandle } : {}),
   };
 }
 
@@ -848,8 +798,6 @@ export function applySubagentEvent(
         ...state,
         anchor: mergeAnchor(state.anchor, {
           sessionFile: event.sessionFile,
-          engine: event.engine,
-          engineHandle: event.engineHandle,
         }),
         reopenGeneration: event.reopenGeneration,
         lastSeq: event.seq,

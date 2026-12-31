@@ -68,7 +68,7 @@ export type HostBridgeServerOptions = {
   /** 孙 pi 在 READY 前断连/被撤销（child.ready_failed 事实源） */
   onChildReadyFailed?: (parentProcessInstanceId: string, childProcessInstanceId: string, reason: string) => void
   /** 连接断开/撤销（MF-5：组合根接 dialogQueue.cancelByOrigin + bridge dialog 收尸） */
-  onConnectionClosed?: (processInstanceId: string, bindingKind: 'main' | 'subagent') => void
+  onConnectionClosed?: (processInstanceId: string, bindingKind: 'main' | 'subagent', binding?: Binding) => void
   onLog?: (msg: string, detail?: Record<string, unknown>) => void
 }
 
@@ -411,7 +411,7 @@ export class HostBridgeServer {
     // MF-11：幂等缓存生命周期——断连清理该主体全部条目（settle 已解除大部分，此处
     // 承接在途/异常残留；撤销链路同口）。
     this.router.purgeProcess(conn.processInstanceId)
-    this.onConnectionClosed?.(conn.processInstanceId, conn.binding.kind)
+    this.onConnectionClosed?.(conn.processInstanceId, conn.binding.kind, conn.binding)
   }
 
   /** 撤销主体（进程退出 / 根会话销毁）：关连接 + 清票据 + 结算所有挂起 + 清幂等缓存。 */

@@ -23,14 +23,13 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const PI_CLI_PKG_DIR = path.join(REPO_ROOT, 'packages', 'pi-subagent-cli')
 
 test.describe.configure({ mode: 'serial' })
 
 // 通过后在 stdout 打印 DRAWER_T#_OK（软断言失败 / 硬失败均不打印；acceptance contains 标记）
 test.afterEach(async ({}, testInfo) => {
   if (testInfo.status !== 'passed') return
-  const match = /^(T[1-6])\b/.exec(testInfo.title)
+  const match = /^(T[1-7])\b/.exec(testInfo.title)
   if (match) console.log(`DRAWER_${match[1]}_OK`)
 })
 
@@ -65,20 +64,6 @@ function stripHostEnv(): void {
   }
 }
 
-/**
- * 临时引擎根（L1 manifest 发现）：真实目录 + 子项 symlink 形态（scanEngineRoot 只认
- * Dirent.isDirectory()，直接 symlink 目录会被跳过），提供 pi 引擎 manifest
- * capabilities（conversation=native → runtime 投影 chatCapable=true，与打包态一致）。
- */
-function makeEngineRoots(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-drawer-engines-'))
-  const pkg = path.join(root, 'pi')
-  fs.mkdirSync(pkg, { recursive: true })
-  for (const name of fs.readdirSync(PI_CLI_PKG_DIR)) {
-    fs.symlinkSync(path.join(PI_CLI_PKG_DIR, name), path.join(pkg, name))
-  }
-  return root
-}
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -99,11 +84,9 @@ interface LaunchedDrawerApp { // oe-exempt:20261217:framework:e2e 用例装配�
 
 async function launchDrawerApp(
   responses: unknown[] | Record<string, unknown[]>,
-  opts: { seedDataDir?: (dataDir: string) => void; dataDir?: string } = {},
+  opts: { seedDataDir?: (dataDir: string) => void; dataDir?: string; tps?: number } = {},
 ): Promise<LaunchedDrawerApp> {
   stripHostEnv()
-  const engineRoots = makeEngineRoots()
-  process.env.TAIJI_AGENT_ENGINE_ROOTS = engineRoots
   const dataDir = opts.dataDir ?? makeTempDir('taiji-drawer-data-')
   fs.mkdirSync(path.join(dataDir, 'agent'), { recursive: true })
   // 关掉 auto-rename 的首次启动默认开启（runtime 见 auto-rename-initialized 缺失会创建
@@ -112,14 +95,13 @@ async function launchDrawerApp(
   opts.seedDataDir?.(dataDir)
   const launched = await launchRealApp({
     dataDir,
-    faux: { responses: responses as never, seedEngineConfig: false },
+    faux: { responses: responses as never, tps: opts.tps },
   })
   const cleanup = async (): Promise<void> => {
     try {
       await launched.cleanup()
     } finally {
       rmrf(dataDir)
-      rmrf(engineRoots)
     }
   }
   const port = await waitForRuntime(dataDir, 30_000)
@@ -1225,7 +1207,6 @@ test('T4 Trace 单 block 1 基定位与步进、工具调用面板步进/身份/
     { toolCalls: [
       { name: 'subagent_start', args: { task: 'say sub hello', slug: 't4-worker', model: 'faux/faux-1-b' } },
       { name: 'subagent_start', args: { task: 'slow work', slug: 't4-stopped', model: 'faux/faux-1-c' } },
-      { name: 'subagent_start', args: { task: 'readonly work', slug: 't4-readonly', engine: 'zcode' } },
     ] },
     { text: '派发完成' },
   ]
@@ -1460,7 +1441,7 @@ async function verifySubagentInstancesAndTabs(page: Page, port: number, sessionI
     const reply = await wsRoundTrip(port, { type: 'session.getSubagents', id, payload: { sessionId } }, id, 10_000)
     return (reply.payload?.subagents as Array<Record<string, unknown>> | undefined) ?? []
   }
-  await expect.poll(async () => (await readSubagents()).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(3)
+  await expect.poll(async () => (await readSubagents()).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(2)
   await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-worker')?.status, { timeout: 30_000 }).toBe('idle')
   await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-stopped')?.status, { timeout: 30_000 }).toBe('running')
   // 运行中实例经真实 session.subagentAction(cancel) 停止 → 记录落 interrupted（已停止判据）
@@ -1472,27 +1453,20 @@ async function verifySubagentInstancesAndTabs(page: Page, port: number, sessionI
   }, 't4-cancel', 10_000)
   expect(cancelReply.type, `cancel 应成功：${JSON.stringify(cancelReply).slice(0, 200)}`).not.toBe('error')
   await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-stopped')?.stopReason, { timeout: 30_000 }).toBe('interrupted')
-  await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't4-readonly')?.status, { timeout: 30_000 }).toBe('idle')
   const subRecords = await readSubagents()
   const worker = subRecords.find((r) => r.slug === 't4-worker')
-  expect(worker?.chatCapable, '真实 pi 引擎 manifest 下 chatCapable=true').toBe(true)
   expect(worker?.agent).toBe('general-purpose')
   expect(worker?.stopReason).toBe('stop')
   const stoppedRec = subRecords.find((r) => r.slug === 't4-stopped')
-  expect(stoppedRec?.chatCapable, '已停止实例仍为可续聊类型（chatCapable=true）').toBe(true)
   expect(stoppedRec?.stopReason).toBe('interrupted')
-  const readonlyRec = subRecords.find((r) => r.slug === 't4-readonly')
-  expect(readonlyRec?.chatCapable, 'zcode 非对话引擎 → 只读实例 chatCapable=false').toBe(false)
-  expect(readonlyRec?.engine).toBe('zcode')
 
   // 真实入口：展开第三轮过程聚合 → 三个子代理块（SUBAGENT_TOOL_NAMES 委派 SubagentRow）
   await expandTurnAggregate(page, '3')
   const subBlocks = page.getByTestId('subagent-block')
-  await expect(subBlocks).toHaveCount(3, { timeout: 10_000 })
+  await expect(subBlocks).toHaveCount(2, { timeout: 10_000 })
   const blockTexts = (await subBlocks.allInnerTexts()).join('\n').toLowerCase()
   expect(blockTexts).toContain('t4-worker')
   expect(blockTexts).toContain('t4-stopped')
-  expect(blockTexts).toContain('t4-readonly')
 
   // 点击第一个子代理块 → drawer subagent tab（真实 openSubagent 链）
   await subBlocks.nth(0).click()
@@ -1501,8 +1475,8 @@ async function verifySubagentInstancesAndTabs(page: Page, port: number, sessionI
   await expect(page.getByTestId('drawer-subagent-tab')).toBeVisible({ timeout: 10_000 })
   const subTab = page.getByTestId('drawer-subagent-tab')
 
-  // ① 删除重复面板头（不再渲染 agent/引擎徽标） + 复用 MessageStream
-  expect(await subTab.locator('[data-testid="drawer-subagent-head-agent"], [data-testid="subagent-engine-badge"]').count()).toBe(0)
+  // ① 删除重复面板头（不再渲染 agent 徽标） + 复用 MessageStream
+  expect(await subTab.locator('[data-testid="drawer-subagent-head-agent"]').count()).toBe(0)
   await expect(subTab.getByTestId('message-stream')).toBeVisible({ timeout: 10_000 })
   await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('subagent reply')
   expect(await subTab.getByTestId('message-stream').innerText()).toContain('say sub hello')
@@ -1578,19 +1552,6 @@ async function verifySubagentInstancesAndTabs(page: Page, port: number, sessionI
   await stoppedSend.click()
   await expect(page.getByTestId('toast-container')).toContainText('该子代理已停止', { timeout: 10_000 })
 
-  await subBlocks.nth(2).click()
-  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').count(), { timeout: 10_000 }).toBe(3)
-  await expect(page.getByTestId('drawer-subagent-tab-label-2')).toHaveText('t4-readonly')
-  await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(2).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
-  // 只读实例：无 composer，只有只读行（身份 · 引擎 · 只读说明）
-  expect(await page.getByTestId('drawer-subagent-composer-band').count()).toBe(0)
-  const readonlyRow = page.getByTestId('drawer-subagent-readonly')
-  await expect(readonlyRow).toBeVisible({ timeout: 10_000 })
-  await expect(readonlyRow).toContainText('general-purpose · zcode · 只读 · 子代理为后台任务，无输入区')
-  await expect(subTab.getByTestId('message-stream')).toBeVisible()
-  await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('readonly work')
-
-  // 切换 tab：点第 1 个 tab → 激活并切回其内容
   await page.getByTestId('drawer-subagent-tab-item').nth(0).click()
   await expect.poll(async () => page.getByTestId('drawer-subagent-tab-item').nth(0).getAttribute('data-active'), { timeout: 10_000 }).toBe('true')
   await expect.poll(async () => subTab.getByTestId('message-stream').innerText(), { timeout: 15_000 }).toContain('subagent reply')
@@ -1598,8 +1559,7 @@ async function verifySubagentInstancesAndTabs(page: Page, port: number, sessionI
   await expect(page.getByTestId('subagent-model-trigger')).toContainText(/faux 1 c|faux-1-c/i, { timeout: 10_000 })
   await expect(page.getByTestId('subagent-override-badge')).toBeVisible()
 
-  // ⑥ 关闭所有实例 → 空态（条仍渲染）+「重新打开 <最近关闭的>」恢复
-  for (let remaining = 3; remaining > 0; remaining--) {
+  for (let remaining = 2; remaining > 0; remaining--) {
     await expect.poll(async () => page.getByTestId('drawer-subagent-tab-close').count(), { timeout: 10_000 }).toBe(remaining)
     await page.getByTestId('drawer-subagent-tab-close').first().click()
   }
@@ -2732,6 +2692,100 @@ test('T6 composer 密度聚合与锚点保护、模型弹层规格与交互、�
   } finally {
     // 清理后台任务（避免测试遗留 sleep 进程）
     await killRunningBackgroundTasks(port, sessionIdForCleanup, 't6')
+    listen?.ws.close()
+    await cleanup()
+    rmrf(cwd)
+  }
+})
+
+// ── T7 子代理实时流：task pi stdout → 主 pi bridge sender（串行 chain）→ host-bridge
+// subagent.raw_stdout → runtime SubagentStreamHub tee → WS（subagent.stream_chunk /
+// session.subagentEntriesAppended）→ drawer 实时分帧渲染。faux 全局 tps=10（≈4 chars/token）
+// 把 ≈1219 chars 长回复拉成 ≈30s 流式窗口，而主轮派发 turn 在子代理流结束前收敛——
+// 中间态观察窗确定存在，不靠任何盲等。
+
+const T7_STREAM_UNIT = 'stream-probe-frame '
+const T7_STREAM_TAIL_MARK = 'STREAM-FULLY-DONE'
+
+test('T7 子代理实时流：running 期间 WS 分帧到达、drawer 部分文本先于全文、无降级标记', async () => {
+  test.setTimeout(180_000)
+  const cwd = makeTempDir('taiji-drawer-t7cwd-')
+  const fullText = T7_STREAM_UNIT.repeat(Math.ceil(1200 / T7_STREAM_UNIT.length)) + T7_STREAM_TAIL_MARK
+  const { app, page, port, cleanup } = await launchDrawerApp(
+    {
+      'faux/faux-1': [
+        { toolCalls: [{ name: 'subagent_start', args: { task: 'stream the long reply', slug: 't7-stream', model: 'faux/faux-1-b' } }] },
+        { text: '派发完成' },
+      ],
+      'faux/faux-1-b': [{ text: fullText }],
+    },
+    { tps: 10 },
+  )
+  let listen: { ws: { close: () => void }; events: WsFrame[] } | undefined
+  let sessionIdForCleanup = ''
+  try {
+    await expect(page).toHaveTitle(/太极/)
+    await focusAppWindow(app, page)
+    const { sessionId } = await createSession(port, cwd, 'drawer-t7')
+    sessionIdForCleanup = sessionId
+    await activateSession(page, sessionId, 'drawer-t7')
+    listen = await openListenWs(port, sessionId)
+    await ensureDrawerOpen(page)
+
+    // 主轮（toolCall 派发 + 收尾文本）先行收敛；子代理 faux 流窗口 ≈30s 仍开放
+    await sendMessage(port, sessionId, listen.events, '派发子代理', 't7-m1')
+
+    let rpcSeq = 0
+    const readSubagents = async (): Promise<Array<Record<string, unknown>>> => {
+      const id = `t7-subs-${++rpcSeq}`
+      const reply = await wsRoundTrip(port, { type: 'session.getSubagents', id, payload: { sessionId } }, id, 10_000)
+      return (reply.payload?.subagents as Array<Record<string, unknown>> | undefined) ?? []
+    }
+    // running 判定先落定，后续帧/中间态断言全部处于子代理在途窗口内
+    await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't7-stream')?.status, { timeout: 30_000 }).toBe('running')
+
+    // stdout tee 实时转发：running 期间必有非空 delta 的 stream_chunk（非 turn 末合成）
+    const chunkCount = (): number =>
+      (listen?.events ?? []).filter(
+        (e) => e.type === 'subagent.stream_chunk' && typeof e.payload?.delta === 'string' && (e.payload.delta as string).length > 0,
+      ).length
+    await expect.poll(chunkCount, { timeout: 30_000 }).toBeGreaterThan(0)
+    const chunkFrames = (listen?.events ?? []).filter((e) => e.type === 'subagent.stream_chunk')
+    expect(String(chunkFrames[0]?.payload?.sessionId), 'stream_chunk 应挂在 subagent: 虚拟会话 id').toMatch(/^subagent:/)
+    expect((await readSubagents()).find((r) => r.slug === 't7-stream')?.status, '抽帧时子代理应仍在途').toBe('running')
+
+    // drawer 实时分帧：展开过程聚合 → 子代理块 → 子代理 tab message-stream
+    await expandTurnAggregate(page, '1')
+    const subBlocks = page.getByTestId('subagent-block')
+    await expect(subBlocks).toHaveCount(1, { timeout: 10_000 })
+    await subBlocks.click()
+    await expect(page.getByTestId('drawer-tab-subagent')).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+    const liveStream = page.getByTestId('drawer-subagent-tab').getByTestId('message-stream')
+    await expect(liveStream).toBeVisible({ timeout: 10_000 })
+
+    // 实时性核心断言（条件轮询 + deadline，非盲等）：首标记已渲染而尾哨未到 = 全文到达前
+    // 已有分帧内容上屏；随后尾哨到达 = run 收敛全文完整
+    let sawPartial = false
+    const partialDeadline = Date.now() + 30_000
+    for (;;) {
+      const text = await liveStream.innerText().catch(() => '')
+      const hasFull = text.includes(T7_STREAM_TAIL_MARK)
+      if (!hasFull && text.includes(T7_STREAM_UNIT.trim())) sawPartial = true
+      if (hasFull || Date.now() > partialDeadline) break
+      await page.waitForTimeout(150)
+    }
+    expect(sawPartial, '全文到达前应至少观测到一次部分文本（实时分帧，非 turn 末一次性上屏）').toBe(true)
+    await expect(liveStream).toContainText(T7_STREAM_TAIL_MARK, { timeout: 30_000 })
+
+    // 收敛终态：子代理 idle、主会话侧消息终态 entriesAppended 至少 1 帧、无降级标记
+    await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't7-stream')?.status, { timeout: 30_000 }).toBe('idle')
+    const appended = (listen?.events ?? []).filter((e) => e.type === 'session.subagentEntriesAppended')
+    expect(appended.length, '消息终态应推 session.subagentEntriesAppended').toBeGreaterThan(0)
+    expect(String(appended[0]?.payload?.sessionId), 'entriesAppended.sessionId 应为主会话 id').toBe(sessionId)
+    expect((listen?.events ?? []).filter((e) => e.type === 'session.subagentStreamDegraded').length, '正常收敛不应产生 tee 放弃降级广播').toBe(0)
+    expect((listen?.events ?? []).filter((e) => e.type === 'session.subagentStreamResync').length, '正常收敛不应产生 resync 重同步广播').toBe(0)
+  } finally {
+    await killRunningBackgroundTasks(port, sessionIdForCleanup, 't7')
     listen?.ws.close()
     await cleanup()
     rmrf(cwd)

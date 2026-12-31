@@ -70,20 +70,8 @@
 
 
     <template v-else>
-      <!-- 运行中 coarse 提示（U4 D7）：非 pi 引擎 running 任务不支持实时流，如实提示不伪造流。
-           pi 任务恒不出现（D5：undefined 缺省映射为 pi）。 -->
-      <div
-        v-if="coarseHintVisible"
-        class="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-surface-2 px-3.5 py-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
-        data-testid="subagent-coarse-hint"
-      >
-        <Clock class="size-3 shrink-0 opacity-70" />
-        <span>{{ t('panel.sideDrawer.subagentCoarseHint', { engine: coarseHintEngine }) }}</span>
-      </div>
-
       <!-- 错误态：历史加载失败（fail-fast，提供重试入口，不阻塞主对话流）——
-           StateBlock error 档（图标 danger 60% + 标题 fg + 说明 dim + ghost 重试）；
-           outcome 摘要为附属信息行保留在块外（A8：详情页永不白屏；替换清单留痕） -->
+           StateBlock error 档（图标 danger 60% + 标题 fg + 说明 dim + ghost 重试） -->
       <div v-if="loadError" class="flex min-h-0 flex-1 flex-col" data-testid="drawer-subagent-error">
         <EmptyState
           :icon="AlertCircle"
@@ -96,11 +84,6 @@
             {{ t('panel.sideDrawer.subagentRetry') }}
           </Button>
         </EmptyState>
-        <p
-          v-if="outcomeSummaryText"
-          class="break-words px-[var(--panel-pad)] pb-2 text-center text-[length:var(--text-2xs)] text-neutral-mid"
-          data-testid="subagent-outcome-summary"
-        >{{ outcomeSummaryText }}</p>
       </div>
 
       <!-- 对话流：复用 MessageStream（D3 硬约束，禁止重建任何 turn/block/thinking/markdown 渲染）。
@@ -111,9 +94,9 @@
         :session-id="activeTab"
       />
 
-      <!-- 已停诊断行（G9/F21）：已停 chatCapable 实例仍挂 composer（停发门在 lane.send，
-           发送被拒 toast 是唯一反馈），停因/轮回执失败诊断随只读行 v-else 分支不可达——
-           composer 带上方补一行紧凑诊断（数据源同源 useSubagentChannel，不新建通路）。 -->
+      <!-- 已停诊断行（G9/F21）：已停实例仍挂 composer（停发门在 lane.send，
+           发送被拒 toast 是唯一反馈），停因/轮回执失败诊断在 composer 带上方
+           补一行紧凑诊断（数据源同源 useSubagentChannel，不新建通路）。 -->
       <div
         v-if="composerVisible && channelStopped"
         class="flex shrink-0 flex-wrap items-center gap-x-1.5 px-3.5 pb-2 text-[length:var(--text-2xs)] text-neutral-mid"
@@ -131,19 +114,13 @@
     <template v-if="activeTab !== null && composerVisible" #composer>
       <Composer :session-id="activeTab" :show-btw="false" subagent />
     </template>
-    <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true）不渲染
-         composer；已停止但 chatCapable 的实例保留 composer（诊断走上方已停诊断行），
-         发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
-    <template v-else-if="activeTab !== null" #statusBand>
-      <SubagentChannelStats :session-id="activeTab" />
-    </template>
   </ConversationPane>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertCircle, Bot, Clock } from '@lucide/vue'
+import { AlertCircle, Bot } from '@lucide/vue'
 import { Button, EmptyState, HoverCopy } from '@taiji/ui'
 import { useSubagentSelection } from '@taiji/core/domain/drawer'
 import {
@@ -156,10 +133,8 @@ import type { Subagent } from '@taiji/shared'
 import MessageStream from './MessageStream.vue'
 import Composer from './Composer.vue'
 import ConversationPane from './shared/ConversationPane.vue'
-import SubagentChannelStats from './SubagentChannelStats.vue'
 import SubagentChannelDiagnostics from './SubagentChannelDiagnostics.vue'
 import { isSubagentComposerEligible, isSubagentStopped } from '@/composables/panel/subagent-composer-lane'
-import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 // u6.1 chat facet 收尾：对话流数据编排（chat store ops 范围消费）下沉 composable，
 // 组件只保留 readers 范围消费
 import { useSubagentTabData } from '@/composables/panel/useSubagentTabData'
@@ -195,13 +170,12 @@ const chatMeta = computed<Subagent | null>(() => {
   return record ?? null
 })
 
-/** 当前选中 subagent 的子代理＝chatMeta（对话流加载 / coarse 提示 / 回填桥消费键） */
+/** 当前选中 subagent 的子代理＝chatMeta（对话流加载 / 已停诊断行消费键） */
 const currentRecord = chatMeta
 
-// 对话流数据编排（loadError 兜底态 + 加载/停止；recordEngine 供 coarse 提示与兜底判断复用）
-const { loadError, loadSubagentData, stopSubagentStream, recordEngine } = useSubagentTabData({
+// 对话流数据编排（loadError 兜底态 + 加载/停止）
+const { loadError, loadSubagentData, stopSubagentStream } = useSubagentTabData({
   currentRecord,
-  noOutcomeText: () => t('panel.sideDrawer.subagentNoOutcome'),
 })
 
 // ── drawer 二级 tab 编排（subagent-detail-tabs 2026-10-15）：状态在 store per-session
@@ -232,39 +206,11 @@ function subagentItemAttrs(item: { key: string }): Record<string, string> {
   }
 }
 
-/**
- * 运行中 coarse 提示可见性（U4 D7）：非 pi 引擎 + 任务真在跑（窄口径同
- * isStreamingSubagent：running 且无轮终 result、非 resumable）。pi 恒 false（D5）。
- */
-const coarseHintVisible = computed<boolean>(() => {
-  const record = currentRecord.value
-  if (!record || recordEngine(record) === DEFAULT_ENGINE_ID) return false
-  return subagentStore.isStreamingSubagent(extractMainSessionId(activeTab.value ?? ''), record.subagentId)
-})
-
-/** coarse 提示的引擎名（可见时 record.engine 恒非空非 pi） */
-const coarseHintEngine = computed<string>(() => {
-  const record = currentRecord.value
-  return record ? recordEngine(record) : DEFAULT_ENGINE_ID
-})
-
-/**
- * 加载失败时的 outcome 摘要文案（A8 不白屏）：非 pi 子代理且有 result/error 时
- * 在错误态面板中展示，详情页至少有任务结果可读。优先级 result（终态全文）>
- * error（终态失败事实）> lastTurn.result（轮终摘要回落）。
- */
-const outcomeSummaryText = computed<string | null>(() => {
-  const record = currentRecord.value
-  if (!record || recordEngine(record) === DEFAULT_ENGINE_ID) return null
-  const outcome = record.result ?? record.error ?? record.lastTurn?.result
-  return outcome !== undefined ? outcome : null
-})
-
 /** composer 可见性（判据单点在 subagent-composer-lane.isSubagentComposerEligible；
- *  已停止 chatCapable 实例保留 composer——停发门在 lane.send，诊断由上方已停诊断行承接） */
-const composerVisible = computed(() => isSubagentComposerEligible(activeTab.value, currentRecord.value))
+ *  已停止实例保留 composer——停发门在 lane.send，诊断由上方已停诊断行承接） */
+const composerVisible = computed(() => isSubagentComposerEligible(activeTab.value))
 
-/** 已停止判据（G9/F21 停发门同源 judge）：已停 chatCapable 实例在 composer 带上方渲染已停诊断行 */
+/** 已停止判据（G9/F21 停发门同源 judge）：已停实例在 composer 带上方渲染已停诊断行 */
 const channelStopped = computed(() => isSubagentStopped(currentRecord.value))
 
 /** selectedSubagentId 变化：停旧订阅 + 加载新数据（immediate 覆盖 onMounted 首次加载） */
@@ -275,34 +221,6 @@ watch(
     if (vid) void loadSubagentData(vid)
   },
   { immediate: true },
-)
-
-/**
- * 非 pi 终态回填桥（D2）：
- * 非 pi 引擎无实时流通道，运行中打开的 tab 内容停在打开时刻——子代理跨越收尾
- * （running → 非 running）时重新拉取一次，对话流自动收敛到完整内容。四检查：
- * cur/prev 任一 null（未选中）跳过；vid 或 subId 变化 = 切换 subagent
- * 跳过（新 vid 由上方 activeTab watch 负责）；仅 running → 非 running 跨越
- * 触发（打开时已收尾由首次拉取覆盖）；pi 引擎跳过（D5 零变化）。
- * [U8b 两态判据核对] 占用两态下 settle 写 idle——running → idle 即收尾跨越，本判据
- * 无需改动即正确触发（idle → running 续轮走 pi 实时流 / 非 pi coarse 轮终再跨越，
- * 与旧 closed → running 复活行为一致）；legacy 五值同落非 running 半边，兼容不破。
- */
-watch(
-  () => {
-    const vid = activeTab.value
-    const record = currentRecord.value
-    if (!vid || !record) return null
-    return { vid, subId: record.subagentId, status: record.status }
-  },
-  (cur, prev) => {
-    if (!cur || !prev) return
-    if (cur.vid !== prev.vid || cur.subId !== prev.subId) return
-    if (prev.status !== 'running' || cur.status === 'running') return
-    const record = currentRecord.value
-    if (!record || recordEngine(record) === DEFAULT_ENGINE_ID) return
-    void loadSubagentData(cur.vid)
-  },
 )
 
 onBeforeUnmount(() => {

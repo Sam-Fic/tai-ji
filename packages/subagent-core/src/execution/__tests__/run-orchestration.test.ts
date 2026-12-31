@@ -37,9 +37,15 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../
 const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
 
 import { ModelConfigService } from "../assembly/model-config-service.ts";
+import type { AgentConfig } from "../assembly/model-resolver.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
-import { withWorktreeCwd } from "../service/run-orchestration.ts";
+import {
+  RunOrchestration,
+  type RunOrchestrationDeps,
+  withWorktreeCwd,
+} from "../service/run-orchestration.ts";
+import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { SubagentService } from "../subagent-service.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
 import { makePi } from "./helpers/pi-mock.ts";
@@ -265,5 +271,80 @@ describe("taskSpecWithModel（thinkingLevel 携带：解析产物进执行通道
   it("无解析档位 → 不携带键（不动原值——引擎走自身缺省解析）", () => {
     const spec = specOf({ task: "t", slug: "s" }, "p/m", undefined);
     expect("thinkingLevel" in spec).toBe(false);
+  });
+});
+
+// ── stampModelSourceOnRecordOpts：chat 直派 modelSource 盖章（explicit > frontmatter > default）──
+// 经 executeViaEngine 公开路径直测（private 盖章方法的唯一消费点），判据与 workflow 域
+// resolveWorkflowModelSource 同构：agentConfig.model 在场时 resolveModel 三层解析把
+// frontmatter 模型写进 record.model，来源标注不得降级 default。盖章产物经
+// createRegisteredRecord 的 recordOpts 捕获断言（下游链路全 stub，零 spawn 零落盘）。
+
+describe("executeViaEngine modelSource 盖章（chat 直派 explicit > frontmatter > default）", () => {
+  function orchCapturingRecordOpts(): { orch: RunOrchestration; captured: { value?: ExecuteOptions } } {
+    const record = createSubagentState("sa-stamp-src", {
+      agent: "general-purpose",
+      task: "stamp source",
+      slug: "stamp-source",
+      startedAt: Date.now(),
+      depth: 0,
+      controller: new AbortController(),
+    });
+    const captured: { value?: ExecuteOptions } = {};
+    const deps: RunOrchestrationDeps = {
+      assertReady: () => {},
+      getStore: () => ({}) as never,
+      getModelService: () => ({}) as never,
+      getCwd: () => "/tmp/stamp-src",
+      getWorktreeManager: () => ({}) as never,
+      getNotifyHost: () => ({ emitPendingRegisterForRecord: () => {} }) as never,
+      getPool: () => ({}) as never,
+      getMainSessionId: () => null,
+      getExecNesting: () => ({ current: () => undefined }) as never,
+      resolveIdentity: async (_opts, pre) => ({
+        agent: pre?.agent ?? "general-purpose",
+        agentConfig: pre?.agentConfig,
+        resolved: { model: undefined, thinkingLevel: undefined },
+      }),
+      getRunnerPort: () => ({}) as never,
+      getUiRequestHandler: () => undefined,
+      getHostBridgeCallbacks: () => ({}) as never,
+      getSendRawStdout: () => undefined,
+      createRegisteredRecord: async (_identity, opts) => {
+        captured.value = opts;
+        return record;
+      },
+      buildEarlyFailedHandle: (rec) => ({ subagentId: rec.id }) as never,
+      finalizeRecord: async () => {},
+      finalizeFailed: async () => ({}) as never,
+      finalizeAborted: async () => ({}) as never,
+      startFirstChatTurn: () => {},
+    };
+    return { orch: new RunOrchestration(deps), captured };
+  }
+
+  async function stampedSource(
+    opts: ExecuteOptions,
+    agentConfig?: AgentConfig,
+  ): Promise<string | undefined> {
+    const { orch, captured } = orchCapturingRecordOpts();
+    await orch.executeViaEngine(opts, { agent: "general-purpose", agentConfig });
+    return captured.value?.modelSource;
+  }
+
+  it("agentConfig.model 在场 + 调用无显式 model → frontmatter（不降级 default）", async () => {
+    expect(await stampedSource({ task: "t", slug: "s" }, { name: "stamp-src", systemPrompt: "", model: "p/front-m" })).toBe("frontmatter");
+  });
+
+  it("调用显式 model → explicit（优先于 agentConfig.model）", async () => {
+    expect(await stampedSource({ task: "t", slug: "s", model: "p/explicit-m" }, { name: "stamp-src", systemPrompt: "", model: "p/front-m" })).toBe("explicit");
+  });
+
+  it("两者皆缺 → default", async () => {
+    expect(await stampedSource({ task: "t", slug: "s" }, undefined)).toBe("default");
+  });
+
+  it("opts 已带 modelSource（上游标注）→ 原样保留不覆写", async () => {
+    expect(await stampedSource({ task: "t", slug: "s", modelSource: "preference" }, { name: "stamp-src", systemPrompt: "", model: "p/front-m" })).toBe("preference");
   });
 });

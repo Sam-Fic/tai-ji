@@ -68,6 +68,7 @@ async function walk(dir) {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) {
       const rel = relative(root, path).split(sep).join('/')
+      // resources/extensions 与 resources/engines 均为 bundle 构建产物目录（gitignored）：跳过本地旧构建残留
       if (rel === 'apps/electron/resources/extensions' || rel === 'apps/electron/resources/engines') continue
       out.push(...await walk(path))
     } else if (/\.(ts|js|mjs)$/.test(entry.name) && !/__(tests|test)__|\.test\.|\/test\//.test(path)) {

@@ -259,12 +259,6 @@ describe("mock-domains", () => {
       expect(await session.getSubagents('other')).toEqual({ subagents: [], oversize: undefined, found: true })
       expect(await session.getSubagentHistory('s1', 'a1')).toEqual([])
 
-      // [G4 锚定补齐] 缺失成员 stub：引擎配置视图 / 默认引擎回执回显
-      //（engineModels/engineDefaults = engine-provider-unification D5 扩展键，mock 层空表/空偏好）
-      expect(await session.getSubagentEngineConfig()).toEqual({ engines: [], defaultEngine: '', engineModels: {}, engineDefaults: {} })
-      expect(await session.setSubagentDefaultEngine('eng-x')).toEqual({ engineId: 'eng-x' })
-      // D5 per-engine 默认模型写入：回执 = 请求值回显（setSubagentDefaultEngine mock 同模式）
-      expect(await session.setSubagentEngineDefaultModel('eng-x', 'prov-a/m-1')).toEqual({ engineId: 'eng-x', modelRef: 'prov-a/m-1' })
       // workflowAction next 域四动词 stub resolve（stop/discard/resume/setModel）
       await expect(session.workflowAction('s3', 'stop', 'r1')).resolves.toBeUndefined()
       await expect(session.subagentAction('s3', 'message', { text: 'hi' })).resolves.toBeUndefined()
@@ -1122,7 +1116,7 @@ describe("mock-settings-system-fields", () => {
 
   describe('mock usage 域（[C3] getUsageAnalysis fixture 含 statsRows）', () => {
     it('statsRows 返回两日 × 两模型对比行（演示链路完整），带工具计数与四维 token', async () => {
-      const r = await usage.getUsageAnalysis({ rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] })
+      const r = await usage.getUsageAnalysis({ rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow'] })
       expect(r.statsRows).toHaveLength(3)
       expect(r.statsRows.map((x) => `${x.date}|${x.provider}/${x.model}`)).toEqual([
         '2026-09-23|anthropic/claude-sonnet-4.5',
@@ -1263,8 +1257,7 @@ describe("run-send-stream", () => {
         .filter((m) => m.type === 'message.text_delta')
         .map((m) => (m.payload as { delta: string }).delta)
         .join('')
-      // 表头 + 分隔行 + 数据行齐全（GFM 表格三要素，缺一 markdown-it 不建表）
-      expect(text).toContain('| 维度 | pi | zcode | 风险 |')
+      expect(text).toContain('| 维度 | pi | codex | 风险 |')
       expect(text).toContain('| --- | --- | --- | --- |')
       expect(text).toContain('| 报告目录 |')
       expect(text).toContain('| 参数面 |')

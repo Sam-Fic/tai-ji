@@ -1316,7 +1316,7 @@
   },
   {
     "id": "PS-69",
-    "claim": "CLI --model 模式串的档位后缀（'id:level'）严格解析：非法后缀 = 解析失败报错。parseModelPattern 对无法识别的 :level 后缀按 allowInvalidThinkingLevelFallback 分叉——缺省（?? true，仅 scope/模糊匹配模式走）剥后缀按前缀递归匹配并 warn；严格模式（false）把非法后缀按模型 id 一部分处理，返回 model:undefined → resolveCliModel 各 fallback 全部落空，收敛为 error 'Model ... not found' → main.js 打印 Error 后 process.exit(1)（子进程退出码 1）。pi-subagent-cli spawn 链 thinkingLevel 原样透传进 --model 后缀（无白名单收窄）正依赖此语义：非法档位显式失败（spawn run 失败可见）而非静默降级为「没指定」。pi 升级时重验：:185 缺省值是否仍 ?? true、:383/:419 严格调用点是否仍传 false——若 CLI 链改用缺省放宽，非法档位将从显式失败静默变为剥后缀降级",
+    "claim": "CLI --model 模式串的档位后缀（'id:level'）严格解析：非法后缀 = 解析失败报错。parseModelPattern 对无法识别的 :level 后缀按 allowInvalidThinkingLevelFallback 分叉——缺省（?? true，仅 scope/模糊匹配模式走）剥后缀按前缀递归匹配并 warn；严格模式（false）把非法后缀按模型 id 一部分处理，返回 model:undefined → resolveCliModel 各 fallback 全部落空，收敛为 error 'Model ... not found' → main.js 打印 Error 后 process.exit(1)（子进程退出码 1）。task pi spawn 链（subagent-core pi runner）thinkingLevel 原样透传进 --model 后缀（无白名单收窄）正依赖此语义：非法档位显式失败（spawn run 失败可见）而非静默降级为「没指定」。pi 升级时重验：:185 缺省值是否仍 ?? true、:383/:419 严格调用点是否仍传 false——若 CLI 链改用缺省放宽，非法档位将从显式失败静默变为剥后缀降级",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -1333,7 +1333,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方 = pi-subagent-cli spawn 链：packages/pi-subagent-cli/src/spawn-runner.ts runSpawnOnce 档位透传注释（[pi 锚点] 块）+ packages/pi-rpc/src/spawn-args.ts buildPiSubagentSpawnArgs（:222-227 --model 后缀改写）。pi 升级时人工重验 model-resolver.js :185 缺省值与 :383/:419 严格实参；无独立单测探针——非法后缀的承重行为是真实 CLI 子进程报错退出（e2e 面），单测层直调 resolveCliModel 需 stub modelRuntime，收益低【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+      "note": "消费方 = task pi spawn 链：packages/subagent-core/src/execution/pi/runner/spawn-runner.ts resolveThinkingLevel 档位透传 + packages/pi-rpc/src/spawn-args.ts buildPiSubagentSpawnArgs（--model 后缀改写）。pi 升级时人工重验 model-resolver.js :185 缺省值与 :383/:419 严格实参；无独立单测探针——非法后缀的承重行为是真实 CLI 子进程报错退出（e2e 面），单测层直调 resolveCliModel 需 stub modelRuntime，收益低【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1609,7 +1609,7 @@
   },
   {
     "id": "PS-75",
-    "claim": "setModel 凭据门控失败词形封闭：checkAuth 不过恒抛模板串 `No API key for ${provider}/${id}`，该错误经 rpc-mode 外层 catch 以 response success:false + error 原文到达子进程 stdout——pi-subagent-cli classifySetModelFailure 以 startsWith(\"No API key\") 分型 credential-missing（packages/pi-subagent-cli/src/control-responses.ts:149）。词形漂移 = 该分型错位落 readback-failed 残余兜底型，宿主凭据缺失处置链（校验型失败不写覆盖记账、§7.5 凭据行）失效",
+    "claim": "setModel 凭据门控失败词形封闭：checkAuth 不过恒抛模板串 `No API key for ${provider}/${id}`，该错误经 rpc-mode 外层 catch 以 response success:false + error 原文到达子进程 stdout——pi runner 的 classifySetModelFailure 以 startsWith(\"No API key\") 分型 credential-missing（packages/subagent-core/src/execution/pi/runner/control-responses.ts classifySetModelFailure）。词形漂移 = 该分型错位落 readback-failed 残余兜底型，宿主凭据缺失处置链（校验型失败不写覆盖记账、§7.5 凭据行）失效",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -1620,7 +1620,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方：pi-subagent-cli setModel 转发错误三型封闭映射 classifySetModelFailure（control-responses.ts:146-151，头注回指本条）——`Model not found`（快照型，PS-41）与 `No API key`（凭据型）两前缀之外的残余消息按 readback-failed 归类。pi 升级时重验：agent-session.js setModel 的 throw 词形是否仍为 `No API key for <provider>/<id>`（grep dist）；词形变化须同步改 classifySetModelFailure 的分型前缀"
+      "note": "消费方：pi runner setModel 转发错误三型封闭映射 classifySetModelFailure（packages/subagent-core/src/execution/pi/runner/control-responses.ts）——`Model not found`（快照型，PS-41）与 `No API key`（凭据型）两前缀之外的残余消息按 readback-failed 归类。pi 升级时重验：agent-session.js setModel 的 throw 词形是否仍为 `No API key for <provider>/<id>`（grep dist）；词形变化须同步改 classifySetModelFailure 的分型前缀"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1735,7 +1735,7 @@
   },
   {
     "id": "PS-81",
-    "claim": "prompt response 是唯一成功回执：pi-coding-agent `modes/rpc/rpc-mode.js` `case \"prompt\"` 中 `success(id, \"prompt\", { disposition })` 的唯一发送点在 `session.prompt(...)` 的 `preflightResult` 回调内（回调先置 `preflightSucceeded = true`），`.catch` 仅在 `!preflightSucceeded` 时 `output(error(id, \"prompt\", e.message))`——已受理后的异常不改写回执形状；`core/agent-session.js` 的 `prompt(text, options)` 预检调用点全集 = `handled`（扩展命令接管 / input handler 短路，2 处）/ `queued`（流式中排队）/ `started`（起轮前，先于 `_runAgentPrompt`），三态均表示 pi 已受理，不是失败分型。taiji 消费方 = `packages/pi-subagent-cli/src/prompt-ack.ts`（零输出看门狗只等 prompt response；stdout 活性只取消计时器不结算，disposition 收窄值域与三态语义整体承重于本断言）",
+    "claim": "prompt response 是唯一成功回执：pi-coding-agent `modes/rpc/rpc-mode.js` `case \"prompt\"` 中 `success(id, \"prompt\", { disposition })` 的唯一发送点在 `session.prompt(...)` 的 `preflightResult` 回调内（回调先置 `preflightSucceeded = true`），`.catch` 仅在 `!preflightSucceeded` 时 `output(error(id, \"prompt\", e.message))`——已受理后的异常不改写回执形状；`core/agent-session.js` 的 `prompt(text, options)` 预检调用点全集 = `handled`（扩展命令接管 / input handler 短路，2 处）/ `queued`（流式中排队）/ `started`（起轮前，先于 `_runAgentPrompt`），三态均表示 pi 已受理，不是失败分型。taiji 消费方 = `packages/subagent-core/src/execution/pi/runner/prompt-ack.ts`（零输出看门狗只等 prompt response；stdout 活性只取消计时器不结算，disposition 收窄值域与三态语义整体承重于本断言）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2627,7 +2627,7 @@
   },
   {
     "id": "PS-120",
-    "claim": "pi RPC 模式把 session 事件全量原样转发 stdout：rpc-mode rebindSession 内 session.subscribe((event) => output(toJsonEvent(event)))——订阅先于 bindExtensions（session_start 处理器 append 的 entry 事件也达客户端）；toJsonEvent 对非 message_update 事件原样透传。扩展 appendEntry（ExtensionContext API）同步 appendCustomEntry 落盘后 _emit({type:'entry_appended', entry})——因此扩展写的 custom entry（含 pending:register/unregister）以 entry_appended 事件形态出现在引擎侧 stdout pump 可消费的事件流上。taiji 消费：pi-subagent-cli 引擎收割门（pending-hold）以 entry_appended(pending:register/unregister) 维护 bash 后台任务在册集合，裁决 agent_settled 后是否挂起收割——该转发语义是收割门正确性承重面，pi 升级若改变 RPC 转发词表/过滤（如过滤 custom entry 或 entry_appended 事件）则挂起门静默失效（退化为旧「settle 即收割」行为，通知丢失回归）",
+    "claim": "pi RPC 模式把 session 事件全量原样转发 stdout：rpc-mode rebindSession 内 session.subscribe((event) => output(toJsonEvent(event)))——订阅先于 bindExtensions（session_start 处理器 append 的 entry 事件也达客户端）；toJsonEvent 对非 message_update 事件原样透传。扩展 appendEntry（ExtensionContext API）同步 appendCustomEntry 落盘后 _emit({type:'entry_appended', entry})——因此扩展写的 custom entry（含 pending:register/unregister）以 entry_appended 事件形态出现在引擎侧 stdout pump 可消费的事件流上。taiji 消费：pi runner 收割门（spawn-run-pump pending-hold）以 entry_appended(pending:register/unregister) 维护 bash 后台任务在册集合，裁决 agent_settled 后是否挂起收割——该转发语义是收割门正确性承重面，pi 升级若改变 RPC 转发词表/过滤（如过滤 custom entry 或 entry_appended 事件）则挂起门静默失效（退化为旧「settle 即收割」行为，通知丢失回归）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2638,7 +2638,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "收割门承重面观察位：pi-subagent-cli spawn-run-pump applyPendingEntryEvent 消费 entry_appended(pending:*) 维护 bashPendingTaskIds（单测 run-spawn.test.ts pending-hold 组锁定事件→集合→收割门全链）；pi 升级若改变 RPC stdout 转发词表（过滤 custom entry 或 entry_appended 事件），挂起门静默失效退化为旧 settle 即收割行为——升级重验项 = protocol-bin-e2e + run-spawn pending-hold 组"
+      "note": "收割门承重面观察位：subagent-core spawn-run-pump applyPendingEntryEvent 消费 entry_appended(pending:*) 维护 bashPendingTaskIds（单测 packages/subagent-core/src/execution/__tests__/pending-hold-session-projection.test.ts 的 case-r3-04 pending-hold 投影门组）；pi 升级若改变 RPC stdout 转发词表（过滤 custom entry 或 entry_appended 事件），挂起门静默失效退化为旧 settle 即收割行为——升级重验项 = pending-hold 相关测试组"
     },
     "verifiedWith": "1.8.0"
   }

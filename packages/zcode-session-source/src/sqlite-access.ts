@@ -24,7 +24,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { ZCODE_HOST_DB_SUFFIX, ZCODE_ISOLATED_DB_SEGMENTS } from '@zhushanwen/subagent-engine-sdk'
+import { ZCODE_HOST_DB_SUFFIX, ZCODE_ISOLATED_DB_SEGMENTS } from './db-path.ts'
 
 import { openWithRecovery, type RecoveryLevel } from './recovery.ts'
 import type { SqliteDb } from './sqlite-driver.ts'

@@ -53,8 +53,7 @@
     "packages/runtime/src/transport/__tests__/server.test.ts",
     "packages/shared/src/__tests__/artifact-bridge.test.ts",
     "packages/ui/src/features/artifact/__tests__/ArtifactPaneLocate.test.ts",
-    "extensions/taiji/host-bridge/src/__tests__/merged-tool-surface.test.ts",
-    "extensions/taiji/host-bridge/src/__tests__/merge-parity.test.ts"
+    "extensions/taiji/host-bridge/src/__tests__/merged-tool-surface.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/transport/__tests__/server.test.ts": [

@@ -25,14 +25,8 @@
 // 壳构造）。引擎转发（engineSetModel）的接线通道由生产装配注入真实通道（壳侧：
 // EnginePort.setModel 协议转发，见 subagent-service.setModel 装配段）。
 
-import type {
-  ModelRef,
-  SetModelErrorCode,
-  SetModelParams,
-  SetModelResult,
-} from "@zhushanwen/subagent-engine-sdk";
-
-import { SET_MODEL_ERROR_CODES } from "@zhushanwen/subagent-engine-sdk";
+import type { ModelRef } from "../pi/types.ts";
+import type { SetModelForwardOutcome } from "../pi/runner/control-responses.ts";
 
 import { toErrorMessage } from "../../core/error-message.ts";
 import { getLogger } from "../../core/logger.ts";
@@ -40,7 +34,7 @@ import { assertModelInCatalog } from "../../shared/model-catalog.ts";
 
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { AgentConfig, ModelInfo } from "../assembly/model-resolver.ts";
-import type { EnginePort } from "../engine/port.ts";
+import type { PiRunnerPort } from "../pi/port.ts";
 import { hasLiveProcessHandle } from "../lifecycle/lifecycle-predicates.ts";
 import type { SubagentState, ModelOverride } from "../domain/subagent-model.ts";
 
@@ -48,20 +42,16 @@ import type { SubagentState, ModelOverride } from "../domain/subagent-model.ts";
 // 应答契约（§7.1 两型 + 错误应答 / run 级聚合）
 // ============================================================
 
-/**
- * chat 域 setModel 应答（§7.1 chat 域两型 + §7.5 错误规格行的应答形态）：
- * - `effective`：已生效型——引擎命令成功且回读到手，携带生效模型 ref + 生效
- *   thinking 档位（§6.4：生效值只进应答回执与前端展示，不进覆盖记录）。
- * - `recorded`：已记录型——无活进程 / 竞态窗口内退出 / 引擎不支持热切转记录；
- *   携带提示性文案，**不携带档位值**（无回读源，档位将由下次解析按现役候选链
- *   对新模型推导，预告值必然是猜测）。
- * - `error`：错误应答——快照型与回读失败（已写 + 错误应答，errorCode 携带引擎
- *   分型）/ 凭据漂移窗口（校验型失败处置，不写）。生效值未知如实报，不虚构。
- */
+export type ChatSetModelReplyErrorCode =
+  | "engine_model_not_in_snapshot"
+  | "engine_credential_missing"
+  | "engine_state_readback_failed";
+
+
 export type ChatSetModelReply =
   | { kind: "effective"; effectiveModel: ModelRef; effectiveThinkingLevel: string }
   | { kind: "recorded"; notice: string }
-  | { kind: "error"; errorCode?: SetModelErrorCode; message: string };
+  | { kind: "error"; errorCode?: ChatSetModelReplyErrorCode; message: string };
 
 /**
  * setModel 总应答。`error` scope = 校验型失败（两域共用——ref 非法 / 目录无此模型 /
@@ -110,21 +100,8 @@ export interface ModelSwitchDeps { // oe-exempt:20261006:framework:setModel 编�
  * 「持久化缺失而内存生效」的双介质状态（dmg-r1-10）。
  */
 readonly markModelOverride: (record: SubagentState, override: ModelOverride) => boolean;
-  /** chat 域目标引擎解析（与派发链同一路由裁决——resolveRoundEnginePort 同款形态）。 */
-  readonly resolveEnginePort: (record: Pick<SubagentState, "engine" | "engineHandle" | "id">) => EnginePort;
-  /**
-   * 引擎 setModel 转发通道（签名 = SDK SetModelParams→SetModelResult）。生产实装 =
-   * EnginePort.setModel 协议转发（U3 实装的可选能力部分——manifest capabilities.setModel
-   * = 'native' 条件挂方法）；capability 非 'native' 的引擎在步骤②预检即被拦截，
-   * 本通道只承接 native 引擎。
-   */
-  readonly engineSetModel: (port: EnginePort, params: SetModelParams) => Promise<SetModelResult>;
-  /**
-   * 「进程已退出」判别（§7.3 竞态窗口：引擎转发期间子进程退出 → 宿主转纯记录
-   * 路径）。U3 应答形态定形后接线；缺省判别生产装配注入恒 false 的保守桩
-   *（判别 miss 时按错误应答处置——写 + 错误，不虚构生效值，与处置表不冲突）。
-   */
-  readonly isEngineNotActiveError: (err: unknown) => boolean;
+  
+  readonly resolveRunnerPort: (record: Pick<SubagentState, "id">) => PiRunnerPort;
 }
 
 // ============================================================
@@ -138,23 +115,28 @@ function canonicalRefOf(modelRef: ModelRef): string {
   return `${modelRef.provider}/${modelRef.modelId}`;
 }
 
-/** unknown → setModel 错误分型收窄（引擎 error 帧分型值域 = SET_MODEL_ERROR_CODES
- *  三型；非分型错误返回 undefined——错误应答不带 errorCode）。 */
-export function engineSetModelErrorCode(err: unknown): SetModelErrorCode | undefined {
+
+export const SET_MODEL_ERROR_CODES = [
+  "engine_model_not_in_snapshot",
+  "engine_credential_missing",
+  "engine_state_readback_failed",
+] as const satisfies readonly ChatSetModelReplyErrorCode[];
+
+
+export function engineSetModelErrorCode(err: unknown): ChatSetModelReplyErrorCode | undefined {
   if (err instanceof Error) {
     const carrier = err as { code?: unknown };
     if (
       typeof carrier.code === "string" &&
       (SET_MODEL_ERROR_CODES as readonly string[]).includes(carrier.code)
     ) {
-      return carrier.code as SetModelErrorCode;
+      return carrier.code as ChatSetModelReplyErrorCode;
     }
   }
   return undefined;
 }
 
 const NOT_ACTIVE_NOTICE = "已记录，下次执行生效。";
-const ENGINE_UNSUPPORTED_NOTICE = "该引擎暂不支持执行中热切换，已记录，下次执行生效。";
 const RACE_EXIT_NOTICE = "子进程在切换期间已退出，已记录，下次执行生效。";
 
 /**
@@ -169,7 +151,7 @@ const RACE_EXIT_NOTICE = "子进程在切换期间已退出，已记录，下次
 export const ACCOUNTED_SET_MODEL_ERROR_CODES = [
   "engine_model_not_in_snapshot",
   "engine_state_readback_failed",
-] as const satisfies readonly SetModelErrorCode[];
+] as const satisfies readonly ChatSetModelReplyErrorCode[];
 
 /**
  * setModel 宿主编排（单一时序三步，§7.2）：①校验（validateSetModelTarget，全部
@@ -257,44 +239,42 @@ async function switchChatModel(
   if (!hasLiveProcessHandle(record.id)) {
     return recordChatOverride(deps, record, override, NOT_ACTIVE_NOTICE);
   }
-  // capability 预检（§7.3 能力位消费点）：位非 'native'（含 undefined = 旧 manifest
-  // 未声明）不发 setModel 方法调用，转记录路径 + 提示性应答。
-  const engine = deps.resolveEnginePort(record);
-  if (engine.capabilities().setModel !== "native") {
-    return recordChatOverride(deps, record, override, ENGINE_UNSUPPORTED_NOTICE);
-  }
-  try {
-    const result = await deps.engineSetModel(engine, {
-      runId: record.id,
-      model,
-    });
-    // 处置表行 1（成功——生效值回读到手）：写 + 已生效型应答（回读值，不进记录）。
-    writeChatOverride(deps, record, override);
-    return {
-      scope: "chat",
-      reply: {
-        kind: "effective",
-        effectiveModel: result.effectiveModel,
-        effectiveThinkingLevel: result.effectiveThinkingLevel,
-      },
-    };
-  } catch (err) {
-    if (deps.isEngineNotActiveError(err)) {
-      // 处置表行 5（竞态无活进程——§7.3 全部竞态窗口内退出）：写 + 提示性应答。
+  
+  const outcome = await deps.resolveRunnerPort(record).setModel(record.id, model);
+  switch (outcome.kind) {
+    case "switched":
+      writeChatOverride(deps, record, override);
+      return {
+        scope: "chat",
+        reply: {
+          kind: "effective",
+          effectiveModel: outcome.effectiveModel,
+          effectiveThinkingLevel: outcome.effectiveThinkingLevel,
+        },
+      };
+    case "not-active":
       return recordChatOverride(deps, record, override, RACE_EXIT_NOTICE);
-    }
-    const errorCode = engineSetModelErrorCode(err);
-    if (errorCode === "engine_credential_missing") {
-      // §7.5 凭据行（chat 域单成员场景）：预检通过后的 registry 态漂移窗口——
-      // 权威兜底（pi checkAuth）判失败 = 校验型失败处置，不写（意图与执行一一
-      // 对应，单目标失败 = 切换整体未生效）。
-      return { scope: "chat", reply: { kind: "error", errorCode, message: toErrorMessage(err) } };
-    }
-    // 处置表行 3（快照型失败 engine_model_not_in_snapshot——模型本身有效，下一回合
-    // spawn 现取目录即可用）与行 7（回读失败 engine_state_readback_failed——命令
-    // 已送达，用户意图已表达；生效值未知如实报错，不虚构）：写 + 错误应答。
-    writeChatOverride(deps, record, override);
-    return { scope: "chat", reply: { kind: "error", ...(errorCode !== undefined ? { errorCode } : {}), message: toErrorMessage(err) } };
+    case "model-not-in-snapshot":
+      // 处置表行 3（快照型，ACCOUNTED_SET_MODEL_ERROR_CODES 登记的写侧分型）：模型
+      // 本身有效（步骤①已过目录校验），下一轮 spawn 现取目录即可用——命令已送达、
+      // 意图已表达，写覆盖记账后回错误应答（「错误应答 = 记账已写」契约，显示面
+      // 依据 = shared SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES 的 badge 亮灯前提）。
+      writeChatOverride(deps, record, override);
+      return {
+        scope: "chat",
+        reply: { kind: "error", errorCode: "engine_model_not_in_snapshot", message: outcome.detail },
+      };
+    case "credential-missing":
+      return {
+        scope: "chat",
+        reply: { kind: "error", errorCode: "engine_credential_missing", message: outcome.detail },
+      };
+    case "readback-failed":
+      writeChatOverride(deps, record, override);
+      return {
+        scope: "chat",
+        reply: { kind: "error", errorCode: "engine_state_readback_failed", message: outcome.detail },
+      };
   }
 }
 

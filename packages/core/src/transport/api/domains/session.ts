@@ -9,7 +9,7 @@
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
 import type { ModelSelection } from '@taiji/shared/workflow-next'
-import type { SessionSummary, SessionGroup, SessionSurface, Subagent, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput, WorkflowActionVerb } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, Subagent, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput, WorkflowActionVerb } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -323,34 +323,6 @@ export function getSubagentStreamState(
   return command('session.getSubagentStreamState', { sessionId, subagentId })
 }
 
-/**
- * [U7] 子代理引擎配置视图（engines = engines.json 动态清单 + config.json defaultEngine）。
- * Settings「子代理」页引擎选择器数据源；无 session 依赖（全局配置，冷启动可用）。
- * engine-provider-unification D5 扩展：reply 增 engineModels（per-engine 可选模型清单）与
- * engineDefaults（per-engine 默认模型偏好）两 optional 键，缺省语义 = 空表/无偏好。
- */
-export async function getSubagentEngineConfig(): Promise<ServerMessageMap['session.subagentEngineConfig']> {
-  return command('session.getSubagentEngineConfig', {})
-}
-
-/**
- * [U7] 设置全局默认子代理引擎（runtime 读改写 config.json，新 session 生效）。
- */
-export function setSubagentDefaultEngine(engineId: string): Promise<{ engineId: string }> {
-  return command('session.setSubagentDefaultEngine', { engineId })
-}
-
-/**
- * engine-provider-unification D5：设置 per-engine 默认模型偏好（runtime 同锁读改写
- * config.json engineDefaults 键，写入前校验 modelRef ∈ 该引擎模型清单）。
- * reply = SubagentEngineDefaultModelMutationReply（engineId/modelRef 回显，mutation 分支二）。
- */
-export function setSubagentEngineDefaultModel(
-  engineId: string,
-  modelRef: string,
-): Promise<SubagentEngineDefaultModelMutationReply> {
-  return command('session.setSubagentEngineDefaultModel', { engineId, modelRef })
-}
 
 /**
  * 触发 workflow 生命周期操作（stop / discard / resume / setModel，词表 WorkflowActionVerb =

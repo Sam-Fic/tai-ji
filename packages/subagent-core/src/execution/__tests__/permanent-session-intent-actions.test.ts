@@ -47,11 +47,11 @@ vi.mock("../persistence/alive-store.ts", () => ({
   isProcessAlive: vi.fn(),
 }));
 
-// kill 链记录 spy（archiveIdleRecord 断言消费——hoisted 形态对齐 conversation-continuation.test.ts）
-const { killChildSpy } = vi.hoisted(() => ({ killChildSpy: vi.fn() }));
-vi.mock("../engine/host/spawned-children.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../engine/host/spawned-children.ts")>();
-  return { ...actual, killRecordChildWithEscalation: killChildSpy };
+
+const { markChildExitedSpy } = vi.hoisted(() => ({ markChildExitedSpy: vi.fn() }));
+vi.mock("../pi/process/spawned-children.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../pi/process/spawned-children.ts")>();
+  return { ...actual, markChildExitedInMirror: markChildExitedSpy };
 });
 
 const { mockLoad, mockAdd, mockRemove, registryEntries } = vi.hoisted(() => {
@@ -107,7 +107,8 @@ type ExecFileResult = {
 function setupExecFile(impl?: (args: readonly string[]) => ExecFileResult): void {
   mockExecFile.mockImplementation(
     (_cmd: string, args: readonly string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
-      const r = impl ? impl(args) : { stdout: "" };
+      const cmdArgs = args[0] === "-C" ? args.slice(2) : args;
+      const r = impl ? impl(cmdArgs) : { stdout: "" };
       if (r.err) cb(r.err, r.stdout ?? "", r.stderr ?? "");
       else cb(null, r.stdout ?? "", r.stderr ?? "");
     },
@@ -160,8 +161,12 @@ describe("[U5 / §3.2.5] worktree 续聊重建三失败形态（WorktreeManager.
     expect(mockAdd).toHaveBeenCalledWith(
       expect.objectContaining({ repo: REPO, branch: BRANCH, checkout: DERIVED_CHECKOUT, pid: process.pid }),
     );
-    // patch 实际应用（--check 干跑 + apply 两步）
-    const applied = mockExecFile.mock.calls.filter((c) => (c[1] as readonly string[])[0] === "apply");
+    
+    const applied = mockExecFile.mock.calls.filter((c) => {
+      const raw = c[1] as readonly string[];
+      const a = raw[0] === "-C" ? raw.slice(2) : raw;
+      return a[0] === "apply";
+    });
     expect(applied).toHaveLength(2);
   });
 
@@ -235,7 +240,11 @@ describe("[U5 / §3.2.5] worktree 续聊重建三失败形态（WorktreeManager.
     });
     // 实际 apply 未执行（--check 拒绝后止步）
     const applied = mockExecFile.mock.calls.filter(
-      (c) => (c[1] as readonly string[])[0] === "apply" && (c[1] as readonly string[])[1] !== "--check",
+      (c) => {
+        const raw = c[1] as readonly string[];
+        const a = raw[0] === "-C" ? raw.slice(2) : raw;
+        return a[0] === "apply" && a[1] !== "--check";
+      },
     );
     expect(applied).toHaveLength(0);
   });
@@ -349,14 +358,14 @@ describe("[U5 / §3.2.5 close 行] 收尾写入运行日志记录编排：worktr
   });
 
   it("archiveIdleRecord（idle record close）：kill 链记录 + settleOut（不终态化——status 保持）", async () => {
-    killChildSpy.mockClear();
+    markChildExitedSpy.mockClear();
     const { deps } = makeLifecycleDeps();
     const lifecycle = new SubagentLifecycle(deps);
     const record = makeIntentRecord("sa-archive-idle", { status: "idle" });
 
     await lifecycle.archiveIdleRecord(record);
 
-    expect(killChildSpy).toHaveBeenCalledWith("sa-archive-idle", "archiveIdleRecord");
+    expect(markChildExitedSpy).toHaveBeenCalledWith("sa-archive-idle", "archiveIdleRecord");
     expect(record.status).toBe("idle");
     // 不终态化：closedReason 恒 undefined（新 settle 语义——收尾写入运行日志记录不写死因）
     expect(record.closedReason).toBeUndefined();
@@ -469,7 +478,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
       notifyComplete: vi.fn(),
       notifyRecord: vi.fn(),
       killStaleChild: async () => {},
-      engineSupportsConversation: () => true,
+
       resumeClosedRecord: vi.fn(),
       reopenRecord: () => true,
       startTurn: vi.fn(),
@@ -541,7 +550,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
       notifyComplete: vi.fn(),
       notifyRecord: (n) => calls.notified.push(n),
       killStaleChild: async () => {},
-      engineSupportsConversation: () => gateAllows,
+
       resumeClosedRecord: vi.fn(),
       reopenRecord: () => true,
       startTurn: vi.fn(),

@@ -442,6 +442,28 @@
 
 ## 附：机器对账
 
+
+### pi 子进程回收平台分支（execution/pi/process/*，自 SDK 并入 core）
+
+- **差异**：reaper / kill-chain / spawn 在 win32 走 taskkill 进程树终止与 `.cmd` 包装解析，POSIX 走负 pid 进程组信号。
+- **根因**：OS 进程树终止语义不同（os-capability）。
+- **判定**：接受。代码自原 `subagent-engine-sdk` 原样迁入 `packages/subagent-core/src/execution/pi/process/`，分支构造零新增。
+- **退役条件**：OS 提供跨平台统一进程组终止 API 时收敛。
+
+### ext-kit node-executor win32 `.cmd` 入口识别
+
+- **差异**：`extensions/shared/ext-kit/src/node-executor.ts` 在 `platform === "win32"` 且入口以 `.cmd` 结尾时按 cmd 包装处理。
+- **根因**：Windows `.cmd` 脚本不能直接 execFile 执行（os-capability）。
+- **判定**：接受。原 `pi-subagent-cli` node-executor 并入 ext-kit 的既有分支，非新增。
+- **退役条件**：Node 跨平台子进程启动统一支持 `.cmd` 直启时收敛。
+
+### runner pi-invocation PATH 分隔符拆分
+
+- **差异**：`packages/subagent-core/src/execution/pi/runner/pi-invocation.ts` 的 `pathDirs()` 按 `process.platform === "win32"` 用 `;` / `:` 拆 PATH 环境值目录。
+- **根因**：PATH 环境值的目录分隔符是 OS 约定事实（win32 分号 / POSIX 冒号）（os-convention）。
+- **判定**：接受。runner 在打包 pi（Bun 编译二进制）宿主进程内运行，目标是为 pi 可执行文件做 PATH 探测；ChromeCapabilities 只覆盖窗口外壳（ADR-0200），子进程 env 解析无能力位通道。与 ext-kit node-executor / spawn-args 同族（进程/环境层）。
+- **退役条件**：Node/Bun 提供跨平台 PATH 拆分原语（如 `path.delimiter` 的统一封装被禁止的例外消失）或 pi 宿主自带探测时收敛。
+
 - 门禁脚本 = `.githooks/check_platform_divergences.py`（staged 新增行扫描 + `PLATFORM_SITE_ALLOWLIST` 文件×模式豁免表）
 - 能力契约 = `packages/shared/src/platform-capabilities.ts`（`ChromeCapabilities` + `deriveChromeCapabilities`）
 - 单一判定 = `packages/renderer/src/composables/effects/usePlatformChrome.ts` 的 `detectPlatform()`（renderer）+ `process.platform`（main）

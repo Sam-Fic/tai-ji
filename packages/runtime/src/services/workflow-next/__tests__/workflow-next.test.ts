@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AssertMutuallyAssignable } from '@zhushanwen/subagent-engine-sdk'
+
+import { CLIENT_MESSAGE_TYPES, type ClientMessage, type ServerMessage } from '@taiji/shared'
+import type { ModelSelection, WorkflowRunView } from '@taiji/shared/workflow-next'
+import type { WorkflowRun } from '@zhushanwen/subagent-core/workflow'
+import { workflowRunLogPath, workflowRunSpillDir, type WorkflowRunEvent } from '@zhushanwen/subagent-core/workflow'
+// ── workflow 事件契约闭包锁（自 event-contract-closure.test.ts 并簇）──
+type AssertMutuallyAssignable<A, B> = [A] extends [B]
+  ? [B] extends [A]
+    ? true
+    : never
+  : never;
+
 import {
   type WorkflowEvent as ProtocolWorkflowEvent,
   type WorkflowEventEnvelope as ProtocolWorkflowEventEnvelope,
@@ -15,10 +26,6 @@ import {
   type WorkflowEventType as SharedWorkflowEventType,
 } from '@taiji/shared/workflow-next'
 
-import { CLIENT_MESSAGE_TYPES, type ClientMessage, type ServerMessage } from '@taiji/shared'
-import type { ModelSelection, WorkflowRunView } from '@taiji/shared/workflow-next'
-import type { WorkflowRun } from '@zhushanwen/subagent-core/workflow'
-import { workflowRunLogPath, workflowRunSpillDir, type WorkflowRunEvent } from '@zhushanwen/subagent-core/workflow'
 import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
 import type { WebSocket as WsType } from 'ws'
 import * as sessionApi from '@taiji/core/transport/api/domains/session'
@@ -998,9 +1005,7 @@ describe('workflow.control bridge 直发路径', () => {
 // `@zhushanwen/extension-protocol/workflow-contract`，core 侧别名 + 转发桶均指向它。
 //
 // 断言必须被 const 锚点消费：type alias 结果为 never 时 tsc 不报错（engine-manifest.test.ts
-// 与 core 侧 event-contract-closure.test.ts 同款形态）。
 
-// ── 1. 两条消费路径互指派锁：core barrel ≡ 转发桶 ≡ 契约包 ──
 type _CoreProtocolEvent = AssertMutuallyAssignable<CoreWorkflowRunEvent, ProtocolWorkflowEvent>;
 type _SharedProtocolEvent = AssertMutuallyAssignable<SharedWorkflowEvent, ProtocolWorkflowEvent>;
 type _CoreSharedEvent = AssertMutuallyAssignable<CoreWorkflowRunEvent, SharedWorkflowEvent>;

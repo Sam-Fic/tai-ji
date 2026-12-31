@@ -24,7 +24,7 @@
 
 import { execFile } from "node:child_process";
 
-import { buildOutboundChildEnv } from "@zhushanwen/subagent-engine-sdk";
+import { buildOutboundChildEnv, DEFAULT_OUTBOUND_ENV_PREFIXES } from "../pi/process/env.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -54,12 +54,42 @@ const GIT_TIMEOUT_MS = 30_000;
 /** 分支名前缀（create() 生成 `pi-sub-<subagentId>`）。 */
 const BRANCH_PREFIX = "pi-sub-";
 
-/**
- * gitRunAsync 的包装错误：message 格式与旧同步 gitRun 逐字一致（下游
- * DirtyWorktreeError 判定与测试 toThrow 匹配零改动）；exitCode/stderr/timedOut
- * 为新增诊断属性（探针 P-errshape 实测 Node 24：execFile 的 err.stderr 为
- * undefined——stderr 在 callback 第三参；退出码在 err.code（数字））。
- */
+/** 会把 git 命令重定向到其它仓库/索引/对象库/配置的 env 键（pre-commit hook 注入 GIT_DIR/GIT_INDEX_FILE 即属此类）。 */
+export const GIT_REPO_REDIRECT_ENV_KEYS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+] as const;
+
+export function isGitRepoRedirectEnvKey(key: string): boolean {
+  return (
+    (GIT_REPO_REDIRECT_ENV_KEYS as readonly string[]).includes(key) ||
+    key.startsWith("GIT_CONFIG_KEY_") ||
+    key.startsWith("GIT_CONFIG_VALUE_")
+  );
+}
+
+/** 剥除 git 仓库重定向 env（保留 PATH 与 GIT_AUTHOR_ 系、GIT_COMMITTER_ 系等正常变量）。 */
+export function stripGitRepoEnv(
+  env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!isGitRepoRedirectEnvKey(key)) out[key] = value;
+  }
+  return out;
+}
+
+
 export class GitRunError extends Error {
   readonly exitCode?: number;
   readonly stderr?: string;
@@ -616,19 +646,26 @@ export class WorktreeManager {
    * 需要干净文本的消费点（baseCommit / 脏树 status 拼接）自行 trim。
    */
   private async gitRunAsync(args: string[], opts: { cwd: string; timeout?: number }): Promise<string> {
+    const gitArgs = args[0] === "-C" ? args : ["-C", opts.cwd, ...args];
     const run = (): Promise<string> =>
       new Promise((resolve, reject) => {
         execFile(
           "git",
-          args,
+          gitArgs,
           {
             cwd: opts.cwd,
             timeout: opts.timeout ?? GIT_TIMEOUT_MS,
             encoding: "utf-8",
-            // 出站卫生（R3 MF-C，impl-plan §2.12）：deny 键不进 git 子进程——
-            // git hooks 等后代不再可能消费生命周期标志 / WS 令牌。SDK 版缺省
-            // 全量继承父 env + deny 剥除，行为差异仅 deny 键剥除。
-            env: buildOutboundChildEnv({ parentEnv: process.env }),
+            
+            
+            
+            env: buildOutboundChildEnv({
+              parentEnv: stripGitRepoEnv(process.env),
+              // git 子进程显式扩白名单：GIT_AUTHOR_/GIT_COMMITTER_ 是 git 的合法消费键
+              //（提交身份），deny-by-default 缺省表不含——出站构建器契约的显式覆盖点
+              //（见 pi/process/env.ts 头注释「显式传 prefixes 仍可覆盖」）。
+              prefixes: [...DEFAULT_OUTBOUND_ENV_PREFIXES, "GIT_AUTHOR_", "GIT_COMMITTER_"],
+            }),
           },
           (err, stdout, stderr) => {
             if (err) {
