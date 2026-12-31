@@ -675,6 +675,18 @@ async function pipeResponseToTemp(
   } catch (err) {
     // [LEAK FIX] destroy writeStream 释放底层 fd，避免错误路径泄漏文件描述符。
     writeStream.destroy()
+    // open 是异步的：流错误先于 open 回调到达时，destroy 后 open 仍会完成（临时文件仍被
+    // 创建）——不等待 close 就收尾，finalize 里的 unlinkSync 会早于文件创建而 ENOENT
+    // 静默失败，留下孤儿 temp（Linux CI 时序实测）。等流关闭后再做 temp/state 收尾。
+    await new Promise<void>((resolve) => {
+      if (writeStream.closed) {
+        resolve()
+        return
+      }
+      const done = (): void => resolve()
+      writeStream.once('close', done)
+      writeStream.once('error', done)
+    })
     finalizeSingleStreamError(ctx, err, downloaded, total)
   }
 }
