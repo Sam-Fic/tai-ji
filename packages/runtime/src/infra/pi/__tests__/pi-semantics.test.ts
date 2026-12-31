@@ -771,8 +771,11 @@ describe.skipIf(!PI_DIST_m2_m2_m2_d1)(
       ).toBe(true)
       // 1.8.0：两数组（aliases / datedVersions）各自的 sort 合并为 bestFuzzyMatch 内
       // 单条「alias 优先否则全集」再 sort 取首——取最大规则未变（事故 A 的 429 根因防线仍在）。
+      // [1.12.0 语义不变] 形态改写：中间变量 matches → ranked，分桶与归并合并为三元表达式
+      // `const aliases = ranked.filter(...)` + `[...(aliases.length > 0 ? aliases : ranked)]`。
       expect(
-        resolver.includes('matches.filter((model) => isAlias(model.id))') &&
+        resolver.includes('ranked.filter((model) => isAlias(model.id))') &&
+          resolver.includes('(aliases.length > 0 ? aliases : ranked)') &&
           resolver.includes('.sort((a, b) => b.id.localeCompare(a.id))[0]'),
         'PS-01 漂移：isAlias 分桶 / localeCompare 取最大形态消失——「选哪个」规则改形（事故 A 的 429 根因），复核 PS-01',
       ).toBe(true)
@@ -903,7 +906,9 @@ describe.skipIf(!PI_DIST_m2 || !PI_AI_DIST)('PS-42 · refresh 重读磁盘 + all
     expect(body).toContain('this.config = await ModelConfig.load(this.modelsPath)')
     expect(body).toMatch(/rebuildProviders\(\)|recomposeProvider\(providerId\)/)
     expect(body).toContain('updateModelSnapshot()')
-    expect(body).toContain('queueAvailabilityRefresh(options.signal)')
+    // 1.12.0：入参从 options.signal 改为 withLifetime(options.signal) 派生的 signal（运行时
+    // 生命周期绑定），排队可用性刷新的语义不变。
+    expect(body).toContain('queueAvailabilityRefresh(signal)')
     expect(body).toContain('return { aborted:')
     // 返回体不含 getError（调用方必须另调 registry.getError()）
     expect(body).not.toContain('getError')
@@ -940,15 +945,18 @@ describe.skipIf(!PI_DIST_m2 || !PI_AI_DIST)('PS-43 · ModelConfig.load 的两种
     expect(body).toMatch(/Invalid models\.json schema/)
   })
 
-  it('ModelDefinitionSchema.id 必填且 minLength 1（id 缺失会拒载整个文件）', () => {
+  it('ModelIdentityFields.id 必填且 minLength 1（id 缺失会拒载整个文件）', () => {
     const src = readDist(PI_DIST_m2!, 'core/model-config.js')
-    const body = slice(src, 'const ModelDefinitionSchema', 'const ModelOverrideSchema')
-    // 1.8.0：id 的定义多了 description 字段（`Type.String({ minLength: 1, description: ... })`），
-    // 断言放宽为「minLength:1 在同一对象字面量内、且未被 Optional 包裹」——锁的语义不变
-    //（id 必填且非空串，缺/空即整文件拒载）。
+    // 1.12.0：模型定义 schema 拆成按类型的三个 Type.Object（Chat/Image/Classifier），共享字段
+    // 经 ModelIdentityFields（id/name）与 ModelDefinitionFields（baseUrl/input/...）展开进各类型，
+    // ModelDefinitionSchema 是三者的 Type.Union。id 锚点随之挪到 ModelIdentityFields——三个
+    // 类型共享同一份 id 定义，锁的语义不变（id 必填且非空串，缺/空即整文件拒载）。
+    const body = slice(src, 'const ModelIdentityFields', 'const ModelOverrideSchema')
     expect(body).toMatch(/id:\s*Type\.String\(\{[^}]*minLength:\s*1[^}]*\}\)/)
     // id 不在 Optional 里（必填）
     expect(body).not.toMatch(/id:\s*Type\.Optional/)
+    // 三个类型 schema 各自展开了 ModelIdentityFields（id 语义对全部类型生效）
+    expect(body.match(/\.\.\.ModelIdentityFields,/g)?.length).toBe(3)
     const provider = slice(src, 'const ProviderConfigSchema', 'const ModelsConfigSchema')
     expect(provider).toMatch(/models:\s*Type\.Optional\(Type\.Array\(ModelDefinitionSchema\)\)/)
   })

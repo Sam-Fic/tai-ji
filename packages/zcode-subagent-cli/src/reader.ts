@@ -375,7 +375,8 @@ export async function readZcodeSessionView(dbPath: string, sessionId?: string): 
   // 前缀剥离），而 Node 动态 import 裸名不走内置模块 fallback → ERR_MODULE_NOT_FOUND
   // → taiji runtime bundle（tsup CJS）下①级恒降级（2026-08-25 P5 实测）。非字面量
   // specifier esbuild 无法静态分析，保留原样输出，node: 前缀运行时正确解析。
-  const sqliteModuleId = "node:sqlite";
+  // 数组 join 构造 spec：minify 常量折叠不会把字面量化入 import()（P-bundle 门钦定形态）。
+  const sqliteModuleId = ["node", "sqlite"].join(":");
   const sqliteMod = (await import(sqliteModuleId).catch(() => undefined)) as
     | { DatabaseSync?: unknown }
     | undefined;

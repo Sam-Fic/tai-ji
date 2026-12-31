@@ -42,6 +42,32 @@ interface ManagedProcess {
   cwd: string
 }
 
+/** semver 数值三元组（x.y.z）匹配：三段纯数字即可（不校验前导零/预发布后缀——
+ *  这里是展示/记录用途的版本提取，非依赖比较，宽松形态足够）。 */
+const SEMVER_RE = /(\d+\.\d+\.\d+)/
+
+/**
+ * 解析 `pi --version` stdout 为 piVersion（纯函数，官方 Pi / Pi-Bolt 分发双格式兼容）。
+ *
+ * 解析优先级：
+ * 1. Pi-Bolt 分发格式（`Pi-Bolt <boltVersion>, Pi <piVersion>, darwin-arm64, JIT off`）——
+ *    优先提取 `Pi <x.y.z>` 中的**上游 Pi 版本**：app.info.piVersion 的语义是 pi 版本而非
+ *    bolt 分发版本（版本锚点、升级判断、诊断归因全部锚 pi 上游），首个 semver 是
+ *    1.7.4（bolt 版本）不能直接采信；`Pi-Bolt` 前缀因 `Pi` 后跟 `-` 非空白不会被本分支误命中。
+ * 2. 官方输出（`1.12.0`，可能含前后空白/多行）——取首个合法 semver。
+ * 3. 无合法 semver：非空输出返回 trim 后原文（保持旧 `.trim()` 行为——未知格式的原始
+ *    文本对展示/诊断仍可见，不静默吞）；空输出返回空串（getPiVersion 的
+ *    `|| 'unknown'` 兜底契约不变）。
+ */
+export function parsePiVersion(stdout: string): string {
+  const text = stdout.trim()
+  const boltPi = /Pi\s+(\d+\.\d+\.\d+)/.exec(text)
+  if (boltPi) return boltPi[1] as string
+  const semver = SEMVER_RE.exec(text)
+  if (semver) return semver[1] as string
+  return text
+}
+
 /** spawn 失败转译：可识别的 spawn/ENOENT 类失败换成带恢复指引的可操作错误，其余原样透传。
  *  刻意用字符串匹配（非 isEnoent）：这里要同时捕获 spawn ENOENT 与子进程 spawn
  *  失败两类错误（后者不一定是带 .code 的 errno），D20 的结构化 isEnoent 不适用。 */
@@ -120,19 +146,22 @@ export class ProcessManager implements IProcessManager {
    *
    * 缓存语义：成功值永久缓存；失败不缓存——每次调用重新探测（pi 缺失/装好后版本
    * 即时反映，不做时间窗负缓存）。
+   *
+   * execSync 输出经 parsePiVersion 规范化（官方 `1.12.0` 与 Pi-Bolt 分发行
+   * `Pi-Bolt 1.7.4, Pi 1.12.0, ...` 双格式，取上游 Pi 版本）后缓存，缓存值恒为 semver。
    */
   async getPiVersion(): Promise<string> {
     if (this.piVersionCache) return this.piVersionCache
     try {
       const piPath = await this.getPiPath()
       const cmd = piPath !== 'pi' ? `"${piPath}" --version` : 'pi --version'
-      const version = execSync(cmd, {
+      const output = execSync(cmd, {
         encoding: 'utf-8',
         timeout: 5_000,
         // C-proc-09：出站契约构建器组装 env（pi --version 只读探测，白名单基座保留 PATH/HOME）
         env: buildOutboundChildEnv({ parentEnv: process.env }),
-      }).trim()
-      this.piVersionCache = version || 'unknown'
+      })
+      this.piVersionCache = parsePiVersion(output) || 'unknown'
       return this.piVersionCache
     } catch (e) {
       console.warn('[process-manager] failed to detect pi version:', e)

@@ -38,12 +38,12 @@
     "@zhushanwen/pi-extension-logger": "workspace:*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-ai": "1.12.0",
     "@vitest/coverage-v8": "^4.1.12",
     "vitest": "^4.1.12"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.8.0"
+    "@earendil-works/pi-coding-agent": "^1.12.0"
   },
   "scripts": {
     "typecheck": "npx tsc --noEmit",

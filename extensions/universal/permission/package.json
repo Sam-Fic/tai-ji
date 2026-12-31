@@ -66,9 +66,9 @@
     "web-tree-sitter": "^0.26.11"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0"
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
@@ -82,9 +82,9 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0",
     "@vitest/coverage-v8": "^4.1.12",
     "vitest": "^4.1.12"
   }
