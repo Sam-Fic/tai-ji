@@ -193,5 +193,7 @@ jobs:
             fi
             # 相对路径必须带 ./ 前缀：不带前缀的 `dir/file.tgz` 会被 npm 当成 github 短链解析
           # （git ls-remote ssh://git@github.com/dir/file.tgz.git → exit 128）。
-          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "./$f" --access public
+          # --tag latest 必须显式：平台包切换为 app 版本号方案后（0.13.x < 旧 PI 版本方案 1.8.0），
+          # npm 拒绝隐式把 latest 指到更低版本（"You must specify a tag using --tag"）。
+          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "./$f" --access public --tag latest
           done
