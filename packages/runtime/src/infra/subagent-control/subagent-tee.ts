@@ -251,6 +251,26 @@ export class SubagentTee {
     return snapshot
   }
 
+  /**
+   * resync 退出边界判定（review BL-2/DG-2）：
+   * - assistant message_start：翻译层对 user/system/toolResult 的 message_start 产 noop
+   *   （event-adapter handleMessageStart），故「可见的 message_start」恒为 assistant 消息开始；
+   * - assistant message_end：自包含 entry（不依赖帧累积状态），尾段空洞（末条 assistant 消息
+   *   内，无后续 message_start）靠它退出 resync 并消费 entry。
+   * run/turn 收尾（agent_end/turn_end，pi 侧 NULL_EVENTS 翻译为空）是最后一档强制退出点，
+   * 由 handleLine 结合原始 event.type 判定——否则 _resyncing 永不清位、第二条 resync 帧
+   * 永不发出，末条消息在已打开 drawer 静默缺失。
+   */
+  private isResyncExitBoundary(translated: PiTranslatedEvent[]): boolean {
+    return translated.some((ev) => {
+      if (ev.kind !== 'message') return false
+      if (ev.message.type === 'message.message_start') return true
+      if (ev.message.type !== 'message.message_end') return false
+      const entry = (ev.message.payload as { entry?: unknown }).entry as PiMessageEntry | undefined
+      return entry?.message?.role === 'assistant'
+    })
+  }
+
   private handleLine(line: string): void {
     // W1 同款隔离边界：单事件（单行）失败只丢弃本事件。JSON.parse 失败（坏字节/半行）、
     // translate 抛错、entry 形态异常、publish 抛错都落这里——后续事件照常。
@@ -263,20 +283,7 @@ export class SubagentTee {
       const entries: Array<PiEntry | PiToolCallEntryForm> = []
       const translated = translate(event, this.virtualId)
       if (this._resyncing) {
-        // [subagent-live-stream-resync] 复位中：只认 assistant message_start 边界（翻译层对
-        // user/system/toolResult 的 message_start 产 noop——event-adapter handleMessageStart，
-        // 故「可见的 message_start」恒为 assistant 消息开始）。空洞后唯一无猜测的复位边界。
-        // [review BL-2/DG-2] 尾段空洞：assistant message_end 也是自包含 entry（不依赖帧累积
-        // 状态），作为第二个退出边界一并消费；run/turn 收尾（agent_end/turn_end，pi 侧
-        // NULL_EVENTS 翻译为空）则是无下一 message_start 时最后的强制退出点——否则
-        // _resyncing 永不清位、第二条 resync 帧永不发出，末条消息在已打开 drawer 静默缺失。
-        const boundarySeen = translated.some((ev) => {
-          if (ev.kind !== 'message') return false
-          if (ev.message.type === 'message.message_start') return true
-          if (ev.message.type !== 'message.message_end') return false
-          const entry = (ev.message.payload as { entry?: unknown }).entry as PiMessageEntry | undefined
-          return entry?.message?.role === 'assistant'
-        })
+        const boundarySeen = this.isResyncExitBoundary(translated)
         const runEnded = event.type === PI_EVENT.agentEnd || event.type === PI_EVENT.turnEnd
         if (!boundarySeen && !runEnded) {
           // 跳过不是翻译失败：成功 translate 后主动丢弃，不向放弃阈值累积。
