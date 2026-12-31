@@ -5,8 +5,9 @@
  * - 列表 pane（WorkflowNextRunList）：四态（loading / error+重试 / empty / 行）与行点击
  *   → core overlay workspace openRunTab（run 锚单一事实源 = workspace L2 run tab）
  * - 详情 pane（WorkflowNextRunDetail）：视图事实 + 返回 → switchL2 回固定列表 tab +
- *   DAG 节点/边与模型思考文本 + 点击 agent 节点打开半屏对话流（effect 不可点）+ 关闭 +
- *   空 steps 空态 + inline error；run 级模型控件按 ops.setModel.allowed 渲染按钮
+ *   蓝图 DAG（静态调用点卡 × 实例小卡 × 边）+ 点击 agent 实例小卡打开半屏对话流
+ *   （effect 实例只高亮不开对话）+ 关闭 + 空 steps 列表空态 + inline error；
+ *   run 级模型控件按 ops.setModel.allowed 渲染按钮
  *   （wf-next-op-setModel）或非交互 span（wf-next-run-model）
  * - 操作交互：resume 派发走 workflowAction 冻结动词 + 成功后重取；失败 inline 留痕；
  *   点击 setModel 打开全局改模型浮卡 store（openForRun），不直发 RPC
@@ -29,11 +30,11 @@ import {
   resetWorkspace,
   WORKFLOW_LIST_TAB_KEY,
 } from '@taiji/core/domain/overlay'
-import type { WorkflowRunView, WorkflowStepView } from '@taiji/shared/workflow-next'
+import type { WorkflowRunView } from '@taiji/shared/workflow-next'
 import WorkflowNextRunList from '../WorkflowNextRunList.vue'
 import WorkflowNextRunDetail from '../WorkflowNextRunDetail.vue'
 import WorkflowNextActionBar from '../WorkflowNextActionBar.vue'
-import { makeRunView, OPS_OWNER_UNKNOWN, OPS_RUNNING } from './workflow-next-fixtures'
+import { makeRunView, makeStaticDag, makeDagSteps, OPS_OWNER_UNKNOWN, OPS_RUNNING } from './workflow-next-fixtures'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useWorkflowSetModelStore } from '@/stores/workflow-set-model'
 
@@ -65,20 +66,6 @@ function makeReply(runs: WorkflowRunView[]): { runs: WorkflowRunView[] } {
 
 function testEl(wrapper: VueWrapper, testid: string): ReturnType<VueWrapper['find']> {
   return wrapper.find(`[data-testid="${testid}"]`)
-}
-
-function makeStep(overrides: Partial<WorkflowStepView> & { stepIndex: number }): WorkflowStepView {
-  return {
-    kind: 'agent',
-    attempt: 1,
-    name: `step-${overrides.stepIndex}`,
-    inputHash: `hash-${overrides.stepIndex}`,
-    status: 'done',
-    startedAt: 1700000001000,
-    settledAt: 1700000002000,
-    model: { provider: 'acme', modelId: 'm1' },
-    ...overrides,
-  }
 }
 
 /** 拉取分区数据（直接走 store.refresh，不经壳的挂载刷新点）。 */
@@ -225,24 +212,17 @@ describe('workflow-next 列表 pane：四态 + 行点击走 workspace 锚', () =
 })
 
 describe('workflow-next 详情 pane：DAG / 模型思考 / 半屏对话流 / ops', () => {
-  it('详情渲染视图事实 + DAG 节点与边 + 节点模型思考文本 + 头部模型控件（override badge）', async () => {
+  it('详情渲染视图事实 + 蓝图 DAG（调用点卡 × 实例小卡 × 边）+ 头部模型控件（override badge）', async () => {
     const view = makeRunView({
       runId: 'run-i1',
       status: 'interrupted',
       modelOverride: { provider: 'acme', modelId: 'm9', thinkingLevel: 'high' },
-      steps: [
-        makeStep({
-          stepIndex: 0, kind: 'agent', name: 'reviewer', phase: 'review',
-          startedAt: 1000, settledAt: 2000,
-          model: { provider: 'acme', modelId: 'm1', thinkingLevel: 'high' },
-          durationMs: 1000, totalTokens: 15, subagentId: 'sub-1',
-        }),
-        makeStep({
-          stepIndex: 1, kind: 'effect', name: 'write-file',
-          startedAt: 2000, settledAt: 3000,
-          model: { provider: 'acme', modelId: 'm1' },
-        }),
-      ],
+      dag: makeStaticDag(),
+      steps: makeDagSteps().map((s) =>
+        s.stepIndex === 0
+          ? { ...s, model: { provider: 'acme', modelId: 'm1', thinkingLevel: 'high' as const }, durationMs: 1000, totalTokens: 15 }
+          : s,
+      ),
     })
     await seed(SID, [view])
     const wrapper = await mountDetail('run-i1')
@@ -260,56 +240,51 @@ describe('workflow-next 详情 pane：DAG / 模型思考 / 半屏对话流 / ops
     expect(testEl(wrapper, 'wf-next-run-model').text()).toBe('acme/m9 · 高 (high)')
     expect(testEl(wrapper, 'wf-next-run-model-override').text()).toBe('用户覆盖中')
 
-    // DAG：2 节点 + 1 条边（贝塞尔 path + 箭头 path 共 2 个 path）
+    // 蓝图 DAG：静态调用点卡按解析 id 渲染 + 实例小卡按 dispatchChain 挂接 + 序列边。
+    // 画布实例卡不显示模型名、节点卡不挂 role/tabindex（选中态 = data-selected + 闭包高亮，
+    // workflow-next-dag.test.ts 覆盖）；思考文本归头部控件（上方断言）与对话 pane meta
+    // （下方用例 wf-next-conv-model）。
     expect(testEl(wrapper, 'wf-next-dag').exists()).toBe(true)
-    const canvas = testEl(wrapper, 'wf-next-dag-canvas')
-    expect(canvas.exists()).toBe(true)
-    expect(canvas.find('svg').findAll('path')).toHaveLength(2)
-    const node0 = testEl(wrapper, 'wf-next-dag-node-0')
-    const node1 = testEl(wrapper, 'wf-next-dag-node-1')
+    const node0 = testEl(wrapper, 'wf-next-dag-node-agent-L1-C1')
+    const node1 = testEl(wrapper, 'wf-next-dag-node-effect-L3-C1')
     expect(node0.exists()).toBe(true)
-    expect(node1.exists()).toBe(true)
-    expect(node0.text()).toContain('reviewer')
-    expect(node0.text()).toContain('review')
+    expect(node0.find('[data-kind="agent"]').exists()).toBe(true)
     expect(node0.text()).toContain('子代理')
-    expect(node0.attributes('role')).toBe('button')
-    expect(node0.attributes('tabindex')).toBe('0')
-    expect(testEl(wrapper, 'wf-next-dag-node-model-0').text()).toBe('acme/m1 · 高 (high)')
-    expect(node1.text()).toContain('write-file')
+    expect(node1.exists()).toBe(true)
+    expect(node1.find('[data-kind="effect"]').exists()).toBe(true)
     expect(node1.text()).toContain('副作用')
-    expect(node1.attributes('role')).toBeUndefined()
-    expect(node1.attributes('tabindex')).toBeUndefined()
-    // 缺省 thinking + 目录未知 → 「默认」文案，不留空洞
-    expect(testEl(wrapper, 'wf-next-dag-node-model-1').text()).toBe('acme/m1 · 默认')
+    expect(testEl(wrapper, 'wf-next-dag-edge-edge-0').exists()).toBe(true)
+    expect(testEl(wrapper, 'wf-dag-instance-0').exists()).toBe(true)
+    expect(testEl(wrapper, 'wf-dag-instance-1').exists()).toBe(true)
+    // 默认视图 = DAG（有蓝图拓扑），列表分支不渲染
+    expect(testEl(wrapper, 'wf-next-detail-view-dag').exists()).toBe(true)
+    expect(testEl(wrapper, 'wf-next-step-0').exists()).toBe(false)
   })
 
-  it('点击 agent 节点打开半屏对话流（名称/模型思考/状态），effect 节点点击不打开；关闭钮关闭', async () => {
+  it('点击 agent 实例小卡打开半屏对话流（名称/模型思考/状态），effect 实例点击不开对话；关闭钮关闭', async () => {
     const view = makeRunView({
       runId: 'run-conv',
       status: 'running',
-      steps: [
-        makeStep({
-          stepIndex: 0, kind: 'agent', name: 'reviewer',
-          model: { provider: 'acme', modelId: 'm1', thinkingLevel: 'high' },
-          subagentId: 'sub-1',
-        }),
-        makeStep({
-          stepIndex: 1, kind: 'effect', name: 'write-file',
-          startedAt: 1700000003000, settledAt: 1700000004000,
-        }),
-      ],
+      dag: makeStaticDag(),
+      steps: makeDagSteps().map((s) =>
+        s.stepIndex === 0
+          ? { ...s, model: { provider: 'acme', modelId: 'm1', thinkingLevel: 'high' as const } }
+          : s,
+      ),
     })
     await seed(SID, [view])
     const wrapper = await mountDetail('run-conv')
     expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
 
-    // effect 节点点击不打开对话流
-    await testEl(wrapper, 'wf-next-dag-node-1').trigger('click')
+    // effect 实例点击不开对话流（选中仅闭包高亮，conversationStep 门控 agent）
+    await testEl(wrapper, 'wf-dag-instance-1').trigger('pointerdown')
+    await testEl(wrapper, 'wf-dag-instance-1').trigger('pointerup')
     await flushPromises()
     expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
 
-    // agent 节点点击打开半屏对话流：meta 展示名称 + 模型/思考 + 状态；MessageStream 挂载
-    await testEl(wrapper, 'wf-next-dag-node-0').trigger('click')
+    // agent 实例小卡点击打开半屏对话流：meta 展示名称 + 模型/思考 + 状态；MessageStream 挂载
+    await testEl(wrapper, 'wf-dag-instance-0').trigger('pointerdown')
+    await testEl(wrapper, 'wf-dag-instance-0').trigger('pointerup')
     await flushPromises()
     expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(true)
     expect(testEl(wrapper, 'wf-next-conv-name').text()).toBe('reviewer')
@@ -323,27 +298,48 @@ describe('workflow-next 详情 pane：DAG / 模型思考 / 半屏对话流 / ops
     expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(false)
   })
 
-  it('agent 节点 subagentId 未绑定 → 半屏对话流显示等待态（conversationWaiting）', async () => {
+  it('agent 实例 subagentId 未绑定 → 半屏对话流显示等待态（conversationWaiting）', async () => {
     const view = makeRunView({
       runId: 'run-wait',
       status: 'running',
-      steps: [makeStep({ stepIndex: 0, kind: 'agent', name: 'reviewer' })],
+      dag: makeStaticDag(),
+      steps: makeDagSteps().map((s) =>
+        s.stepIndex === 0 ? { ...s, subagentId: undefined } : s,
+      ),
     })
     await seed(SID, [view])
     const wrapper = await mountDetail('run-wait')
-    await testEl(wrapper, 'wf-next-dag-node-0').trigger('click')
+    await testEl(wrapper, 'wf-dag-instance-0').trigger('pointerdown')
+    await testEl(wrapper, 'wf-dag-instance-0').trigger('pointerup')
     await flushPromises()
     expect(testEl(wrapper, 'wf-next-conv-pane').exists()).toBe(true)
     expect(testEl(wrapper, 'wf-next-conv-waiting').text()).toContain('等待子代理会话绑定')
     expect(testEl(wrapper, 'wf-next-conv-name').text()).toBe('reviewer')
   })
 
-  it('空 steps → DAG EmptyState（wf-next-dag-empty，文案 emptySteps）', async () => {
+  it('空 steps（无蓝图 / 零调用点蓝图）→ 段控隐藏恒列表，列表空态 EmptyState（文案 emptySteps）；DAG 不渲染', async () => {
+    // 变体一：无静态蓝图（view.dag 缺席）
     await seed(SID, [makeRunView({ runId: 'run-empty', status: 'completed', steps: [] })])
     const wrapper = await mountDetail('run-empty')
-    expect(testEl(wrapper, 'wf-next-dag-empty').exists()).toBe(true)
-    expect(testEl(wrapper, 'wf-next-dag-empty').text()).toContain('暂无步骤')
-    expect(testEl(wrapper, 'wf-next-dag-canvas').exists()).toBe(false)
+    expect(testEl(wrapper, 'wf-next-dag').exists()).toBe(false)
+    expect(testEl(wrapper, 'wf-next-detail-steps-empty').exists()).toBe(true)
+    expect(testEl(wrapper, 'wf-next-detail-steps-empty').text()).toContain('暂无步骤')
+    wrapper.unmount()
+
+    // 变体二：零调用点蓝图（纯门禁脚本）→ hasDagTopology false，同样回落列表空态。
+    // [映射] 原 dev 断言 wf-next-dag-empty：蓝图书下该 testid 只在 WorkflowNextDag 被挂载
+    // 且拓扑为零节点时出现（组件级空态，workflow-next-dag.test.ts 覆盖）；详情 pane 对
+    // 零调用点 run 段控隐藏恒列表，空态落 wf-next-detail-steps-empty。
+    await seed(SID, [makeRunView({
+      runId: 'run-empty-gate',
+      status: 'completed',
+      steps: [],
+      dag: { nodes: [], edges: [], phases: [], parallelGroups: [] },
+    })])
+    const wrapper2 = await mountDetail('run-empty-gate')
+    expect(testEl(wrapper2, 'wf-next-dag').exists()).toBe(false)
+    expect(testEl(wrapper2, 'wf-next-detail-steps-empty').exists()).toBe(true)
+    expect(testEl(wrapper2, 'wf-next-detail-view-mode').exists()).toBe(false)
   })
 
   it('view.error 与终局结果/溢出指针可读；interruptedReason 仅 interrupted 状态显示', async () => {

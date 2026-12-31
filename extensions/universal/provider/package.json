@@ -78,7 +78,6 @@
     "@zhushanwen/pi-ext-kit": "workspace:*",
     "@zhushanwen/pi-notify": "workspace:*",
     "@zhushanwen/state-machine": "workspace:*",
-    "@zhushanwen/subagent-engine-sdk": "workspace:*",
     "undici": "^7.28.0"
   },
   "devDependencies": {

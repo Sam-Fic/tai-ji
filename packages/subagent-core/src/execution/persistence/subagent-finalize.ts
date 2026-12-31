@@ -23,8 +23,7 @@ import { bestEffort, bestEffortPiCall } from "../assembly/best-effort.ts";
 // [subagent-observability u3] 回合结束事实字段类型（FailureCause 权威 = SDK 协议词表家址；
 // TURN_TERMINAL_STOP_REASONS = 回合结束停因写入值域锚）。
 import { TURN_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
-import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
-import type { AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
+import type { AgentUsageTotal, FailureCause } from "../pi/types.ts";
 import { completeLegacyClosed } from "./subagent-execution.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { SubagentStore } from "./subagent-store.ts";
@@ -241,7 +240,7 @@ export type SubagentTurnSettlementOutcome =
   | {
       kind: "success";
       content: string;
-      engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
+      stopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
       promptDisposition?: "started" | "queued" | "handled";
       usage?: AgentUsageTotal;
       retryAttempts?: number;
@@ -251,7 +250,7 @@ export type SubagentTurnSettlementOutcome =
   | {
       kind: "failed";
       reason: string;
-      engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
+      stopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
       failure?: FailureCause;
       promptDisposition?: "started" | "queued" | "handled";
       usage?: AgentUsageTotal;

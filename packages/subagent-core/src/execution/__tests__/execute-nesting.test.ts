@@ -40,10 +40,9 @@ vi.mock("../persistence/alive-store.ts", async (importOriginal) => aliveStoreMod
 vi.mock("../persistence/state-marker.ts", () => stateMarkerModule());
 vi.mock("../persistence/manifest-store.ts", () => manifestStoreModule());
 
-import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
+import { FakeRunnerPort } from "./helpers/fake-runner-port.ts";
 import { CTX_MODEL as ctxModel, emptyRegistry } from "./helpers/model-registry-mock.ts";
 import { makePi } from "./helpers/pi-mock.ts";
-import { clearEngines } from "../engine/registry.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import { SubagentService } from "../subagent-service.ts";
 
@@ -55,8 +54,8 @@ interface SetupResult {
   service: SubagentService;
 }
 
-function setup(): SetupResult {
-  const agentDir = "/tmp/nest-it"; // fs 已 mock，路径不需真实存在
+function setup(runnerPort?: FakeRunnerPort): SetupResult {
+  const agentDir = "/tmp/nest-it"; 
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
   modelService.initModel({
     modelRegistry: emptyRegistry(),
@@ -67,17 +66,16 @@ function setup(): SetupResult {
     cwd: agentDir,
     modelService,
     getMainSessionFile: () => "/mock/main-session.jsonl",
+    ...(runnerPort !== undefined ? { runnerPort } : {}),
   });
   service.initSession({ pi: makePi(), sessionId: "nest-it" });
   return { service };
 }
 
-/** [W3] 协议替身注册 + 受控 settle（原 driveChildToCompletion 的等价驱动侧）：
- *  execute 发起的 engine.run 由测试显式应答（轮终语义对齐 driveChild 的 close(0)）。 */
-function setupWithFakeEngine(): SetupResult & { fake: FakePiEnginePort } {
-  const base = setup();
-  clearEngines();
-  const fake = registerFakePiEngine();
+
+function setupWithFakeEngine(): SetupResult & { fake: FakeRunnerPort } {
+  const fake = new FakeRunnerPort();
+  const base = setup(fake);
   return { ...base, fake };
 }
 
@@ -114,7 +112,7 @@ describe("并发池（D-030~D-032 回归锁）", () => {
     // background execute 立即返回 handle（不等完成）
     const handle = await execPromise;
     expect(handle.subagentId).toMatch(/^sa-/);
-    clearEngines();
+
   });
 
   // ============================================================

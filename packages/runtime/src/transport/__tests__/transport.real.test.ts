@@ -142,27 +142,6 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     effectiveFields: ['preset'],
   },
   {
-    type: 'session.setSubagentDefaultEngine',
-    branch: 'verbatim',
-    contract: 'echo-value',
-    replyKey: 'session.subagentDefaultEngineSet',
-    effectiveFields: ['engineId'],
-  },
-  {
-    // per-engine 默认模型偏好写入（config.json
-    // engineDefaults 键）。原样存储（写入校验只拒绝非法 ref，不变换合法值）；
-    // reply 回显 engineId/modelRef——setSubagentDefaultEngine 同款先例。
-    type: 'session.setSubagentEngineDefaultModel',
-    branch: 'verbatim',
-    contract: 'echo-value',
-    replyKey: 'session.subagentEngineDefaultModelSet',
-    effectiveFields: ['engineId', 'modelRef'],
-  },
-  // ── 分支二（config 域）：偏好组 setter——set 原值落盘 + reply 读回生效值，全部亲读核实：
-  // config-preferences / smart-context-config / rename-config / system-prompt-terminal /
-  // retry-config 各 message handler；renameMode/retry 等的非法值归一在 helper 层拒绝或归一，
-  // reply 读回的即生效值（echo 权威覆盖语义承载）。──
-  {
     type: 'config.setTerminalConfig',
     branch: 'verbatim',
     contract: 'echo-value',
@@ -1082,8 +1061,6 @@ describe('MUTATION_RPC_REGISTRY 清单检查（ADR-0065 / C-pi-14，D8 机器强
     // 分支二（回显值）
     const presetCreateEcho: HasRequiredField<ServerMessageMap['preset.create'], 'preset'> = true
     const presetUpdateEcho: HasRequiredField<ServerMessageMap['preset.update'], 'preset'> = true
-    const engineIdEcho: HasRequiredField<ServerMessageMap['session.subagentDefaultEngineSet'], 'engineId'> = true
-    // config 域代表：具名形状（smartContextEnabled）与内联形状（setScopedModels 的 ReplyPayloadMap 行）
     const smartContextEnabledEcho: HasRequiredField<ServerMessageMap['config.smartContextEnabled'], 'enabled'> = true
     const terminalConfigEcho: HasRequiredField<ServerMessageMap['config.terminalConfig'], 'config'> = true
     const scopedModelsEffective: HasRequiredField<ReplyPayloadMap['config.setScopedModels'], 'scopedModels'> = true
@@ -1111,7 +1088,7 @@ describe('MUTATION_RPC_REGISTRY 清单检查（ADR-0065 / C-pi-14，D8 机器强
 
     const assertions = [
       modelSwitchProvider, modelSwitchModelId, thinkingLevel,
-      presetCreateEcho, presetUpdateEcho, engineIdEcho,
+      presetCreateEcho, presetUpdateEcho,
       smartContextEnabledEcho, terminalConfigEcho, scopedModelsEffective,
       providerUpdatedEcho, mcpMutationEntry,
       subagentSetModelEffectiveModel, subagentSetModelEffectiveThinking,

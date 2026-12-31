@@ -3,10 +3,10 @@
 /**
  * useSubagentTabData 单测（drawer-blank-fix u2-seed，T2 判定矩阵——设计 §10 v4）。
  *
- * 覆盖 loadSubagentData subagent 三段式分支的空历史兜底判定顺序（判定顺序即优先级）：
- * - ①outcome 兜底先行（非 pi，U4 A8 既有分支）——命中后分区非空，②自然跳过
- * - ②task 种入随后（分区空 × task 非空）——pi 主场景 + 非 pi 磁盘扫描滞后窗口
+ * 覆盖 loadSubagentData subagent 三段式分支的空历史 task 种入判定（drawer-blank-fix u2）：
+ * - task 种入（分区空 × task 非空）——pi 主场景
  * - 分区非空（E-4 先到）→ 不种不擦；reload 幂等；空 task 不种
+ * [退役] 历史非 pi 引擎 outcome 兜底判定（U4 A8）已随多引擎退役删除，对应用例一并移除。
  *
  * mock 模式对齐 __tests__/panel/subagent-tab.test.ts（@/api 门面 session 重定向 + transport/api
  * events mock）；chat store 用真 store（pinia）——虚拟分区即 MessageStream 渲染源，
@@ -59,7 +59,6 @@ import * as sessionApi from '@taiji/core/transport/api/domains/session'
 const MAIN_SID = 's-comp-main'
 const SUB_ID = 'sub-comp-1'
 const VIRTUAL_ID = subagentVirtualId(MAIN_SID, SUB_ID)
-const NO_OUTCOME_TEXT = '(no outcome recorded)'
 
 function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
@@ -82,7 +81,6 @@ function mountComposable(record: Subagent | null) {
   recordRef.value = record
   const deps: SubagentTabDataDeps = {
     currentRecord: computed(() => recordRef.value),
-    noOutcomeText: () => NO_OUTCOME_TEXT,
   }
   const chat = useChatStore()
   return { chat, setSpy: vi.spyOn(chat, 'setMessages'), tabData: useSubagentTabData(deps) }
@@ -139,77 +137,8 @@ describe('useSubagentTabData — 空历史兜底判定顺序即优先级（drawe
     expect(partition[0].content).toContain('E-4 先到的产出')
     // 不种：无 task-u-* 消息混入
     expect(partition.some((m) => m.id.startsWith('task-u-'))).toBe(false)
-    // 全程零写入（fetchAndInject 空不写 + outcome pi 跳过 + seed 分区非空跳过）
+    // 全程零写入（fetchAndInject 空不写 + seed 分区非空跳过）
     expect(setSpy).not.toHaveBeenCalled()
-  })
-
-  it('非 pi（zcode）+ 空历史 + outcome 有值 + 分区空 → 仅 outcome 派生视图，无 seed 消息', async () => {
-    const { chat, setSpy, tabData } = mountComposable(
-      makeRecord({ engine: 'zcode', status: 'done', result: '最终结论文本', startedAt: 1000, endedAt: 2000 }),
-    )
-
-    await tabData.loadSubagentData(VIRTUAL_ID)
-
-    // 唯一一次写入来自 outcome 分支（U4 A8）
-    expect(setSpy).toHaveBeenCalledTimes(1)
-    const partition = chat.getMessages(VIRTUAL_ID)
-    // outcome 形态：task user 气泡（outcome-u-*）+ result assistant（outcome-a-*）
-    expect(partition.some((m) => m.id.startsWith('outcome-u-'))).toBe(true)
-    expect(partition.some((m) => m.id.startsWith('outcome-a-'))).toBe(true)
-    expect(partition.map((m) => m.content).join('\n')).toContain('最终结论文本')
-    // 无 seed：判定顺序即优先级，outcome 命中后分区非空 → task-u-* 不出现
-    expect(partition.some((m) => m.id.startsWith('task-u-'))).toBe(false)
-  })
-
-  it('非 pi + 空历史 + result 未落（轮终期）+ lastTurn.result 摘要 → outcome 取摘要（轮终展示不丢）', async () => {
-    const { chat, tabData } = mountComposable(
-      makeRecord({
-        engine: 'zcode',
-        status: 'done',
-        lastTurn: { result: '轮终摘要' },
-        startedAt: 1000,
-        endedAt: 2000,
-      }),
-    )
-
-    await tabData.loadSubagentData(VIRTUAL_ID)
-
-    const partition = chat.getMessages(VIRTUAL_ID)
-    expect(partition.some((m) => m.id.startsWith('outcome-a-'))).toBe(true)
-    expect(partition.map((m) => m.content).join('\n')).toContain('轮终摘要')
-  })
-
-  it('非 pi + error 与 lastTurn.result 并存 → error 优先且状态保持 error（摘要不压失败事实）', async () => {
-    const { chat, tabData } = mountComposable(
-      makeRecord({
-        engine: 'zcode',
-        status: 'done',
-        error: 'engine crashed',
-        lastTurn: { result: '轮终摘要' },
-        startedAt: 1000,
-        endedAt: 2000,
-      }),
-    )
-
-    await tabData.loadSubagentData(VIRTUAL_ID)
-
-    const partition = chat.getMessages(VIRTUAL_ID)
-    const outcomeMsg = partition.find((m) => m.id.startsWith('outcome-a-'))
-    expect(outcomeMsg?.content).toContain('engine crashed')
-    expect(outcomeMsg?.content).not.toContain('轮终摘要')
-    expect(outcomeMsg?.status).toBe('error')
-  })
-
-  it('非 pi + 空历史 + 无 outcome → seed（可达场景：runtime 磁盘扫描滞后窗口）', async () => {
-    const { chat, tabData } = mountComposable(makeRecord({ engine: 'zcode', status: 'running' }))
-
-    await tabData.loadSubagentData(VIRTUAL_ID)
-
-    const partition = chat.getMessages(VIRTUAL_ID)
-    expect(partition).toHaveLength(1)
-    expect(partition[0].id).toBe(`task-u-${SUB_ID}`)
-    expect(partition[0].role).toBe('user')
-    expect(partition[0].content).toBe('帮我 review 登录模块')
   })
 
   it('record.task 为空串 → 不种（分区保持为空）', async () => {

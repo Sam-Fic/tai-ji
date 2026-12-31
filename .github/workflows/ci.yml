@@ -227,17 +227,7 @@ jobs:
         continue-on-error: true
         run: pnpm --filter @zhushanwen/extension-protocol run typecheck
 
-      # 协议演进宪法 D11 机器锁执行点：C3 事件词表 / C4 双写禁令 / C2 能力位必填
-      # 全部是 SDK 包内编译期断言，缺本步则锁为纸面（与 pre-commit SDK typecheck 段同口径）。
-      - name: TypeCheck - subagent-engine-sdk
-        id: typecheck-sdk
-        continue-on-error: true
-        run: pnpm --filter @zhushanwen/subagent-engine-sdk run typecheck
-
-      # C-proc-23 引擎协议词表锁 core 侧锚点执行点：SDK SSOT ↔ core 镜像类型双向可赋值
-      # + engine-manifest 能力位两表键集互等，断言在 protocol-closure.test.ts（编译期）。
-      # SDK 类型改动只编译 SDK 恒绿，缺本步则 core 镜像锁为纸面（与 pre-commit 双侧
-      # typecheck 段同口径）。
+      # subagent-core 包级 typecheck：跑包 tsconfig（含 .test.ts）作为包内类型回归信号。
       - name: TypeCheck - subagent-core
         id: typecheck-subagent-core
         continue-on-error: true
@@ -272,7 +262,6 @@ jobs:
           if [ "${{ steps.typecheck-state-machine.outcome }}" != "success" ]; then echo "::error title=TypeCheck-state-machine::failed"; failed=1; fi
           if [ "${{ steps.typecheck-quota-fetchers.outcome }}" != "success" ]; then echo "::error title=TypeCheck-quota-fetchers::failed"; failed=1; fi
           if [ "${{ steps.typecheck-extension-protocol.outcome }}" != "success" ]; then echo "::error title=TypeCheck-extension-protocol::failed"; failed=1; fi
-          if [ "${{ steps.typecheck-sdk.outcome }}" != "success" ]; then echo "::error title=TypeCheck-sdk::failed"; failed=1; fi
           if [ "${{ steps.typecheck-subagent-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-subagent-core::failed"; failed=1; fi
           if [ "${{ steps.typecheck-holder.outcome }}" != "success" ]; then echo "::error title=TypeCheck-holder::failed"; failed=1; fi
           if [ "${{ steps.typecheck-main.outcome }}" != "success" ]; then echo "::error title=TypeCheck-main::failed"; failed=1; fi
@@ -339,13 +328,6 @@ jobs:
             echo "EOF" >> "$GITHUB_ENV"
           fi
 
-      # 跨包集成真测（如 subagent-control.part2 真引擎往返）spawn pi-subagent-cli bin，
-      # dist-first 加载 dist/main.js——缺 dist 时 bin 回退 src/main.ts 走原生 type-stripping，
-      # 撞上 extension-protocol 无后缀相对导入 ERR_MODULE_NOT_FOUND。开真测门控时须先构建。
-      - name: Build pi-subagent-cli (real tests)
-        if: env.TAIJI_TEST_INTEGRATION == '1'
-        run: pnpm --filter @zhushanwen/pi-subagent-cli build
-
       - name: Test
         # 等价性基线双轨（TEST-STRATEGY.md §4）：CI 无 pi 凭证（属用户基础设施，不注入
         # secrets），显式声明本环境只跑凭证无关子集——真实 LLM turn 用例 skip 且理由
@@ -402,9 +384,6 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
-
-      - name: Build pi-subagent-cli
-        run: pnpm --filter @zhushanwen/pi-subagent-cli build
 
       - name: Test runtime real tests (full fallback)
         env:
@@ -619,9 +598,7 @@ jobs:
           --filter ./packages/session-core
           --filter ./packages/shared
           --filter ./packages/subagent-core
-          --filter ./packages/subagent-engine-sdk
           --filter ./packages/zcode-session-source
-          --filter ./packages/zcode-subagent-cli
           run test
         env:
           TAIJI_TEST_INTEGRATION: '1'
@@ -649,19 +626,13 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
 
-      # pi-subagent-cli 的 bin 真机协议 e2e（protocol-e2e / protocol-chat-e2e）spawn
-      # dist/main.js（dist-first 加载），dist-fresh 检查对缺失产物 fail-fast——fresh
-      # checkout 无 dist，测试前必须先构建（8c64c7c4a 检查注释「CI 恒新构建」的前提在此补齐）。
-      - name: Build pi-subagent-cli
-        run: pnpm --filter @zhushanwen/pi-subagent-cli build
-
       - name: Test
         id: ext-test
         continue-on-error: true
         run: pnpm extensions:test
         env:
           # 集成测试门控（SSOT = test-guard/integration-gate.ts）：本地默认跳过的
-          # 真进程用例（subagent-workflow 真互斥/真链、pi/zcode CLI bin e2e、
+          # 真进程用例（subagent-workflow 真互斥/真链、pi CLI bin e2e、
           # file-lock 跨进程 RMW、base-tool-enhance 真杀链、extension-protocol tsc）
           # 在 CI 启用；登记清单 = docs/testing/e2e-map.json 的 E2E-INTEG-* 规则
           TAIJI_TEST_INTEGRATION: '1'
@@ -759,7 +730,7 @@ jobs:
       - name: Test - scripts guards
         id: scripts-guards
         continue-on-error: true
-        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-guide-contract-projection.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/check-workflow-scripts.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-mock-cycle.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/zcode-session-db-cleanup.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/run-domain-tests.test.mjs scripts/__tests__/validate-e2e-map.test.mjs scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/run-unit-tests.test.mjs scripts/__tests__/gate-scope-map.test.mjs scripts/__tests__/gate-receipts.test.mjs scripts/__tests__/workflow-cli-base-contract.test.mjs scripts/__tests__/registry-anchor.test.mjs scripts/__tests__/install-scripts.test.mjs scripts/__tests__/orphan-process-scan.test.mjs scripts/__tests__/check-host-strip-env-keys-sync.test.mjs scripts/__tests__/test-file-patterns.test.mjs scripts/__tests__/strip-comments.test.mjs scripts/__tests__/test-related.test.mjs scripts/__tests__/check-artifact-contract.test.mjs scripts/__tests__/check-log-level-ssot.test.mjs scripts/__tests__/check-extension-features.test.mjs scripts/__tests__/cache-probe.test.mjs
+        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/check-workflow-scripts.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-mock-cycle.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/check-subagent-core-closure.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/run-domain-tests.test.mjs scripts/__tests__/validate-e2e-map.test.mjs scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/run-unit-tests.test.mjs scripts/__tests__/gate-scope-map.test.mjs scripts/__tests__/gate-receipts.test.mjs scripts/__tests__/workflow-cli-base-contract.test.mjs scripts/__tests__/registry-anchor.test.mjs scripts/__tests__/install-scripts.test.mjs scripts/__tests__/orphan-process-scan.test.mjs scripts/__tests__/check-host-strip-env-keys-sync.test.mjs scripts/__tests__/test-file-patterns.test.mjs scripts/__tests__/strip-comments.test.mjs scripts/__tests__/test-related.test.mjs scripts/__tests__/check-artifact-contract.test.mjs scripts/__tests__/check-log-level-ssot.test.mjs scripts/__tests__/check-extension-features.test.mjs scripts/__tests__/check-vitest-guard.test.mjs scripts/__tests__/cache-probe.test.mjs
 
       # 解掩蔽（同 lint job 聚合语义）：五个测试/门步骤并列暴露，任一非 success
       #（含 skipped）由聚合步骤判红。
@@ -950,9 +921,6 @@ jobs:
           pnpm --filter @zhushanwen/subagent-core run build
           pnpm --filter @zhushanwen/subagent-core run build:bundle
           pnpm --filter @zhushanwen/pi-rpc run build
-          pnpm --filter @zhushanwen/subagent-engine-sdk run build
-          pnpm --filter @zhushanwen/pi-subagent-cli run build
-          pnpm --filter @zhushanwen/zcode-subagent-cli run build
           # session-core 是 zcode-session-source 的 workspace 依赖（converter 消费
           # Entry 类型），构建顺序必须在前——同 release-npm.yml/-dev 构建段形态
           pnpm --filter @zhushanwen/session-core run build
@@ -1089,18 +1057,6 @@ jobs:
         id: pi-semantics
         continue-on-error: true
         run: node scripts/check-pi-semantics.mjs
-
-      # 引擎包边界检查（W9，subagent-engine-protocolization，与 pre-commit 同源直调）：
-      # ① W1 SDK 边界（SDK 不得 import core，.githooks 检查随 W9 挂载链同步进 CI）；
-      # ② W9 引擎包边界（packages/subagent-engine-* + pi/zcode-subagent-cli 不得
-      # 依赖/导入 core 内部路径 + DoD#2 exports/barrel 断言）。
-      - name: Engine package boundary guards (W9)
-        id: engine-boundary
-        continue-on-error: true
-        run: |
-          node .githooks/check-engine-sdk-boundary.mjs
-          node scripts/check-engine-package-boundary.mjs
-          node packages/subagent-core/scripts/check-engine-spawn-guard.mjs
 
       # pi 构建期派生锚点检查（pi-evolution-consistency §3.2 方向 1A / D2，与 pre-commit 同源直调）：
       # 声明基准（build.yml env / prepare 脚本默认值 / extensions peerDeps 对根 package.json）
@@ -1272,6 +1228,17 @@ jobs:
         continue-on-error: true
         run: node scripts/check-bun-driver.mjs --require-bun
 
+      # runner 的 Bun 宿主兼容双跑（设计 R1，D1 多引擎退役的 Bun 宿主验证，
+      # 与 pre-commit 2h-3 段同源直调）：打包 pi 宿主是 Bun 编译二进制，runner
+      # （subagent-core src/execution/pi/**）在其进程内运行——层 1 Bun 下跑
+      # execution 单测（forks 池，threads 池在 bun 下崩）+ 层 2 进程内真 spawn
+      # 探针。bun 缺失 fail-open 同 check-bun-driver；CI 必有 bun，
+      # --require-bun 把缺失翻转为红。版本钉 1.3.8 与上行同源（P-bun-host 实测版本）。
+      - name: Bun runner dual-run (subagent-core)
+        id: bun-runner
+        continue-on-error: true
+        run: node scripts/check-bun-runner.mjs --require-bun
+
       # P-bundle 门（session-reader-shared-core 附录 A，D2 生死门）：builtin staged
       # 产物内 sqlite 驱动探测代码必须保持「运行期解析」形态——esbuild 升级 / 驱动
       # 实现回改字面量会把 spec 静态化（bundle 成功但 staged 运行期 Cannot find
@@ -1309,16 +1276,6 @@ jobs:
         run: python3 .githooks/check_hook_exitcode_antipattern.py
 
       # review-fix-loop 双实现锁步检查：pi 内置版（packages/subagent-core/workflows/）与
-      # zcode 原生版（~/.zcode/workflows/*.dwf.ts，版本控制外）必须保持调度/常量一致。
-      # CI 环境无 zcode 副本，双实现对账自动跳过；但 pi 侧去重不变量（order 恒为输入
-      # 的排列）与结构标记在跳过判定之前照跑且失败不被吞——这是本仓库侧唯一防线：
-      # pre-commit 只在 staged paths 命中 review-fix-loop* 时触发，本步骤每次 CI 都覆盖。
-      # 接线口径与 install-hooks.sh 的 2g 段一致（同一脚本、同一判定）。
-      - name: review-fix-loop dual-implementation parity guard
-        id: rfl-parity
-        continue-on-error: true
-        run: node scripts/check-rfl-parity.mjs
-
       # workflow 方言 lint 门禁（workflow-dag-packages-re §2.6 gate D-L，与 pre-commit
       # 2g+ 段同一脚本同一判定）：仓内产物 + _shared 内核方言段零 error +
       # parseWorkflowDag 对拍。lint 本体是 subagent-core TS 源（脚本内经 tsx/esm api
@@ -1375,7 +1332,6 @@ jobs:
           if [ "${{ steps.runtime-static.outcome }}" != "success" ]; then echo "::error title=runtime-static::failed"; failed=1; fi
           if [ "${{ steps.runtime-cross-pkg.outcome }}" != "success" ]; then echo "::error title=runtime-cross-pkg::failed"; failed=1; fi
           if [ "${{ steps.pi-semantics.outcome }}" != "success" ]; then echo "::error title=pi-semantics::failed"; failed=1; fi
-          if [ "${{ steps.engine-boundary.outcome }}" != "success" ]; then echo "::error title=engine-boundary::failed"; failed=1; fi
           if [ "${{ steps.pi-sync.outcome }}" != "success" ]; then echo "::error title=pi-sync::failed"; failed=1; fi
           if [ "${{ steps.model-refs.outcome }}" != "success" ]; then echo "::error title=model-refs::failed"; failed=1; fi
           if [ "${{ steps.thinking-diff.outcome }}" != "success" ]; then echo "::error title=thinking-diff::failed"; failed=1; fi
@@ -1396,11 +1352,11 @@ jobs:
           if [ "${{ steps.vitest-guard.outcome }}" != "success" ]; then echo "::error title=vitest-guard::failed"; failed=1; fi
           if [ "${{ steps['registry-pools'].outcome }}" != "success" ]; then echo "::error title=registry-pools::failed"; failed=1; fi
           if [ "${{ steps.bun-driver.outcome }}" != "success" ]; then echo "::error title=bun-driver::failed"; failed=1; fi
+          if [ "${{ steps.bun-runner.outcome }}" != "success" ]; then echo "::error title=bun-runner::failed"; failed=1; fi
           if [ "${{ steps.p-bundle.outcome }}" != "success" ]; then echo "::error title=p-bundle::failed"; failed=1; fi
           if [ "${{ steps.ci-vitest-targets.outcome }}" != "success" ]; then echo "::error title=ci-vitest-targets::failed"; failed=1; fi
           if [ "${{ steps.suite-wiring.outcome }}" != "success" ]; then echo "::error title=suite-wiring::failed"; failed=1; fi
           if [ "${{ steps.hook-antipattern.outcome }}" != "success" ]; then echo "::error title=hook-antipattern::failed"; failed=1; fi
-          if [ "${{ steps.rfl-parity.outcome }}" != "success" ]; then echo "::error title=rfl-parity::failed"; failed=1; fi
           if [ "${{ steps.workflow-scripts-lint.outcome }}" != "success" ]; then echo "::error title=workflow-scripts-lint::failed"; failed=1; fi
           if [ "${{ steps.history-read-model.outcome }}" != "success" ]; then echo "::error title=history-read-model::failed"; failed=1; fi
           if [ "${{ steps.ci-gate-parity.outcome }}" != "success" ]; then echo "::error title=ci-gate-parity::failed"; failed=1; fi

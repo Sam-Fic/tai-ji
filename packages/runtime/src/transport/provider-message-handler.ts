@@ -90,29 +90,6 @@ export class ProviderMessageHandler {
   // scoped-model design §3.3 D7：reply 与广播（message-broker.buildProviderListMsgs）均含 scopedModels。
   // supportedLevels 同样两路同标（U5 接线）：本 ctx 无 appInfo，piVersion 缺省（registry 以
   // 逐模型签名兜底，缓存正确性不依赖该组分——见 model-capability.ts 头注）。
-  /**
-   * provider 变更成功后的 write-through 镜像触发（ADR-0142 镜像架构：taiji 写自己 provider
-   * 配置时同步写 zcode engine 的 provider 配置副本）。fire-and-forget：镜像失败只 warn，
-   * 不阻断配置写入应答。
-   *
-   * 顺序契约不在本 handler：settings 域 mutation 与凭据域 OAuth 事件经组合根同一触发面
-   * （zcode-provider-sync-wiring.createZcodeProviderMirrorSync）收敛——同一时刻最多一次
-   * runZcodeProviderStartupSync，运行中到达的触发合并为结束后的一次重跑（latest-wins +
-   * re-run，触发不丢）。副本收敛于镜像队列清空（最后一次 mutation 的落盘），以顺序契约
-   * 保证而非固定时延窗口（ADR-0122）。
-   */
-  private mirrorAfterMutation(): void {
-    try {
-      this.ctx.providersMutatedSync?.().catch(err => {
-        console.warn('[provider-message-handler] zcode provider mirror sync failed:', err instanceof Error ? err.message : String(err))
-      })
-    } catch (err) {
-      // 同步 throw 同样只 warn 不上抛（S-8 同族）：调用点均已在 reply 之后，异常冒泡
-      // 会被 server 层对同一 msg.id 补发 error envelope（成功 + 失败双回复）
-      console.warn('[provider-message-handler] zcode provider mirror sync failed:', err instanceof Error ? err.message : String(err))
-    }
-  }
-
   private handleGetProviders(ws: WsType, msg: Extract<ClientMessage, { type: 'config.getProviders' }>): boolean {
     this.ctx.reply(ws, msg.id, 'config.providers', {
       providers: attachSupportedLevelsSafe(this.ctx.modelService, this.ctx.configService.listProviders()),
@@ -157,7 +134,6 @@ export class ProviderMessageHandler {
     this.ctx.reply(ws, msg.id, 'config.refreshProviderModels', result)
     if (!result.success) return true
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     // reply 已发出：旁路同步必须自收容异常，禁止向 server.ts 冒泡补发同 id error envelope。
     void this.refreshRunningPiModelSnapshots().catch(e => {
       console.warn('[provider-message-handler] running pi snapshot refresh failed:', e instanceof Error ? e.message : String(e))
@@ -191,7 +167,6 @@ export class ProviderMessageHandler {
     const result = await this.ctx.configService.refreshProviderCatalogs()
     this.ctx.reply(ws, msg.id, 'config.providerCatalogsRefreshed', result)
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     try {
       const remote = await this.ctx.configService.refreshRemoteProviders()
       if (remote.updatedProviders.length > 0) this.ctx.broadcastProviderList()
@@ -221,7 +196,6 @@ export class ProviderMessageHandler {
       ...(setResult.quotaAutoEnabled ? { quotaAutoEnabled: true } : {}),
     })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated', setResult.newDefault)
     return true
   }
@@ -230,7 +204,6 @@ export class ProviderMessageHandler {
     const delResult = await this.ctx.configService.deleteProvider(msg.payload.providerId)
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId: msg.payload.providerId, deleted: true })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-deleted', delResult.newDefault)
     return true
   }
@@ -246,7 +219,6 @@ export class ProviderMessageHandler {
     const toggleResult = this.ctx.configService.toggleProviderEnabled(providerId, enabled)
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated', toggleResult.newDefault)
     return true
   }
@@ -262,7 +234,6 @@ export class ProviderMessageHandler {
     const removeResult = await this.ctx.configService.removeProviderByKind(providerId, kind)
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId, deleted: true })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-deleted', removeResult.newDefault)
     return true
   }
@@ -271,8 +242,7 @@ export class ProviderMessageHandler {
   // reply 统一复用 config.providerUpdated 帧（与 setProvider/deleteProvider 同型）；
   // create 的 providerId = runtime 三源占用判定生成的实际 id（UI 展示实际结果）。
   // 结构化拒绝（ok:false）→ sendError 透传拒绝原因（拒绝时零文件变更，R2/R10/R12）。
-  // 删除链步骤 ⑦（zcode 镜像重同步）= mirrorAfterMutation；步骤 ⑧（广播）=
-  // broadcastProviderList + reconcile（与 setProvider/deleteProvider 收尾同型）。
+  // 删除链收尾（广播）= broadcastProviderList + reconcile（与 setProvider/deleteProvider 收尾同型）。
   /** 结构化拒绝时发 error envelope 并返回 false；成功时返回 true（类型谓词窄化 result 供后续 reply 消费）。 */
   private replyInstanceResult(
     ws: WsType,
@@ -299,7 +269,6 @@ export class ProviderMessageHandler {
     if (!this.replyInstanceResult(ws, msg.id, result)) return true
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId: result.id })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated')
     return true
   }
@@ -318,7 +287,6 @@ export class ProviderMessageHandler {
     if (!this.replyInstanceResult(ws, msg.id, result)) return true
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated')
     return true
   }
@@ -336,7 +304,6 @@ export class ProviderMessageHandler {
     const delResult = await this.ctx.configService.deleteProviderInstance(providerId)
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId, deleted: true })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-deleted', delResult.newDefault)
     return true
   }
@@ -357,7 +324,6 @@ export class ProviderMessageHandler {
     // 时回落 getDefaultModel 兜底。
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId: payload.providerId })
     this.ctx.broadcastProviderList()
-    this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated', result.newDefault)
     return true
   }
@@ -465,7 +431,6 @@ export class ProviderMessageHandler {
     // 仅成功时广播（result 有 result 字段 = 成功；有 error 字段 = 失败，不广播）
     if ('result' in result) {
       this.ctx.broadcastProviderList()
-      this.mirrorAfterMutation()
       // 导入后重选 defaultModel：不传 newDefault → reconcile 自动走 getDefaultModel 兜底
       //（内部 findValidDefaultModel + wasFixed:true 时写回 settings.json）。
       reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated')
@@ -475,8 +440,7 @@ export class ProviderMessageHandler {
       //（与 config.refreshProviderCatalogs case 的 refresh→broadcast 模式同构）；不阻塞导入
       // reply，失败仅日志（refresh 自身 4s 超时 fail-safe，导入主语义已成功，失败可重进页面重试）。
       void this.ctx.configService.refreshProviderCatalogs()
-        .then(() => { this.ctx.broadcastProviderList()
-          this.mirrorAfterMutation() })
+        .then(() => { this.ctx.broadcastProviderList() })
         .catch((e: unknown) => {
           console.warn('[settings-handler] applyImportProviders: provider catalog refresh failed:', e)
         })

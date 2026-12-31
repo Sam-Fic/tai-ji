@@ -77,8 +77,7 @@
     "test": "vitest run --pool=threads"
   },
   "dependencies": {
-    "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/subagent-engine-sdk": "workspace:*"
+    "@zhushanwen/extension-protocol": "workspace:*"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.12",

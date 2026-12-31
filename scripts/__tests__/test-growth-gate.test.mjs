@@ -958,18 +958,6 @@ describe('runCalibration：校准状态机（schema v3）', () => {
     expect(r2.exitCode).toBe(0)
     expect(calls.exec.map((c) => c.pkg)).toEqual(['packages/beta', 'packages/beta'])
   })
-  it('pi-subagent-cli 测前预构建一次（--filter 包名 build），随后才进连测', () => {
-    const { deps, calls } = fakeDeps({
-      snapshot: pendingSnapshot(),
-      dirs: { packages: ['pi-subagent-cli'] },
-      pkgScripts: ['packages/pi-subagent-cli'],
-      junitByPkg: { 'packages/pi-subagent-cli': junitXml([['t/a.test.ts', '1']]) },
-    })
-    const { exitCode } = runCalibration(deps, calArgs({ rounds: 3 }))
-    expect(exitCode).toBe(0)
-    expect(calls.exec[0].args).toEqual(['--filter', '@zhushanwen/pi-subagent-cli', 'build'])
-    expect(calls.exec.slice(1).map((c) => c.pkg)).toEqual(['packages/pi-subagent-cli', 'packages/pi-subagent-cli', 'packages/pi-subagent-cli'])
-  })
   it('--only 批测永不收尾：批次跑完保持 PENDING 占位 + calibrationInProgress（防半量快照启用判定）', () => {
     const { deps, disk } = fakeDeps({
       snapshot: pendingSnapshot(),

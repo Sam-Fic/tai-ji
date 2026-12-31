@@ -66,7 +66,7 @@ check('操作条：派发走 store.runAction（不直调 ws.send）', actionBar.
 check('操作条：失败 inline 留痕锚点', actionBar.includes('wf-next-op-error'))
 check('run 模型控件：setModel 触发钮受 ops.allowed 驱动并打开全局浮卡', modelControl.includes('wf-next-op-setModel') && modelControl.includes('ops.setModel.allowed') && modelControl.includes('openForRun('))
 check('详情 pane：DAG 与半屏对话流挂载', detailPane.includes('<WorkflowNextDag') && detailPane.includes('<WorkflowStepConversationPane') && detailPane.includes('wf-next-detail-dag'))
-check('DAG：纯函数布局 + agent 节点可选中、effect 非交互', dag.includes('deriveWorkflowDagLayout') && dag.includes("step.kind === 'agent'") && dag.includes('wf-next-dag'))
+check('DAG：蓝图纯函数布局（dag/layout）+ 实例点击路由上抛 select（选中权归父 pane）', dag.includes('layoutDag') && dag.includes('routeClick') && dag.includes("emit('select'") && dag.includes('wf-next-dag'))
 check('半屏对话流：复用 useSubagentTabData + MessageStream', convPane.includes('useSubagentTabData(') && convPane.includes('MessageStream') && convPane.includes('wf-next-conv-pane'))
 
 // ── 3. workflow-viz-overlay 控制器（workspace 口径 + 旧缓存删除）──────────────

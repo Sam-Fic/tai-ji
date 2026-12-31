@@ -155,20 +155,6 @@ export interface RecordBinding {
 }
 
 /**
- * [U7 / U6-D2 交接] zcode 锚的 sidecar 键基底：`<dbPath>.<sessionId>`。
- *
- * binding/`.alive` 载体族的键 = 「锚基底 + 扩展名」（pi 形态锚基底 = 子 session 文件
- * 路径，天然唯一）；zcode 无文件锚（binding sidecar 键 = pi 文件锚的结构性理由，U6-D2），
- * 等价基底从 transcriptRef 派生——dbPath 是会话库单例路径（zcodeSessionDbPath 单一
- * 来源）、sessionId 是库内会话键，二元组唯一且稳定。sidecar 落 dbPath 同目录
- * （session-db/，与库条目同生命周期域；引擎 TTL sweep 只清库内条目，孤儿 sidecar
- * 残留与 pi 侧孤儿 binding 同族，GC 名单扩展归 GC 领地批次）。
- */
-export function zcodeAnchorBasePath(ref: { sessionId: string; dbPath: string }): string {
-  return `${ref.dbPath}.${ref.sessionId}`;
-}
-
-/**
  * 写子代理绑定 sidecar（原子写：独占创建 tmp → rename 覆盖目标）。
  *
  * 大多数调用点（spawn 回填点 / settle 快照）是 best-effort 记录侧：I/O 失败只 warn
@@ -213,9 +199,7 @@ export function writeBinding(sessionFile: string, binding: RecordBinding): boole
 function isTranscriptRefShape(v: unknown): v is TranscriptRef {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
-  if (r.engine === "pi") return typeof r.sessionFile === "string";
-  if (r.engine === "zcode") return typeof r.sessionId === "string" && typeof r.dbPath === "string";
-  return false;
+  return typeof r.sessionFile === "string";
 }
 
 /**

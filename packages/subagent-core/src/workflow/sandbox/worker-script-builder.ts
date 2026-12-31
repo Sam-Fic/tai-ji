@@ -1,55 +1,17 @@
-/**
- * workflow worker 沙箱源码生成器（B3 G3-3）。
- *
- * 形态：inline eval 源码字符串（`new Worker(source, { eval: true, workerData })`，
- * 不落独立 worker 文件、不加 tsup entry / exports、不使用 import.meta.url）。
- * scriptSource 以 JSON 字符串字面量内联进源码（首帧冻结源码是唯一执行依据）；args /
- * ctx 只走 workerData 结构化通道，不内联。
- *
- * 形参表单源：脚本体经 `new AsyncFunction(...WORKFLOW_FACADE_NAMES, body)` 构造，
- * 列表直接 import 自 ./static-check.ts（静态检查的 facade 允许名单是唯一权威）。下方
- * FACADE_VALUE_EXPRESSIONS 以 WORKFLOW_FACADE_NAMES 的联合类型为键——名单增删会在
- * tsc 层强制同步改这里，运行时再由生成的 worker 代码对 __facadeValues 逐名核对（缺一
- * 发 error 帧 facade_unavailable 且不执行脚本）。
- *
- * 语义契约：
- * - agent(opts) / effect(name, input) 返回 Promise<StepOutcomeEnvelope>（不抛失败）：
- *   worker 发 call 帧等 host 的 call-result 信封原样返回，脚本自行检查 ok / error。
- * - phase(name) 发 phase 帧并记录当前标签，后续 call 帧带 phase 字段。
- * - log(...args) 发 log 帧（console 风格空格拼接、安全序列化：循环引用标注 "[Circular]"
- *   而非丢内容、不截断）；托管 console 的四个方法同样转发到 log 帧（level 区分）。
- * - signal 是 AbortController 的 signal；收到 abort 帧后 signal.aborted=true，在途 call
- *   以 { ok:false, error:{ code:"aborted", message: reason } } 结算，abort 后新调用
- *   立即以同款信封本地结算（不再发 call 帧）。
- * - 读通道：注入只读冻结 facade fs（白名单成员构造——写 / 执行成员根本不在对象上，访问
- *   即 undefined / TypeError）、os（只读信息方法 + EOL）、path（冻结纯函数模块）。
- * - 隔离：worker 顶层先捕获 node 模块，再把 globalThis.require 覆写为抛错函数
- *   （code = sandbox_require_forbidden），并删除 / 置空 globalThis.process（Node 20+
- *   worker 内 process 为可配置访问器，已实机验证可删；删除失败时退回置 undefined，仍
- *   失败则仅剩静态检查 process_access 兜底——边界记录于本注释与测试）。脚本体跑在
- *   AsyncFunction 独立作用域，只可见形参名与 globalThis，不见 worker 顶层局部变量。
- * - $ARGS / $CTX 在 worker 侧重新深度冻结（structured clone 不保留 frozen 位）；
- *   边界：Map / Set / Date 的冻结对象仍可经自身方法改内部语义（Object.freeze 不拦截），
- *   TypedArray / ArrayBuffer 不可 freeze 跳过，属值类型边界。
- * - 返回 / 异常：脚本 return → return 帧（structured clone 失败 → error 帧
- *   value_not_clonable，不做 JSON 有损改写）；脚本 throw → error 帧 script_threw（
- *   sandbox_require_forbidden 保码），message 取 err.message 原样不截断。脚本终局后
- *   worker 解除 message 监听并 unref parentPort，线程自行以 0 码退出（宿主仍会收到
- *   exit 事实，B4 忽略已结算后的 exit）；语法错误 / 异步未捕获异常让线程以 error +
- *   exit 1 退出（host 记入 onExit.error）。
- */
 
+
+import { buildCausalPrelude } from "./causal-context.ts";
 import { WORKFLOW_FACADE_NAMES } from "./static-check.ts";
 import type { WorkerScriptContext } from "./worker-protocol.ts";
 
-/** 生成 worker 源码所需的载荷（scriptSource 内联；args/ctx 走 workerData）。 */
+
 export type WorkerPayload = {
   scriptSource: string;
   args: Record<string, unknown>;
   ctx: WorkerScriptContext;
 };
 
-/** fs facade 同步 / 回调读成员白名单（写与执行成员刻意缺席：访问即 undefined）。 */
+
 const FS_READONLY_MEMBERS = [
   "readFileSync",
   "readdirSync",
@@ -69,7 +31,7 @@ const FS_READONLY_MEMBERS = [
   "readlink",
 ] as const;
 
-/** fs.promises 只读子集（同样只有读成员）。 */
+
 const FS_PROMISES_READONLY_MEMBERS = [
   "readFile",
   "readdir",
@@ -80,7 +42,7 @@ const FS_PROMISES_READONLY_MEMBERS = [
   "readlink",
 ] as const;
 
-/** os 只读信息方法（EOL 是属性，单独挂到 facade）。 */
+
 const OS_READONLY_MEMBERS = [
   "homedir",
   "tmpdir",
@@ -97,10 +59,7 @@ const OS_READONLY_MEMBERS = [
   "freemem",
 ] as const;
 
-/**
- * 形参名 → worker 内 facade 取值表达式的对账表（键类型即 WORKFLOW_FACADE_NAMES 联合，
- * 名单改动不登记取值会让 tsc 报错；生成器按此序拼出 __facadeValues 字面量）。
- */
+
 const FACADE_VALUE_EXPRESSIONS: Record<(typeof WORKFLOW_FACADE_NAMES)[number], string> = {
   $ARGS: "__frozenArgs",
   $CTX: "__frozenCtx",
@@ -114,7 +73,13 @@ const FACADE_VALUE_EXPRESSIONS: Record<(typeof WORKFLOW_FACADE_NAMES)[number], s
   path: "__pathFacade",
 };
 
-/** 生成 inline eval worker 源码字符串（唯一拼接点，零 IO）。 */
+
+/** 脚本文本行数（按 "\n" 计——与 V8 对脚本体行的计数同口径；dispatchChain 上界判定用）。 */
+export function countScriptLines(scriptSource: string): number {
+  return scriptSource.split("\n").length;
+}
+
+
 export function buildWorkerScript(payload: WorkerPayload): string {
   const facadeNamesJson = JSON.stringify([...WORKFLOW_FACADE_NAMES]);
   const facadeEntries = WORKFLOW_FACADE_NAMES.map(
@@ -136,7 +101,7 @@ export function buildWorkerScript(payload: WorkerPayload): string {
   const __AsyncFunction = (async () => {}).constructor;
   const __FACADE_NAMES = ${facadeNamesJson};
   const __scriptSource = ${scriptSourceJson};
-
+${buildCausalPrelude(countScriptLines(payload.scriptSource))}
   const __errorMessage = (err) => {
     if (err !== null && typeof err === "object" && typeof err.message === "string") return err.message;
     return String(err);
@@ -291,17 +256,19 @@ export function buildWorkerScript(payload: WorkerPayload): string {
   const __pending = new Map();
   let __nextCallId = 1;
   const __abortedEnvelope = (reason) => ({ ok: false, error: { code: "aborted", message: String(reason) } });
-  const __call = (kind, request) => new Promise((resolve) => {
+  const __call = (kind, request, dispatchChain) => new Promise((resolve) => {
     if (__controller.signal.aborted) {
       resolve(__abortedEnvelope(__abortReason === undefined ? "aborted" : __abortReason));
       return;
     }
     const callId = __nextCallId++;
-    const frame = { type: "call", callId: callId, kind: kind };
+    const causal = __causalBeginCall();
+    const frame = { type: "call", callId: callId, kind: kind, causedByCallIds: causal.causedByCallIds };
+    if (dispatchChain !== undefined) frame.dispatchChain = dispatchChain;
     if (kind === "agent") frame.opts = request.opts;
     else { frame.name = request.name; frame.input = request.input; }
     if (__currentPhase !== undefined) frame.phase = __currentPhase;
-    __pending.set(callId, resolve);
+    __pending.set(callId, { resolve: resolve, store: causal.store });
     try {
       __parentPort.postMessage(frame);
     } catch (err) {
@@ -309,25 +276,32 @@ export function buildWorkerScript(payload: WorkerPayload): string {
       resolve({ ok: false, error: { code: "value_not_clonable", message: __errorMessage(err) } });
     }
   });
-  const agent = (opts) => __call("agent", { opts: opts });
-  const effect = (name, input) => __call("effect", { name: String(name), input: input });
+  const __settleCall = (callId, envelope) => {
+    const entry = __pending.get(callId);
+    if (entry === undefined) return;
+    __pending.delete(callId);
+    // 只在派发成功（ok 信封）时推进 cause：失败回包不覆写上游事实——失败步不是任何
+    // 后继的因，后继读到的最近真实上游应保持为失败点之前的 step。
+    if (envelope !== null && typeof envelope === "object" && envelope.ok === true) __causalSettleCall(entry.store, callId);
+    entry.resolve(envelope);
+  };
+  // 派发点栈帧在 facade 入口捕获（同步、abort 检查之前——捕获纯读栈零副作用）；
+  // 链 = 全部脚本体帧（内→外，首元素 = 派发调用点），与静态解析器节点坐标同基。
+  const agent = (opts) => { const __chain = __captureDispatchChain(); return __call("agent", { opts: opts }, __chain); };
+  const effect = (name, input) => { const __chain = __captureDispatchChain(); return __call("effect", { name: String(name), input: input }, __chain); };
 
   __parentPort.on("message", (message) => {
     if (message === null || typeof message !== "object") return;
     if (message.type === "call-result") {
-      const resolve = __pending.get(message.callId);
-      if (resolve === undefined) return;
-      __pending.delete(message.callId);
-      resolve(message.envelope);
+      __settleCall(message.callId, message.envelope);
       return;
     }
     if (message.type === "abort") {
       const reason = typeof message.reason === "string" ? message.reason : String(message.reason);
       __abortReason = reason;
       if (!__controller.signal.aborted) __controller.abort(reason);
-      const entries = Array.from(__pending.entries());
-      __pending.clear();
-      for (const entry of entries) entry[1](__abortedEnvelope(reason));
+      const callIds = Array.from(__pending.keys());
+      for (const callId of callIds) __settleCall(callId, __abortedEnvelope(reason));
     }
   });
 
@@ -346,8 +320,9 @@ ${facadeEntries}
 
   const __body = '"use strict";\\n' + __scriptSource;
   const __script = new __AsyncFunction(...__FACADE_NAMES, __body);
+  // await 挂起时会固定 ALS 上下文，结算时改同一 store 引用才能让后续 await 链读到最新前驱。
   Promise.resolve()
-    .then(() => __script(...__argumentValues))
+    .then(() => __causalAls.run({ cause: 0 }, () => __script(...__argumentValues)))
     .then((value) => {
       try {
         __parentPort.postMessage({ type: "return", value: value });

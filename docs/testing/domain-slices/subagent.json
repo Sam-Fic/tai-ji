@@ -1,6 +1,6 @@
 {
   "name": "subagent",
-  "summary": "subagent/workflow 垂直切片（extensions/universal/subagent-workflow + packages/subagent-core/engine-sdk/两引擎 CLI + runtime infra/subagent-control 与 services/workflow-next + renderer SubagentTab/workflow-viz 壳/workflow-next/session-trace + 协议 subagent-* ；v1 不做域内分级。zcode-session-source/session-core 读取基座随 session-reader 域）",
+  "summary": "subagent/workflow 垂直切片（extensions/universal/subagent-workflow + packages/subagent-core + runtime raw-stdout 通道（infra/pi/raw-stdout-payload）与 services/workflow-next + renderer SubagentTab/workflow-viz 壳/workflow-next/session-trace + 协议 subagent-* ；v1 不做域内分级。zcode-session-source/session-core 读取基座随 session-reader 域）",
   "layers": [
     "extension",
     "core",
@@ -19,13 +19,9 @@
       "extensions/universal/base-tools/probe/lib/gate-rig.mjs"
     ],
     "core": [
-      "packages/subagent-core/src/**",
-      "packages/subagent-engine-sdk/src/**",
-      "packages/pi-subagent-cli/src/**",
-      "packages/zcode-subagent-cli/src/**"
+      "packages/subagent-core/src/**"
     ],
     "protocol": [
-      "packages/extension-protocol/src/extensions/subagent-engine/**",
       "packages/extension-protocol/src/extensions/subagent-log/**",
       "packages/extension-protocol/src/extensions/subagent-notify/**",
       "packages/extension-protocol/src/extensions/subagent-projection/**",
@@ -34,14 +30,14 @@
       "packages/extension-protocol/src/workflow-contract.ts"
     ],
     "runtime": [
-      "packages/runtime/src/infra/subagent-control/**",
       "packages/runtime/src/infra/workflow-next/**",
       "packages/runtime/src/services/ports/workflow-next-action-reply-io.ts",
       "packages/runtime/src/services/ports/workflow-next-projection-io.ts",
       "packages/runtime/src/transport/subagent-message-handler.ts",
       "packages/runtime/src/services/session/subagent-extractor.ts",
+      "packages/runtime/src/services/session/subagent-stream/**",
+      "packages/runtime/src/infra/pi/raw-stdout-payload.ts",
       "packages/runtime/src/services/session/subagent-status.ts",
-      "packages/runtime/src/services/session/subagent-engine-history.ts",
       "packages/runtime/src/services/session/skill-injector.ts",
       "packages/runtime/src/services/session/trace-sync.ts",
       "packages/runtime/src/services/workflow-next/**",
@@ -73,8 +69,6 @@
     "packages/extension-protocol/src/extensions/subagent-log/**",
     "packages/extension-protocol/src/extensions/subagent-projection/predicates.test.ts",
     "packages/extension-protocol/src/model-tiers.test.ts",
-    "packages/pi-subagent-cli/src/**",
-    "packages/pi-subagent-cli/src/__tests__/pi-invocation.test.ts",
     "packages/renderer/src/__tests__/composables/use-extension-host-bridge-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/useSubagentTabData.test.ts",
     "packages/renderer/src/__tests__/panel/session-trace/trace-i18n.test.ts",
@@ -86,14 +80,10 @@
     "packages/renderer/src/__tests__/session-subagents-fallback.test.ts",
     "packages/renderer/src/__tests__/stores/workflow-next-partition-reactivity.test.ts",
     "packages/renderer/src/components/panel/__tests__/SubagentTab.bundle.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-dag-layout.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-model-display.test.ts",
     "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
+    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-dag.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/scheduler-pane.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts",
-    "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts",
-    "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/event-contract-closure.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/workflow-next.real.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/workflow-next.test.ts",
     "packages/shared/src/__tests__/protocol-subagent-stream.test.ts",
@@ -103,8 +93,9 @@
     "packages/shared/src/__tests__/workflow-next.test.ts",
     "packages/subagent-core/src/**",
     "packages/subagent-core/src/execution/__tests__/model-tiers.test.ts",
-    "packages/subagent-engine-sdk/src/**",
-    "packages/zcode-subagent-cli/src/**"
+    "packages/runtime/src/services/session/subagent-stream/__tests__/subagent-raw-stdout.real.test.ts",
+    "packages/runtime/src/services/session/subagent-stream/__tests__/subagent-tee.test.ts",
+    "packages/runtime/src/services/session/subagent-stream/__tests__/subagent-tee-units.test.ts"
   ],
   "sharedBy": {},
   "contracts": [
@@ -121,10 +112,8 @@
     "E2E-BATCH-05",
     "E2E-BATCH-07",
     "E2E-BATCH-12",
-    "E2E-BATCH-13",
     "E2E-BATCH-14",
-    "E2E-BATCH-15",
-    "E2E-CTRL-01"
+    "E2E-BATCH-15"
   ],
   "w2bMountCompat": {
     "mountSource": "docs/testing/domain-map.json",

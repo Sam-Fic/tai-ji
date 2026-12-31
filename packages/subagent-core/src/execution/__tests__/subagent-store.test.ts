@@ -1465,8 +1465,8 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     const store = makeStore();
     const sessionFile = path.join(sessionsDir, "sa-created-anchor.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
-    // 生产形态：createRegisteredRecord 在 register 前写入 sessionFile（创建期即知）。
-    const rec = v2MakeRecord({ id: "sa-created-anchor", engine: "pi", sessionFile });
+    
+    const rec = v2MakeRecord({ id: "sa-created-anchor", sessionFile });
     await store.register(rec);
 
     const events = await v2ScanEvents(recordsDir, "sa-created-anchor");
@@ -1474,7 +1474,6 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     expect(events[0]).toMatchObject({
       type: "subagent-created",
       sessionFile,
-      engine: "pi",
       reopenGeneration: 0,
     });
   });
@@ -1482,7 +1481,7 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
   it("spawn 回填（reportSessionTransition 锚定物化）→ 无 bound 事件、manifest 落盘；晚知锚随 turn-ended 落盘", async () => {
     const captured: unknown[] = [];
     const store = makeStore(captured);
-    const rec = v2MakeRecord({ id: "sa-v2-anchor", engine: "pi" });
+    const rec = v2MakeRecord({ id: "sa-v2-anchor" });
     await store.register(rec);
 
     // spawn 应答回填：sessionFile + engineHandle（writeBindingForRecord 之后的
@@ -1517,7 +1516,6 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     const afterTurn = await v2ScanEvents(recordsDir, "sa-v2-anchor");
     expect(afterTurn.find((e) => e.type === "subagent-turn-ended")).toMatchObject({
       sessionFile,
-      engine: "pi",
     });
   });
 
@@ -1651,7 +1649,7 @@ describe("子代理写侧 v2：事件写点映射逐点（W1 D3 表对照）", (
     const newSessionFile = path.join(sessionsDir, "sa-v2-reopen-2.jsonl");
     fs.writeFileSync(newSessionFile, '{"type":"session","version":3}\n', "utf8");
     expect(
-      store.markReopened(rec, { engine: "pi", sessionFile: newSessionFile }),
+      store.markReopened(rec, { sessionFile: newSessionFile }),
     ).toBe(true);
 
     let events = await v2ScanEvents(recordsDir, "sa-v2-reopen");
@@ -2151,14 +2149,13 @@ describe("[B2 identity 反查回填] fork sessionFile 空窗闭合", () => {
     return file;
   }
 
-  function forkRecord(mainSessionId: string, id: string, engine?: string): SubagentState {
+  function forkRecord(mainSessionId: string, id: string): SubagentState {
     return createSubagentState(id, {
       agent: "worker",
       task: "t",
       slug: "b2-fork",
       startedAt: 1000,
       mainSessionId,
-      ...(engine !== undefined ? { engine } : {}),
     });
   }
 
@@ -2226,13 +2223,4 @@ describe("[B2 identity 反查回填] fork sessionFile 空窗闭合", () => {
     expect(store.getMutable(record.id)?.sessionFile).toBeDefined();
   });
 
-  it("非 pi 引擎（engine:'zcode'，锚归 engineHandle）不反查：文件在盘也不回填", async () => {
-    const mainSessionId = `sess-b2-${randomUUID()}`;
-    const record = forkRecord(mainSessionId, "sa-b2-zcode", "zcode");
-    forkFixture(mainSessionId, record.id); // 同名文件在盘——非 pi 不消费该目录
-    const store = new SubagentStore(() => tmpDir);
-    await store.register(record);
-
-    expect(store.getMutable(record.id)?.sessionFile).toBeUndefined();
-  });
 });

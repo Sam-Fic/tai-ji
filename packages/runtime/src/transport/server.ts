@@ -110,13 +110,6 @@ import { warnOnce } from '../utils/warn-once.js'
  */
 export interface RuntimeServerOptionalServices {
   extension?: IExtensionService
-  /** provider 变更后的 zcode 镜像同步（write-through，ADR-0142 镜像架构）：settings 域
-   *  provider 变更成功后由 provider-message-handler 调用；组合根经
-   *  createZcodeProviderMirrorSync 接 runZcodeProviderStartupSync（与启动同步同源同实现
-   *  ——同一判定链，镜像天然对账）。缺省 undefined = 不镜像。
-   *  命名说明（有意不统一）：本键是装配面服务名，按引擎镜像职责命名（zcode 专属）；
-   *  handler ctx 侧同义字段为 providersMutatedSync，按触发语义命名（不绑引擎实现）。 */
-  zcodeProviderMirrorSync?: () => Promise<void>
   plugin?: IPluginService
   git?: GitService
   file?: FileService
@@ -279,7 +272,6 @@ export class RuntimeServer implements IMessageBroker {
   private handoffService?: HandoffService
   /** W4：skillRegistry（可选，landing 全局/项目 skill 缓存源） */
   private skillRegistry?: SkillRegistry
-  private zcodeProviderMirrorSync?: () => Promise<void>
   /** 导入 pi 会话服务（import-session U2）：可选，setServices 注入后经 sessionHandler ctx 触达。 */
   private importService?: ImportService
   /** 生成指标服务（composer-gen-stats u3）：可选，setServices 注入后经 sessionHandler ctx 触达。 */
@@ -412,14 +404,13 @@ export class RuntimeServer implements IMessageBroker {
   private assignServices(session: ISessionService, config: IConfigService, model: IModelService, optional: RuntimeServerOptionalServices): void {
     // genStats（composer-gen-stats D4）：恢复路径 RPC 路由依赖（sessionHandler ctx 读
     // this.genStatsService）；其余可选服务由 assembleOptionalHandlers 按域自行解构。
-    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, summaryPublisher, artifact, artifactRepository, hostDialog } = optional
+    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, archive, summaryPublisher, artifact, artifactRepository, hostDialog } = optional
     // C1 对话框域：成对注入（队列互斥数据源与挂起单表同实例）；未注入时 bridge 队列
     // 路径 fail-fast（见 dialogQueue getter）。
     if (hostDialog !== undefined) {
       this.hostDialog = hostDialog
       this.extensionTimeoutMgr = hostDialog.extensionTimeoutMgr
     }
-    this.zcodeProviderMirrorSync = zcodeProviderMirrorSync
     this.gitService = git
     this.fileService = file
     this.handoffService = handoff
@@ -538,9 +529,6 @@ export class RuntimeServer implements IMessageBroker {
       nextPushId: () => this.broker.nextPushId(),
       broadcast: (msg) => this.broker.broadcast(msg),
       broadcastProviderList: () => this.broker.broadcastProviderList(),
-      providersMutatedSync: this.zcodeProviderMirrorSync
-        ? () => this.zcodeProviderMirrorSync!()
-        : undefined,
       // 触发点①②（provider-aggregation D3/U4，M2）：routes 保存/删除与绑定路由的额度
       // 按需刷新编排。可选注入（组合根构造 AggregationQuotaRefresher 经 setServices 传入；
       // 缺省 undefined = no-op——存量测试装配零行为）。编排内部自捕获错误 fire-and-forget，

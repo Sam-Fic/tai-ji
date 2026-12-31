@@ -57,7 +57,8 @@ import { ConnectionManager } from '../../../transport/connection-manager.js';
 import { SessionMessageHandler, type SessionHandlerContext } from '../../../transport/session-message-handler.js';
 import { SESSION_NOT_FOUND } from '../../../utils/errors.js';
 import { withFileLockSync } from '../../../utils/file-lock.js';
-import { ZCODE_HOST_DB_SUFFIX, ZCODE_ISOLATED_DB_SEGMENTS } from '@zhushanwen/subagent-engine-sdk';
+const ZCODE_HOST_DB_SUFFIX = ['.zcode', 'cli', 'db', 'db.sqlite'] as const;
+const ZCODE_ISOLATED_DB_SEGMENTS = ['engines', 'zcode', 'session-db', 'db.sqlite'] as const;
 import { hostZcodeDbPath, zcodeIsolatedDbPath } from '@zhushanwen/zcode-session-source';
 import { mkdtemp as mkdtemp_z2, readFile, rm as rm_z2 } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -4093,7 +4094,7 @@ describe('model-control 生效值链（原 U1 写点覆盖，U8a 写点退役后
 describe('host-db-suffix-parity', () => {
   beforeEach(() => { __p4mode.value = 'd' })
 
-describe('① 路径段 SSOT（engine-sdk zcode-db-paths）值独立展开断言', () => {
+describe('① 路径段 SSOT（zcode-session-source db-path）值独立展开断言', () => {
   it('ZCODE_HOST_DB_SUFFIX = ~/.zcode/cli/db/db.sqlite 相对段（期望值逐段写死，SSOT 改错即红）', () => {
     // 逐段断言（不用数组字面量期望值——本文件自身在 ④ 的扫描范围内）
     expect(ZCODE_HOST_DB_SUFFIX.length).toBe(4)

@@ -60,23 +60,13 @@ import type { SubagentTurnWriteGate } from "../persistence/subagent-store-turns.
 // [W1/R1 方案 A] 锚派生单点（reopenRecord 闭包分派）+ zcode 新锚 binding 补写原语
 //（D1b 边界③根治——回填点补写对齐 pi 链 writeBindingForRecord）。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
-import { persistSettleSnapshot } from "../persistence/subagent-store-terminal.ts";
-import { zcodeAnchorBasePath } from "../persistence/state-marker.ts";
-import { killRecordChildWithEscalation } from "../engine/host/spawned-children.ts";
-import { resolveHostPiEnginePort } from "../engine/host/pi-host-binding.ts";
-import { identityEnvelopeOf } from "../engine/port.ts";
-import type { EnginePort, EngineRunResult } from "../engine/port.ts";
-// [U3 pi-workflow-run-resource-model] 回合窗口实例解析单点 + 收尾释放原语（U2 在
-// routing.ts「窗口实例状态」段建立，chat 回合窗口与 workflow run 窗口共用）。
-import {
-  disposeWorkflowWindowEngineState,
-  resolveWorkflowWindowEnginePort,
-} from "../engine/routing.ts";
-import { splitEngineModelRef, joinEngineModelRef } from "../engine/model-validation.ts";
-// 引擎路由裁决单点（engine 缺省 = pi / 带原生引擎锚却无 engine 字段 = 身份域损坏抛错）。
-import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
-import { DEFAULT_ENGINE_ID, getEngine } from "../engine/registry.ts";
-import type { AgentOutcome } from "../engine/types.ts";
+import { markChildExitedInMirror } from "../pi/process/spawned-children.ts";
+import type { AgentOutcome, ResumeAnchor } from "../pi/types.ts";
+import type { PiRunnerPort } from "../pi/port.ts";
+import { buildSpawnRunParams, buildSpawnRunCallbacks, toAgentOutcome, type PiRunContext } from "../pi/runner/run-task.ts";
+import type { ChildBridgeBootstrapCallbacks } from "../pi/runner/host-bridge-bootstrap.ts";
+import type { UiRequestHandler } from "../ui/ui-types.ts";
+import { splitModelRef, joinModelRef } from "../../shared/model-ref.ts";
 import { hasLiveProcessHandle } from "../lifecycle/lifecycle-predicates.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { NotifyHost, PiLike } from "../notify/notify-host.ts";
@@ -89,8 +79,7 @@ import type { UiRequestObservability } from "../ui/ui-request-observability.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
 import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 import type { AgentEvent, ExecuteOptions } from "../assembly/types.ts";
-import type { ResumeAnchor } from "@zhushanwen/subagent-engine-sdk";
-// [R6/D-R4-4] 值语义纯量消费常量叶子文件（聚合→支撑文件方向合法）。
+
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 // [§1.4 (b)] pi 条目通道 best-effort 执行（stale pi 抛错留痕不冒泡）。
 import { bestEffortPiCall } from "../assembly/best-effort.ts";
@@ -188,20 +177,15 @@ export interface ChatTurnsDeps {
   readonly writeBindingForRecord: (record: SubagentState) => void;
   /** [RunOrchestration 协作回调] 分层并发配额（depth 越深可用配额越少，下限 1）。 */
   readonly effectiveMaxConcurrentFor: (record: SubagentState) => number;
-  /** [RunOrchestration 协作回调] pi 引擎 port 解析（resolveRoundEnginePort 的 pi 分支
-   *  ——未注册 = 不可用 stub）。[U3 pi-workflow-run-resource-model] chat 回合的 pi 解析
-   *  已改道窗口实例形态（resolveRoundEnginePort 直调 pi-host-binding 的窗口感知解析
-   *  ——窗口键 = record.id 无法经本无参闭包传递，壳装配闭包维持原形态），本成员在本
-   *  聚合内已无消费点；保留 = 壳装配对象字面量兼容（subagent-service ChatTurns 构造
-   *  literal 的 excess property check），调用点清理随壳装配收尾单元一并处理。 */
-  readonly resolveChatEnginePort: () => EnginePort;
-  /**
-   * [subagent-message-steer] 忙时受理的承诺队列工厂（宿主注入 SubagentServiceInit.
-   * createChatDeliveryStore 的闭包转发；缺席 = undefined → busy 回落 v13.1 D1 忙时
-   * 拒绝）。每 Continuation 创建时调用一次（实例生命周期与 Continuation 同——
-   * steered 偏移表在回合存活期保持）。可选成员：缺省 = 无承诺端口（测试直构
-   * ChatTurns 的装配面无须感知本通道；生产壳 SubagentService 恒注入）。
-   */
+  
+  readonly getRunnerPort: () => PiRunnerPort;
+  
+  readonly getUiRequestHandler: () => UiRequestHandler | undefined;
+  
+  readonly getHostBridgeCallbacks: () => ChildBridgeBootstrapCallbacks;
+  
+  readonly getSendRawStdout: (subagentId: string) => ((lines: string[]) => void) | undefined;
+  
   readonly getChatDeliveryQueue?: (subagentId: string) => ChatDeliveryQueue | undefined;
 }
 
@@ -301,19 +285,17 @@ export class ChatTurns {
     /** Continuation 回合回调面（[modeless 波1] 必填——见方法头注释）。 */
     continuation: ContinuationTurnHandlers,
   ): void {
-    // 创建 streaming 生命周期对象。策略（含 widget 退役步骤 2：GUI + control 激活时停发
-    // 私货、TUI/未激活原样创建、sink 未注入降级 undefined）集中在 createBackgroundStream。
-    const stream = createBackgroundStream(record.id, this.deps.getStreamSink(), this.deps.getUiObservability().getMode(), process.env);
+    
+    
+    const stream = createBackgroundStream(record.id, this.deps.getStreamSink(), this.deps.getUiObservability().getMode());
 
-    // [H1 U6] subagentId 键反向通道路由注册段已随 interact 面退役删除——流式 delta
-    // 恒经 run 作用域路由（runId 键 ctx.stream），中段守护刷新由 ctx.onEvent 承担。
-    // [U6b / B-routing] 回合引擎按 record.engine 分派（非 pi 会话回合——zcode cold 续聊
-    // 经 dispatchChatTurnForContinuation 进入本主干，写死 pi 会把 zcode 回合
-    // 派给 pi 引擎进程）：[U3] pi（缺省）与非 pi 一律经回合窗口实例解析单点
-    // （resolveRoundEnginePort，窗口键 = record.id）——per-window 引擎回合内创建登记
-    // 复用、shared-service 透传 registry；未注册同步 throw 的失败回合末分流承接不变。
-    const engine = this.resolveRoundEnginePort(record);
-
+    
+    
+    
+    
+    
+    
+    
     void (async () => {
       try {
         await this.deps.getPool().acquire(priority, this.deps.effectiveMaxConcurrentFor(record), signal);
@@ -327,40 +309,12 @@ export class ChatTurns {
         return;
       }
       try {
-        // 协议 run + [H2 Gate B 修复] live reducer 喂入 + [U6b / B-routing] 运行中句柄
-        // 回填：observedEvent 装配与 EngineRunContext 条件
-        // spread [metrics-gate cyclo 偿还 / 行为保持] 原样提取至 runChatTurnViaEngine
-        //（判据 / 载荷 / 闭包时序逐字节等价——详细锚点注释随迁该方法）。
-        const { handle, outcome } = await this.runChatTurnViaEngine(
-          record,
-          opts,
-          identity,
-          signal,
-          stream,
-          engine,
-          resume,
-        );
+        const outcome = await this.runChatTurn(record, opts, identity, signal, stream, resume);
         if (outcome.sessionFile !== undefined) {
           record.sessionFile = outcome.sessionFile;
-          // [W1/R1 D1b] 新回合锚确立点清空 transcriptRef：它是「重开已发生、新回合未
-          // 确立」窗口内的过渡锚（markReopened 写入的重开时刻旧锚），新锚
-          //（sessionFile 派生键）一经确立即过期——残留会让 transcriptAnchorOf 的
-          // transcriptRef 优先分支持续读到死锚，下一条消息再次触发 reopen（永久
-          // 循环，U1b 专防）。清空后锚派生回落 sessionFile 派生键（与写入值同源）。
           record.transcriptRef = undefined;
-          // [UF-1] 回合应答锚点落盘：跨重启后 coldLookupForAction 据此解析 id→file；
-          // [D3a 时机①] 统一入口内 acquire 写权声明（fresh 首回合与 resume 续回合同经）。
           this.deps.writeBindingForRecord(record);
         }
-        // [handleReady 退役] 非 pi 会话回合（zcode cold 续聊）锚回填改由 run 应答
-        // handle 承载：每回合 session/create 新会话，handle.data.sessionRef 即本回合
-        // 新锚（权威整替——旧 sessionId 必须被替换，否则 transcriptAnchorOf 派生的
-        // resume 锚停在旧 session，引擎侧注入的历史每回合缺最新一回合）。
-        if (engine.id !== DEFAULT_ENGINE_ID) {
-          this.applyTurnAnchorFromRunResult(record, handle.data.sessionRef);
-        }
-        // [H1 U2 / modeless 波1] 回合末分流：run 应答（= agent_settled）回流
-        // Continuation——round+1 / 通知 / 交棒 / drain 全在 onRunSettled 单点（D7）。
         continuation.onSettled(outcome);
       } catch (err) {
         // 回合 run 失败（prepare 期 reject / 引擎进程死亡 / cancel 后未收敛合成终态）：
@@ -379,108 +333,46 @@ export class ChatTurns {
   // 行为保持总依据：各自片段自 kickOffChatTurn 的 IIFE 逐字节搬移（判据 / 调用次序 /
   // 回调闭包时序零变化）；分流判据在调用点保留，分段体内的 await 链与原内联形态同构。
 
-  /**
-   * 协议 run 的载荷装配与发起（自 IIFE 原样提取）。协议 run 恒为会话形态
-   * （[modeless 波1] resume 键恒构造——subagentId = 关联键；锚点存在 = 续聊；
-   * 应答时点 = agent_settled——回合末分流归属 Continuation onRunSettled）。
-   *
-   * [H2 Gate B 修复] live reducer 喂入（runWorkflowEngineTask observedEvent 同款）：
-   * W3 删 inproc pi 引擎时，原 engines/pi/session-runner.ts agentEvent 出口的
-   * updateFromEvent(record, event) 一并消失——chat 回合（Continuation）与 tool
-   * one-shot 在 live 通路零喂入，record.turns/totalTokens 恒 0（agent-event-reducer /
-   * session-view-service 重放路径反而保真，live ≡ replay 契约被破坏）。此处恢复：
-   * reducer 与重放路径同源（C5 守护），事件序 = 引擎协议事件序，message_end(usage)
-   * 携带 token 增量。Continuation 回合之间共用同一子代理实例（continuationFor 绑定），
-   * 跨回合累积天然持续。喂入窗口 = run await 窗口——cancel 抢先终态化后 run
-   * 收敛前到达的残余事件仅写内存子代理不落盘（终态 entry 已写，后续无
-   * reportSessionTransition），且事件流随 kill 枯竭，与 workflow 域修法同一取舍（不
-   * 加状态检查，维持单一形态）。
-   *
-   * [U6b / B-routing] 非 pi 会话回合（zcode cold 续聊）的锚回填：每回合
-   * session/create 新会话，新 sessionRef 经 run 应答 handle.data.sessionRef 回传
-   *（原 host/handleReady 反向通道已退役）——**覆写**语义（旧 sessionId 必须被替换，
-   * 否则 transcriptAnchorOf 派生的 resume 锚停在旧 session，引擎侧注入的历史每回合
-   * 缺最新一回合）。落 entry 经 store.reportSessionTransition（appendEvent 既有
-   * engineHandle 派生视图通道——GUI 经 entry 重建子代理即拿到新锚）。pi 会话锚
-   * 在派发时已知（record.sessionFile 创建即写入 + ctx.sessionFile 透传 --session），
-   * 回合末 outcome.sessionFile 仅作兜底赋值。
-   */
-  private async runChatTurnViaEngine(
+  
+  private async runChatTurn(
     record: SubagentState,
     opts: ExecuteOptions,
     identity: ResolvedIdentity,
     signal: AbortSignal | undefined,
     stream: AgentStreamSink | undefined,
-    engine: EnginePort,
     resume: ResumeAnchor | undefined,
-  ): Promise<EngineRunResult> {
+  ): Promise<AgentOutcome> {
     const observedEvent = (event: AgentEvent): void => {
       updateFromEvent(record, event);
     };
-    return engine.run(
-      // resume 锚点回合引擎侧覆盖 model 解析（taskSpec 装配单一来源见 taskSpecWithModel；
-      // thinkingLevel 携带子代理盖章解析产物——F1-17，调用参数显式档位优先）。
-      this.deps.taskSpecWithModel(opts, record.model, record.thinkingLevel),
-      {
+    const runCtx: PiRunContext = {
+      subagentId: record.id,
+      ...(record.slug !== "" ? { identity: { slug: record.slug, startedAt: record.startedAt } } : { identity: { startedAt: record.startedAt } }),
+      signal,
+      ...(stream !== undefined ? { stream } : {}),
+      ctxModel: identity.resolved.model,
+      onEvent: observedEvent,
+      ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
+      ...(this.mainSessionId !== null && this.mainSessionId !== ""
+        ? { mainSessionId: this.mainSessionId }
+        : {}),
+      resume: {
         subagentId: record.id,
-        // [D4] 子代理身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
-        identity: identityEnvelopeOf(record),
-        signal,
-        ...(stream !== undefined ? { stream } : {}),
-        ctxModel: identity.resolved.model,
-        onEvent: observedEvent,
-        // 宿主派发即确定的 session 文件路径（pi fresh run 以 --session 新建并保留
-        // 显式路径，运行中读历史可用；resume 回合引擎以 resume 锚为准）。
-        ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
-        // [F6] 根 session id 注入（engine_open 归属键权威源；null/空串不上 wire）。
-        // 本方法是 pi 引擎 background 回合派发的主路径（含一次性任务——modeless
-        // 下同走会话形态 resume 键），漏注 = pi child exit 13。
-        ...(this.mainSessionId !== null && this.mainSessionId !== ""
-          ? { mainSessionId: this.mainSessionId }
-          : {}),
-        // [modeless 波1→波2·core→cli 接缝] 会话形态由 resume 键携带（唯一形态键）：
-        // pi-cli 引擎内建唯一回合结束语义 = agent_end 收敛不 kill + agent_settled resolve
-        // 并收割（[modeless 波2] SpawnRunParams.chatMode 过渡桥已删）——万物可续 =
-        // 所有 run 都走回合语义。续聊回合带锚点（resume.resume），
-        // 首回合 / fresh session 无锚点（引擎开新 session，锚由 run 应答回填）。
-        resume: {
-          subagentId: record.id,
-          ...(resume !== undefined ? { resume } : {}),
-        },
+        ...(resume !== undefined ? { resume } : {}),
       },
+      askUser: this.deps.getUiRequestHandler(),
+      hostBridge: this.deps.getHostBridgeCallbacks(),
+      sendRawStdout: this.deps.getSendRawStdout(record.id),
+    };
+    return toAgentOutcome(
+      await this.deps.getRunnerPort().run(
+        buildSpawnRunParams(this.deps.taskSpecWithModel(opts, record.model, record.thinkingLevel), runCtx),
+        buildSpawnRunCallbacks(runCtx),
+      ),
     );
   }
 
-  /**
-   * [handleReady 退役] 非 pi 会话回合（zcode）锚回填（run 应答 handle.data.sessionRef
-   * 承载，原 onHandleReady 回调的运行中回填语义收敛到回合末单点）：
-   *   - 权威整替：本回合新 sessionRef 覆盖旧回合锚点（每回合 session/create 换锚）；
-   *   - 空 sessionRef（失败合成 handle / 无会话创建）保持旧锚不动（与旧回调缺席同义）；
-   *   - ① 清空 transcriptRef 过渡锚（语义与 pi sessionFile 回填点同构，U1b 专防）；
-   *     ② 补写新锚 binding（persistSettleSnapshot merge-or-create，best-effort 同 pi
-   *     链 writeBindingForRecord 记录侧）；③ reportSessionTransition 落 entry。
-   */
-  private applyTurnAnchorFromRunResult(
-    record: SubagentState,
-    sessionRef: Record<string, string>,
-  ): void {
-    const filtered: Record<string, string> = {};
-    for (const [key, value] of Object.entries(sessionRef)) {
-      if (value !== undefined && value !== "") filtered[key] = value;
-    }
-    if (Object.keys(filtered).length === 0) return;
-    record.engineHandle = {
-      ...(record.engineHandle ?? {}),
-      sessionRef: filtered,
-      // [Batch C-8] poolKey 字段删除（恒 'shared'；旧键读侧忽略）。
-    };
-    record.transcriptRef = undefined;
-    const freshAnchor = transcriptAnchorOf(record);
-    if (freshAnchor !== undefined && freshAnchor.engine === "zcode") {
-      persistSettleSnapshot(zcodeAnchorBasePath(freshAnchor), record, freshAnchor);
-    }
-    this.deps.getStore().reportSessionTransition(record);
-  }
+  
 
   // [H1 U6] chat 域相位机整族已随旧协议回合相位通道退役删除（语义迁移归属）：
   //   - handleChatTurnPhase（settled/idle/failed/active 相位分诊）
@@ -504,64 +396,9 @@ export class ChatTurns {
   //     杀链）+ 镜像置死记录（killRecordChildWithEscalation）+ 引擎退出链收割
   //     （engine-client teardownProcess，红线①）。
 
-  /**
-   * [U6b / B-routing] 会话回合引擎解析按 record.engine 分派（kickOffChatTurn 主干）：
-   *   - pi（engine 未盖章 / 显式 'pi' / pi 兜底盖章）：pi 专属解析（未注册返回不可用
-   *     stub，拒绝点延迟到首次 run，pi 既有行为零变化；已注册 = 回合窗口实例解析）；
-   *   - 非 pi（zcode 等，Continuation dispatchChatTurnForContinuation 唯一
-   *     可达）：窗口实例解析单点——未注册的 shared-service 引擎仍由单点内 registry
-   *     透传同步 throw EngineNotFoundError，kickOffChatTurn 的 Continuation 调用点
-   *     在 dispatchTurnAsync 的 try 内，同步 throw 被 catch 转失败回合末分流（失败
-   *     通知可达，子代理保持可续聊）。
-   *
-   * [U3 pi-workflow-run-resource-model] 回合窗口实例改道（窗口 = chat 子代理回合，
-   * 设计 §3.3 决策 2：回合 running 期间复用、回合 idle 即释放、不等子代理关闭）：解析
-   * 经窗口实例单点（resolveWorkflowWindowEnginePort / pi 走 pi-host-binding 的窗口
-   * 感知形态），窗口键 = record.id——per-window 引擎在本回合窗口内首触创建并登记
-   * （U1 表）、回合内复用同一实例，零 registry 触达（registry 惰性单例是薄壳跨窗口
-   * 常驻的根源）；shared-service 引擎（zcode，现行全部引擎的缺省网关判定）透传
-   * registry 单例路径，现状保形。回合 idle 收尾由 finalizeTurnToIdle 统一 dispose
-   * 本回合窗口实例（见该方法注释）。
-   *
-   * settleTurn 调用拓扑核实结论（设计「诚实待验证」项，2026-09-27 实施期核实，
-   * 依据 = 全仓 store.settleTurn 生产写点逐一回溯调用链）：
-   * store.settleTurn 的生产写点共 3 处，chat 域回合结束收敛为**单写点**——
-   *   ① chat Continuation 回合结束（唯一编排收尾，成功/失败同路）：成功分支
-   *     （conversation-continuation settleTurnSuccess）与失败分支
-   *     （settleTurnFailed——run reject / 派发主干同步段 throw 同经 onTurnRejected）都经 finalizeTurnOutcome 回调
-   *     （continuationFor 装配的单挂点）→ ChatTurns.finalizeTurnToIdle →
-   *     settleTurnToIdle → store.settleTurn（subagent-finalize.ts :277）；
-   *     cancel 抢先回合（status 检查 / 回合身份迟到检查拦截）与排队窗放弃（onAbandoned）
-   *     不经 settleTurn——其窗口实例由 abortContinuationTurn /
-   *     onRecordFinalizedCleanup 两个打断/终态汇聚点补释（见各自接线处）。
-   *   ② subagent-lifecycle.ts :566 finalizeFailed（子代理创建期失败的失败回合直写）：
-   *     发生在首回合派发（kickOffChatTurn）之前，回合窗口实例尚未创建，无需释放接线。
-   *   ③ run-orchestration.ts :745/:748 settleOneShotTurn：workflow 域专属（消费方
-   *     只剩 workflow 域 runAndFinalize），窗口收尾归 U2 的 finalizeRun 接线管辖。
-   * 故 chat 域回合 idle 释放接线点 = finalizeTurnToIdle（①）。
-   */
-  private resolveRoundEnginePort(
-    record: Pick<SubagentState, "engine" | "engineHandle" | "id">,
-  ): EnginePort {
-    // 引擎路由裁决单点（resolveEngineRouteId）：engine 缺省 → pi；带原生引擎锚却无
-    // engine 字段（身份域损坏）→ 显式抛 RecordEngineIdentityError，禁止静默把原生引擎
-    // 子代理投给 pi 引擎进程。
-    const engineId = resolveEngineRouteId(record, record.id);
-    if (engineId === DEFAULT_ENGINE_ID) return resolveHostPiEnginePort(undefined, record.id);
-    return resolveWorkflowWindowEnginePort(record.id, engineId);
-  }
-
-  /**
-   * [subagent-model-switch §7.2 步骤②] 会话级操作的引擎解析转发（setModel 转发侧
-   * 消费——与回合派发同一路由裁决单点 {@link resolveRoundEnginePort}：per-window
-   * 引擎复用回合窗口登记实例、shared-service 透传 registry，切换命中的进程与派发
-   * 进程同源）。public 转发 = 跨聚合消费方（model-switch deps 装配闭包指本方法；
-   * private 本体与回合派发共享，防两处路由判据漂移）。
-   */
-  resolveEnginePortForSwitch(
-    record: Pick<SubagentState, "engine" | "engineHandle" | "id">,
-  ): EnginePort {
-    return this.resolveRoundEnginePort(record);
+  
+  runnerPortForSwitch(): PiRunnerPort {
+    return this.deps.getRunnerPort();
   }
 
   /**
@@ -591,7 +428,6 @@ export class ChatTurns {
         notifyComplete: (rec) => this.deps.getNotifyHost().notifyComplete(rec),
         notifyRecord: (n) => this.deps.getNotifyHost().notify(n),
         killStaleChild: (id) => this.killStaleChildBeforeDispatch(id),
-        engineSupportsConversation: (rec) => this.engineSupportsConversation(rec),
         resumeClosedRecord: (rec) => {
           // D4 revive 宿主侧：register（跨重启重建后不在内存的形态）+ 迁移上报
           //（W16 类外状态写点同构——entry 落盘，live/reload 视图同步）。
@@ -646,16 +482,11 @@ export class ChatTurns {
         //——verdict（落定边沿）与重放（启动边沿）兑底，受理链不因插播失败中断。
         issueChatSteer: (rec, text, onOutcome) => {
           try {
-            const engine = this.resolveRoundEnginePort(rec);
-            const pending = engine.steer?.({ runId: rec.id, message: text });
-            if (pending === undefined) {
-              onOutcome(false);
-              return;
-            }
-            void pending
+            const pending = this.deps.getRunnerPort().steer(rec.id, text);
+            void Promise.resolve(pending)
               .then((res) => onOutcome(res.delivered === true))
               .catch((err) => {
-                bestEffort(err, `chat steer protocol (${rec.id})`, "error");
+                bestEffort(err, `chat steer dispatch (${rec.id})`, "error");
                 onOutcome(false);
               });
           } catch (err) {
@@ -672,20 +503,9 @@ export class ChatTurns {
     return created;
   }
 
-  /**
-   * [subagent-message-steer] busy 目标的引擎插播预检（ContinuationHost.chatSteer-
-   * Available 宿主侧）：回合派发同一路由裁决单点（resolveRoundEnginePort）→
-   * capabilities.steer 位 native + 成员在场（RemoteEngine 构造器按 manifest 摘除非
-   * native 成员——位与成员成对进退，双判定防声明/实装漂移）。路由解析失败（窗口
-   * 未建立 / 引擎未注册）= false：fail-closed 回落排队形态，不把路由错误炸进受理链。
-   */
-  private chatSteerAvailable(record: SubagentState): boolean {
-    try {
-      const engine = this.resolveRoundEnginePort(record);
-      return engine.capabilities().steer === "native" && typeof engine.steer === "function";
-    } catch {
-      return false;
-    }
+  
+  private chatSteerAvailable(_record: SubagentState): boolean {
+    return true;
   }
 
   /**
@@ -728,7 +548,7 @@ export class ChatTurns {
         },
       );
       type MutableStampRecord = { -readonly [K in keyof SubagentState]: SubagentState[K] };
-      (record as MutableStampRecord).model = joinEngineModelRef(resolvedOverride.model);
+      (record as MutableStampRecord).model = joinModelRef(resolvedOverride.model);
       (record as MutableStampRecord).thinkingLevel = resolvedOverride.thinkingLevel;
       identity = { agent: record.agent, agentConfig: undefined, resolved: resolvedOverride };
     } else {
@@ -736,7 +556,7 @@ export class ChatTurns {
       //（引擎自身缺省解析）——跳过 splitEngineModelRef 重建、resolved.model 留空，
       // 与首回合「缺席不盖章」同语义（禁空串哨兵：读侧水合归一后 "" 不再产生）。
       const splitModel =
-        record.model !== undefined && record.model !== "" ? splitEngineModelRef(record.model) : undefined;
+        record.model !== undefined && record.model !== "" ? splitModelRef(record.model) : undefined;
       identity = {
         agent: record.agent,
         agentConfig: undefined,
@@ -768,39 +588,10 @@ export class ChatTurns {
    */
   async killStaleChildBeforeDispatch(subagentId: string): Promise<void> {
     if (!hasLiveProcessHandle(subagentId)) return;
-    killRecordChildWithEscalation(subagentId, "stale-child guard (dispatch)");
+    markChildExitedInMirror(subagentId, "stale-child guard (dispatch)");
   }
 
-  /**
-   * [modeless 波1] message 资格的引擎能力轴检查（原 SP-5 升级 gate 的 canUpgradeTo
-   * Conversation 记录级门删除后保留的引擎轴）：子代理所属引擎经引擎路由裁决单点
-   * resolveEngineRouteId 解析（engine 留痕 ?? 默认引擎；带原生引擎锚却无 engine
-   * 字段 = 身份域损坏，显式抛错不回落 pi）——该引擎 capabilities().conversation 非
-   * 'unsupported' 才放行（pi native / zcode cold 均可续）。与子代理无关——万物可续
-   * 后不存在「一次性子代理不可续」的记录级形态。引擎未注册 = 无法验证续聊能力，
-   * fail-closed 拒绝。消费双写点：①messageHandler 入口（subagent-actions-core）
-   * ②Continuation revive 翻边格。
-   *
-   * 入参型面 = Pick<engine> + 可选 engineHandle/id：壳侧与 Continuation 的声明侧只
-   * 保证 engine 字段，运行期传入的是完整子代理；锚判据与错误定位需读 engineHandle/id
-   * （领地外签名不因此改动）。
-   *
-   * @throws RecordEngineIdentityError 子代理带原生引擎锚却无 engine 字段（身份域损坏）
-   */
-  engineSupportsConversation(
-    record: Pick<SubagentState, "engine"> & {
-      engineHandle?: SubagentState["engineHandle"];
-      id?: string;
-    },
-  ): boolean {
-    const engineId = resolveEngineRouteId(record, record.id);
-    try {
-      const engine = getEngine(engineId);
-      return engine.capabilities().conversation !== "unsupported";
-    } catch {
-      return false;
-    }
-  }
+  
 
   /**
    * 子代理终态化路径的宿主侧收尾汇聚点（[H1 U2] Continuation 实例清理——终态后
@@ -813,7 +604,6 @@ export class ChatTurns {
    */
   onRecordFinalizedCleanup(subagentId: string): void {
     this.continuations.delete(subagentId);
-    void disposeWorkflowWindowEngineState(subagentId, "record-finalized", "chat record finalized cleanup");
   }
 
   /**
@@ -905,7 +695,6 @@ export class ChatTurns {
       outcome,
       gate,
     );
-    void disposeWorkflowWindowEngineState(record.id, outcome.kind, "chat turn idle (finalizeTurnToIdle)");
     return settled;
   }
 
@@ -935,7 +724,6 @@ export class ChatTurns {
    */
   abortContinuationTurn(subagentId: string): void {
     this.continuations.get(subagentId)?.abortActiveTurn();
-    void disposeWorkflowWindowEngineState(subagentId, "turn-aborted", "chat turn interrupt (abortContinuationTurn)");
   }
 
   /**

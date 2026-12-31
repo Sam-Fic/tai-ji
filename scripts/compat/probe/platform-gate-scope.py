@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[3]
 HOOK = ROOT / ".githooks/check_platform_divergences.py"
 PORT_GLOBS = (
     "apps/electron/main/supervisor/process-tree/*",
-    "packages/runtime/src/infra/subagent-control/endpoint/*",
     "apps/electron/main/update/platform-updater.ts",
 )
 

@@ -39,49 +39,6 @@ done
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-# staged 引擎 CLI 包完整性校验（W9，设计 §3.7 Electron 打包态，三平台共用）：
-# bundle-extensions.mjs 预 bundle 到 resources/engines/<id>/ + electron-builder
-# extraResources 拷贝。断言：目录存在、每引擎 index.js 存在且可执行（发现器
-# canExecute 判据）、package.json 的 manifest id == 目录名、bin 映射指向 ./index.js。
-# 任一失败 = 打包配置回归（bundle 脚本漏跑 / yml extraResources 漏拷 / staged 退化）。
-check_staged_engines() {
-    local engines_dir="$1"
-    if [ ! -d "$engines_dir" ]; then
-        echo -e "  ${RED}✗${NC} engines 目录缺失: ${engines_dir}（检查 bundle-extensions.mjs 引擎 staging + electron-builder.yml extraResources）"
-        return 1
-    fi
-    local failed=0 count=0
-    for engine_dir in "$engines_dir"/*/; do
-        [ -d "$engine_dir" ] || continue
-        count=$((count + 1))
-        local engine_id; engine_id="$(basename "$engine_dir")"
-        if [ ! -x "${engine_dir}index.js" ]; then
-            echo -e "  ${RED}✗${NC} engine ${engine_id} 缺可执行 index.js: ${engine_dir}index.js"
-            failed=1
-            continue
-        fi
-        if ! node -e '
-            const fs = require("fs");
-            const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const m = pkg["taiji"]?.subagentEngine;
-            const ok = m?.id === process.argv[2]
-                && typeof m?.bin === "string" && m.bin !== ""
-                && pkg.bin?.[m.bin] === "./index.js";
-            process.exit(ok ? 0 : 1);
-        ' "${engine_dir}package.json" "$engine_id" 2>/dev/null; then
-            echo -e "  ${RED}✗${NC} engine ${engine_id} staged package.json manifest/bin 无效（id≠目录名 或 bin 未指向 ./index.js）"
-            failed=1
-        fi
-    done
-    if [ "$count" -eq 0 ]; then
-        echo -e "  ${RED}✗${NC} engines 目录为空: ${engines_dir}（packages/*-subagent-cli 未 staged）"
-        return 1
-    fi
-    if [ "$failed" -ne 0 ]; then return 1; fi
-    echo -e "  ${GREEN}✓${NC} staged engines 完整性校验通过（$count engines: ${engines_dir}）"
-    return 0
-}
-
 # renderer/mobile WASM chunk 扫描（CSP 能力防线，产物级，桌面与移动壳共用）。
 # 用法: check_wasm_chunks <产物 assets 目录> <对应 index.html> <产物标签> <构建命令提示>
 # CSP script-src 放行 eval/wasm 时该能力合法，跳过；否则白名单外含 WebAssembly
@@ -550,12 +507,10 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
         # builtin pi extensions 完整性校验（index.js 存在 / 无 .ts 残留 R3 / permission wasm / dry-run import）
         # prepare-builtin-extensions.sh 部署 + electron-builder extraResources 拷贝。
         # 复用 verify-staged-extensions.mjs：文件级校验 + import dry-run（external 缺失降级，
-        # prod 环境无 node_modules 属预期，pi runtime 提供）。--engines-dir 让 C-ext-31
-        # 门禁与构建期 bundle-extensions.mjs 覆盖对齐：引擎 staged 产物同扫。
+        # prod 环境无 node_modules 属预期，pi runtime 提供）。
         BUILTIN_EXT_DIR="$APP_PATH/Contents/Resources/extensions/@zhushanwen"
-        BUILTIN_ENGINES_DIR="$APP_PATH/Contents/Resources/engines"
         if [ -d "$BUILTIN_EXT_DIR" ]; then
-            if node "$PROJECT_ROOT/scripts/verify-staged-extensions.mjs" --staged-dir "$BUILTIN_EXT_DIR" --engines-dir "$BUILTIN_ENGINES_DIR" > /tmp/ext-verify-mac.log 2>&1; then
+            if node "$PROJECT_ROOT/scripts/verify-staged-extensions.mjs" --staged-dir "$BUILTIN_EXT_DIR" > /tmp/ext-verify-mac.log 2>&1; then
                 echo -e "  ${GREEN}✓${NC} builtin ext 完整性校验通过（verify-staged）"
             else
                 echo -e "  ${RED}✗${NC} builtin ext 完整性校验失败（缺 index.js / 残留 .ts / 缺 wasm）:"
@@ -564,10 +519,6 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
             fi
         else
             echo -e "  ${RED}✗${NC} builtin ext 目录缺失: ${BUILTIN_EXT_DIR}（检查 prepare-builtin-extensions.sh + electron-builder.yml）"
-            FAILED=1
-        fi
-        # staged subagent 引擎 CLI（W9，三平台共用 check_staged_engines）
-        if ! check_staged_engines "$APP_PATH/Contents/Resources/engines"; then
             FAILED=1
         fi
         # 内置 pi 扩展资产存活 + 发现范围完整性（B′ 事故护栏）
@@ -661,10 +612,10 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
     if ! check_pi_installer "$WIN_RESOURCES" win32 x64; then
         FAILED=1
     fi
-    # builtin pi extensions（Windows 同 mac 校验，复用 verify-staged；--engines-dir 同扫引擎产物 C-ext-31）
+    # builtin pi extensions（Windows 同 mac 校验，复用 verify-staged）
     WIN_BUILTIN="$WIN_RESOURCES/extensions/@zhushanwen"
     if [ -d "$WIN_BUILTIN" ]; then
-        if node "$PROJECT_ROOT/scripts/verify-staged-extensions.mjs" --staged-dir "$WIN_BUILTIN" --engines-dir "$WIN_RESOURCES/engines" > /tmp/ext-verify-win.log 2>&1; then
+        if node "$PROJECT_ROOT/scripts/verify-staged-extensions.mjs" --staged-dir "$WIN_BUILTIN" > /tmp/ext-verify-win.log 2>&1; then
             echo -e "  ${GREEN}✓${NC} builtin ext 完整性校验通过（verify-staged）"
         else
             echo -e "  ${RED}✗${NC} builtin ext 完整性校验失败:"
@@ -673,10 +624,6 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
         fi
     else
         echo -e "  ${RED}✗${NC} builtin ext 目录缺失: $WIN_BUILTIN"
-        FAILED=1
-    fi
-    # staged subagent 引擎 CLI（W9，三平台共用 check_staged_engines）
-    if ! check_staged_engines "$WIN_RESOURCES/engines"; then
         FAILED=1
     fi
     # 内置 pi 扩展资产存活 + 发现范围完整性（B′ 事故护栏）
@@ -769,12 +716,12 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
             FAILED=1
         fi
     fi
-    # builtin pi extensions（Linux 同 mac/win 校验，复用 verify-staged；--engines-dir 同扫引擎产物
-    # C-ext-31）。builtin 迁移 npm 包化（2026-08）时 mac/win 补了本校验、linux 覆盖丢失
-    # （PR #185 review S1），extraResources from 路径错等 linux 专属回归将静默漏检。
+    # builtin pi extensions（Linux 同 mac/win 校验，复用 verify-staged）。builtin 迁移
+    # npm 包化（2026-08）时 mac/win 补了本校验、linux 覆盖丢失（PR #185 review S1），
+    # extraResources from 路径错等 linux 专属回归将静默漏检。
     LINUX_BUILTIN="$LINUX_RESOURCES/extensions/@zhushanwen"
     if [ -d "$LINUX_BUILTIN" ]; then
-        if node "$PROJECT_ROOT/scripts/verify-staged-extensions.mjs" --staged-dir "$LINUX_BUILTIN" --engines-dir "$LINUX_RESOURCES/engines" > /tmp/ext-verify-linux.log 2>&1; then
+        if node "$PROJECT_ROOT/scripts/verify-staged-extensions.mjs" --staged-dir "$LINUX_BUILTIN" > /tmp/ext-verify-linux.log 2>&1; then
             echo -e "  ${GREEN}✓${NC} builtin ext 完整性校验通过（verify-staged）"
         else
             echo -e "  ${RED}✗${NC} builtin ext 完整性校验失败:"
@@ -783,10 +730,6 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
         fi
     else
         echo -e "  ${RED}✗${NC} builtin ext 目录缺失: ${LINUX_BUILTIN}（检查 prepare-builtin-extensions.sh + electron-builder.yml）"
-        FAILED=1
-    fi
-    # staged subagent 引擎 CLI（W9，三平台共用 check_staged_engines）
-    if ! check_staged_engines "$LINUX_RESOURCES/engines"; then
         FAILED=1
     fi
     # 内置 pi 扩展资产存活 + 发现范围完整性（B′ 事故护栏）

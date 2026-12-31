@@ -17,12 +17,12 @@ const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(TEST_DIR, "..", "..");
 const WORKFLOWS_DIR = join(PKG_ROOT, "workflows");
 const PROJECT_SRC_DIR = join(WORKFLOWS_DIR, "project-src");
-const BUILDER_PATH = join(PKG_ROOT, "scripts", "build-project-workflows.mjs");
+const BUILDER_PATH = join(PKG_ROOT, "scripts", "build-workflows.mjs");
 const REPO_ROOT = resolve(PKG_ROOT, "..", "..");
 const REPO_WORKFLOWS_DIR = join(REPO_ROOT, "scripts", "workflows");
 
-const NAMES = ["dev-merge-gates", "merge", "pr-lifecycle", "wait-until"] as const;
-const PRIVATE_NAMES = ["dev-merge-gates", "merge", "pr-lifecycle"] as const;
+const NAMES = ["merge", "pr-lifecycle", "wait-until"] as const;
+const PRIVATE_NAMES = ["merge", "pr-lifecycle"] as const;
 
 /** 各 name pi 产物在磁盘上的唯一合法落点（独立写死映射，作 builder 落盘映射的外部 oracle）。 */
 function piProductFile(name: string): string {
@@ -36,7 +36,6 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
 
 type BuiltProducts = {
   pi: Record<string, string>;
-  zcode: Record<string, string>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -58,26 +57,24 @@ function loadBuiltProducts(): Promise<BuiltProducts> {
       }
       const build = mod.buildProjectWorkflows as () => unknown;
       const products: unknown = build();
-      if (!isRecord(products) || !isRecord(products.pi) || !isRecord(products.zcode)) {
+      if (!isRecord(products) || !isRecord(products.pi)) {
         throw new Error("buildProjectWorkflows 返回值形状非法");
       }
       const pi: Record<string, string> = {};
-      const zcode: Record<string, string> = {};
       for (const name of NAMES) {
-        if (typeof products.pi[name] !== "string" || typeof products.zcode[name] !== "string") {
+        if (typeof products.pi[name] !== "string") {
           throw new Error(`buildProjectWorkflows 缺 ${name} 产物字符串`);
         }
         pi[name] = products.pi[name] as string;
-        zcode[name] = products.zcode[name] as string;
       }
-      return { pi, zcode };
+      return { pi };
     })();
   }
   return builtProductsCache;
 }
 
 describe("项目内置 workflow 产物", () => {
-  it("4 个产物 @pi-meta 合法且 usage 使用 workflow_run", () => {
+  it("3 个产物 @pi-meta 合法且 usage 使用 workflow_run", () => {
     for (const name of NAMES) {
       const source = readFileSync(piProductFile(name), "utf8");
       const meta = parseResourceMeta(source, "workflow");
@@ -104,7 +101,7 @@ describe("项目内置 workflow 产物", () => {
     }
   });
 
-  it("4 个产物 checkScriptStatic 零违规、AsyncFunction 构造通过、无拼接标记与 model 透传", () => {
+  it("3 个产物 checkScriptStatic 零违规、AsyncFunction 构造通过、无拼接标记与 model 透传", () => {
     for (const name of NAMES) {
       const source = readFileSync(piProductFile(name), "utf8");
       expect(checkScriptStatic(source)).toEqual([]);
@@ -120,7 +117,19 @@ describe("项目内置 workflow 产物", () => {
     }
   });
 
-  it("仓内重生成结果与磁盘 4 个 pi 产物字节一致（测试只读，不写文件）", async () => {
+  it("pr-lifecycle 错误恢复文案只指引 pi workflow_run，无 CreateWorkflow / workflow run --args 残留", async () => {
+    const onDisk = readFileSync(piProductFile("pr-lifecycle"), "utf8");
+    const { pi } = await loadBuiltProducts();
+    const built = pi["pr-lifecycle"];
+    expect(built).toBeDefined();
+    for (const source of [onDisk, built as string]) {
+      expect(source).not.toContain("CreateWorkflow");
+      expect(source).not.toContain("workflow run --args");
+      expect(source).toContain("workflow_run");
+    }
+  });
+
+  it("仓内重生成结果与磁盘 3 个 pi 产物字节一致（测试只读，不写文件）", async () => {
     const { pi } = await loadBuiltProducts();
     for (const name of NAMES) {
       expect(Object.keys(pi).sort()).toEqual([...NAMES].sort());
@@ -129,21 +138,29 @@ describe("项目内置 workflow 产物", () => {
     }
   });
 
-  it("粗粒度 step 契约：pr-lifecycle 3 个、merge 6 个粗 step，且 STEP_IDS 与 beginStep/step 字面调用集合全等（pi 与 zcode 同源一致）", async () => {
-    const { pi, zcode } = await loadBuiltProducts();
+  it("粗粒度 step 契约：pr-lifecycle 9 step、merge 15 step，且 STEP_IDS 与 beginStep/step 字面调用集合全等", async () => {
+    const { pi } = await loadBuiltProducts();
     const expected: Record<string, string[]> = {
-      "pr-lifecycle": ["prepare", "local-verify", "pr-submit"],
-      merge: ["init", "premerge", "merge-ci", "release", "gitcode-sync", "cleanup"],
+      "pr-lifecycle": [
+        "preflight", "static-gate", "pr-meta", "pr-submit",
+        "constraints", "gate-suite", "cr-fix", "simplify", "final-gates",
+      ],
+      merge: [
+        "preflight", "init", "squash-check", "premerge", "prune-devlink", "pr-merge",
+        "post-merge-ci", "version-check", "e2e-select", "bump-release", "npm-detect",
+        "notes", "verify", "gitcode-sync", "cleanup",
+      ],
     };
     for (const [name, want] of Object.entries(expected)) {
-      for (const src of [pi[name], zcode[name]]) {
-        const arrMatch = src.match(/const STEP_IDS = \[([^\]]*)\]/);
-        expect(arrMatch).not.toBeNull();
-        const fromIds = (arrMatch?.[1].match(/"([^"]+)"/g) ?? []).map((s) => s.replace(/"/g, ""));
-        const fromCalls = [...new Set([...src.matchAll(/(?:\bstep|\bbeginStep)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]))].sort();
-        expect(fromIds).toEqual(want);
-        expect(fromCalls).toEqual([...want].sort());
-      }
+      const src = pi[name];
+      const arrMatch = src.match(/const STEP_IDS = \[([^\]]*)\]/);
+      expect(arrMatch).not.toBeNull();
+      const fromIds = (arrMatch?.[1].match(/"([^"]+)"/g) ?? []).map((s) => s.replace(/"/g, ""));
+      const fromCalls = [...new Set([...src.matchAll(/(?:\bstep|\bbeginStep)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]))].sort();
+      expect(fromIds).toEqual(want);
+      // 主链 step（STEP_IDS）必须全部有字面调用；额外附带 step（如 orphan-sweep——扫描器
+      // 缺失可跳过并披露的非主链清扫）允许在 STEP_IDS 之外，不参与全等断言。
+      expect(fromCalls).toEqual(expect.arrayContaining([...want].sort()));
     }
   });
 });

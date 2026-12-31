@@ -342,8 +342,8 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       // [subagent-observability §3.3.7①] 回合落定事实透传（回合应答文案五分支判定输入
       // ——failure/停因/接管三态；缺省 = 回合落定缺席的迁移期回落事件，文案回落旧形态）。
       ...(record.lastTurn?.failure !== undefined ? { lastTurnFailure: record.lastTurn.failure } : {}),
-      ...(record.lastTurn?.engineStopReason !== undefined
-        ? { lastTurnStopReason: record.lastTurn.engineStopReason }
+      ...(record.lastTurn?.stopReason !== undefined
+        ? { lastTurnStopReason: record.lastTurn.stopReason }
         : {}),
       ...(record.lastTurn?.promptDisposition !== undefined
         ? { lastTurnDisposition: record.lastTurn.promptDisposition }

@@ -127,19 +127,6 @@ export default {
       misc: 'Radius / Spacing',
     },
   },
-  subagentEngine: {
-    title: 'Subagent Engine',
-    label: 'Default engine',
-    desc: 'Execution engine for subagent dispatch; takes effect after reopening the session',
-    saved: 'Saved',
-    saveFailed: 'Save failed: {reason}',
-    loadErrorHint: 'Failed to load; showing defaults',
-    loadErrorRetry: 'Retry',
-    modelLabel: '{engine} default model',
-    modelDesc: 'Fallback when dispatching this engine without an explicit model',
-    piModelNote: 'The pi engine resolves its model itself (inherits main session model > pi default)',
-    modelSaveFailed: 'Save failed: {reason}',
-  },
   // ── SystemPrompt page (SystemPromptPage) ──
   systemPrompt: {
     replaceTitle: 'Replace system prompt',

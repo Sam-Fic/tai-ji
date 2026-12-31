@@ -236,10 +236,11 @@ function spawnEnvOf(options: Record<string, unknown>): Record<string, string | u
 }
 
 describe("buildWorkflowChildEnv（宿主工作流子进程环境契约）", () => {
-  it("基座剥除四个 Electron 内部变量且不 mutate baseEnv，其余变量保留", () => {
+  it("基座剥除六个 Electron 执行器变量且不 mutate baseEnv，其余变量保留", () => {
     const baseEnv: NodeJS.ProcessEnv = {
       ELECTRON_RUN_AS_NODE: "1",
-      TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
+      TAIJI_AGENT_NODE_EXEC: "/electron/TaiJi",
+      TAIJI_AGENT_NODE_EXEC_RUN_AS_NODE: "1",
       ELECTRON_NO_ASAR: "1",
       ELECTRON_OVERRIDE_DIST_PATH: "/electron/dist",
       HOME: "/home/alice",
@@ -253,28 +254,44 @@ describe("buildWorkflowChildEnv（宿主工作流子进程环境契约）", () =
     expect(env).toEqual({ HOME: "/home/alice", PATH: "/custom/bin", KEEP_ME: "yes" });
     expect(baseEnv).toMatchObject({
       ELECTRON_RUN_AS_NODE: "1",
-      TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
+      TAIJI_AGENT_NODE_EXEC: "/electron/TaiJi",
+      TAIJI_AGENT_NODE_EXEC_RUN_AS_NODE: "1",
       ELECTRON_NO_ASAR: "1",
       ELECTRON_OVERRIDE_DIST_PATH: "/electron/dist",
     });
   });
 
+  it("bash 孙代关键环境无 ELECTRON_RUN_AS_NODE：宿主形态信号（私有键）随基座一并剥除，不外泄给 workflow 子进程", () => {
+    const env = buildWorkflowChildEnv(
+      {
+        TAIJI_AGENT_NODE_EXEC: "/electron/TaiJi",
+        TAIJI_AGENT_NODE_EXEC_RUN_AS_NODE: "1",
+        HOME: "/home/alice",
+        PATH: "/custom/bin",
+      },
+      undefined,
+      { isNodeBinDir: () => false, listDir: () => [] },
+    );
+    expect(env).toEqual({ HOME: "/home/alice", PATH: "/custom/bin" });
+    expect(env["ELECTRON_RUN_AS_NODE"]).toBeUndefined();
+    expect(env["TAIJI_AGENT_NODE_EXEC"]).toBeUndefined();
+    expect(env["TAIJI_AGENT_NODE_EXEC_RUN_AS_NODE"]).toBeUndefined();
+  });
+
   it("extraEnv 在净化基座后叠加：普通键合并，显式传 ELECTRON_RUN_AS_NODE 视为调用方显式意图", () => {
     const baseEnv: NodeJS.ProcessEnv = {
       ELECTRON_RUN_AS_NODE: "1",
-      TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
       EXTRA: "base",
       PATH: "/custom/bin",
     };
     const env = buildWorkflowChildEnv(
       baseEnv,
-      { EXTRA: "override", ELECTRON_RUN_AS_NODE: "1", TAIJI_AGENT_ENGINE_NODE: "/explicit/node-runner" },
+      { EXTRA: "override", ELECTRON_RUN_AS_NODE: "1" },
       { isNodeBinDir: () => false, listDir: () => [] },
     );
     expect(env).toEqual({
       EXTRA: "override",
       ELECTRON_RUN_AS_NODE: "1",
-      TAIJI_AGENT_ENGINE_NODE: "/explicit/node-runner",
       PATH: "/custom/bin",
     });
   });
@@ -366,14 +383,12 @@ describe("buildWorkflowChildEnv（宿主工作流子进程环境契约）", () =
       {
         PATH: `${path.resolve("/bin")}${path.delimiter}${path.delimiter}${path.resolve("/usr/bin")}${path.delimiter}`,
         ELECTRON_RUN_AS_NODE: "1",
-        TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
-      },
+        },
       undefined,
       { homeDir: path.resolve("/empty-home"), isNodeBinDir: () => false, listDir: () => ["v22.11.0"] },
     );
     expect(env.PATH).toBe(`${path.resolve("/bin")}${path.delimiter}${path.resolve("/usr/bin")}`);
     expect(env.PATH).not.toContain("TaiJi");
-    expect(env["TAIJI_AGENT_ENGINE_NODE"]).toBeUndefined();
     expect(env["ELECTRON_RUN_AS_NODE"]).toBeUndefined();
 
     const noBasePath = buildWorkflowChildEnv(
@@ -397,7 +412,7 @@ describe("buildWorkflowChildEnv（宿主工作流子进程环境契约）", () =
     });
     const baseEnv = {
       PATH: [electronDir, plainDir, realNodeDir].join(path.delimiter),
-      TAIJI_AGENT_ENGINE_NODE: electronBinary,
+      TAIJI_AGENT_NODE_EXEC: electronBinary,
       ELECTRON_RUN_AS_NODE: "1",
     };
     const env = buildWorkflowChildEnv(baseEnv, undefined, { homeDir: path.resolve("virtual/empty-home") });
@@ -431,7 +446,7 @@ describe("git.exec（异步 spawn + signal）", () => {
     mockNodeFiles({ [path.join(nodeBinDir, "node")]: path.resolve("virtual/node-dist/bin/node") });
     vi.stubEnv("PATH", [plainDir, nodeBinDir].join(path.delimiter));
     vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
-    vi.stubEnv("TAIJI_AGENT_ENGINE_NODE", electronBinary);
+    vi.stubEnv("TAIJI_AGENT_NODE_EXEC", electronBinary);
     vi.stubEnv("ELECTRON_NO_ASAR", "1");
     vi.stubEnv("ELECTRON_OVERRIDE_DIST_PATH", "/electron/dist");
 
@@ -443,7 +458,7 @@ describe("git.exec（异步 spawn + signal）", () => {
 
     const env = spawnEnvOf(calls[0]!.options);
     expect(env["ELECTRON_RUN_AS_NODE"]).toBeUndefined();
-    expect(env["TAIJI_AGENT_ENGINE_NODE"]).toBeUndefined();
+    expect(env["TAIJI_AGENT_NODE_EXEC"]).toBeUndefined();
     expect(env["ELECTRON_NO_ASAR"]).toBeUndefined();
     expect(env["ELECTRON_OVERRIDE_DIST_PATH"]).toBeUndefined();
     expect(env["PATH"]).toBe([nodeBinDir, plainDir].join(path.delimiter));
@@ -578,7 +593,7 @@ describe("proc.exec", () => {
     mockNodeFiles({ [path.join(nodeBinDir, "node")]: path.resolve("virtual/node-dist/bin/node") });
     vi.stubEnv("PATH", `${plainDir}${path.delimiter}${path.delimiter}${nodeBinDir}`);
     vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
-    vi.stubEnv("TAIJI_AGENT_ENGINE_NODE", electronBinary);
+    vi.stubEnv("TAIJI_AGENT_NODE_EXEC", electronBinary);
     vi.stubEnv("ELECTRON_NO_ASAR", "1");
     vi.stubEnv("ELECTRON_OVERRIDE_DIST_PATH", "/electron/dist");
 
@@ -592,7 +607,7 @@ describe("proc.exec", () => {
     expectOk(await p1);
     const env1 = spawnEnvOf(calls[0]!.options);
     expect(env1["PATH"]).toBe([nodeBinDir, plainDir].join(path.delimiter));
-    for (const key of ["ELECTRON_RUN_AS_NODE", "TAIJI_AGENT_ENGINE_NODE", "ELECTRON_NO_ASAR", "ELECTRON_OVERRIDE_DIST_PATH"]) {
+    for (const key of ["ELECTRON_RUN_AS_NODE", "TAIJI_AGENT_NODE_EXEC", "TAIJI_AGENT_NODE_EXEC", "ELECTRON_NO_ASAR", "ELECTRON_OVERRIDE_DIST_PATH"]) {
       expect(env1[key]).toBeUndefined();
     }
 
@@ -606,7 +621,7 @@ describe("proc.exec", () => {
     const env2 = spawnEnvOf(calls[1]!.options);
     expect(env2["EXTRA"]).toBe("1");
     expect(env2["ELECTRON_RUN_AS_NODE"]).toBe("1");
-    expect(env2["TAIJI_AGENT_ENGINE_NODE"]).toBeUndefined();
+    expect(env2["TAIJI_AGENT_NODE_EXEC"]).toBeUndefined();
 
     // 基座与候选全部无真 node 时 PATH 不伪造替身，spawn ENOENT 仍走 exitCode 2 [cmd-missing]
     fsMocks.statSync.mockImplementation(() => {

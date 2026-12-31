@@ -5,7 +5,8 @@
  * 覆盖（对齐 main 侧 update-settings.test.ts 现行语义）：
  * - 无文件 → 默认值（preDownload=false / autoUpdate=true / updateSource='auto'），副本语义
  * - setUpdateSettings 写入读回；局部合并写不丢其他字段
- * - 损坏 JSON / 非法字段 → 逐字段回退默认值
+ * - 损坏 JSON → fail-closed 回退（autoUpdate:false，G2-01：不静默重开用户已关的开关）/
+ *   非法字段 → 逐字段回退默认值（含 autoUpdate 默认 true）
  * - updateSource 配置链（多源 D3）：合法三值读回 / 非法值回退 auto / 旧值 'atomgit' 归一 'gitcode'
  *
  * 运行：TAIJI_TEST_INTEGRATION=1（真测门控，默认档不收集）
@@ -15,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  CORRUPT_UPDATE_SETTINGS_FALLBACK,
   DEFAULT_UPDATE_SETTINGS,
   UPDATE_SOURCE_PREFS,
   getUpdateSettings,
@@ -57,14 +59,17 @@ describe('update-settings（runtime 迁移）', () => {
     expect(JSON.parse(readFileSync(settingsFile(), 'utf-8'))).toEqual(merged)
   })
 
-  it('损坏 JSON / 非法字段逐字段回退默认值', () => {
+  it('损坏 JSON → fail-closed 回退 / 非法字段逐字段回退默认值', () => {
     writeFileSync(settingsFile(), '{ not json')
-    expect(getUpdateSettings(updateDir)).toEqual(DEFAULT_UPDATE_SETTINGS)
+    // 损坏文件 fail-closed（G2-01）：autoUpdate:false，不静默重开用户已关闭的开关
+    expect(getUpdateSettings(updateDir)).toEqual(CORRUPT_UPDATE_SETTINGS_FALLBACK)
+    expect(getUpdateSettings(updateDir).autoUpdate).toBe(false)
 
     writeFileSync(
       settingsFile(),
       JSON.stringify({ preDownload: 'yes', autoUpdate: 1, updateSource: 'npm' }),
     )
+    // 合法 JSON + 字段类型非法 → 逐字段回退默认值（autoUpdate 默认 true）
     expect(getUpdateSettings(updateDir)).toEqual(DEFAULT_UPDATE_SETTINGS)
   })
 

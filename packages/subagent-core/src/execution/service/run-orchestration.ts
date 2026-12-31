@@ -64,30 +64,18 @@ import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
 import type { ConcurrencyPool } from "../assembly/concurrency-pool.ts";
 import { project, settleWorkflowRecord } from "../persistence/subagent-execution.ts";
 import { notifyGateAllowsDelivery } from "../notify/notifier.ts";
-// [P1b-1] settle 链收尾单点（settleOneShotTurn workflow origin 分支的终态收尾
-// 迁入）。[D1 拆边 Class C] 该单点下沉持久化层（记录级原语：CAS + 委托
-// finalizeRecord，零编排语义），上方 import 已直连 persistence。
-import { assertTaskShapeSupported } from "../engine/common/capability-gate.ts";
-import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
-import { resolveHostPiEnginePort } from "../engine/host/pi-host-binding.ts";
-import { identityEnvelopeOf } from "../engine/port.ts";
-import type { EnginePort, EngineRunContext } from "../engine/port.ts";
+
+import type { ExecutionNestingContext } from "../pi/process/nesting-guard.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
 import { settlementFactsOf } from "../domain/subagent-model.ts";
-import { resolveEngineModelWithTranslation } from "../engine/model-ref-translation.ts";
 import { getLogger } from "../../core/logger.ts";
-import { executeOptionsToEngineTaskSpec } from "../engine/host-task-spec.ts";
-import { DEFAULT_ENGINE_ID } from "../engine/registry.ts";
-import {
-  type EngineRouteResult,
-  resolveWorkflowWindowEnginePort,
-  routeEngineForHost,
-} from "../engine/routing.ts";
-import type { AgentOutcome } from "../engine/types.ts";
+import type { AgentOutcome } from "../pi/types.ts";
+import type { PiRunnerPort } from "../pi/port.ts";
+import { buildSpawnRunParams, buildSpawnRunCallbacks, toAgentOutcome, executeOptionsToRunTask, type PiRunContext } from "../pi/runner/run-task.ts";
+import type { ChildBridgeBootstrapCallbacks } from "../pi/runner/host-bridge-bootstrap.ts";
+import type { UiRequestHandler } from "../ui/ui-types.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
-// [D6 四层优先级] engineDefaults 派发时点直读（u5 readEngineDefaults——不经
-// ModelConfigService.globalConfig 进程缓存，settings 保存后活跃 session 派发即可读新值）。
-import { readEngineDefaults } from "../assembly/config.ts";
+
 import type { AgentConfig, ModelInfo, ResolvedModel } from "../assembly/model-resolver.ts";
 import type { NotifyHost } from "../notify/notify-host.ts";
 import type { SubagentStore } from "../persistence/subagent-store.ts";
@@ -119,10 +107,10 @@ const logger = getLogger("subagents");
  */
 function turnReceiptCommonFields(result: SubagentResult): Pick<
   Extract<SubagentTurnSettlementOutcome, { kind: "success" }>,
-  "engineStopReason" | "promptDisposition" | "usage" | "retryAttempts" | "observations" | "stderrTeePath"
+  "stopReason" | "promptDisposition" | "usage" | "retryAttempts" | "observations" | "stderrTeePath"
 > {
   return {
-    ...(result.engineStopReason !== undefined ? { engineStopReason: result.engineStopReason } : {}),
+    ...(result.stopReason !== undefined ? { stopReason: result.stopReason } : {}),
     ...(result.retryAttempts !== undefined ? { retryAttempts: result.retryAttempts } : {}),
     ...(result.promptDisposition !== undefined ? { promptDisposition: result.promptDisposition } : {}),
     ...(result.usage !== undefined ? { usage: result.usage } : {}),
@@ -177,16 +165,15 @@ export interface RunOrchestrationDeps {
     opts: ExecuteOptions,
     pre?: { agent: string; agentConfig: AgentConfig | undefined },
   ) => Promise<ResolvedIdentity>;
-  /** [R3 SubagentAccess 显式接口] 非 pi 引擎的 identity 解析。 */
-  readonly resolveIdentityForEngine: (
-    engine: EnginePort,
-    engineModel: string | undefined,
-    agent: string,
-    agentConfig: AgentConfig | undefined,
-    opts: ExecuteOptions,
-  ) => ResolvedIdentity;
-  /** [R3 SubagentAccess 显式接口] 按 mode 生成 id + controller，创建子代理并注册。
-   *  [U5] 返回 promise（首条事件落盘完成才算创建；失败响亮抛出）。 */
+  
+  readonly getRunnerPort: () => PiRunnerPort;
+  
+  readonly getUiRequestHandler: () => UiRequestHandler | undefined;
+  
+  readonly getHostBridgeCallbacks: () => ChildBridgeBootstrapCallbacks;
+  
+  readonly getSendRawStdout: (subagentId: string) => ((lines: string[]) => void) | undefined;
+  
   readonly createRegisteredRecord: (
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
@@ -206,17 +193,7 @@ export interface RunOrchestrationDeps {
   readonly finalizeFailed: (record: SubagentState, err: unknown) => Promise<SubagentResult>;
   /** [R3 SubagentLifecycle 显式接口] 排队中被 abort 的收尾（[U5] cancel 语义 settle）。 */
   readonly finalizeAborted: (record: SubagentState) => Promise<SubagentResult>;
-  /** [D3-A4 窗口键自管] executeAndAwait（runAndFinalize 独占路径）的 one-shot 窗口
-   *  引擎收尾：窗口键 = record.id。chat 域回合 dispose 归
-   *  ChatTurns、workflow 域归 finalizeRun（run.runId）——本路径子代理 origin=tool
-   *  且不经两者，窗口实例无配对方会永久驻留（孤儿）。fire-and-forget（void），
-   *  幂等（重复收尾构造性 no-op）。 */
-  readonly disposeWindowEngine: (windowKey: string, reason: string, context: string) => void;
-  /** [ChatTurns 协作回调 / 2026-09-13 design-code-sync 接线] 首回合派发
-   *  （continuationFor ensure + startFirstTurn——本体在 ChatTurns；executeViaEngine
-   *  消费。[modeless 波1] 四象限（isPiRoute × chatMode）归并后的唯一派发路径：
-   *  opts/identity 全量透传保 schema/maxTurns 等首回合声明（Continuation 续回合按
-   *  子代理最小重建）；kickOffChatTurn 回调随 one-shot 分支消亡删除。 */
+  
   readonly startFirstChatTurn: (
     record: SubagentState,
     opts: ExecuteOptions,
@@ -290,46 +267,17 @@ export class RunOrchestration {
       ? this.deps.getModelService().getRequiredAgentConfig(opts.agent)
       : undefined;
 
-    // ── 1.5 引擎路由（D2 单路 + D3-② 路由单点：统一经 routeEngineForHost）──
-    // 唯一实现在 engine/routing.ts（pi 同步短路 + registry 注入收敛于此）；本调用点
-    // 只装配三层输入与注入件。时机：路由（含 probe）在子代理创建前完成——引擎未
-    // 注册 / probe 失败 / 全局配置读不出来都在此 throw，不产生孤儿子代理，也不换
-    // 引擎执行。pi 请求路径同步短路（routed 非 Promise，零微任务——首个 await 前完成
-    // 路由决策；执行经进程边界，「run 内首个 await 前已触达 executeAndAwait」的旧
-    // 时序契约由引擎协议化设计 §3.5.3 作废放宽）。
-    // [u-h2 D2-1] 路由先行于 pi 链 model 解析：agentConfig 是路由第二层输入（frontmatter
-    // engine）已前置解析；pi 的 resolveModel 移到路由之后、按目标引擎分支执行——非 pi
-    // 请求不被 pi registry 解析错误拦截（F2-A/B 时序根因），model 校验归目标引擎（D2-2）。
-    const modelService = this.deps.getModelService();
-    modelService.assertGlobalConfigReadable();
-    const routingInput = {
-      callEngine: opts.engine,
-      agentEngine: agentConfig?.engine,
-      globalDefaultEngine: modelService.getGlobalConfig().defaultEngine,
-    };
-    const routed = routeEngineForHost({
-      routing: routingInput,
-      // [U2 pi-workflow-run-resource-model] probe 通道经窗口实例解析单点改道（不再
-      // 直连 registry getEngine——惰性单例是薄壳跨窗口常驻的根源）。本入口（GUI 直派
-      // 链）的窗口 = chat 子代理回合，其窗口实例挂载归 U3 接线；窗口键 undefined =
-      // 解析单点内透传 registry（shared-service 保形 + per-window 引擎不被创建成
-      // 无人登记的孤儿实例），U3 接线后改为携带回合窗口键。
-      // [2026-10-13 进程形态修复] shared-service 引擎（zcode）已经由 descriptor
-      // 装配修复（processModel 同源进 manifest）在透传路径直通单例；本处 U3 接线的
-      // 剩余场景 = 未来「每窗口一份」的非 pi 引擎接入 chat 直派时才需要。
-      // [DC-12] probe 携带 service 层权威根（与 runCtx.mainSessionId 同源）：probe
-      // 与 run 命中同一 (socket, root) 共享连接，消「temp 根连接 + rebind」双 spawn。
-      probe: (engineId) => resolveWorkflowWindowEnginePort(undefined, engineId).probe(
-        this.mainSessionId !== null && this.mainSessionId !== ""
-          ? { mainSessionId: this.mainSessionId }
-          : undefined,
-      ),
-      // [W3] chat 域 pi 路由 = registry cli 形态 port（协议客户端）——inproc DI 实例
-      // 随 inproc pi 引擎目录 删除消亡，chat 与 run 域同路（G1 单一 CLI 形态）。
-      piEngine: this.resolveChatEnginePort(),
-    });
-    const route: EngineRouteResult = routed instanceof Promise ? await routed : routed;
-    return this.executeViaEngine(opts, { agent, agentConfig }, route);
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    return this.executeViaEngine(opts, { agent, agentConfig });
   }
 
   /**
@@ -481,55 +429,21 @@ export class RunOrchestration {
   async executeViaEngine(
     opts: ExecuteOptions,
     preIdentity: { agent: string; agentConfig: AgentConfig | undefined },
-    route: EngineRouteResult,
   ): Promise<ExecutionHandle> {
-    // [Batch B-4] mode 形参随 ExecutionMode 删除退役。
-    const engine = route.engine;
-    // [D3-④ 预检 capabilities 化] 唯一实现 = common/capability-gate（capabilities
-    // 驱动，含 maxTurns 扩位）。检查点固定为：execute/executeViaEngine 同步段、record
-    // 创建前（engine.capabilities() 同步可得）——承接「全部同步拒绝发生在子代理
-    // 创建前、不产生孤儿子代理」不变量（其后的 startFirstChatTurn 派发链是
-    // fire-and-forget，检查若只落在 engine.run 内则拒绝异步化为「派发成功 +
-    // 静默失败子代理」）。
-    // [W3 契约变更③补注（协议化能力位方向判定）] 同步拒只覆盖「manifest 少声明」
-    // 方向；**manifest 多声明**（声明支持而引擎实际不支持）由首个 run 的协议握手
-    // `initialize` 发现 → engine_capability_mismatch 该 run 失败 + 子代理标 failed，
-    // 并**清理 run 前已建的前置副作用**（worktree 经 finalizeFailed → finalizeRecord
-    // Step 3b cleanupWorktreeIfBound 清理）。非 gate 位不一致（无论强弱）一律
-    // warn 留痕不阻断（诊断范围归 EngineClient，设计 §3.3 能力位段）。
-    assertTaskShapeSupported(engine.id, engine.capabilities(), opts);
-
-    // 沿既有拆解方向：identity 分支构造 → resolveIdentityForRoute、子代理盖章 →
-    // stampEngineOnRecordOpts（[modeless 波1] 派发分流四象限已归并为
-    // startFirstChatTurn 单路径）。worktree 段保持内联：[create-await 竞态检查]
-    // 的「赋值 → 收尾检查 → kick-off 同一同步段」实现约束禁止在检查与 kick-off 间
-    // 插入 await，不宣 extract。
-    // [model-tiers B-2 前移] 档位名展开先于 identity 分支构造（pi / 非 pi 路由共用
-    // 一次；sid 锚定 / 防双展开 / 错误信封语义见 expandTierInChatOpts）。命中时下游
-    // 模型门（pi 三层解析 / 非 pi 引擎翻译与校验）失败前置溯源行——与 workflow 成员
-    // 级 resolveWorkflowIdentity 同构；只包 identity 段（record 创建及其后的失败与
-    // 既有 pi 行为同界，不扩溯源面）。未命中透传态无溯源行（pi 路由的档位语境行由
-    // 壳展开点 expandTierOrFail 前置，见其 catch）。
     const tierTrail = this.expandTierInChatOpts(opts);
-    let routedIdentity: {
-      isPiRoute: boolean;
-      engineModel: string | undefined;
-      modelSource: SubagentModelSource;
-      identity: ResolvedIdentity;
-    };
+    let identity: ResolvedIdentity;
     try {
-      routedIdentity = await this.resolveIdentityForRoute(opts, preIdentity, route);
+      identity = await this.deps.resolveIdentity(opts, preIdentity);
     } catch (err) {
       if (tierTrail === undefined) throw err;
       const reason = err instanceof Error ? err.message : String(err);
       throw new Error(`${tierTrail}\n${reason}`);
     }
-    const { isPiRoute, engineModel, modelSource, identity } = routedIdentity;
-    const recordOpts: ExecuteOptions = this.stampEngineOnRecordOpts(opts, route, engineModel, modelSource, isPiRoute);
-    // [U5] await 首条事件落盘：写失败 = 本方法 reject（工具链收失败）——子代理未入内存
-    // 索引、pending 未登记、零引擎 spawn、零 worktree（后续段不可达）。
-    // [M2] opts.groupId 透传（§6.1：subagent_start group 参数进 identity；G3 在
-    // createRegisteredRecord 内 fail-fast——workflow 域双收即 throw）。
+    const recordOpts: ExecuteOptions = this.stampModelSourceOnRecordOpts(opts);
+    
+    
+    
+    
     const record = await this.deps.createRegisteredRecord(identity, recordOpts, undefined, recordOpts.groupId);
     // [collect 退役] 原 sync 路由派发落点（recordOpts.collect === "sync" 时登记进
     // 协调器）已随批机制删除——完成通知恒为逐条 async 投递。
@@ -574,14 +488,12 @@ export class RunOrchestration {
       }
     }
 
-    // [modeless 波1·四象限归并] isPiRoute × chatMode 分派分支消亡——全子代理首回合
-    // 经 ChatTurns Continuation 编排（chat 语义：resume 键恒置、回合结束 settleTurn
-    // 留守、失败 MF-6 落 idle 可恢复）。opts/identity 全量透传保 schema/maxTurns 等
-    // 首回合声明（Continuation 续回合按子代理最小重建）。worktree===true 分支已回填
-    // record.worktreeHandle，Continuation 派发时经 record.worktreeHandle 读取；对象形态
-    // 注入不回填（见上方外部契约范围登记）。
-    void engine;
-    void isPiRoute;
+    
+    
+    
+    
+    
+    
     this.deps.startFirstChatTurn(record, recordOpts);
     return { subagentId: record.id, sessionFile: record.sessionFile, details: project(record) };
   }
@@ -623,100 +535,12 @@ export class RunOrchestration {
     return trail;
   }
 
-  /**
-   * [metrics-gate cyclo 偿还·第二回合 / 行为保持] executeViaEngine 的 identity 分支构造
-   * 原样提取（判据与解析调用逐字节等价）：
-   * [model-tiers B-2 前移] 进入本方法前 opts.model 已完成档位展开（expandTierInChatOpts）
-   * ——pi 壳展开点对具体串透传（防双展开），非 pi 分支收到的 taskModel 必为具体串。
-   *   - pi：pi 链三层解析在路由后执行（现状三层解析链行为零变化；含 resolveModel
-   *     失败的跨引擎候选提示，D2-4；档位展开已前置，本分支对展开值零重复解析）；
-   *   - 非 pi：跳过 pi registry，model 按目标引擎校验（同步期 throw，子代理创建前
-   *     ——场景 2 错误；ctxModel 不透传，缺省语义归引擎，D2-1③）。
-   * [u-h2 D2-1③] 非 pi 的 model 源 = 调用参数 > agent .md frontmatter（作者显式声明不
-   * 忽略）——frontmatter 声明须真正透传给引擎（taskSpec.model 消费 opts.model），
-   * 不能只进子代理留痕；无显式 model 时引擎落自身缺省（validateModel(undefined) 裁决）。
-   * [engine-provider-unification D6] 非 pi 解析式扩为四层：task 显式 > agent frontmatter
-   * > settings 用户偏好（engineDefaults[engineId]，派发时点直读磁盘）> 引擎缺省（全
-   * 缺席 → undefined，create 事件省略 model 键，引擎自解析）。偏好层排在 frontmatter 之后
-   * （作者显式声明不被全局偏好压掉——既有层序保持）；偏好补缺值经 stampEngineOnRecordOpts
-   * 写入 record.opts.model 后与显式指定同形（子代理消费方只关心「用了哪个模型」）。
-   * [engine-ref-translation D2] 四层产物再经引擎翻译侧（EnginePort.translateModelRef）
-   * 改写为引擎原生 ref（zai-coding-cn ↔ account:bigmodel-individual-coding-plan，
-   * 2026-10-14 用户裁决）；显式层翻译失败抛错、偏好层翻译后不在引擎清单则跳过——
-   * 见方法内注释。
-   */
-  private async resolveIdentityForRoute(
-    opts: ExecuteOptions,
-    preIdentity: { agent: string; agentConfig: AgentConfig | undefined },
-    route: EngineRouteResult,
-  ): Promise<{ isPiRoute: boolean; engineModel: string | undefined; modelSource: SubagentModelSource; identity: ResolvedIdentity }> {
-    const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
-    // pi 路由恒 undefined（pi 链自有三层解析，taiji 级偏好无意义——D6 不采用段）；
-    // ?? 链惰性求值：前两层任一在场时不触盘（直读仅服务偏好补缺场景）。
-    // [engine-ref-translation D2] 四层产物经引擎翻译侧改写为引擎原生 ref（共享 helper
-    // resolveEngineModelWithTranslation——与 workflow 域同语义；两层失败语义分立见模块头）。
-    // [subagent-detail-model-info] 来源标注与解析同点判定：pi 路由 = task 显式 ?
-    // (agent frontmatter ? frontmatter : default)（S-2：pi 链自解析虽不经 taiji 侧
-    // helper，但 agent .md 声明的模型同样被 pi 链消费，标注须与事实同构；偏好层
-    // 不适用——pi 路由不插 taiji 级偏好，D6 不采用段）。
-    const resolvedModel = isPiRoute
-      ? undefined
-      // [listModels 异步面] await：偏好层成员校验可能发协议 listModels 帧（dynamic
-      // 引擎活清单 RPC；显式/frontmatter 层不触清单，pi 路由不进本 helper）。
-      : await resolveEngineModelWithTranslation(
-        route,
-        opts.model,
-        preIdentity.agentConfig?.model,
-        () => readEngineDefaults(this.deps.getModelService().getAgentDir())[route.engineId],
-        (message) => logger.warn(message),
-        "run-orchestration",
-      );
-    const engineModel = resolvedModel?.engineModel;
-    const modelSource: SubagentModelSource = isPiRoute
-      ? (opts.model !== undefined
-        ? "explicit"
-        : (preIdentity.agentConfig?.model !== undefined ? "frontmatter" : "default"))
-      : (resolvedModel?.source ?? "default");
-    const identity = isPiRoute
-      ? await this.deps.resolveIdentity(opts, preIdentity)
-      : this.deps.resolveIdentityForEngine(
-        route.engine,
-        engineModel,
-        preIdentity.agent,
-        preIdentity.agentConfig,
-        opts,
-      );
-    return { isPiRoute, engineModel, modelSource, identity };
-  }
+  
 
-  /**
-   * [metrics-gate cyclo 偿还·第二回合 / 行为保持] executeViaEngine 的子代理盖章路由
-   * 结果提取（D5 字节级守护的执行侧落点；嵌套三元改早返回，判据与产物逐字节等价）：
-   *   - pi 纯缺省/显式 pi：不盖 engine 键（pi record entry 序列化产物不得新增 engine
-   *     键，undefined 经 JSON 省略）——与旧 pi 主路径 piOpts 剥离语义逐字节一致；
-   *   - 非 pi：engine=route.engineId 显式盖章 + model 覆写（frontmatter 声明透传，
-   *     u-h2 D2-1③）。路由不换引擎，故 route.engineId 恒等于三层指定的那个 id。
-   *   - [subagent-detail-model-info] 两分支同盖 modelSource（派发期来源标注与 model
-   *     同源同形——record.modelSource 消费方 = 详情页「派发时是指定还是缺省」标注；
-   *     additive 键，与 D5 的 engine 键禁令不冲突）。
-   */
-  private stampEngineOnRecordOpts(
-    opts: ExecuteOptions,
-    route: EngineRouteResult,
-    engineModel: string | undefined,
-    modelSource: SubagentModelSource,
-    isPiRoute: boolean,
-  ): ExecuteOptions {
-    if (!isPiRoute) {
-      return {
-        ...opts,
-        ...(engineModel !== undefined ? { model: engineModel } : {}),
-        modelSource,
-        engine: route.engineId,
-      };
-    }
-    if (opts.engine === undefined) return { ...opts, modelSource };
-    return { ...opts, modelSource, engine: undefined };
+  
+  private stampModelSourceOnRecordOpts(opts: ExecuteOptions): ExecuteOptions {
+    if (opts.modelSource !== undefined) return opts;
+    return { ...opts, modelSource: (opts.model !== undefined ? "explicit" : "default") as SubagentModelSource };
   }
 
   /**
@@ -746,61 +570,32 @@ export class RunOrchestration {
       acquired = true;
     }
 
-    // worktree 句柄经 executeOptionsToEngineTaskSpec(opts).worktree 直传引擎
-    //（AgentCallOpts.worktree 接受 WorktreeHandle——原 runSpawn 显式传参的协议形态）；
-    // checkout 路径经 taskSpecWithModel 的 withWorktreeCwd 合流进 cwd → wire ctx.cwd
-    // → 引擎子进程 spawn cwd（隔离生效的承载链）。
-    // [D3-A4] 窗口键 = record.id：executeAndAwait 的 one-shot 窗口。缺省路径（registry 直取）的合法用途仅限同步只读消费（execute 路由的
-    // piEngine probe 输入）——per-window 引擎（pi manifest processModel='per-window'）
-    // 经缺省路径只返回 readOnlyEngineProxy，engine.run() 抛 WindowScopeEngineError
-    // （D3-A4 实证：canvas reviewer 派发断链）；带键路径 = 窗口实例解析单点
-    // get-or-create，probe 与 run 同实例。execute/executeWorkflowAgent 不经本方法
-    // （前者回合内解析、后者调用方传入 route.engine），本方法是 executeAndAwait 独占。
-    const engine = this.resolveChatEnginePort(record.id);
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    const runner = this.deps.getRunnerPort();
 
     let result: SubagentResult;
     // [R3 A10] 引擎回报的本次回合 pending ids（旧引擎无该事实 = undefined → store 回退读盘）。
     let enginePendingBashTaskIds: readonly string[] | undefined;
     try {
-      const runCtx: EngineRunContext = {
-        subagentId: record.id,
-        // [D4] 子代理身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
-        identity: identityEnvelopeOf(record),
-        // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
-        // env 缺失 = 谓词 fail-open 不拦截）。
-        ...(isNoAskActive() ? { noAsk: true } : {}),
-        // [Host Bridge 全量迁移] required 模式：主 pi 通道 READY 且协商 child-bootstrap
-        // → 孙 pi 必须 READY 后才发任务 prompt（旧宿主/未协商不置位 = legacy 降级）。
-        ...(canCallHostBridge("child-bootstrap") ? { hostBridgeRequired: true } : {}),
-        signal,
-        ctxModel: identity.resolved.model,
-        ...(onEvent !== undefined ? { onEvent } : {}),
-        ...(stream !== undefined ? { stream } : {}),
-        // [F6] 根 session id 注入（engine_open 归属键权威源；null/空串不上 wire）
-        ...(this.mainSessionId !== null && this.mainSessionId !== ""
-          ? { mainSessionId: this.mainSessionId }
-          : {}),
-        // 宿主派发即确定的 session 文件路径（fresh run --session 显式路径）
-        ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
-      };
-      const { handle, outcome } = await engine.run(
-        this.taskSpecWithModel(opts, record.model, record.thinkingLevel),
-        runCtx,
+      const runCtx: PiRunContext = this.buildRunContext(record, identity, signal, onEvent, stream);
+      const outcome = toAgentOutcome(
+        await runner.run(
+          buildSpawnRunParams(this.taskSpecWithModel(opts, record.model, record.thinkingLevel), runCtx),
+          buildSpawnRunCallbacks(runCtx),
+        ),
       );
-      record.engineHandle = {
-        sessionRef: handle.data.sessionRef,
-      };
       result = this.outcomeToAgentResult(record, outcome);
       enginePendingBashTaskIds = outcome.bashPendingTaskIds;
     } catch (err) {
-      // [D3-A4] 失败路径同样收窗口：run 前 reject（含 WindowScopeEngineError 等）时
-      // 窗口实例可能已由解析单点 get-or-create 建出，不收即孤儿。
-      this.deps.disposeWindowEngine(record.id, "one-shot-failed", "executeAndAwait runAndFinalize failure cleanup");
-      // engine.run prepare 期 reject（进程创建前）→ 合成 failed result + 收尾。
-      // swallow（不 re-throw）：sync 调用方拿到合成 failed result，避免异常逃逸到
-      // tool 层 + 子代理卡 running。（[H1 U6] 旧 chatMode 分支 finalizeChatSpawnFailure
-      // 已随 resumeColdTurn/旧 chat 载体退役——回合不经 runAndFinalize，
-      // Continuation 回合收尾归 onTurnRejected/onRunSettled。）
       return this.deps.finalizeFailed(record, err);
     } finally {
       this.releaseTurnResources(record, pooled && acquired, stream);
@@ -808,14 +603,34 @@ export class RunOrchestration {
 
     // v4 B-1: status 恒为 closed。cancelled 折入 closed（closedReason='cancelled'）。
     await this.settleOneShotTurn(record, result, signal?.aborted === true, turnExpectation, enginePendingBashTaskIds);
-    // [D3-A4] one-shot 窗口收尾（record.id 键）：executeAndAwait 语义 = 单次执行等
-    // 结果、无续聊对端（结果直接返回调用方，不经 chat kick-off）——子代理终态后窗口
-    // 引擎无消费方，与 ChatTurns 的「round idle dispose」同款（续聊经窗口解析单点
-    // 重建实例）。origin=tool 的子代理不经 finalizeRun（按 run.runId dispose）与
-    // ChatTurns（按 record.id dispose 但只辖 chat 域回合）——本方法是该窗口的唯一
-    // 配对方。
-    this.deps.disposeWindowEngine(record.id, "one-shot-settled", "executeAndAwait runAndFinalize settle cleanup");
     return result;
+  }
+
+  /** run ctx 装配（record 身份 / 环境能力位 / 回调与出口透传——条件字段展开集中于此）。 */
+  private buildRunContext(
+    record: SubagentState,
+    identity: ResolvedIdentity,
+    signal: AbortSignal | undefined,
+    onEvent?: (event: AgentEvent) => void,
+    stream?: AgentStreamSink,
+  ): PiRunContext {
+    return {
+      subagentId: record.id,
+      ...(record.slug !== "" ? { identity: { slug: record.slug, startedAt: record.startedAt } } : { identity: { startedAt: record.startedAt } }),
+      ...(isNoAskActive() ? { noAsk: true } : {}),
+      ...(canCallHostBridge("child-bootstrap") ? { hostBridgeRequired: true } : {}),
+      signal,
+      ctxModel: identity.resolved.model,
+      ...(onEvent !== undefined ? { onEvent } : {}),
+      ...(stream !== undefined ? { stream } : {}),
+      ...(this.mainSessionId !== null && this.mainSessionId !== ""
+        ? { mainSessionId: this.mainSessionId }
+        : {}),
+      ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
+      askUser: this.deps.getUiRequestHandler(),
+      hostBridge: this.deps.getHostBridgeCallbacks(),
+      sendRawStdout: this.deps.getSendRawStdout(record.id),
+    };
   }
 
   /** engine.run taskSpec 装配单一来源（runAndFinalize 与 kickOffChatTurn 共用）：
@@ -830,7 +645,7 @@ export class RunOrchestration {
     thinkingLevel: string | undefined,
   ): AgentCallOpts {
     return withWorktreeCwd({
-      ...executeOptionsToEngineTaskSpec(opts),
+      ...executeOptionsToRunTask(opts),
       ...(model !== undefined ? { model } : {}),
       ...(opts.thinkingLevel === undefined && thinkingLevel !== undefined ? { thinkingLevel } : {}),
     });
@@ -944,23 +759,8 @@ export class RunOrchestration {
   }
 
 
-  /** [W3] pi 引擎 port 解析（execute 路由 / runAndFinalize 派发 / ChatTurns 协作回调
-   *  三面共用——chat 域经壳装配闭包消费）：registry cli 形态 port，
-   *  未注册 = 不可用 stub（engine_not_found，见 pi-host-binding）。
-   *  [U2 pi-workflow-run-resource-model] windowKey（workflow 成员派发 = parentRunId）
-   *  非 undefined 时经窗口实例解析单点取用（per-window 引擎窗口内 get-or-create、
-   *  probe 与 run 同实例、随窗口收尾 dispose）；缺省 = registry 直取（调用方仅同步
-   *  只读消费的既有面保形）。 */
-  resolveChatEnginePort(windowKey?: string): EnginePort {
-    return resolveHostPiEnginePort(() => null, windowKey);
-  }
-
-  /**
-   * 分层并发配额：depth 越深可用配额越少（下限 1）。fork 深度护栏在池维度的映射，
-   * 公式约定以 concurrency-pool.ts 注释为登记处、此处为唯一代码锚点。
-   * 注：并发上限已按用户裁决删除（UnlimitedConcurrencyPool.maxConcurrent = Infinity），
-   * 本公式恒返 Infinity（保留以维持执行编排 deps 契约）。
-   */
+  
+  
   effectiveMaxConcurrentFor(record: SubagentState): number {
     return Math.max(1, this.deps.getPool().maxConcurrent - record.depth);
   }

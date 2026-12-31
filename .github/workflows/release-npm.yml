@@ -97,24 +97,10 @@ jobs:
       - name: Build subagent-core
         run: pnpm --filter @zhushanwen/subagent-core run build && pnpm --filter @zhushanwen/subagent-core run build:bundle
 
-      # W5/W7 引擎三包构建入口（MF-4 修复，约束 C-proc-11：新增产物档须同批挂
-      # workflow 构建步骤 + files 白名单条目 + 检查覆盖，三者缺一不可）。SDK 的
-      # dist 是两个引擎 CLI dist 的 external 依赖解析目标（npm 形态经宿主
-      # node_modules），构建顺序必须在 CLI 之前。
-      # pi-rpc（C-proc-11 同批）：pi-subagent-cli dependencies 的 registry 解析目标
-      # （tsup noExternal 内联不豁免 npm install 面的依赖解析），必须先于 CLI 构建无
-      # 硬依赖（内联取 src），但 publish 前必须产出 dist——与 SDK 同层放最前。
+      # pi-rpc 是 subagent-core 的 workspace dependency（发布闭包内：npm 消费者安装
+      # subagent-core 时经 registry 解析本包），publish 前必须产出 dist。
       - name: Build pi-rpc
         run: pnpm --filter @zhushanwen/pi-rpc build
-
-      - name: Build subagent-engine-sdk
-        run: pnpm --filter @zhushanwen/subagent-engine-sdk build
-
-      - name: Build pi-subagent-cli
-        run: pnpm --filter @zhushanwen/pi-subagent-cli build
-
-      - name: Build zcode-subagent-cli
-        run: pnpm --filter @zhushanwen/zcode-subagent-cli build
 
       # MF-4 防线：发布前 typecheck gate（与 Electron 线 pre-commit validate-runtime-bundle.sh 同级）。
       # 历史教训：无 gate 时 TS 编译错误直接随源码发布成坏包（pi-ask-user@4.0.0 ESM 加载即崩）。

@@ -174,8 +174,6 @@ const FROZEN_ITEMS = [
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", contains: 'stringFieldOf(v, "agent", "agentName")' },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*status: "running" \| "closed" \| "cancelled";/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*executionStatus\?:/m },
-      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*engine\?:/m },
-      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*engineHandle\?:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*origin\?:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*parentRunId\?:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*stepIndex\?:/m },
@@ -232,35 +230,6 @@ const FROZEN_ITEMS = [
     ],
   },
   {
-    id: "B0-13b",
-    name: "engine wire 字段 RunParams.runId / RunParams.task / CancelParams.runId / ReadParams.handle / RunResumeParams.subagentId+resume",
-    // 锚点取字段形态而非接口声明行——冻结对象是 wire 字段名，接口名（TS identifier）
-    // 不在冻结范围；字段锚点同时避免本脚本源码出现 interface 声明形态被 oe-assert
-    // single-impl 初筛误拦（新增 .mjs 内的字符串字面量被当新增接口声明计数）。
-    // [F2 补登记] B4 双键登记漏了 resume 帧：RunResumeParams 外层 subagentId 与内层
-    // ResumeAnchor.sessionRef 定位键（pi = subagentId）同属冻结帧——宿主构造点
-    // resumeAnchorOf 曾把 sessionRef 键改 subagentId（无消费点，断链），已回退。
-    why: "engine-protocol v1 已发布；外部引擎按字段名取数",
-    migration: "engine-protocol 升位（v2）+ 双名兼容期",
-    anchors: [
-      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "task: AgentCallOpts;" },
-      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "runId: string;" },
-      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "reason: string;" },
-      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "handle: EngineHandleData;" },
-      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "subagentId: string;" },
-      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "resume?: RunResumeParams;" },
-    ],
-  },
-  {
-    id: "B0-13c",
-    name: "RunContext.subagentId",
-    why: "SDK 发布包公共 API（engine 端口契约），第三方法包实现对它取数；[Batch A 改名] 原名 taskId 已按命名方案合并为 subagentId（引擎服务器对旧 wire taskId/recordId 保留读侧兼容）",
-    migration: "SDK major 变更；旧 wire taskId 读侧兼容期见 pi/zcode server normalizeLegacyRunParams",
-    anchors: [
-      { file: "packages/subagent-engine-sdk/src/port-contract.ts", contains: "subagentId: string;" },
-    ],
-  },
-  {
     id: "B0-14",
     name: "customType 4 个（workflow-record / workflow-state-link / workflow-result / subagent-bg-notify）",
     // DRIFT：subagent-notify 扩展已解散，workflow-result / subagent-bg-notify 两 customType
@@ -287,12 +256,12 @@ const FROZEN_ITEMS = [
   {
     id: "B0-15",
     name: "env 键 PI_SUBAGENT_DEPTH / PI_SUBAGENT_TASK / PI_SUBAGENT_SLUG",
-    why: "跨进程出站契约；子进程/引擎已按此名读取",
-    migration: "双读期（新名优先、旧名兜底），等全部引擎升级",
+    why: "跨进程出站契约；子进程已按此名读取",
+    migration: "双读期（新名优先、旧名兜底）",
     anchors: [
-      { file: "packages/subagent-engine-sdk/src/identity-env.ts", contains: 'depth: "PI_SUBAGENT_DEPTH"' },
-      { file: "packages/subagent-engine-sdk/src/identity-env.ts", contains: 'task: "PI_SUBAGENT_TASK"' },
-      { file: "packages/subagent-engine-sdk/src/identity-env.ts", contains: 'slug: "PI_SUBAGENT_SLUG"' },
+      { file: "packages/subagent-core/src/execution/pi/process/identity-env.ts", contains: 'depth: "PI_SUBAGENT_DEPTH"' },
+      { file: "packages/subagent-core/src/execution/pi/process/identity-env.ts", contains: 'task: "PI_SUBAGENT_TASK"' },
+      { file: "packages/subagent-core/src/execution/pi/process/identity-env.ts", contains: 'slug: "PI_SUBAGENT_SLUG"' },
       { file: "extensions/universal/subagent-workflow/src/session-lifecycle.ts", contains: "process.env.PI_SUBAGENT_DEPTH" },
       { file: "extensions/universal/subagent-workflow/src/session-lifecycle.ts", contains: "process.env.PI_SUBAGENT_TASK" },
       { file: "extensions/universal/subagent-workflow/src/session-lifecycle.ts", contains: "process.env.PI_SUBAGENT_SLUG" },

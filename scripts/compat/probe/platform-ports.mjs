@@ -11,10 +11,6 @@ import { createProcessTreeOps } from '../../../apps/electron/main/supervisor/pro
 import { posixProcessTreeOps } from '../../../apps/electron/main/supervisor/process-tree/posix.ts'
 import { createIpcEndpoint } from '../../../packages/shared/src/ipc-endpoint.ts'
 import {
-  getControlSocketPath,
-  assertSocketPathLength,
-} from '../../../packages/runtime/src/infra/subagent-control/paths.ts'
-import {
   COMPATIBLE_RESTART_CAPABILITIES,
   COMPAT_PLATFORMS,
   deriveCompatRestartCapabilities,
@@ -131,41 +127,6 @@ async function processTreeBehavior() {
   console.log('suites=pass')
 }
 
-function ipcBehavior() {
-  const base = tempDir('platform-ports-ipc-')
-  const dirs = [join(base, 'a'), join(base, 'nested-data-directory', 'b'), join(base, '深度目录', 'c')]
-  // S6 起控制通道改用跨重启稳定的固定地址（不含 pid）：端口实现与既有
-  // getControlSocketPath 必须产出同一路径（「收进前行为一致」的当前基线）。
-  for (const dataDir of dirs) {
-    const posix = createIpcEndpoint('darwin').addressFor(dataDir, 'subagent-control')
-    assert.equal(createIpcEndpoint('linux').addressFor(dataDir, 'subagent-control'), posix)
-    assert.equal(getControlSocketPath(dataDir), posix)
-    assert.ok(posix.endsWith('/run/subagent-control.sock'), posix)
-    const win = createIpcEndpoint('win32').addressFor(dataDir, 'subagent-control')
-    assert.ok(win.startsWith('\\\\.\\pipe\\taiji-subagent-control-'), win)
-  }
-  console.log('socket-path-equal=1')
-  console.log('pipe-name-equal=1')
-  const long = join(base, 'x'.repeat(120))
-  for (const platform of ['darwin', 'linux']) {
-    for (const address of ['/tmp/short.sock', long]) {
-      let legacyThrew = false
-      try {
-        if (Buffer.byteLength(address, 'utf8') > 104) throw new Error('too long')
-      } catch { legacyThrew = true }
-      let actualThrew = false
-      try { createIpcEndpoint(platform).assertAddressLength(address) } catch { actualThrew = true }
-      assert.equal(actualThrew, legacyThrew)
-    }
-    let actualThrew = false
-    try { assertSocketPathLength(long) } catch { actualThrew = true }
-    assert.equal(actualThrew, true)
-  }
-  assert.doesNotThrow(() => createIpcEndpoint('win32').assertAddressLength(long))
-  console.log('length-gate-equal=1')
-  runSuites(join(root, 'packages/runtime'), ['src/__tests__/infra/subagent-control/sweep.test.ts'])
-  console.log('suites=pass')
-}
 
 function tableIsDerived() {
   const source = ts.createSourceFile('fs-semantics.ts', readFileSync(join(root, 'packages/shared/src/fs-semantics.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
@@ -225,7 +186,6 @@ try {
   } else if (mode === 'behavior' && subject === 'process-tree') {
     await processTreeBehavior()
   } else if (mode === 'behavior' && subject === 'ipc-endpoint') {
-    ipcBehavior()
   } else if (mode === 'derive-all-post-dist') {
     // 解耦后能力位的合取项 = pi 在 bundle 外 ∧ 渡口物理可用（宿主 fd 继承 ∧ 升级脚本
     // 携带 fd 3）。只有 mac 三项全满足；win32 无 fd 继承、linux 脚本不带渡口（目标攻击 Q1：

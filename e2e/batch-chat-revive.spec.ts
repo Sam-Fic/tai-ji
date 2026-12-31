@@ -5,9 +5,9 @@
  * 场景（chat 域，与 workflow 域 batch-window-lifecycle 对称）：GUI 定向通道
  * session.subagentAction（runtime 短路 /subagents 命令直达扩展，不经 LLM）——
  *  1. start 派一个 chat subagent（成员任务带 bash sleep）→ 轮完成子代理转 idle；
- *  2. A5/V5 断言①：idle 后 pi 薄壳退出（ps 计数回落基线——chat 轮 idle 收尾链
+ *  2. A5/V5 断言①：idle 后 pi task 子进程退出（ps 计数回落基线——chat 轮 idle 收尾链
  *     finalizeRoundToIdle 追加的窗口 dispose，u3 接线）；
- *  3. message（@ chip 同通道）发续聊 → 断言②：新薄壳 respawn ≤5s（「revive 到首个
+ *  3. message（@ chip 同通道）发续聊 → 断言②：新 pi task 子进程 respawn ≤5s（「revive 到首个
  *     run 事件 ≤5s」的进程侧判据——respawn+握手完成；事件侧时延记 diag 不硬断言）；
  *  4. 断言③：续写轮完成（status running→idle、turns 增至 2）；断言④：历史完整
  *     （sessionFile 同一路径且含两轮任务文本——冷续写读同一 session 文件）。
@@ -27,7 +27,7 @@ import {
 import {
   applyRealTrackGate,
   cleanupRealTrackApp,
-  engineShellProcessSnapshot,
+  piTaskProcessSnapshot,
   openMainListenWs,
   SAMPLE_PROJECT,
   seedRealCredentials,
@@ -48,7 +48,7 @@ const REVIVE_TEXT = '[WL-CHAT-7778] Summarize your previous round in one word (n
 const PROC_TIMEOUT_MS = 120_000
 const ROUND_TIMEOUT_MS = 300_000
 const MAIN_TURN_TIMEOUT_MS = 180_000
-/** revive 到新薄壳的可感知判据（设计 V5「revive 到首个 run 事件 ≤5s」的进程侧
+/** revive 到新 pi task 子进程的可感知判据（设计 V5「revive 到首个 run 事件 ≤5s」的进程侧
  *  近似——respawn + 握手是链路最深一环；事件侧时延落 diag）。 */
 const REVIVE_SPAWN_BUDGET_MS = 5_000
 const ORPHAN_GRACE_MS = 60_000
@@ -80,10 +80,10 @@ function seedDataDir(dataDir: string): void {
   })
 }
 
-/** 诊断采集：薄壳进程命令行现场——子进程 spawn 参数（session-dir/agent-dir/model）
+/** 诊断采集：pi task 子进程命令行现场——子进程 spawn 参数（session-dir/agent-dir/model）
  *  配置错误是「派发受理但子会话零响应」的首查面，仅 pid 无法判别。 */
-function shellPidsDetail(): { pid: number; cmd: string }[] {
-  return [...shellPids()].map((pid) => {
+function taskPidsDetail(): { pid: number; cmd: string }[] {
+  return [...taskPids()].map((pid) => {
     try {
       return { pid, cmd: execSync(`ps -o command= -p ${pid}`, { encoding: 'utf8' }).trim() }
     } catch {
@@ -141,9 +141,9 @@ async function waitUntil<T>(
   return poll()
 }
 
-/** 引擎宿主薄壳 pid 快照（JSON 原语 = 共享 engineShellProcessSnapshot）。 */
-function shellPids(): Set<number> {
-  return new Set(engineShellProcessSnapshot().processes.map((p) => p.pid))
+/** pi task 子进程 pid 快照（共享 piTaskProcessSnapshot，argv 含 subagents/sessions）。 */
+function taskPids(): Set<number> {
+  return new Set(piTaskProcessSnapshot().processes.map((p) => p.pid))
 }
 
 interface SubagentListItem { // oe-exempt:20260927:test:e2e 剧本内视图形状声明（DOM mock 类型，非架构契约范围）
@@ -166,7 +166,7 @@ async function getSubagents(port: number, sid: string): Promise<SubagentListItem
   return payload.subagents ?? []
 }
 
-test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写新薄壳 ≤5s 历史完整（V5②③④）', async ({ }, testInfo) => {
+test('CR (batch real): chat 轮 idle pi task 子进程退出（V5①）+ revive 冷续写新子进程 ≤5s 历史完整（V5②③④）', async ({ }, testInfo) => {
   applyRealTrackGate(test, { timeoutMs: 420_000, tag: 'batch-cr' })
 
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-batch-cr-'))
@@ -185,7 +185,7 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
     const { sid, sub } = await openMainListenWs(port, createReply)
     listen = sub
 
-    const shellBase = shellPids()
+    const taskBase = taskPids()
 
     // ── 预热 turn（主 session JSONL 首次 flush 触发）：pi session 延迟写入——首条
     // assistant 消息前文件不存在（AGENTS.md pi session 规则）。subagentAction 通道
@@ -225,7 +225,7 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
       // items 元素含 task（派发任务文本）——对话数据载荷走 testInfo.outputPath
       writeBodyDiag(testInfo, 'batch-cr-round1-not-idle.json', {
         items,
-        shellNow: shellPidsDetail(),
+        shellNow: taskPidsDetail(),
         dataDirTree: dirTree(dataDir, 2),
         runtimeLogsTail: readRuntimeLogs(dataDir).slice(-3000),
         piLogsTail: readPiLogs(dataDir).slice(-3000),
@@ -235,18 +235,18 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
     const subagentId = idle1!.subagentId
     console.log(`[batch-cr] 轮 1 idle：subagentId=${subagentId} turns=${idle1!.turns}`)
 
-    // ── V5①：idle 后薄壳退出（chat 轮 idle 收尾 dispose） ──
-    const shellBack1 = await waitUntil(() => (shellPids().size <= shellBase.size ? true : undefined), ORPHAN_GRACE_MS, 1_000)
-    if (!shellBack1) {
+    // ── V5①：idle 后 pi task 子进程退出（chat 轮 idle 收尾 dispose） ──
+    const taskBack1 = await waitUntil(() => (taskPids().size <= taskBase.size ? true : undefined), ORPHAN_GRACE_MS, 1_000)
+    if (!taskBack1) {
       writeDiag('batch-cr-idle-shell-residue.json', {
-        shellBase: [...shellBase],
-        shellNow: [...shellPids()],
+        shellBase: [...taskBase],
+        shellNow: [...taskPids()],
       })
     }
-    expect(shellBack1, `轮 1 idle 后薄壳应退出（计数回落基线；${ORPHAN_GRACE_MS}ms 窗；G1 闲置零进程）`).toBe(true)
+    expect(taskBack1, `轮 1 idle 后 pi task 子进程应退出（计数回落基线；${ORPHAN_GRACE_MS}ms 窗；G1 闲置零进程）`).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('cr-idle-shell-down.png'), fullPage: true })
 
-    // ── V5②：revive（message）→ 新薄壳 ≤5s ──
+    // ── V5②：revive（message）→ 新 pi task 子进程 ≤5s ──
     const reviveAt = Date.now()
     const msgReply = await wsRoundTrip(port, {
       type: 'session.subagentAction',
@@ -255,20 +255,20 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
     }, 'cr-revive', 30_000)
     expect(msgReply.type, 'message action 应被受理（@ 定向通道）').not.toBe('error')
     const respawnSeen = await waitUntil(() => {
-      const now = shellPids()
-      return [...now].find((p) => !shellBase.has(p))
+      const now = taskPids()
+      return [...now].find((p) => !taskBase.has(p))
     }, REVIVE_SPAWN_BUDGET_MS, 100)
     const respawnMs = Date.now() - reviveAt
     const firstEvents = sub.events.map((e) => String(e['type']))
     if (!respawnSeen) {
       writeDiag('batch-cr-revive-spawn-slow.json', {
         respawnMs,
-        shellNow: [...shellPids()],
-        shellBase: [...shellBase],
+        shellNow: [...taskPids()],
+        shellBase: [...taskBase],
         eventsSeen: firstEvents,
       })
     }
-    expect(respawnSeen, `revive 后新薄壳应在 ${REVIVE_SPAWN_BUDGET_MS}ms 内 respawn（实际 ${respawnMs}ms；超线归因 spawn/握手/续写分段）`).toBeTruthy()
+    expect(respawnSeen, `revive 后新 pi task 子进程应在 ${REVIVE_SPAWN_BUDGET_MS}ms 内 respawn（实际 ${respawnMs}ms；超线归因 spawn/握手/续写分段）`).toBeTruthy()
     console.log(`[batch-cr] revive respawn：${respawnMs}ms（预算 ${REVIVE_SPAWN_BUDGET_MS}ms）；事件范围首批：${firstEvents.slice(0, 6).join(',') || '（无）'}`)
 
     // ── V5③：续写轮完成（running→idle，turns 增至 2） ──
@@ -304,9 +304,9 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
     expect(hasRound1, 'session 文件应含轮 1 任务文本（冷续写历史完整）').toBe(true)
     expect(hasRevive, 'session 文件应含 revive 续聊文本（同文件续写）').toBe(true)
 
-    // 收尾：续写轮 idle 后薄壳再次退出（idle dispose 对 revive 轮同样生效）
-    const shellBack2 = await waitUntil(() => (shellPids().size <= shellBase.size ? true : undefined), ORPHAN_GRACE_MS, 1_000)
-    expect(shellBack2, '续写轮 idle 后薄壳应再次退出（idle 收尾对每轮生效）').toBe(true)
+    // 收尾：续写轮 idle 后 pi task 子进程再次退出（idle dispose 对 revive 轮同样生效）
+    const taskBack2 = await waitUntil(() => (taskPids().size <= taskBase.size ? true : undefined), ORPHAN_GRACE_MS, 1_000)
+    expect(taskBack2, '续写轮 idle 后 pi task 子进程应再次退出（idle 收尾对每轮生效）').toBe(true)
 
     await page.screenshot({ path: testInfo.outputPath('cr-done.png'), fullPage: true })
     console.log(`[batch-cr] PASS：idle 退出 → revive respawn ${respawnMs}ms → turns=2 历史完整 → 再 idle 再退出`)

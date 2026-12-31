@@ -1,9 +1,9 @@
 // composition-bundle.test.ts — 组合根 / 会话装配 seam / 格式化差异段（bundle 合并）。
 //
 // test-growth 文件数棘轮（用户裁决「减量不 accept」）：原 session-lifecycle-tree-gate /
-// index-engine-awareness / format-branches 三文件合并为本文件，用例全集不变。三域互不
-// 共享状态：树导航门走独立 sid 布景树（ASSEMBLY_SID / GATE_SID），engine-awareness 走
-// 模块级 Map 的独立 sid，format 是纯函数零状态。
+// format-branches 两文件合并为本文件，用例全集不变（原第三域 index-engine-awareness
+// 随多引擎退役删除）。两域互不共享状态：树导航门走独立 sid 布景树
+// （ASSEMBLY_SID / GATE_SID），format 是纯函数零状态。
 //
 // ── 域 C1（session-lifecycle-tree-gate）：树导航运行态门（branch-sandbox-resume B7②）──
 // 被测单元 = session-lifecycle.ts 的 registerTreeNavigationGate + collectRunningWorkflowRunIds
@@ -17,14 +17,7 @@
 // （与 index-session-start.test.ts 同款 harness）。装配会话与门派发会话用不同 sid
 // （装配维护轮不触碰门侧布景树）。
 //
-// ── 域 C2（index-engine-awareness）：组合根 engine-awareness 接线 ──
-// 被测单元 = src/index.ts（组合根）setupEngineAwarenessInjector 的 per-session
-// lastEngine 存取接线：模块级 Map 分区的 getLastEngine/setLastEngine 闭包（装配
-// 参数箭头体）+ before_agent_start 链尾返回 systemPrompt 追加段。
-// ModelConfigService 经单例槽注入 fake；readConfig 读真 agent dir（mock getAgentDir
-// 固定路径 → 三态 absent，不写盘）。模块级 lastEngineBySid 跨用例存活，每用例换 sid。
-//
-// ── 域 C3（format-branches）：format.ts workflow 视图差异段的分支补支 ──
+// ── 域 C2（format-branches）：format.ts workflow 视图差异段的分支补支 ──
 // statusColorToken 的 default 臂（显式联合之外的 status 文本 → muted 中性档）经
 // statusDotStr 公共出口驱动；buildPhaseGroups 的推导回退臂（未注入 phase 折叠派生
 // 视图 / 派生视图无该行 → 「组内全部节点 completed」推导兜底）与派生视图权威臂
@@ -42,7 +35,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { setupSessionLifecycle } from "../session-lifecycle.ts";
 import { _resetWorkflowNextAssemblyForTest, processSlot } from "../workflow/assembly-slot.ts";
 import { setupWorkflowNextLifecycle } from "../workflow/lifecycle.ts";
-import subagentsWorkflowExtension from "../index.ts";
 import { buildPhaseGroups, statusDotStr, type StatusText, type ThemeLike } from "../interface/format/format.ts";
 
 /** global-setup 钉好的测试数据根（C-proc-26 白名单内，测试可写）。 */
@@ -147,57 +139,13 @@ function gateCreatedEvent(runId: string): Record<string, unknown> {
 	};
 }
 
-// ═══ 域 C2 helpers：engine-awareness 接线 ═══
-
-type BeforeAgentStartEvent = {
-	systemPrompt?: string;
-};
-
-type BeforeAgentStartHandler = (event: BeforeAgentStartEvent, ctx: ExtensionContext) => { systemPrompt: string } | undefined;
+// ═══ helpers：ModelConfigService 单例槽卫生（装配链跨用例复位） ═══
 
 function resetModelServiceSlot(): void {
 	const slot = Reflect.get(globalThis, Symbol.for(GLOBAL_SLOT_KEYS.modelService)) as { current: unknown } | undefined;
 	if (slot) slot.current = null;
 }
 
-function captureBeforeAgentStart(): BeforeAgentStartHandler {
-	let handler: BeforeAgentStartHandler | undefined;
-	const pi = {
-		on: (event: string, fn: (...args: never[]) => unknown) => {
-			if (event === "before_agent_start") handler = fn as BeforeAgentStartHandler;
-		},
-		appendEntry: () => {
-			/* fake */
-		},
-		sendMessage: () => {
-			/* fake */
-		},
-		registerTool: () => {
-			/* fake */
-		},
-		registerCommand: () => {
-			/* fake */
-		},
-		registerMessageRenderer: () => {
-			/* fake */
-		},
-		events: { emit: vi.fn(), on: () => {} },
-	} as unknown as ExtensionAPI;
-	subagentsWorkflowExtension(pi);
-	if (handler === undefined) throw new Error("before_agent_start handler not registered");
-	return handler;
-}
-
-function awarenessFakeCtx(sid: string): ExtensionContext {
-	return {
-		mode: "rpc",
-		sessionManager: { getSessionId: () => sid },
-	} as unknown as ExtensionContext;
-}
-
-// ═══ 域 C3 helpers：format 分支 ═══
-
-/** 无 ANSI theme 桩：fg 输出 `token:text` 便于断言色档。 */
 const theme: ThemeLike = {
 	bg: (_c, t) => t,
 	fg: (token, text) => `${token}:${text}`,
@@ -231,7 +179,7 @@ beforeEach(() => {
 	resetModelServiceSlot();
 	setModelConfigService({
 		applyGlobalConfig: vi.fn(),
-		getGlobalConfig: vi.fn(() => ({ version: 1, defaultEngine: "pi" })),
+		getGlobalConfig: vi.fn(() => ({ version: 1 })),
 	} as never);
 });
 
@@ -320,32 +268,9 @@ describe("session_before_tree 树导航运行态门", () => {
 	});
 });
 
-// ═══ 域 C2 用例：engine-awareness 接线（原 index-engine-awareness.test.ts）═══
-describe("组合根 engine-awareness 接线", () => {
-	it("before_agent_start：基线化边沿走模块级 Map（getLastEngine/setLastEngine 闭包），systemPrompt 追加引擎段", () => {
-		const sid = "09c04117-f46e-4df0-be29-dd48d6fa0766";
-		const handler = captureBeforeAgentStart();
-		const first = handler({ systemPrompt: "BASE" }, awarenessFakeCtx(sid));
-		// 未基线化 → setLastEngine 写模块级 Map；返回追加段（含 base 原文）
-		expect(first).toBeDefined();
-		expect(first?.systemPrompt).toContain("BASE");
-		expect(first?.systemPrompt.length).toBeGreaterThan("BASE".length);
-		expect(first?.systemPrompt).toContain("<current_subagent_engine>");
 
-		// 同 sid 第二回合：getLastEngine 闭包读 Map 命中（unchanged 边沿）→ 恒在段仍追加
-		const second = handler({ systemPrompt: "BASE" }, awarenessFakeCtx(sid));
-		expect(second?.systemPrompt).toContain("<current_subagent_engine>");
-	});
 
-	it("缺 ModelConfigService / 非字符串 systemPrompt → fail-safe 返回 undefined", () => {
-		const sid = "09c04117-f46e-4df0-be29-dd48d6fa0767";
-		const handler = captureBeforeAgentStart();
-		resetModelServiceSlot();
-		expect(handler({ systemPrompt: "BASE" }, awarenessFakeCtx(sid))).toBeUndefined();
-	});
-});
-
-// ═══ 域 C3 用例：format 分支（原 format-branches.test.ts）═══
+// ═══ 域 C2 用例：format 分支（原 format-branches.test.ts）═══
 describe("statusDotStr 色档映射", () => {
 	it("显式联合内：running → warning、failed → error、cancelled → muted", () => {
 		expect(statusDotStr("running", theme)).toBe("warning:●");

@@ -152,15 +152,6 @@ jobs:
         shell: bash
         run: bash scripts/preflight-check.sh --ci
 
-      # 引擎包边界检查（W9，与 pre-commit / ci.yml invariants 同源直调）：引擎包
-      # （packages/subagent-engine-* + pi/zcode-subagent-cli）不得依赖/导入 core
-      # 内部路径 + DoD#2 断言——打包链上同源拦截，防本地 hook 被绕过（D7 通则）。
-      - name: Engine package boundary guards (W9)
-        shell: bash
-        run: |
-          node .githooks/check-engine-sdk-boundary.mjs
-          node scripts/check-engine-package-boundary.mjs
-
       # 内置 provider catalog 由构建期脚本从 pi-ai 提取（git 跟踪的 JSON 是构建快照）。
       # 根 package.json 的 prebuild 只在根 `pnpm run build` 时触发；本 workflow 直接
       # --filter @taiji/electron run build / build:dir 都会绕过它——必须显式执行，

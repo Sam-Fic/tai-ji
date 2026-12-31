@@ -158,31 +158,10 @@
       ],
       "note": "dev-merge 边界 quality-gates typecheck 五处在列（跨层契约包，tsconfig 含测试文件）；pr-cr-fix 侧经 gate-suite 的 growth 门间接走 quality-gates 时同样执行"
     },
-    "typecheck-packages::TypeCheck - subagent-engine-sdk": {
-      "kind": "local",
-      "surfaces": [
-        {
-          "surface": "pre-commit",
-          "anchor": "subagent-engine-sdk + subagent-core typecheck"
-        },
-        {
-          "surface": "pre-ci",
-          "anchor": "typecheck-packages::TypeCheck - subagent-engine-sdk"
-        }
-      ]
-    },
     "typecheck-packages::TypeCheck - subagent-core": {
-      "kind": "local",
-      "surfaces": [
-        {
-          "surface": "pre-commit",
-          "anchor": "subagent-engine-sdk + subagent-core typecheck"
-        },
-        {
-          "surface": "pre-ci",
-          "anchor": "typecheck-packages::TypeCheck - subagent-core"
-        }
-      ]
+      "kind": "ci-only",
+      "structural": true,
+      "reason": "包级 typecheck 软信号（continue-on-error）：本地执行面原为 pre-commit「SDK + subagent-core 组合 typecheck 段」，该段随多引擎抽象退役整段撤除（SDK 侧协议词表锁消亡）；subagent-core 类型回归保留 CI 包级步 + 本地手跑 pnpm --filter @zhushanwen/subagent-core run typecheck"
     },
     "typecheck::TypeCheck - pi extensions": {
       "kind": "local",
@@ -222,10 +201,6 @@
       "structural": true,
       "reason": "PR 按 diff 选择真测的 CI 装配步骤（scripts/select-real-tests.mjs --base origin/<base>，命中时把清单注入 TAIJI_REAL_TESTS_FILES 并打开 TAIJI_TEST_INTEGRATION，选 0 条则不开门控）；本地等价执行面 = node scripts/select-real-tests.mjs --base main（按 diff 取子集）/ pnpm test:real（全量）"
     },
-    "test-runtime::Build pi-subagent-cli (real tests)": {
-      "kind": "infra",
-      "reason": "跨包集成真测（如 subagent-control.part2）spawn pi-subagent-cli bin 加载 dist/main.js，fresh checkout 无 dist 时 src 回退无法解析 extension-protocol 无后缀导入，开启真测门控时须先构建（与 test-extensions 同名构建步同型）；本地开发环境常备 dist"
-    },
     "test-runtime::Test": {
       "kind": "local",
       "surfaces": [
@@ -253,10 +228,6 @@
     "test-runtime-real-fallback::Install dependencies": {
       "kind": "infra",
       "reason": "依赖安装（pnpm install --frozen-lockfile）"
-    },
-    "test-runtime-real-fallback::Build pi-subagent-cli": {
-      "kind": "infra",
-      "reason": "main push 全量真测含 pi-subagent-cli 跨包真引擎用例，fresh checkout 须先构建 dist/main.js（同 test-runtime 构建步）；本地开发环境常备 dist"
     },
     "test-runtime-real-fallback::Test runtime real tests (full fallback)": {
       "kind": "ci-only",
@@ -376,10 +347,6 @@
     "test-extensions::Install dependencies": {
       "kind": "infra",
       "reason": "依赖安装"
-    },
-    "test-extensions::Build pi-subagent-cli": {
-      "kind": "infra",
-      "reason": "pi-subagent-cli bin e2e spawn dist/main.js（dist-first 加载），fresh checkout 无 dist 须先构建；本地开发环境常备 dist"
     },
     "test-extensions::Test": {
       "kind": "local",
@@ -633,28 +600,6 @@
           "anchor": "invariants::pi semantics registry guard (G1)"
         }
       ]
-    },
-    "invariants::Engine package boundary guards (W9)": {
-      "kind": "local",
-      "surfaces": [
-        {
-          "surface": "pre-commit",
-          "anchor": "check-engine-sdk-boundary.mjs"
-        },
-        {
-          "surface": "pre-commit",
-          "anchor": "check-engine-package-boundary.mjs"
-        },
-        {
-          "surface": "pre-commit",
-          "anchor": "check-engine-spawn-guard.mjs"
-        },
-        {
-          "surface": "pre-ci",
-          "anchor": "invariants::Engine package boundary guards (W9)"
-        }
-      ],
-      "note": "三支全接（spawn-guard 为 2026-12-05 缺口候选边缘件收编：CI 步的三脚本链在 pre-commit W9 段同链补齐）"
     },
     "invariants::pi sync derived anchors guard": {
       "kind": "local",
@@ -911,6 +856,16 @@
       ],
       "note": "本地 fail-open（bun 缺失放行），CI --require-bun 翻转为红——CI 是 bun 缺环境下的兜底覆盖"
     },
+    "invariants::Bun runner dual-run (subagent-core)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-bun-runner.mjs"
+        }
+      ],
+      "note": "同 check-bun-driver：本地 fail-open（bun 缺失放行），CI --require-bun 翻转为红。pre-commit 2h-4 段按 staged 触发（execution 源码与测试 / vitest.bun.config / pi-rpc / 门禁脚本本体）"
+    },
     "invariants::P-bundle gate (staged driver spec runtime-resolved form)": {
       "kind": "local",
       "surfaces": [
@@ -950,19 +905,6 @@
         {
           "surface": "pre-ci",
           "anchor": "invariants::Hook script antipattern guard (G3)"
-        }
-      ]
-    },
-    "invariants::review-fix-loop dual-implementation parity guard": {
-      "kind": "local",
-      "surfaces": [
-        {
-          "surface": "pre-commit",
-          "anchor": "check-rfl-parity.mjs"
-        },
-        {
-          "surface": "pre-ci",
-          "anchor": "invariants::review-fix-loop dual-implementation parity guard"
         }
       ]
     },

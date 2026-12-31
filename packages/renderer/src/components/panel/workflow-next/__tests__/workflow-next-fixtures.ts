@@ -7,7 +7,7 @@
  * 允许 / resume 否——跨进程 owner_alive 拒绝由显式 ops 覆写）、terminal（全否）——与生产
  * deriveOps 裁决一致。
  */
-import type { WorkflowRunOps, WorkflowRunView } from '@taiji/shared/workflow-next'
+import type { WorkflowRunOps, WorkflowRunView, WorkflowStaticDag, WorkflowStepView } from '@taiji/shared/workflow-next'
 
 /** interrupted 场景 ops（§10：interrupted 不允许 stop，ops 不暴露）。 */
 export const OPS_INTERRUPTED: WorkflowRunOps = {
@@ -42,6 +42,55 @@ export const OPS_OWNER_UNKNOWN: WorkflowRunOps = {
 }
 
 let seqCounter = 0
+
+/** agent→effect 双调用点蓝图（与 dag/ 解析器产物同形；dispatchChain 帧坐标 = 节点坐标）。 */
+export function makeStaticDag(): WorkflowStaticDag {
+  return {
+    nodes: [
+      { id: 'agent-L1-C1', kind: 'agent', templateName: 'review', matchPattern: '^review$', phase: '评审', line: 1, col: 1, label: 'review', phaseCertainty: 'single', possiblePhases: ['评审'] },
+      { id: 'effect-L3-C1', kind: 'effect', templateName: 'git.exec', matchPattern: '^git\\.exec$', phase: '收尾', line: 3, col: 1, label: 'git.exec', phaseCertainty: 'single', possiblePhases: ['收尾'] },
+    ],
+    edges: [{ id: 'edge-0', from: 'agent-L1-C1', to: 'effect-L3-C1', kind: 'sequence' }],
+    phases: [
+      { name: '评审', order: 0 },
+      { name: '收尾', order: 1 },
+    ],
+    parallelGroups: [],
+  }
+}
+
+/** 与 makeStaticDag() 配套的实例步（dispatchChain 精确挂接；agent 步带 subagentId 供对话 pane 绑定）。 */
+export function makeDagSteps(): WorkflowStepView[] {
+  return [
+    {
+      stepIndex: 0,
+      kind: 'agent',
+      attempt: 1,
+      name: 'reviewer',
+      inputHash: 'hash-0',
+      status: 'done',
+      startedAt: 1700000001000,
+      settledAt: 1700000002000,
+      phase: '评审',
+      dispatchChain: [{ line: 1, column: 1 }],
+      model: { provider: 'acme', modelId: 'm1' },
+      subagentId: 'sub-1',
+    },
+    {
+      stepIndex: 1,
+      kind: 'effect',
+      attempt: 1,
+      name: 'write-file',
+      inputHash: 'hash-1',
+      status: 'done',
+      startedAt: 1700000002000,
+      settledAt: 1700000003000,
+      phase: '收尾',
+      dispatchChain: [{ line: 3, column: 1 }],
+      model: { provider: 'acme', modelId: 'm1' },
+    },
+  ]
+}
 
 /** 构造一个完整 WorkflowRunView（全字段基线 + 场景覆写）。 */
 export function makeRunView(overrides: Partial<WorkflowRunView> = {}): WorkflowRunView {

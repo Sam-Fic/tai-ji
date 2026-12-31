@@ -45,7 +45,6 @@ vi.mock("@earendil-works/pi-ai", () => ({
 //    重新加载被测模块时 factory/断言读同一 spy 实例） ──
 
 const {
-  mockSyncEnginesFile,
   mockScan,
   mockStartGcTimer,
   mockRecoverManifestTmpFiles,
@@ -54,9 +53,8 @@ const {
   mockInitModel,
 } = vi.hoisted(() => {
   return {
-    // ① engines.json 同步（factory 体内还有一次无检查调用，用例内 clearAllMocks 分离计数）
-    mockSyncEnginesFile: vi.fn(),
-    // ⑩ worktree reaper 扫描
+    
+    
     mockScan: vi.fn(),
     // ⑧ 引擎运行日志 GC 定时器（确定性触发接线：启动扫一次 + 24h 复扫）
     mockStartGcTimer: vi.fn(),
@@ -71,12 +69,8 @@ const {
   };
 });
 
-// ① [U7] engines.json 同步
-vi.mock("@zhushanwen/subagent-core/execution/engine/engine-discovery.ts", () => ({
-  syncEnginesFile: mockSyncEnginesFile,
-}));
 
-// ⑩ worktree reaper
+
 vi.mock("@zhushanwen/subagent-core/execution/worktree/worktree-manager.ts", () => ({
   WorktreeManager: class {
     constructor(_agentDir: string) {
@@ -284,9 +278,8 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
     await handler!({ type: "session_start", reason: "startup" }, ctx);
     await handler!({ type: "session_start", reason: "resume" }, ctx);
 
-    // 四项 oncePerProcess 包装操作各执行 1 次（防误伤项证明双派发真实发生——
-    // initSession ×2 见下一用例）
-    expect(mockSyncEnginesFile).toHaveBeenCalledTimes(1);
+    
+    
     expect(mockStartGcTimer).toHaveBeenCalledTimes(1);
     expect(mockRecoverManifestTmpFiles).toHaveBeenCalledTimes(1);
     expect(mockRebuildIndexes).toHaveBeenCalledTimes(1);

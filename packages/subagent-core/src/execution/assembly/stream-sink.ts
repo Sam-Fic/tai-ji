@@ -18,7 +18,6 @@
 
 import type { ExtensionMode } from "./host-mode.ts";
 import { resolveHostMode } from "./host-mode.ts";
-import { usesRuntimeTransport } from "../engine/client/transport-selection.ts";
 
 /** UI streaming sink 的最小接口（ctx.ui.setWidget 的 duck-typed 子集）。
  *
@@ -125,9 +124,9 @@ export function createBackgroundStream(
   subagentId: string,
   sink: StreamSink | null,
   mode: ExtensionMode | undefined,
-  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): SubagentStream | undefined {
   if (sink === null) return undefined;
-  if (usesRuntimeTransport(env) && resolveHostMode(mode) === "gui") return undefined;
+  
+  if (resolveHostMode(mode) === "gui") return undefined;
   return new SubagentStream(subagentId, sink);
 }

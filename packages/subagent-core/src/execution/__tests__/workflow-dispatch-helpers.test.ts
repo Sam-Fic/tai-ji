@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
-import type { AgentOutcome } from "../engine/types.ts";
+import type { AgentOutcome } from "../pi/types.ts";
 import {
 	agentLabelOf,
 	isDegeneratePrompt,
@@ -55,7 +55,7 @@ describe("outcomeToWorkflowResult（AgentOutcome → workflow SubagentResult 直
 		expect("subagentId" in result).toBe(false);
 	});
 
-	it("全量 outcome → workflow 消费方依赖字段逐项透传（usage/sessionFile/failureKind/failure/subagentId/stderrTeePath/engineStopReason/retryAttempts/promptDisposition）", () => {
+	it("全量 outcome → workflow 消费方依赖字段逐项透传（usage/sessionFile/failureKind/failure/subagentId/stderrTeePath/stopReason/retryAttempts/promptDisposition）", () => {
 		const outcome = {
 			...minimalOutcome(),
 			failureKind: "engine_error",
@@ -68,7 +68,6 @@ describe("outcomeToWorkflowResult（AgentOutcome → workflow SubagentResult 直
 			sessionFile: "/tmp/sess-1.jsonl",
 			worktreePath: "/tmp/wt",
 			stderrTeePath: "/tmp/stderr.jsonl",
-			engineStopReason: "stop",
 			retryAttempts: 2,
 			promptDisposition: "taken_over",
 			toolCalls: [],
@@ -87,7 +86,6 @@ describe("outcomeToWorkflowResult（AgentOutcome → workflow SubagentResult 直
 			subagentId: "sa-123",
 			worktreePath: "/tmp/wt",
 			stderrTeePath: "/tmp/stderr.jsonl",
-			engineStopReason: "stop",
 			retryAttempts: 2,
 			promptDisposition: "taken_over",
 			toolCalls: [],

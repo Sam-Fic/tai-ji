@@ -6,8 +6,6 @@ import { CacheProbeContract as Contract6 } from "./cache-probe"
 import { ExtensionLogConfigLoaderContract as Contract7 } from "./config-loader__log"
 import { DeliveryPortAckContract as Contract8 } from "./delivery-port-ack"
 import { DeliveryPortOutboxContract as Contract9 } from "./delivery-port-outbox"
-import { ExtensionLogEngineSdkEnvContract as Contract10 } from "./engine-sdk/env__log"
-import { ExtensionLogEngineSdkSpawnContract as Contract11 } from "./engine-sdk/spawn__log"
 import { GoalContextExceededContract as Contract12 } from "./goal-context-exceeded"
 import { GoalContextContract as Contract13 } from "./goal-context"
 import { GoalHistoryContract as Contract14 } from "./goal-history"
@@ -28,9 +26,7 @@ import { ExtensionLogPiCanvasContract as Contract27 } from "./pi-canvas__log"
 import { ExtensionLogPiHostBridgeContract as Contract31 } from "./pi-host-bridge__log"
 import { ExtensionLogPiArtifactContract as Contract100 } from "./pi-artifact__log"
 import { ExtensionLogPiDeliveryPortContract as Contract28 } from "./pi-delivery-port__log"
-import { ExtensionLogPiEngineCliContract as Contract29 } from "./pi-engine-cli__log"
 import { ExtensionLogPiEngineQueryContract as Contract30 } from "./pi-engine-query__log"
-import { ExtensionLogPiEngineContract as Contract32 } from "./pi-engine__log"
 import { ExtensionLogPiExecSkillsContract as Contract33 } from "./pi-exec-skills__log"
 import { ExtensionLogPiHostContract as Contract35 } from "./pi-host__log"
 import { ExtensionLogPiPermissionAstContract as Contract36 } from "./pi-permission/ast__log"
@@ -44,7 +40,6 @@ import { PlanStateContract as Contract44 } from "./plan-state"
 import { ExtensionLogProviderAggregationContract as Contract45 } from "./provider-aggregation__log"
 import { ExtensionLogProviderLiveSyncContract as Contract46 } from "./provider-live-sync__log"
 import { QuotaWatchFinishedContract as Contract93 } from "./quota-watch__finished"
-import { ExtensionLogRawMirrorContract as Contract47 } from "./raw-mirror__log"
 import { ExtensionLogRecordEventsContract as Contract48 } from "./record-events__log"
 import { RenameSessionContract as Contract49 } from "./rename-session"
 import { ExtensionLogRenameSessionContract as Contract50 } from "./rename-session__log"
@@ -66,7 +61,6 @@ import { SubagentBgNotifyContract as Contract67 } from "./subagent-bg-notify"
 import { SubagentGroupNotifyContract as Contract98 } from "./subagent-group-notify"
 import { SubagentForkNoticeContract as Contract99 } from "./subagent-fork-notice"
 import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
-import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
 import { SubagentEntryContract as Contract71 } from "./subagent-record"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
@@ -92,17 +86,17 @@ export function toContractFileName(customType: string): string {
   return customType.split('/').map((segment) => segment.replace(/[^A-Za-z0-9._-]/g, '__')).join('/') + '.ts'
 }
 
+import { ExtensionLogPiSpawnContract as ContractPiSpawn } from "./pi/spawn__log"
 export const CONTRACTS = {
   'agents-assembly:log': { ...Contract1, id: 'agents-assembly:log' },
   'ask-user:log': { ...Contract3, id: 'ask-user:log' },
+  'pi/spawn:log': { ...ContractPiSpawn, id: 'pi/spawn:log' },
   'background-bash': { ...Contract4, id: 'background-bash' },
   'base-tool-enhance:log': { ...Contract5, id: 'base-tool-enhance:log' },
   'cache-probe': { ...Contract6, id: 'cache-probe' },
   'config-loader:log': { ...Contract7, id: 'config-loader:log' },
   'delivery-port-ack': { ...Contract8, id: 'delivery-port-ack' },
   'delivery-port-outbox': { ...Contract9, id: 'delivery-port-outbox' },
-  'engine-sdk/env:log': { ...Contract10, id: 'engine-sdk/env:log' },
-  'engine-sdk/spawn:log': { ...Contract11, id: 'engine-sdk/spawn:log' },
   'goal-context-exceeded': { ...Contract12, id: 'goal-context-exceeded' },
   'goal-context': { ...Contract13, id: 'goal-context' },
   'goal-history': { ...Contract14, id: 'goal-history' },
@@ -123,9 +117,7 @@ export const CONTRACTS = {
   'pi-host-bridge:log': { ...Contract31, id: 'pi-host-bridge:log' },
   'pi-artifact:log': { ...Contract100, id: 'pi-artifact:log' },
   'pi-delivery-port:log': { ...Contract28, id: 'pi-delivery-port:log' },
-  'pi-engine-cli:log': { ...Contract29, id: 'pi-engine-cli:log' },
   'pi-engine-query:log': { ...Contract30, id: 'pi-engine-query:log' },
-  'pi-engine:log': { ...Contract32, id: 'pi-engine:log' },
   'pi-exec-skills:log': { ...Contract33, id: 'pi-exec-skills:log' },
   'pi-host:log': { ...Contract35, id: 'pi-host:log' },
   'pi-permission/ast:log': { ...Contract36, id: 'pi-permission/ast:log' },
@@ -141,7 +133,6 @@ export const CONTRACTS = {
   'quota-watch:finished': { ...Contract93, id: 'quota-watch:finished' },
   'skill-notice': { ...Contract96, id: 'skill-notice' },
   'quota-watch:hint': { ...Contract94, id: 'quota-watch:hint' },
-  'raw-mirror:log': { ...Contract47, id: 'raw-mirror:log' },
   'record-events:log': { ...Contract48, id: 'record-events:log' },
   'rename-session': { ...Contract49, id: 'rename-session' },
   'rename-session:log': { ...Contract50, id: 'rename-session:log' },
@@ -163,7 +154,6 @@ export const CONTRACTS = {
   'subagent-group-notify': { ...Contract98, id: 'subagent-group-notify' },
   'subagent-fork-notice': { ...Contract99, id: 'subagent-fork-notice' },
   'subagent-directive': { ...Contract68, id: 'subagent-directive' },
-  'subagent-engine-changed': { ...Contract69, id: 'subagent-engine-changed' },
   'subagent-identity': { ...Contract70, id: 'subagent-identity' },
   'subagent-record': { ...Contract71, id: 'subagent-record' },
   'subagent:manifest-invalid-status': { ...Contract73, id: 'subagent:manifest-invalid-status' },

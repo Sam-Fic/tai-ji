@@ -17,16 +17,7 @@ import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 // E-2（subagent-realtime-channel §4.2/§4.4）：findPiExecutable 抽出为共享函数
 // （引擎受托 spawn 真实 pi 复用同一决策链），原调用点行为零变化。
 import { findPiExecutable } from './find-pi-executable.js'
-// M3（relay-spawn-transport §3.3 D4）：control env 注入（socket + root session 初值）
-// ——server 未激活时返回空对象（extension 侧 isControlEnvActive 判缺失回落 local transport）。
-import { getControlSpawnEnv } from '../subagent-control/control-server.js'
 import { getCrashLog } from '../crash-log.js'
-// W9（设计 §3.7 Electron 打包态）：staged 引擎根推导 + pi 子进程注入（ROOTS +
-// 打包态执行器两键）；构造期补齐 runtime 自身发现逻辑的 L1 env（打包态无 node_modules）
-import {
-  ensureRuntimeEngineRootsEnv,
-  getEngineRootsSpawnEnv,
-} from '../../services/session/engine-roots.js'
 // agent-dir-bridge：设置页 agent 扫描目录注入（同漏斗，六处 spawn 一处生效；
 // 同层 infra/pi discovery-store——discovery.json SSOT 读 + env 组装单源）
 import { getDiscoveryAgentDirsSpawnEnv } from './discovery-store.js'
@@ -87,13 +78,6 @@ export class ProcessManager implements IProcessManager {
       onClientDestroyed?: (client: RpcClient) => void
     },
   ) {
-    // 懒初始化：不在构造函数中执行同步 I/O，避免阻塞事件循环
-    // piPath 在首次 createSession 时才解析
-    // W9：runtime 自身发现逻辑 env 补齐（幂等；staged 引擎根存在才写）——打包态无
-    // node_modules（L2 空），不补齐则 runtime ①级读引擎零命中。唯一的构造期 I/O =
-    // existsSync 一次 stat（engine-roots 推导），量级远低于「懒初始化」要规避的
-    // pi 路径扫描，且必须早于任何引擎发现调用点。
-    ensureRuntimeEngineRootsEnv(projectRoot)
   }
 
   /**
@@ -201,7 +185,7 @@ export class ProcessManager implements IProcessManager {
     }
 
     const piPath = await this.getPiPath()
-    const injectionEnv = this.buildSpawnInjectionEnv(piPath, sessionId, cwd)
+    const injectionEnv = this.buildSpawnInjectionEnv(piPath, cwd)
     const held = await this.resolveHeldInstance(sessionId, options)
     const client = new RpcClient({ cwd, ...options, sessionId, holderSessionId: sessionId, holderInstanceId: held?.instanceId ?? options?.holderInstanceId, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
     try {
@@ -263,34 +247,12 @@ export class ProcessManager implements IProcessManager {
     return client
   }
 
-  /**
-   * spawn 注入 env 组装。键序即覆盖优先级：
-   * DATA_DIR < PATH 补齐 < control 两键 < 引擎 env，调用方 options.env 最终覆盖。
-   *
-   * - PATH：pi 可执行文件所在目录前置（spawn('pi', ...) 解析）。
-   * - TAIJI_AGENT_DATA_DIR 显式注入：pi 主会话进程内的 extension（subagent-workflow
-   *   engine 层运行日志/隔离池）需要与 runtime 同源的 dataDir。dev 模式下 Electron
-   *   已设置该 env、经 TAIJI_ 白名单透传成立；prod 默认路径（~/.taiji）下 runtime
-   *   进程 env 没有该变量（shared getDataDir 缺省时不写 env），透传链断——故此处
-   *   用 getConfigDir()（读同一 env + 同一缺省）显式补齐。
-   * - M3 control env（设计 §3.3 D4 env × spawn 点矩阵 main pi 行）：SOCKET（transport
-   *   选择键）+ ROOT_SESSION_ID 初值（create 路径为 temp id，连接归属权威 = 第一个
-   *   engine_open 帧，本键无权威消费方——矩阵完备性注入，见 getControlSpawnEnv 注释）。
-   * - W9 引擎 env（设计 §3.7 路径传递）：staged 引擎根绝对路径显式注入（不 cwd 探测）
-   *   + 打包态执行器 TAIJI_AGENT_ENGINE_NODE/ELECTRON_RUN_AS_NODE（pi 扩展宿主的
-   *   process.execPath 是 pi binary，矩阵① 必须用注入执行器）。
-   * - B3 出站注入组（docs/architecture/env-propagation-boundary.md §5-U3）：本对象经
-   *   RpcClientOptions.env 传入，由 rpc-client start() 的 buildOutboundChildEnv 作为
-   *   extras 在过滤基座之上整体覆盖。PI_CODING_AGENT_DIR 由 rpc-client 在构建器输出之上追加。
-   */
-  private buildSpawnInjectionEnv(piPath: string, sessionId: string, cwd?: string): Record<string, string> {
+  private buildSpawnInjectionEnv(piPath: string, cwd?: string): Record<string, string> {
     const piDir = piPath !== 'pi' ? join(piPath, '..') : undefined
     const pathEnv: Record<string, string> = {}
     if (piDir) {
       pathEnv.PATH = `${piDir}${pathDelimiter}${process.env.PATH ?? ''}`
     }
-    const controlEnv = getControlSpawnEnv(sessionId)
-    const engineRootsEnv = getEngineRootsSpawnEnv(this.projectRoot)
     // agent-dir-bridge：设置页「子代理 → 加载路径」目录（JSON 数组 env，pi 壳读后追加
     // user-discovery/project-discovery 两发现根）。cwd 缺省不注入（调用方无 cwd 语义时
     // 两发现根退化为 pi 默认，与不传一致）。
@@ -298,8 +260,6 @@ export class ProcessManager implements IProcessManager {
     return {
       TAIJI_AGENT_DATA_DIR: getConfigDir(),
       ...pathEnv,
-      ...controlEnv,
-      ...engineRootsEnv,
       ...discoveryAgentDirsEnv,
     }
   }

@@ -29,19 +29,14 @@ import { getLogger } from "../../core/logger.ts";
 import { pendingBashTaskIdsOf } from "@zhushanwen/extension-protocol";
 import { readSessionEntriesFromFile } from "../notify/notify-reconcile.ts";
 
-// [u2 reducer 单源 deep import] appendErrorFact = 回合失败事实写入记录单点（errors 只追加
-// + lastError 派生刷新）——u3 把失败回合 settlement 收编进本通道（原直写 rec.lastError
-// 绕过数组的写点删除，双写漂移防线）。
-import { appendErrorFact } from "@zhushanwen/subagent-engine-sdk/agent-event-reducer";
-import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
+
+import { appendErrorFact } from "./agent-event-reducer.ts";
+import type { FailureCause } from "../pi/types.ts";
 
 import { updateFromEvent } from "./subagent-execution.ts";
-import { zcodeAnchorBasePath } from "./state-marker.ts";
 import { persistSettleSnapshot } from "./subagent-store-terminal.ts";
 import { summarizeResultForRunLog } from "./subagent-entry-write.ts";
-import { zcodeRefOf } from "./subagent-store-rebuild.ts";
-// [W1 / U2a] 事件文件写侧接线层（fold 缓存 + 写点幂等判定 + 落盘编排）的依赖范围：
-// u0 契约层原语（词表/fold/seq 单源）+ terminal 轴载荷构造 + manifest 落盘写侧。
+
 import * as fs from "node:fs";
 
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from "./subagent-entry.ts";
@@ -93,7 +88,7 @@ export interface TurnsCtx {
    * [B2 / 簿记⑫] 回合结束 manifest 派生视图写（subagent-store.ts 构造点绑定
    * writeManifestPersisted(derivedManifestRecord(recordToSubagent(rec)))）——回合结束留内存
    * idle 的 record 不经任何终态/回收写点，缺本写则 records/ 目录长期缺席该 record，
-   * session-reader 的 manifest 直读主路径（zcode 定点直读 / pi isRecordManifest 扫描）
+   * session-reader 的 manifest 直读主路径（isRecordManifest 扫描）
    * 永不命中。写的是派生视图（缓存性质，与 settleSession 的 manifest 落盘字节同源），
    * 重复写幂等无害。D7 写侧约束：本文件不 import manifest 写函数，落盘经本注入位。
    */
@@ -306,8 +301,8 @@ export function startTurnImpl(id: string, ctx: TurnsCtx, gate?: SubagentTurnWrit
  *      ⑩ [subagent-observability §3.3.3 停因事实化] 回合结束停因（事实优先——引擎原值
  *      经派生展示词进旧展示位 completed/failed，迁移期双写；被接管回合不写）+ 回合落定
  *      事实快照 rec.lastTurn（failure/promptDisposition/usage 等内存读侧权威源）；
- *      ⑪ [A-lite / U7] 回合结束磁盘写点（锚分派对齐 settleSession：
- *      pi 路径 sessionFile binding 快照 / zcode 路径锚键 binding 快照——`.state`
+ *      ⑪ [A-lite / U7] 回合结束磁盘写点（对齐 settleSession：
+ *      sessionFile binding 快照——`.state`
  *      落定已退场，回合结束停因由 subagent-turn-ended 事件承载；正常回合结束后宿主崩溃
  *      resume 水合 turns/tokens 不归零）；⑫ [B2] 回合结束 manifest 派生视图
  *      （ctx.writeDerivedManifest——session-reader manifest 直读主路径的数据源，
@@ -345,9 +340,8 @@ function settleTurnResult(rec: SubagentState, outcome: SubagentTurnSettlementOut
 }
 
 /**
- * ⑪ 回合结束磁盘写点（settleTurnImpl 拆出，[A-lite / U7 统计口径]）：锚分派对齐
- * settleSession 写法——pi 路径 sessionFile 快照 / zcode 路径 transcriptRef 派生锚键 /
- * 无锚 warn 留痕。正常回合结束后宿主崩溃 → markResumed 的 resume 水合需 binding
+ * ⑪ 回合结束磁盘写点（settleTurnImpl 拆出，[A-lite / U7 统计口径]）：对齐
+ * settleSession 写法——sessionFile 快照 / 无锚 warn 留痕。正常回合结束后宿主崩溃 → markResumed 的 resume 水合需 binding
  * 快照在场（turns/tokens 不归零，U7 目标在最常见形态成立）。`.state` 落定已退场：
  * 回合落定由 subagent-turn-ended 事件承载，终态权威 = 事件流折叠
  * （stateMarkerFromFold），本写点只写 binding 快照。U4 翻边后回合收尾形态内存侧与
@@ -356,14 +350,9 @@ function settleTurnResult(rec: SubagentState, outcome: SubagentTurnSettlementOut
  * 下次收尾/接管补写）。
  */
 function persistTurnSettleDiskFace(rec: SubagentState, id: string): void {
-  const zcodeAnchor = rec.sessionFile === undefined ? zcodeRefOf(rec) : undefined;
   if (rec.sessionFile !== undefined) {
     // `.state` 回合落定已退场（③）：回合结束停因由 subagent-turn-ended 事件承载，读侧从折叠取。
     persistSettleSnapshot(rec.sessionFile, rec);
-  } else if (zcodeAnchor !== undefined) {
-    // zcode 路径（无 pi 文件锚是常态形态非异常，不 warn——对齐 settleSession）：
-    // 快照/落定承载 = transcriptRef 派生锚键；`.state` 无文件锚不写。
-    persistSettleSnapshot(zcodeAnchorBasePath(zcodeAnchor), rec, zcodeAnchor);
   } else {
     logger.warn("[subagents] settleTurn: no sessionFile anchor, binding snapshot skipped", {
       detail: { id },
@@ -389,7 +378,7 @@ function failureOf(outcome: SubagentTurnSettlementOutcome): FailureCause | undef
  */
 function turnStopReasonOf(outcome: SubagentTurnSettlementOutcome): SubagentStopReason | undefined {
   if (outcome.promptDisposition === "handled") return undefined;
-  if (outcome.engineStopReason !== undefined) return outcome.engineStopReason;
+  if (outcome.stopReason !== undefined) return outcome.stopReason;
   return outcome.kind === "failed" ? "failed" : "completed";
 }
 
@@ -405,7 +394,7 @@ function turnSettlementReasonOf(outcome: SubagentTurnSettlementOutcome): Settlem
   const failure = failureOf(outcome);
   if (failure?.class === "user") return "cancelled";
   if (failure !== undefined) return "failed";
-  if (outcome.engineStopReason === "error" || outcome.engineStopReason === "aborted") return "failed";
+  if (outcome.stopReason === "error" || outcome.stopReason === "aborted") return "failed";
   return outcome.kind === "failed" ? "failed" : "completed";
 }
 
@@ -420,7 +409,7 @@ function turnFactsOf(
 ): SubagentTurnFacts | undefined {
   const failure = failureOf(outcome);
   const facts: SubagentTurnFacts = {
-    ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
+    ...(outcome.stopReason !== undefined ? { stopReason: outcome.stopReason } : {}),
     ...(failure !== undefined ? { failure } : {}),
     ...(outcome.promptDisposition !== undefined ? { promptDisposition: outcome.promptDisposition } : {}),
     turns,
@@ -463,7 +452,6 @@ function buildTurnEndedEvent(
     // [u3 §3.3.3] 停因展示位（引擎原值优先 / 迁移期回落，被接管回合无停因不落键——
     // 同 turnStopReasonOf）+ 事实字段并行产出。
     ...(stopReason !== undefined ? { stopReason } : {}),
-    ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
     ...(failureOf(outcome) !== undefined ? { failure: failureOf(outcome) } : {}),
     ...(outcome.promptDisposition !== undefined ? { promptDisposition: outcome.promptDisposition } : {}),
     ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
@@ -477,7 +465,7 @@ function buildTurnEndedEvent(
     resultSummary: summarizeResultForRunLog(nextResult),
     error: outcome.kind === "failed" ? outcome.reason : undefined,
     // [bound 事件退役 2026-12-20] 晚知锚字段并入回合落定事件：fork 运行中发现 /
-    // zcode 回合末回填的 sessionFile / engine / engineHandle 随本事件落盘
+    // sessionFile 随本事件落盘
     // （created 创建期未带锚时的唯一事件流落点）。
     ...anchorFieldsOf(rec),
     // 事件流自承载绑定侧独有字段（.binding 退场的前置）：回合被弃置的标记。
@@ -708,24 +696,22 @@ export class SubagentEventsWriteFace {
   }
 
   /**
-   * reportSessionTransition 写点（锚定落盘）：引擎锚（sessionFile/engine/
-   * engineHandle）相对上次物化变化时落一次 running manifest（D2 决策 9：zcode
-   * 运行窗口锚定；fork 运行中发现即见）。
+   * reportSessionTransition 写点（锚定落盘）：会话锚（sessionFile）相对上次物化
+   * 变化时落一次 running manifest（运行窗口锚定；fork 运行中发现即见）。
    * [bound 事件退役 2026-12-20] 本写点不再追加锚事件（原 subagent-bound 已退役）——
    * 事件面锚字段由 created（创建即知）与 turn-ended / settled（晚知）承载；本写点
    * 只负责落盘派生视图（manifest）与锚定就绪检查/写失败降级在被调函数内。
    */
   syncAnchor(record: SubagentState): void {
-    const { sessionFile, engine, engineHandle } = record;
-    // 全缺 = spawn 未回填（无锚可落盘）：零写入（transition 的过程面消费到此为止）。
-    if (sessionFile === undefined && engineHandle === undefined && engine === undefined) return;
+    const { sessionFile } = record;
+    if (sessionFile === undefined) return;
     const signature = anchorSignatureOf(record);
     if (this.materializedAnchorSignatures.get(record.id) === signature) {
       return; // 锚签名未变：零重复物化
     }
     this.materializedAnchorSignatures.set(record.id, signature);
     // 锚定 manifest 落盘（与回合结束记录⑫同款派生视图——manifest 是落盘派生视图不是
-    // 条目；检查（pi 子文件存在性 / zcode 零探查）与写失败降级在被调函数内）。
+    // 条目；检查（子文件存在性）与写失败降级在被调函数内）。
     // 经构造参数注入调用（本文件不 import manifest 写函数，见构造函数注释）。
     this.materializeBoundManifest(record);
   }

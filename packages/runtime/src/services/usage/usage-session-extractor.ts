@@ -30,7 +30,7 @@ export interface ExtractContext { // oe-exempt:20261201:framework:账本契约�
   /** 消耗来源（main / subagent；workflow 由 run 字段细分）。 */
   source: UsageSource
   /** 执行引擎。 */
-  engine: 'pi' | 'zcode'
+  engine: 'pi'
   /** workflow run id（无归属为 null）。 */
   run: string | null
   /**

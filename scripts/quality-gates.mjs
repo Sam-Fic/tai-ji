@@ -398,7 +398,7 @@ export function judgeNoLcov(report, readHead, exemptFiles = new Map()) {
  * （2026-12-15 打包态 TaiJi 会话内跑 gates 实证 18 例）。gate 是仓库内封闭执行体，剥离后
  * 行为与无宿主环境一致。
  */
-const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET', 'TAIJI_AGENT_PI_EXECUTABLE']
+const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET']
 
 export function buildGateEnv(baseEnv = process.env) {
   const existing = splitPath(baseEnv.PATH)

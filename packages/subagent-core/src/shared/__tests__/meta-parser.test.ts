@@ -374,12 +374,21 @@ describe("typecheckMeta 分支覆盖补充（特征锚定）", () => {
     expect(meta).toBeNull();
   });
 
-  it("workflow: 串类链非首成员（tools/model/engine）→ reject [minor-2]", () => {
+  it("workflow: 串类链非首成员（tools/model）→ reject [minor-2]", () => {
     const meta = parseResourceMeta(
-      "/* @pi-meta\nname: x\ndescription: d\nphases: [A]\ntools: [read]\nmodel: m\nengine: e\n*/",
+      "/* @pi-meta\nname: x\ndescription: d\nphases: [A]\ntools: [read]\nmodel: m\n*/",
       "workflow",
     );
     expect(meta).toBeNull();
+  });
+
+  it("agent frontmatter 残留 engine 字段不解析产出（多引擎退役后单 pi 内核）", () => {
+    const meta = parseResourceMeta(
+      "---\nname: worker\ndescription: d\nengine: zcode\nmodel: m\n---\nbody",
+      "agent",
+    );
+    expect(meta).not.toBeNull();
+    expect("engine" in meta!).toBe(false);
   });
 
   it("workflow: usage 缺席 → 无 usage 键（零回归）", () => {
@@ -432,13 +441,6 @@ describe("typecheckMeta 分支覆盖补充（特征锚定）", () => {
       "agent",
     );
     expect(meta).toBeNull();
-  });
-
-  it("agent: engine 字符串映射", () => {
-    const meta = parseResourceMeta("---\nname: x\ndescription: d\nengine: zsw\n---\nbody", "agent");
-    expect(meta).not.toBeNull();
-    const a = meta as AgentMeta;
-    expect(a.engine).toBe("zsw");
   });
 
   it("agent: maxTurns 非有限数字（.nan）→ null", () => {

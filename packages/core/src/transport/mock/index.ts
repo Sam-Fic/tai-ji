@@ -878,36 +878,6 @@ const sessionImpl = {
     return { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
   },
 
-  /**
-   * Mock 子代理引擎配置视图（[G4 锚定补齐]：锚定前 mock 缺此成员）。mock 无 engines.json
-   * 基建，返回空清单 + 空 default（Settings「子代理」页 mock 层展示空态）。
-   * engine-provider-unification D5：engineModels/engineDefaults 显式空表/空偏好——与协议
-   * 缺省语义等价（optional 键缺失 = 空），mock 层不带可用模型数据。
-   */
-  async getSubagentEngineConfig(): Promise<ServerMessageMap['session.subagentEngineConfig']> {
-    await sleep(TIMING.ack)
-    return { engines: [], defaultEngine: '', engineModels: {}, engineDefaults: {} }
-  },
-
-  /** Mock 设置默认子代理引擎（回执 = 请求值回显，对齐 model.switchModel mock 同模式；无持久化） */
-  async setSubagentDefaultEngine(engineId: string): Promise<{ engineId: string }> {
-    await sleep(TIMING.ack)
-    return { engineId }
-  },
-
-  /**
-   * Mock per-engine 默认模型偏好写入（engine-provider-unification D5）：回执 = 请求值回显
-   * （setSubagentDefaultEngine mock 同模式）；无持久化/无清单校验（mock 层 engineModels 恒空，
-   * 无校验数据源）。
-   */
-  async setSubagentEngineDefaultModel(
-    engineId: string,
-    modelRef: string,
-  ): Promise<ServerMessageMap['session.subagentEngineDefaultModelSet']> {
-    await sleep(TIMING.ack)
-    return { engineId, modelRef }
-  },
-
   /** Mock workflow 操作（next 域四动词 stop/discard/resume/setModel；stub resolve 即可） */
   async workflowAction(_sessionId: string, _action: WorkflowActionVerb, _runId: string, _model?: ModelSelection): Promise<void> {
     await sleep(TIMING.ack)
@@ -2683,7 +2653,6 @@ const usageImpl = {
         main: { calls, tokens, costUSD: MOCK_USAGE_COST_USD },
         subagent: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
         workflow: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
-        zcode: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
       },
       perModel: {
         [`${provider}/${model}`]: {

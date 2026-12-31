@@ -110,12 +110,9 @@ const PUBLISHED_REGISTRY_PACKAGES = new Set([
   '@zhushanwen/session-core',
   '@zhushanwen/session-delivery',
   '@zhushanwen/pi-rpc',
-  '@zhushanwen/pi-subagent-cli',
   '@zhushanwen/state-machine',
   '@zhushanwen/subagent-core',
-  '@zhushanwen/subagent-engine-sdk',
   '@zhushanwen/zcode-session-source',
-  '@zhushanwen/zcode-subagent-cli',
 ])
 
 /**

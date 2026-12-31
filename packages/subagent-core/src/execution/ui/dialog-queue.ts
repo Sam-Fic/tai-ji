@@ -22,7 +22,7 @@
 
 import { isDialogMethod } from "./ui-interaction-model.ts";
 import { getLogger } from "../../core/logger.ts";
-import { coreSpawnedChildrenMirror } from "../engine/host/spawned-children.ts";
+import { coreSpawnedChildrenMirror } from "../pi/process/spawned-children.ts";
 
 /** L2 队列可观测日志（与 ui-request-handler-factory 同 component 惯例）。 */
 const logger = getLogger("subagents");
@@ -79,12 +79,8 @@ function describeUiResponseOutcome(resp: UiResponse): string {
   return "unknown";
 }
 
-// ── 类型再导出（W7 / R3 S-A + R4-S③：SSOT 迁 @zhushanwen/subagent-engine-sdk
-// src/ui-types.ts，结构等价；队列实现本体留 core——壳侧 host/askUser 消费端与
-// inproc 过渡链路同样消费该类型范围。双向可赋值断言挂本包 typecheck 断言族
-// （contract-closure），漂移编译期可抓。 ──
-export type { UiMethod, UiRequest, UiRequestHandler, UiResponse } from "@zhushanwen/subagent-engine-sdk";
-import type { UiRequest, UiRequestHandler, UiResponse } from "@zhushanwen/subagent-engine-sdk";
+export type { UiMethod, UiRequest, UiRequestHandler, UiResponse } from "./ui-types.ts";
+import type { UiRequest, UiRequestHandler, UiResponse } from "./ui-types.ts";
 
 // ── DialogGlobalQueue 实现 ──
 

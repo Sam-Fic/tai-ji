@@ -167,3 +167,103 @@ describe("T5③ cold-lookup running candidate foreign-instance guard", () => {
     expect(found.id).toBe("sa-cold");
   });
 });
+
+import {
+  HOST_BRIDGE_CLIENT_SLOT_KEY,
+  HOST_BRIDGE_CLIENT_SLOT_VERSION,
+  setHostBridgeChannel,
+  type HostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
+import type { BridgeRawStdoutSender, RawStdoutSender } from "../pi/runner/raw-stdout-relay.ts";
+
+const SLOT_KEY = Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY);
+
+function makeModelServiceStub(): ModelConfigService {
+  return {
+    getAgentDir: () => "/tmp/mock-subagent-service-agent-dir",
+    setOverrideRebuild: () => {},
+  } as unknown as ModelConfigService;
+}
+
+function installChannel(call: HostBridgeChannel["call"]): void {
+  setHostBridgeChannel({
+    version: HOST_BRIDGE_CLIENT_SLOT_VERSION,
+    channel: {
+      state: "ready",
+      features: () => ["commands"],
+      call,
+      on: () => () => {},
+      registerMethod: () => () => {},
+    },
+  });
+}
+
+function senderAccessor(service: SubagentService): (id: string) => RawStdoutSender | undefined {
+  return (service as unknown as { sendRawStdoutLinesFor: (id: string) => RawStdoutSender | undefined })
+    .sendRawStdoutLinesFor.bind(service);
+}
+
+describe("SubagentService bridge raw stdout sender 复用与保序", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, SLOT_KEY);
+  });
+
+  it("同一 subagentId 跨轮复用同一 sender：轮 1 在飞 call 未完成时轮 2 入队也不超车", async () => {
+    const delivered: string[] = [];
+    let releaseTurn1: () => void = () => {};
+    const turn1Gate = new Promise<void>((resolve) => { releaseTurn1 = resolve; });
+    let first = true;
+    installChannel(async (_method, params) => {
+      const p = params as { lines: string[]; degraded?: boolean };
+      if (p.degraded === true) return { ok: true };
+      if (first) {
+        first = false;
+        await turn1Gate;
+      }
+      for (const line of p.lines) delivered.push(line);
+      return { ok: true };
+    });
+
+    const service = new SubagentService({ cwd: "/tmp", modelService: makeModelServiceStub() });
+    const senderFor = senderAccessor(service);
+    const turn1 = senderFor("sa-order-1");
+    expect(turn1).toBeDefined();
+    turn1!(["turn1-batch-A"]);
+    expect(senderFor("sa-order-1")).toBe(turn1);
+
+    // 轮 2 开始时轮 1 的首批 call 仍挂起：必须排在轮 1 之后，不新建并发 pump 超车。
+    const turn2 = senderFor("sa-order-1");
+    expect(turn2).toBe(turn1);
+    turn2!(["turn2-batch-B"]);
+
+    releaseTurn1();
+    await turn1!.drain?.();
+    expect(delivered).toEqual(["turn1-batch-A", "turn2-batch-B"]);
+    service.dispose();
+  });
+
+  it("sender 缓存生命周期：closeSubagent 关闭成功后 drain 并清缓存（引用相等才删），dispose 清空全部", async () => {
+    installChannel(async () => ({ ok: true }));
+    const service = new SubagentService({ cwd: "/tmp", modelService: makeModelServiceStub() });
+    const senderFor = senderAccessor(service);
+    const sa1 = senderFor("sa-clean-1") as BridgeRawStdoutSender;
+    const sa2 = senderFor("sa-clean-2") as BridgeRawStdoutSender;
+    expect(sa1).not.toBe(sa2);
+
+    Reflect.set(service, "recordLifecycle", {
+      closeSubagent: vi.fn(async () => ({ closed: true })),
+      disposeAllRecords: vi.fn(() => 0),
+    });
+    const closeSubagent = (service as unknown as {
+      closeSubagent: (record: { id: string }, force: boolean) => Promise<unknown>;
+    }).closeSubagent.bind(service);
+
+    sa1(["batch-before-close"]);
+    await closeSubagent({ id: "sa-clean-1" }, false);
+    expect(senderFor("sa-clean-1")).not.toBe(sa1);
+    expect(senderFor("sa-clean-2")).toBe(sa2);
+
+    service.dispose();
+    service.dispose();
+  });
+});

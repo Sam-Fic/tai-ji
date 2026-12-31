@@ -257,7 +257,7 @@ describe('extractSrcExportNames', () => {
     expect([...names].sort()).toEqual(['A', 'B', 'D', 'I', 'NS', 'T', 'default'])
     expect(problems).toEqual([])
   })
-  it('export type { ... } from 显式类型重导出块入集（engine-discovery-scan 实际形态，防门②假阳性复发）', () => {
+  it('export type { ... } from 显式类型重导出块入集（多行重导出实际形态，防门②假阳性复发）', () => {
     const { names, problems } = extractSrcExportNames(
       'export type { DiscoveredEngine, PackageInspection } from "./engine-inspect-package.ts"\nexport const A = 1\n',
       't',

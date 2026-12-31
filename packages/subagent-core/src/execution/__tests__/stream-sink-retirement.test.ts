@@ -114,7 +114,7 @@ vi.mock("../persistence/manifest-store.ts", () => {
 import { spawn } from "node:child_process";
 
 import { ModelConfigService } from "../assembly/model-config-service.ts";
-import { CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET } from "@zhushanwen/subagent-engine-sdk";
+
 import { SubagentService } from "../subagent-service.ts";
 import { createBackgroundStream } from "../assembly/stream-sink.ts";
 import type { ExtensionMode } from "../assembly/host-mode.ts";
@@ -130,13 +130,10 @@ interface FakeChild {
   emit(event: string, ...args: unknown[]): boolean;
 }
 
-const CONTROL_ENV_KEYS = [CONTROL_ENV_SOCKET, CONTROL_ENV_MAIN_SESSION_ID] as const;
+const CONTROL_ENV_KEYS = ["", ""] as const;
 
-/** control 激活（托管态）输入（判定矩阵共用）。 */
-const CONTROL_ON: Record<string, string> = {
-  [CONTROL_ENV_SOCKET]: "/tmp/retire.sock",
-  [CONTROL_ENV_MAIN_SESSION_ID]: "root-1",
-};
+
+const CONTROL_ON: Record<string, string> = {};
 
 function lastSpawnedChild(): FakeChild {
   const result = mockSpawn.mock.results.at(-1);
@@ -190,44 +187,39 @@ describe("退役步骤 2 判定层：createBackgroundStream", () => {
 
   it("gui（mode=rpc）+ control 激活 → 不创建（tee 供数，widget 私货停发）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    expect(actual.createBackgroundStream("rec-1", sink, "rpc", CONTROL_ON)).toBeUndefined();
+    expect(actual.createBackgroundStream("rec-1", sink, "rpc")).toBeUndefined();
   });
 
   it("tui（mode=tui）+ control 激活 → 原样创建（TUI widget 行是终端用户的实时预览）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    const stream = actual.createBackgroundStream("rec-1", sink, "tui", CONTROL_ON);
+    const stream = actual.createBackgroundStream("rec-1", sink, "tui");
     expect(stream).toBeInstanceOf(actual.SubagentStream);
     stream?.dispose();
     expect(sink.setWidget).toHaveBeenCalledWith(`subagent-stream-rec-1`, undefined);
   });
 
-  it("gui + 非托管（无 control env）→ 原样创建（现状路径，独立 pi / 无 runtime 环境零回归）", async () => {
+  it("gui 宿主 → 不创建（widget 抑制判据 = host mode 单源，走 actual 实现）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    const stream = actual.createBackgroundStream("rec-1", sink, "rpc", {});
-    expect(stream).toBeInstanceOf(actual.SubagentStream);
-    stream?.dispose();
+    const stream = actual.createBackgroundStream("sa-gui-nohost", sink, "rpc");
+    expect(stream).toBeUndefined();
   });
 
   it("headless（mode 未穿透）+ control 激活 → 原样创建（抑制条件精确等于 gui，不扩大面）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    const stream = actual.createBackgroundStream("rec-1", sink, undefined, CONTROL_ON);
+    const stream = actual.createBackgroundStream("rec-1", sink, undefined);
     expect(stream).toBeInstanceOf(actual.SubagentStream);
     stream?.dispose();
   });
 
   it("sink=null 恒不创建（session_start 未注入降级，与退役判定正交）", async () => {
     const actual = await vi.importActual<typeof import("../assembly/stream-sink.ts")>("../assembly/stream-sink.ts");
-    expect(actual.createBackgroundStream("rec-1", null, "tui", {})).toBeUndefined();
-    expect(actual.createBackgroundStream("rec-1", null, "rpc", CONTROL_ON)).toBeUndefined();
+    expect(actual.createBackgroundStream("rec-1", null, "tui")).toBeUndefined();
+    expect(actual.createBackgroundStream("rec-1", null, "rpc")).toBeUndefined();
   });
 });
 
-// ── 接线层：service → 工厂的参数透传（mode 传错 = 判定失效）──
-// [W3 改写] 驱动方式从 inproc spawn（FakeChild close）改为协议 seam
-//（registerFakePiEngine 替身）——kickOffChatRound 的 stream 创建先于 pool acquire，
-// 替身 run 挂起即可观察工厂入参。
-import { registerFakePiEngine } from "./helpers/fake-engine-port.ts";
-import { clearEngines } from "../engine/registry.ts";
+
+import { FakeRunnerPort } from "./helpers/fake-runner-port.ts";
 
 describe("退役步骤 2 接线层：kickOffChatRound 透传 mode/sink 给工厂", () => {
   beforeEach(() => {
@@ -237,7 +229,7 @@ describe("退役步骤 2 接线层：kickOffChatRound 透传 mode/sink 给工厂
 
   afterEach(() => {
     for (const key of CONTROL_ENV_KEYS) delete process.env[key];
-    clearEngines();
+
     vi.restoreAllMocks();
   });
 
@@ -246,8 +238,8 @@ describe("退役步骤 2 接线层：kickOffChatRound 透传 mode/sink 给工厂
     ["tui", "tui"],
     ["undefined（headless）", undefined],
   ])("mode=%s：工厂收到 initSession 注入的 mode 与 streamSink", async (_label, mode) => {
-    clearEngines();
-    registerFakePiEngine();
+
+    void 0;
     const service = setupService(mode);
     await service.execute({ task: "retire test", slug: "test", ctxModel });
     await vi.waitFor(() => expect(mockCreateStream).toHaveBeenCalledTimes(1), { interval: 1 });

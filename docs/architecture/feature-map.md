@@ -14,7 +14,7 @@
 
 ### 当前状态（截至本快照）
 
-- 设计已实施全单元落毕（U1-U9 + u-foundation + U6b/U8a/U8b，dev-flow），偏差 40+ 条登记于 impl-plan §5（`.taiji-harness/`，不入库）；约束已回写 C-data-20 / C-data-22 / C-proc-13。
+- 设计已实施全单元落毕（U1-U9 + u-foundation + U6b/U8a/U8b，dev-flow），偏差 40+ 条登记于 impl-plan §5（`.taiji-harness/`，不入库）；约束已回写 C-data-20 / C-proc-13（C-data-22 zcode 会话库 TTL 已随 2026-12-29 多引擎抽象退役删除，constraints.json 不再登记）。
 - 验收（phase 5）已收官：三个真实缺陷 P1（cancel settle-window 重校准 + stale round-arrival 检查）/ P2（resurrectColdRecord 补 engine/engineHandle 水合）/ P3（worktree 重建闭环）已修复（`d01f0f225` / `5dcb99453` / `8ea19681e`），scripts PASS（`a2a1f0df4`）。
 - 工作分支 `feat-subagent-continuout-chat-refactor`（已合流 dev-0.9.19 基线）。
 

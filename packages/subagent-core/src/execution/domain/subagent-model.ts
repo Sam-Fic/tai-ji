@@ -22,14 +22,14 @@
 //     一致性核对（波 5 已落）；
 //   - 队列/收尾挂起 → 已随波 1/波 3 删除（承诺集即队列；忙时拒绝）；
 //   - worktree → 能力面自持（挂点三口）；task/engine/sessionFile/transcriptRef
-//     pi 侧推导化（zcode 锚保留——判别联合不变）；
+//     pi 侧锚单一化；
 //   - 剩余字段（身份域/legacy 兼容位/live 累积）→ 本接口登记保留，退役条件见
 //     run/impact/d2-orchestration-dismantle.md §2.1 逐字段表。
 //
 // [§2.4 类型归位 第二批] 本文件还承载子代理域的**单次调用结果**（原定义在
 // `execution/assembly/types.ts`）：`SubagentResult`（子代理内嵌的单次
 // agent 调用结果值对象）、判定谓词 `isValidStopReason`、两个判别联合检查
-// （`isPiTranscriptRef` / `isZcodeTranscriptRef`）、`DEFAULT_AGENT_NAME`。
+// `DEFAULT_AGENT_NAME`。
 // [⑥ 清理] `isReconnectableFinalReason` 随 manifest 重建落盘族（rematerialize*）退场删除
 // ——唯一消费点已消失，失效的检查不留。
 //
@@ -49,14 +49,14 @@ import type {
   AgentOutcome,
   AgentOutcomeUsage,
   AgentUsageTotal,
-  ErrorFact,
   FailureCause,
-  EngineStopReason,
   ModelRef,
+  PiStopReason,
   ToolCall,
   Turn,
-  WorktreeHandle,
-} from "@zhushanwen/subagent-engine-sdk";
+} from "../pi/types.ts";
+import type { ErrorFact } from "../persistence/agent-event-reducer.ts";
+import type { WorktreeHandle } from "../assembly/types.ts";
 
 import { TURN_TERMINAL_STOP_REASONS, STOP_REASONS } from "./subagent-types.ts";
 import type {
@@ -65,11 +65,9 @@ import type {
   SubagentReopenGeneration,
   TurnOutcome,
   SubagentStatus,
-  PiTranscriptRef,
   SubagentOrigin,
   SubagentStopReason,
   TranscriptRef,
-  ZcodeTranscriptRef,
 } from "./subagent-types.ts";
 
 /**
@@ -140,18 +138,7 @@ export interface ModelOverride {
   setAt: number;
 }
 
-/** 判别联合收窄检查：pi 锚分支。 */
-export function isPiTranscriptRef(ref: TranscriptRef): ref is PiTranscriptRef {
-  return ref.engine === "pi";
-}
 
-/**
- * 协议 usage → 回合落定 usage 快照（AgentOutcomeUsage → AgentUsageTotal 单点适配）。
- * 两域形状差异：协议终态带 contextTokens/turns、无 total；回合落定快照（SubagentResult.usage
- * / SubagentTurnSettlementOutcome.usage / SubagentTurnFacts.usage 同一词表）按 {@link AgentUsageTotal}
- * 字段口径派生 total = 四项之和。contextTokens/turns 不进快照（回合落定回合数由回合结束事件
- * turns 字段承载）。settle 两调用点（one-shot / chat 回合）共用，防两处手写漂移。
- */
 export function turnUsageSnapshot(usage: AgentOutcomeUsage): AgentUsageTotal {
   const { input, output, cacheRead, cacheWrite, cost } = usage;
   return { input, output, cacheRead, cacheWrite, cost, total: input + output + cacheRead + cacheWrite };
@@ -163,7 +150,7 @@ export function turnUsageSnapshot(usage: AgentOutcomeUsage): AgentUsageTotal {
  */
 export type SubagentSettlementFacts = Partial<{
   failure: FailureCause;
-  engineStopReason: EngineStopReason;
+  stopReason: PiStopReason;
   retryAttempts: number;
   promptDisposition: "started" | "queued" | "handled";
   usage: AgentUsageTotal;
@@ -180,7 +167,7 @@ export type SubagentSettlementFacts = Partial<{
 export function settlementFactsOf(outcome: AgentOutcome): SubagentSettlementFacts {
   return {
     ...(outcome.failure !== undefined ? { failure: outcome.failure } : {}),
-    ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
+    ...(outcome.stopReason !== undefined ? { stopReason: outcome.stopReason } : {}),
     ...(outcome.retryAttempts !== undefined ? { retryAttempts: outcome.retryAttempts } : {}),
     ...(outcome.promptDisposition !== undefined ? { promptDisposition: outcome.promptDisposition } : {}),
     ...(outcome.usage !== undefined ? { usage: turnUsageSnapshot(outcome.usage) } : {}),
@@ -191,12 +178,7 @@ export function settlementFactsOf(outcome: AgentOutcome): SubagentSettlementFact
   };
 }
 
-/** 判别联合收窄检查：zcode 锚分支。 */
-export function isZcodeTranscriptRef(ref: TranscriptRef): ref is ZcodeTranscriptRef {
-  return ref.engine === "zcode";
-}
 
-/** 一次 session 执行的完整结果。collectResult 产出，写入 record.outcome。 */
 export interface SubagentResult { // oe-exempt:20260930:framework:领域值对象——单次 agent 调用结果（§2.4 归位搬迁，非新增抽象）
   text: string;
   turns: number;
@@ -218,14 +200,9 @@ export interface SubagentResult { // oe-exempt:20260930:framework:领域值对�
    * 落盘，list/通知消费方读事实分类；缺省 = 未分类（旧格式 / 合成结果放行）。
    */
   failure?: FailureCause;
-  /**
-   * [subagent-observability §3.3.3] 回合结束停因引擎原值（AgentOutcome.engineStopReason
-   * 透传）。settleOneShotTurn 消费：「正常收尾」派生判据（stop 且无失败分类 =
-   * completed）的事实输入；缺省 = 事实缺席，宿主回落派生展示词。
-   */
-  engineStopReason?: EngineStopReason;
-  /** [subagent-observability §3.3.3 P5] 本 run 内 pi 原生重试的失败尝试计数
-   *  （AgentOutcome.retryAttempts 透传；缺省 = 无重试/旧格式）。 */
+  
+  stopReason?: PiStopReason;
+  
   retryAttempts?: number;
   /**
    * [subagent-observability §3.3.1/§3.3.3] 本回合被接管收尾的标注（AgentOutcome.promptDisposition
@@ -266,9 +243,9 @@ export interface SubagentResult { // oe-exempt:20260930:framework:领域值对�
  * 只取事实维度——跨包形状一致由 runtime 投影产出侧 + 对拍测试锚定）。
  */
 export interface SubagentTurnFacts { // oe-exempt:20260930:framework:领域值对象——回合落定事实快照（subagent-observability §3.3.3）
-  /** 引擎停因原值（值域 = TURN_TERMINAL_STOP_REASONS；undefined = 迁移期回落事件 / 被接管回合）。 */
-  engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
-  /** 失败分类（收尾边沿一次产出，只读不可替换——§3.3.2）。undefined = 无失败发生。 */
+  
+  stopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
+  
   failure?: FailureCause;
   /** pi 接管三态（handled = 被接管——引擎未执行，§3.3.1 P6）。undefined = 无 disposition 事实。 */
   promptDisposition?: "started" | "queued" | "handled";
@@ -315,8 +292,8 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   // ── 身份（创建时确定，不可变）──
   readonly agent: string;
   /**
-   * 模型留痕（R4/D6-① 可选化）：undefined = 用户未指定模型（引擎走自身缺省解析，
-   * 如 zcode 的 defaultModelSelection）——如实呈现「未选择」，不伪造成 fallback 已选。
+   * 模型留痕（R4/D6-① 可选化）：undefined = 用户未指定模型（pi 走自身缺省解析）
+   * ——如实呈现「未选择」，不伪造成 fallback 已选。
    * 禁空串哨兵：写侧（resolveIdentityForEngine）与读侧水合（subagent-store-rebuild /
    * state-marker）均把空串归一为 undefined。
    */
@@ -393,29 +370,13 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
    * fork 可继承）。旧持久化数据（entry / binding / session identity）残留键读侧
    * 自然忽略，legacy 缺省归 chat 语义与 modeless 天然一致，零迁移。
    */
-  /**
-   * 实际执行引擎 id（P4 路由留痕，D9①）。创建时确定不可变；缺省（存量子代理）
-   * = pi 派生视图（消费方零迁移）。持久化经 subagent-record entry。
-   */
-  readonly engine?: string;
-  /**
-   * 引擎自描述定位符（U2：非 pi run resolve 后回填、终态迁移落 entry 前——run 前
-   * 缺省不可用）。sessionRef 整体透传（失败终态 sessionId 缺失时仍回填已有部分，
-   * 读侧降 outcome-only 的防御形态）。pi 分支不回填（sessionFile 即定位符）。
-   * 持久化经 subagent-record entry。
-   */
-  // [引擎运行日志退役] eventsPath 字段删除（旧磁盘记录的多余键读侧自然忽略）。
-  engineHandle?: { sessionRef: Record<string, string> };
-  // [modeless 波3·已删除字段] collectMode 随「collect = 派发时路由选项」语义消亡：
-  // sync 批成员身份 = collectCoordinator 登记态（executeViaEngine 派发时点注册），
-  // 非子代理身份；旧 entry 残留键读侧自然忽略，零迁移。
+  
+  
+  
 
-  // ── 状态（实时更新）──
-  /**
-   * 执行阶段两态（B5 泛词消歧：原 `status` 与五套同词值域并存，内存缓存字段解耦命名）。
-   * v2 settled entry 冻结字面 `status: "idle"` 写点映射；类型 {@link SubagentStatus}
-   * 即本字段的域限定名。
-   */
+
+  
+  
   status: SubagentStatus;
   /**
    * 旧 closed 终态的 L2 关闭原因（桥接期兼容位，见 {@link SubagentClosedReason}）。

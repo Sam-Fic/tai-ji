@@ -17,8 +17,7 @@ import * as path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-import { clearEngines } from "../engine/registry.ts";
-import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
+import { FakeRunnerPort } from "./helpers/fake-runner-port.ts";
 import { emptyRegistry, CTX_MODEL } from "./helpers/model-registry-mock.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
 import { makeDispatchPendingHarness, pendingRegisterOpts } from "./helpers/workflow-dispatch-pending-harness.ts";
@@ -160,9 +159,8 @@ describe("executeWorkflowAgent 创建失败响亮（U5）", () => {
 
     // 零 pending 登记（emitPendingRegister 在 await createRegisteredRecord 之后）。
     expect(h.emitPendingRegister).not.toHaveBeenCalled();
-    // 零引擎 spawn（runWorkflowEngineTask 不可达）。
-    const engine = h.deps.resolveChatEnginePort();
-    expect((engine.run as unknown as Mock).mock.calls).toHaveLength(0);
+    
+    expect((h.deps.getRunnerPort() as unknown as { runs: unknown[] }).runs).toHaveLength(0);
   });
 
   it("创建成功 → pending 登记在落盘完成之后（await 时序）", async () => {
@@ -201,28 +199,28 @@ describe("execute 全链创建事件写失败（U5 §10.1 #18）", () => {
   let dataDir: string;
   let service: SubagentService;
   let pi: PiMock;
-  let fake: FakePiEnginePort;
+  let fake: FakeRunnerPort;
 
   beforeEach(() => {
     agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "u5-full-chain-"));
     dataDir = path.join(agentDir, "engine-data");
     process.env["TAIJI_AGENT_DATA_DIR"] = dataDir;
-    clearEngines();
-    fake = registerFakePiEngine();
+
+    fake = new FakeRunnerPort();
     const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
     modelService.initModel({
       modelRegistry: emptyRegistry(),
       sessionId: "root-session",
       ctxModel: CTX_MODEL,
     });
-    service = new SubagentService({ cwd: agentDir, modelService });
+    service = new SubagentService({ cwd: agentDir, modelService, runnerPort: fake });
     pi = makePi();
     service.initSession({ pi, sessionId: "root-session" });
   });
 
   afterEach(() => {
     service.dispose();
-    clearEngines();
+
     const prev = process.env["TAIJI_AGENT_DATA_DIR"];
     if (prev === dataDir) delete process.env["TAIJI_AGENT_DATA_DIR"];
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });

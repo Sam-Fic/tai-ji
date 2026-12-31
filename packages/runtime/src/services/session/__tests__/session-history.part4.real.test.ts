@@ -59,13 +59,12 @@ import { cleanupDir, makeHarness as makeHarness_z2, makeTmpDir, type BtwHarness,
 import { createSetup } from './helpers/session-service-setup.js'
 import { getAttachmentsDir } from '@taiji/shared/paths'
 import { SubagentRunLogEvent, type SubagentLogReport } from '@zhushanwen/extension-protocol'
-import { type SubagentCreatedEvent, type SubagentEvent, type SubagentEventFoldState, type SubagentSettledEvent, createZcodeEngine, registerZcodeEngine, routeEngine, getSubagentRecordsDir, getSubagentMessageResultsDir } from '@zhushanwen/subagent-core'
+import { type SubagentCreatedEvent, type SubagentEvent, type SubagentEventFoldState, type SubagentSettledEvent, getSubagentRecordsDir, getSubagentMessageResultsDir } from '@zhushanwen/subagent-core'
 import { fileURLToPath } from 'node:url'
 import { SessionEntryRemovalOrchestrator, type SessionEntryRemovalDeps } from '../session-entry-removal.js'
 import { countSessionMessagesInFile } from '../session-message-count.js'
 import type { TurnIndexSnapshot } from '../../../infra/pi/turn-index-types.js'
 import { convertPiHistory } from '../../../infra/pi/message-converter.js'
-import { CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk'
 import { routeLogReport } from '../log-report-router.js'
 import type { SkillInjector, SkillInjectionResult } from '../skill-injector.js'
 
@@ -2243,368 +2242,6 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
 // ← session-service-engine-bundle.test.ts
 // ======================================================================
 
-const PREV_DATA_DIR = process.env['TAIJI_AGENT_DATA_DIR']
-
-
-let tmpDataRoot: string
-
-
-let zcodeRealPath: string
-
-
-let zcodeCopyPath: string
-
-
-interface RecordsExtOverride {  // oe-exempt:20261027:test:
-  discoverEngines?: () => string[]
-  zcodeModelListPaths?: { realProviderConfigPath: string; syncedCopyPath: string; builtinCatalogPath?: string }
-}
-
-
-function makeRecords(extOverride?: RecordsExtOverride): SessionRecords {
-  return new SessionRecords({
-    pm: {} as never,
-    sessionStore: { scanSessions: vi.fn(() => []) } as never,
-    hasSession: () => false,
-    getMessageBus: () => null,
-    // [W8] getExtensionPaths 死键已随 deps 面删除（W4 登记的保留期结束）
-    // D5：zcode 模型清单派生源指向 tmp（隔离真实 ~/.zcode/v2/provider_config.json 与
-    // 内建目录 account 直通枚举——[engine-ref-translation D3] 副本注入缺省项）
-    zcodeModelListPaths: {
-      realProviderConfigPath: zcodeRealPath,
-      syncedCopyPath: zcodeCopyPath,
-      builtinCatalogPath: path.join(tmpDataRoot, 'absent-builtin-catalog.json'),
-    },
-    ...extOverride,
-  })
-}
-
-
-function writeJson(rel: string, v: unknown): void {
-  const p = path.join(tmpDataRoot, 'agent/subagents', rel)
-  fs.mkdirSync(path.dirname(p), { recursive: true })
-  fs.writeFileSync(p, JSON.stringify(v, null, 2))
-}
-
-
-function readConfigJson(): Record<string, unknown> {
-  return JSON.parse(
-    fs.readFileSync(path.join(tmpDataRoot, 'agent/subagents/config.json'), 'utf8'),
-  ) as Record<string, unknown>
-}
-
-
-function configPath(): string {
-  return path.join(tmpDataRoot, 'agent/subagents/config.json')
-}
-
-
-/** provider_config.json 个人条目 fixture（对齐 u1 测试的写盘形态）。 */
-function writeProviderConfig(
-  absPath: string,
-  rules: ReadonlyArray<{ providerId: string; models: string[]; apiKey?: string; providerName?: string }>,
-): void {
-  fs.mkdirSync(path.dirname(absPath), { recursive: true })
-  fs.writeFileSync(
-    absPath,
-    JSON.stringify(
-      {
-        config: {
-          providerConfigRules: {
-            providerRules: rules.map((r) => ({
-              providerId: r.providerId,
-              ...(r.providerName !== undefined ? { providerName: r.providerName } : {}),
-              config: {
-                access: { apiKey: r.apiKey ?? 'sk-test' },
-                modelOrder: r.models,
-              },
-            })),
-          },
-        },
-      },
-      null,
-      2,
-    ),
-  )
-}
-
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('session-service-engine-bundle', () => {
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('session-service-engine-config', () => {
-beforeEach(() => {
-  tmpDataRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'engine-config-'))
-  zcodeRealPath = path.join(tmpDataRoot, 'zcode-home', 'v2', 'provider_config.json')
-  zcodeCopyPath = path.join(tmpDataRoot, 'agent', 'engines', 'zcode', 'pi-synced-provider-config.json')
-  process.env['TAIJI_AGENT_DATA_DIR'] = tmpDataRoot
-})
-afterEach(() => {
-  if (PREV_DATA_DIR === undefined) delete process.env['TAIJI_AGENT_DATA_DIR']
-  else process.env['TAIJI_AGENT_DATA_DIR'] = PREV_DATA_DIR
-  fs.rmSync(tmpDataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-})
-describe('getSubagentEngineConfig', () => {
-  it('engines.json + config.json 合成视图', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, maxConcurrent: 6, defaultEngine: 'zcode' })
-    const view = await makeRecords().getSubagentEngineConfig()
-    // D5 扩展键恒带：无派生源时 zcode 清单空表、无偏好时空对象
-    expect(view).toEqual({
-      engines: ['pi', 'zcode'],
-      defaultEngine: 'zcode',
-      engineModels: { zcode: [] },
-      engineDefaults: {},
-    })
-  })
-
-  it('[W4] engines.json 缺失/损坏 → runtime 自身发现回退（deps.discoverEngines 注入点）', async () => {
-    writeJson('config.json', { version: 1, maxConcurrent: 6 })
-    // 回退源 = runtime 自身发现结果（§3.4 派生视图表「冷启动回退源单源化」）
-    const discovered = await makeRecords({ discoverEngines: () => ['zcode', 'foo'] }).getSubagentEngineConfig()
-    expect(discovered).toEqual({ engines: ['zcode', 'foo'], defaultEngine: 'pi', engineModels: { zcode: [] }, engineDefaults: {} })
-    // engines.json 损坏同走发现回退
-    writeJson('engines.json', '{ torn')
-    const torn = await makeRecords({ discoverEngines: () => ['zcode'] }).getSubagentEngineConfig()
-    expect(torn).toEqual({ engines: ['zcode'], defaultEngine: 'pi', engineModels: { zcode: [] }, engineDefaults: {} })
-  })
-
-  it('[W4] 零命中 → 空清单（无静态 JSON 兜底）', async () => {
-    // 静态声明兜底已删：零命中返回空清单（静态声明列出的 id 无 bin 可执行，
-    // 「能选不能跑」与「不可用引擎不进清单」派生视图规则冲突，§3.4 派生视图表）
-    writeJson('config.json', { version: 1, maxConcurrent: 6 })
-    const svc = makeRecords({ discoverEngines: () => [] })
-    await expect(svc.getSubagentEngineConfig()).resolves.toEqual({
-      engines: [],
-      defaultEngine: 'pi',
-      engineModels: { zcode: [] },
-      engineDefaults: {},
-    })
-  })
-
-  it('[W4] 发现回退失败 → 空清单（不阻塞配置视图）；defaultEngine 仍独立读 config.json', async () => {
-    const svc = makeRecords({
-      discoverEngines: () => {
-        throw new Error('discovery exploded')
-      },
-    })
-    writeJson('config.json', { version: 1, defaultEngine: 'zcode' })
-    await expect(svc.getSubagentEngineConfig()).resolves.toEqual({
-      engines: [],
-      defaultEngine: 'zcode',
-      engineModels: { zcode: [] },
-      engineDefaults: {},
-    })
-  })
-
-  it('[D5] engineModels：真实 ∪ 副本 id 级聚合（真实优先）+ name 派生', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    // 真实源同名条目（stepfun）必须胜出——副本 stepfun 的 step-stale 不进清单
-    writeProviderConfig(zcodeRealPath, [
-      { providerId: 'stepfun', models: ['step-1v'], providerName: 'StepFun' },
-      { providerId: 'nokey', models: ['dead'], apiKey: '' },
-    ])
-    writeProviderConfig(zcodeCopyPath, [
-      { providerId: 'stepfun', models: ['step-stale'] },
-      { providerId: 'openrouter', models: ['m1', 'm2'] },
-    ])
-    const view = await makeRecords().getSubagentEngineConfig()
-    expect(view.engineModels).toEqual({
-      zcode: [
-        { id: 'stepfun/step-1v', name: 'StepFun · step-1v' },
-        { id: 'openrouter/m1' },
-        { id: 'openrouter/m2' },
-      ],
-    })
-  })
-
-  it('[D5] engineModels：双源回落——真实源缺失时副本派生照常（纯 pi provider 用户形态）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeProviderConfig(zcodeCopyPath, [{ providerId: 'openrouter', models: ['m1'] }])
-    const view = await makeRecords().getSubagentEngineConfig()
-    expect(view.engineModels).toEqual({ zcode: [{ id: 'openrouter/m1' }] })
-  })
-
-  it('[D5] engineDefaults：读取经 u5 sanitize——手编脏条目剔除不连坐合法偏好', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', {
-      version: 1,
-      engineDefaults: { zcode: 'stepfun/step-1v', pi: '', bad: 42, '  ': 'x/y' },
-    })
-    const view = await makeRecords().getSubagentEngineConfig()
-    expect(view.engineDefaults).toEqual({ zcode: 'stepfun/step-1v' })
-  })
-
-  it('[D5] config.json 缺失 → defaultEngine pi + engineDefaults 空表（absent 态）', async () => {
-    const view = await makeRecords({ discoverEngines: () => ['pi'] }).getSubagentEngineConfig()
-    expect(view).toEqual({ engines: ['pi'], defaultEngine: 'pi', engineModels: { zcode: [] }, engineDefaults: {} })
-  })
-})
-describe('setSubagentDefaultEngine', () => {
-  it('合法引擎：读改写 config.json（保留其他字段）+ 原子写', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, maxConcurrent: 3, futureKey: { keep: true } })
-    const svc = makeRecords()
-    await svc.setSubagentDefaultEngine('zcode')
-    const conf = readConfigJson()
-    expect(conf['defaultEngine']).toBe('zcode')
-    expect(conf['maxConcurrent']).toBe(3)
-    expect(conf['futureKey']).toEqual({ keep: true }) // 未知键原样保留（向前兼容）
-    // 读回视图一致
-    expect(await svc.getSubagentEngineConfig()).toEqual({
-      engines: ['pi', 'zcode'],
-      defaultEngine: 'zcode',
-      engineModels: { zcode: [] },
-      engineDefaults: {},
-    })
-  })
-
-  it('未知引擎 → throw（防写坏配置）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi'], updatedAt: 1 })
-    await expect(makeRecords().setSubagentDefaultEngine('ghost')).rejects.toThrow(/unknown subagent engine/)
-  })
-
-  it('值未变 → 幂等零写（mtime 不动）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, maxConcurrent: 6, defaultEngine: 'zcode' })
-    const p = configPath()
-    const statBefore = fs.statSync(p)
-    await makeRecords().setSubagentDefaultEngine('zcode')
-    expect(fs.statSync(p).mtimeMs).toBe(statBefore.mtimeMs)
-  })
-
-  it('RMW 持跨进程锁：他方持同锁期间写入 fail-fast（ELOCKED），锁释放后重试成功且其他字段不被覆盖回滚', async () => {
-    // review round1 MUST_FIX：config.json 是多写方共享文件（runtime RMW / agent bash /
-    // 用户手编），RMW 必须持 withFileLockSync（lockfile = <config.json>.lock）。
-    // 锁冲突 fail-fast：断言语义 = 他方持锁 → 立即 ELOCKED 且零写入（无重试无等待）。
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, maxConcurrent: 5, futureKey: { keep: true } })
-    const p = configPath()
-    // 他方（遵守锁协议的另一写方）持同一把锁
-    const release = lockfile.lockSync(p, { realpath: false })
-    const pending = makeRecords().setSubagentDefaultEngine('zcode')
-    await expect(pending).rejects.toThrow(/写锁获取失败：锁被占用.*恢复指引：稍后重试/)
-    // 锁竞争失败零写入（不是降级无锁写）：defaultEngine 未落盘，其他字段原样
-    const confDuring = JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>
-    expect(confDuring['defaultEngine']).toBeUndefined()
-    expect(confDuring['maxConcurrent']).toBe(5)
-    release()
-    // 锁释放后重试成功：defaultEngine 写入，未知键 / maxConcurrent 不被 RMW 覆盖回滚
-    await makeRecords().setSubagentDefaultEngine('zcode')
-    const confAfter = JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>
-    expect(confAfter['defaultEngine']).toBe('zcode')
-    expect(confAfter['maxConcurrent']).toBe(5)
-    expect(confAfter['futureKey']).toEqual({ keep: true })
-  })
-})
-describe('[D5] setSubagentEngineDefaultModel', () => {
-  it('合法 ref（真实源派生）：写入 engineDefaults，保留其他字段（defaultEngine/未知键）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, maxConcurrent: 3, defaultEngine: 'zcode', futureKey: { keep: true } })
-    writeProviderConfig(zcodeRealPath, [{ providerId: 'stepfun', models: ['step-1v', 'step-2'] }])
-    const svc = makeRecords()
-    await svc.setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    const conf = readConfigJson()
-    expect(conf['engineDefaults']).toEqual({ zcode: 'stepfun/step-1v' })
-    expect(conf['maxConcurrent']).toBe(3)
-    expect(conf['defaultEngine']).toBe('zcode')
-    expect(conf['futureKey']).toEqual({ keep: true })
-    // 读回视图一致（reply engineDefaults 反映写入值）
-    expect((await svc.getSubagentEngineConfig()).engineDefaults).toEqual({ zcode: 'stepfun/step-1v' })
-  })
-
-  it('合法 ref（副本派生）：双源回落下副本条目可写入（纯 pi provider 用户形态）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1 })
-    writeProviderConfig(zcodeCopyPath, [{ providerId: 'openrouter', models: ['m1'] }])
-    await makeRecords().setSubagentEngineDefaultModel('zcode', 'openrouter/m1')
-    expect(readConfigJson()['engineDefaults']).toEqual({ zcode: 'openrouter/m1' })
-  })
-
-  it('非法 ref → throw（带 taiji settings 恢复指引），config.json 不落脏值', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, maxConcurrent: 5 })
-    writeProviderConfig(zcodeRealPath, [{ providerId: 'stepfun', models: ['step-1v'] }])
-    await expect(
-      makeRecords().setSubagentEngineDefaultModel('zcode', 'ghost/model'),
-    ).rejects.toThrow(/unknown model 'ghost\/model' for engine 'zcode'.*taiji settings/)
-    // 拒绝后 config.json 原样（无 engineDefaults 键，其他字段不被动）
-    const conf = readConfigJson()
-    expect(conf['engineDefaults']).toBeUndefined()
-    expect(conf['maxConcurrent']).toBe(5)
-  })
-
-  it('无清单引擎（pi）→ throw（per-engine 默认模型仅覆盖有清单的引擎）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1 })
-    writeProviderConfig(zcodeRealPath, [{ providerId: 'stepfun', models: ['step-1v'] }])
-    await expect(
-      makeRecords().setSubagentEngineDefaultModel('pi', 'stepfun/step-1v'),
-    ).rejects.toThrow(/no selectable model list/)
-    expect(readConfigJson()['engineDefaults']).toBeUndefined()
-  })
-
-  it('既有偏好脏条目经 sanitize 剔除（不连坐合法偏好），合法既有条目保留', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', {
-      version: 1,
-      engineDefaults: { pi: '', bad: 42 },
-    })
-    writeProviderConfig(zcodeRealPath, [{ providerId: 'stepfun', models: ['step-1v'] }])
-    await makeRecords().setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    expect(readConfigJson()['engineDefaults']).toEqual({ zcode: 'stepfun/step-1v' })
-  })
-
-  it('值未变 → 幂等零写（mtime 不动）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, engineDefaults: { zcode: 'stepfun/step-1v' } })
-    writeProviderConfig(zcodeRealPath, [{ providerId: 'stepfun', models: ['step-1v'] }])
-    const p = configPath()
-    const statBefore = fs.statSync(p)
-    await makeRecords().setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    expect(fs.statSync(p).mtimeMs).toBe(statBefore.mtimeMs)
-  })
-
-  it('RMW 持跨进程锁（与 setSubagentDefaultEngine 同锁）：他方持锁期间 fail-fast（ELOCKED）零写入，释放后重试成功', async () => {
-    // 同上一锁用例：锁冲突 fail-fast，断言对象是「他方持锁 → 立即 ELOCKED 零写入」
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeJson('config.json', { version: 1, maxConcurrent: 5 })
-    writeProviderConfig(zcodeRealPath, [{ providerId: 'stepfun', models: ['step-1v'] }])
-    const p = configPath()
-    const release = lockfile.lockSync(p, { realpath: false })
-    const pending = makeRecords().setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    await expect(pending).rejects.toThrow(/写锁获取失败：锁被占用.*恢复指引：稍后重试/)
-    // 锁竞争失败零写入：engineDefaults 未落盘，其他字段原样
-    const confDuring = JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>
-    expect(confDuring['engineDefaults']).toBeUndefined()
-    expect(confDuring['maxConcurrent']).toBe(5)
-    release()
-    await makeRecords().setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    const confAfter = JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>
-    expect(confAfter['engineDefaults']).toEqual({ zcode: 'stepfun/step-1v' })
-    expect(confAfter['maxConcurrent']).toBe(5)
-  })
-
-  it('坏 JSON config.json（parse 抛错 / 非对象形态）→ 新建最小配置（与 setSubagentDefaultEngine 同款取舍）', async () => {
-    writeJson('engines.json', { v: 1, engines: ['pi', 'zcode'], updatedAt: 1 })
-    writeProviderConfig(zcodeRealPath, [{ providerId: 'stepfun', models: ['step-1v'] }])
-    // 形态一：真坏 JSON 文本（JSON.parse 抛错）
-    const p = configPath()
-    fs.mkdirSync(path.dirname(p), { recursive: true })
-    fs.writeFileSync(p, '{ torn')
-    await makeRecords().setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    expect(readConfigJson()['engineDefaults']).toEqual({ zcode: 'stepfun/step-1v' })
-    // 形态二：合法 JSON 但非对象（parse 成功、属性赋值会炸的形态）——归 {} 新建基底
-    fs.writeFileSync(p, '"a scalar string"')
-    await makeRecords().setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    expect(readConfigJson()['engineDefaults']).toEqual({ zcode: 'stepfun/step-1v' })
-  })
-})
-});
-// ======================================================================
-// ← src/__tests__/session-service-ensure-active.test.ts
-// ======================================================================
-
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('session-service-ensure-active', () => {
 describe('session-service-ensure-active', () => {
 /**
@@ -3028,7 +2665,6 @@ describe('W09 单通道确定性验收（02 §4 V1）', () => {
     expect(parsed.type).toBe('message.tool_call_update')
     expect(parsed.seq).toBeUndefined()
   })
-})
 })
 });
 });
@@ -4385,8 +4021,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.totalTokens).toBe(500)
     expect(record.model).toBe('p/m') // 条目独有字段仍填充
     expect(record.result).toBe('full result text')
-    expect(record.sessionFile).toBe('/sub/sa-1.jsonl') // bound 事件
-    expect("poolKey" in (record.engineHandle ?? {})).toBe(false) /* [Batch C-8] poolKey 删除 */
+    expect(record.sessionFile).toBe('/sub/sa-1.jsonl') 
   })
 
   it('事件 fold 缺席（窗外终态实体）：终态条目兜底成派生视图', () => {
@@ -5182,7 +4817,6 @@ describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', (
       ts: 4000,
       turn: 2,
       stopReason: 'stop',
-      engineStopReason: 'stop',
       failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', retryAfterMs: 1200, raw: '429' },
       promptDisposition: 'handled',
       resultSummary: 'round reply',
@@ -5193,7 +4827,7 @@ describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', (
       observations: ['structured output was not invoked'],
     })
     expect(lastTurn).toEqual({
-      engineStopReason: 'stop',
+      stopReason: 'stop',
       failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', retryAfterMs: 1200, raw: '429' },
       promptDisposition: 'handled',
       result: 'round reply',
@@ -6715,144 +6349,8 @@ describe('SessionEntryRemovalOrchestrator 销毁链单步隔离（RT-4#1）', ()
 // ← src/services/session/__tests__/d8-compat.test.ts
 // ======================================================================
 
-const FIXTURE_CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/fake-engine-cli.mjs')
 
 
-let tmpDir: string
-
-let dataDir: string
-
-const savedEnv = new Map<string, string | undefined>()
-
-
-function setEnv(key: string, value: string | undefined): void {
-  if (!savedEnv.has(key)) savedEnv.set(key, process.env[key])
-  if (value === undefined) delete process.env[key]
-  else process.env[key] = value
-}
-
-
-/** fake CLI 直跑（协议往返真实；envEcho 白名单回显供透传断言）。 */
-function fakeCliEnvEcho(opts: {
-  cliPath?: string
-  processEnv?: Record<string, string | undefined>
-  engineDataDir: string
-}): Promise<Record<string, string | undefined>> {
-  const cliPath = opts.cliPath ?? FIXTURE_CLI
-  const engine = createZcodeEngine({
-    engineDataDir: () => opts.engineDataDir,
-    ...(opts.cliPath !== undefined ? { cliPath } : {}),
-    ...(opts.processEnv !== undefined ? { processEnv: opts.processEnv } : {}),
-  })
-  // RemoteEngine.read 的应答是 SessionView 结构断言——fixture 在 read 应答里附
-  // envEcho 白名单摘要（initialize 应答与 read 应答共享同一进程 env）。
-  // read 前置 ensureConnected → initialize；此处直接取 view 上的 envEcho 附加字段。
-  return engine
-    .read({ data: { v: 1, engineId: 'zcode', sessionRef: { sessionId: 's-d8' }, adapterVersion: 'd8-test' } })
-    .then((view) => (view as unknown as { envEcho?: Record<string, string | undefined> }).envEcho ?? {})
-}
-
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('d8-compat', () => {
-afterEach(() => {
-  setEnv('FAKE_READ_MODE', 'ok')
-})
-// [密闭化] 宿主注入的引擎执行器/发现根（打包态 TaiJi 会话 env：TAIJI_AGENT_ENGINE_NODE
-// 指向 Electron 主二进制）会把 hostKindOf 嗅探到 pi-extension 分支——用主二进制当
-// node 执行器 spawn fake CLI，进程立即 exit 0 → engine_crashed。测试恒用 standalone
-// 语义（PATH node），剥这两个 env（afterAll 经 savedEnv 恢复）。
-// 托管态隔离：TaiJi 托管 env（runtime 注入的 control env）下跑测会让协议客户端误选
-// runtime transport——引擎改由外层 runtime spawn，L0 注入发生在 runtime 进程（其自身
-// 数据根），deps.engineDataDir 的显式值到不了子进程 env，envEcho 断言必失败。本套件
-// 锚定本地 spawn 语义（fake 引擎由测试进程直启），剥除 control env（键名 = SDK 单源
-// 常量）；standalone 态剥除为 no-op。
-beforeAll(() => {
-  setEnv('TAIJI_AGENT_ENGINE_NODE', undefined)
-  setEnv('TAIJI_AGENT_ENGINE_ROOTS', undefined)
-  setEnv(CONTROL_ENV_SOCKET, undefined)
-  setEnv(CONTROL_ENV_MAIN_SESSION_ID, undefined)
-})
-// cliPath 直接以文件形态被 EngineClient spawn——需要可执行位（运行时自愈，
-// 不改 repo 内文件 mode；协议测试文件的拷贝路径已单独 chmod）。
-beforeAll(() => {
-  fs.chmodSync(FIXTURE_CLI, 0o755)
-})
-afterAll(async () => {
-  for (const [key, value] of savedEnv) setEnv(key, value)
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-})
-describe('W8 D8 兼容公共部分薄壳', () => {
-  it('createZcodeEngine 返回 RemoteEngine(zcode)：read 走协议（cliPath 指向 fake CLI）', async () => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w8-d8-compat-'))
-    dataDir = path.join(tmpDir, 'data')
-    fs.mkdirSync(dataDir, { recursive: true })
-    setEnv('TAIJI_AGENT_DATA_DIR', dataDir)
-    const engine = createZcodeEngine({ engineDataDir: () => dataDir, cliPath: FIXTURE_CLI })
-    expect(engine.id).toBe('zcode')
-    const view = await engine.read({
-      data: { v: 1, engineId: 'zcode', sessionRef: { sessionId: 's-1' }, adapterVersion: 'd8-test' },
-    })
-    expect(view.turns[0]?.text).toBe('fake turn') // 协议 read 生效（非 inproc / 非降级）
-    expect(view.source).toBe('native')
-  }, 20_000)
-
-  it('registerZcodeEngine 薄壳：确保 zcode descriptor 注册（routeEngine 行为范围断言）', async () => {
-    tmpDir = tmpDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'w8-d8-compat-'))
-    dataDir = dataDir ?? path.join(tmpDir, 'data')
-    fs.mkdirSync(dataDir, { recursive: true })
-    setEnv('TAIJI_AGENT_DATA_DIR', dataDir)
-    registerZcodeEngine()
-    // routeEngine 注入 probe stub（注册断言只看 has 校验与 get 装配，不 spawn）。
-    const result = await routeEngine({
-      routing: { callEngine: 'zcode' },
-      probe: async () => ({ ok: true, engineVersion: 'stub', checks: [] }),
-    })
-    expect(result.engineId).toBe('zcode')
-  }, 20_000)
-
-  it('deps.sources 不跨进程：传入被忽略不抛（协议不变量 5）', () => {
-    const engine = createZcodeEngine({
-      engineDataDir: () => '/tmp/w8-d8-sources',
-      cliPath: FIXTURE_CLI,
-      sources: { configPath: '/should/not/cross' } as unknown as never,
-    })
-    expect(engine.id).toBe('zcode')
-  })
-
-  it('createZcodeEngine 携带部署形态翻译面：vendored manifest modelTranslation → translateModelRef 查表改写', () => {
-    // 不传 cliPath：走 vendored 相对定位读 packages/zcode-subagent-cli/package.json
-    // （manifest 声明 modelTranslation）；构造同步不 spawn，翻译面为纯查表。
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w8-d8-translation-'))
-    try {
-      const engine = createZcodeEngine({ engineDataDir: () => dir })
-      expect(typeof engine.translateModelRef).toBe('function')
-      // vendored 包声明的目标段（ADR-0142 D1 已发布形态）
-      expect(engine.translateModelRef!('zai-coding-cn/glm-5.3-flash')).toBe(
-        'account:bigmodel-individual-coding-plan/glm-5.3-flash',
-      )
-      // 表外 provider / 无 provider 段 → 恒等透传（幂等）
-      expect(engine.translateModelRef!('deepseek/deepseek-chat')).toBe('deepseek/deepseek-chat')
-      expect(engine.translateModelRef!('glm-5.3-flash')).toBe('glm-5.3-flash')
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    }
-  })
-})
-describe('W8 D8 引擎子进程 L0 env 注入', () => {
-  it('数据根经 L0 显式注入（deps.engineDataDir → TAIJI_AGENT_DATA_DIR）', async () => {
-    tmpDir = tmpDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'w8-d8-compat-'))
-    dataDir = dataDir ?? path.join(tmpDir, 'data')
-    fs.mkdirSync(dataDir, { recursive: true })
-    setEnv('TAIJI_AGENT_DATA_DIR', dataDir)
-    const envEcho = await fakeCliEnvEcho({ engineDataDir: dataDir, cliPath: FIXTURE_CLI })
-    expect(envEcho['TAIJI_AGENT_DATA_DIR']).toBe(dataDir)
-  }, 20_000)
-})
-});
-afterEach(() => {
-  _resetSessionMetaCacheForTest()
-  invalidateScanDirCache()
-})
 })
 
 // ======================================================================
@@ -6905,7 +6403,7 @@ type GetEntriesResult = { data?: { entries?: unknown[]; leafId?: string | null }
  */
 const SUBAGENT_SETTLED_KEYS: ReadonlySet<string> = new Set([
   'stopReason', 'outcome', 'error', 'endedAt', 'turns', 'totalTokens',
-  'model', 'thinkingLevel', 'engine', 'engineHandle', 'sessionFile', 'result',
+  'model', 'thinkingLevel', 'sessionFile', 'result',
 ])
 
 /**
@@ -7275,7 +6773,7 @@ describe('refreshRecordEntries：拉取与发布', () => {
       subagentId: string
       status: string
       turns?: number
-      lastTurn?: { turns?: number; result?: string; promptDisposition?: string }
+      lastTurn?: { turns?: number; result?: string; promptDisposition?: string; stopReason?: string }
     }
     const membersOf = (frame: unknown): WireMember =>
       ((frame as { payload: { subagents: WireMember[] } }).payload.subagents ?? []).find((r) => r.subagentId === 'sa-lr')!
@@ -7297,7 +6795,7 @@ describe('refreshRecordEntries：拉取与发布', () => {
       const subMsgs = () => publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.subagents')
       expect(subMsgs().length).toBeGreaterThanOrEqual(1)
       const first = membersOf(subMsgs()[0]![1])
-      expect(first.lastTurn).toEqual({ turns: 2, result: 'round reply' })
+      expect(first.lastTurn).toEqual({ turns: 2, result: 'round reply', stopReason: 'stop' })
 
       // 第二轮：仅 lastTurn.promptDisposition 新增（其余投影字段全等）→ 必须发布
       writeFileSync(eventsPath, [reopened, turnStarted, roundIdle2].map((l) => JSON.stringify(l)).join('\n') + '\n', { flag: 'a' })
@@ -7313,92 +6811,13 @@ describe('refreshRecordEntries：拉取与发布', () => {
       // 「仅 lastTurn 变化」的构造前提钉住（其余字段与首轮逐项相等）
       expect(second.status).toBe(first.status)
       expect(second.turns).toBe(first.turns)
-      expect(second.lastTurn).toEqual({ turns: 2, result: 'round reply', promptDisposition: 'queued' })
+      expect(second.lastTurn).toEqual({ turns: 2, result: 'round reply', promptDisposition: 'queued', stopReason: 'stop' })
       // 发布锚：比对位删除（漏比对）时本断言红——wire 永不下发新轮回执
       expect(frameCount).toBeGreaterThanOrEqual(2)
     } finally {
       piAgentDirRef.dir = ''
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
-  })
-
-  it('engine 域同值新引用不重复发布（字段级浅比较——引用比较会把每轮重解析误判为变化）', async () => {
-    const { records, publish, client } = makeRecords()
-    const fire = registerSession(records)
-    // engine 锚齐备的 zcode 子代理形态（终态条目承载 engine/engineHandle；
-    // sessionRef 键序 = sessionId 在前）
-    client.getEntries.mockResolvedValue({
-      data: {
-        entries: [...subagentRecordEntry('sa-1', 'done', 'e1', {
-          engine: 'zcode',
-          engineHandle: {
-            sessionRef: { sessionId: 'z-1', dbPath: '/engines/zcode/session-db/db.sqlite' },
-            poolKey: 'shared',
-          },
-        })],
-        leafId: 'e1',
-      },
-    })
-    fire('s1')
-    records.invalidateRecordEntries('s1', 'subagent-record')
-    await flushDebounce()
-    expect(publish).toHaveBeenCalledTimes(1)
-
-    // 增量窗口返回同值新 entry：extractor 重新解析产生全新对象引用（applyRecordEntries
-    // 每轮重扫），且 sessionRef 刻意换键序（dbPath 在前）——字段级浅比较判相等不发布
-    client.getEntries.mockResolvedValue({
-      data: {
-        entries: [...subagentRecordEntry('sa-1', 'done', 'e9', {
-          engine: 'zcode',
-          engineHandle: {
-            sessionRef: { dbPath: '/engines/zcode/session-db/db.sqlite', sessionId: 'z-1' },
-            poolKey: 'shared',
-          },
-        })],
-        leafId: 'e9',
-      },
-    })
-    records.invalidateRecordEntries('s1', 'subagent-record')
-    await flushDebounce()
-    expect(publish).toHaveBeenCalledTimes(1)
-  })
-
-  it('zcode 续聊换锚：engineHandle.sessionRef.sessionId 变化是真值变化必须 publish', async () => {
-    const { records, publish, client } = makeRecords()
-    const fire = registerSession(records)
-    client.getEntries.mockResolvedValue({
-      data: {
-        entries: [...subagentRecordEntry('sa-1', 'done', 'e1', {
-          engine: 'zcode',
-          engineHandle: {
-            sessionRef: { sessionId: 'z-1', dbPath: '/engines/zcode/session-db/db.sqlite' },
-            poolKey: 'shared',
-          },
-        })],
-        leafId: 'e1',
-      },
-    })
-    fire('s1')
-    records.invalidateRecordEntries('s1', 'subagent-record')
-    await flushDebounce()
-    expect(publish).toHaveBeenCalledTimes(1)
-
-    // 续聊后每轮换新 session（子代理锚已换新）——sessionRef.sessionId 真变化触发 publish
-    client.getEntries.mockResolvedValue({
-      data: {
-        entries: [...subagentRecordEntry('sa-1', 'done', 'e2', {
-          engine: 'zcode',
-          engineHandle: {
-            sessionRef: { sessionId: 'z-2', dbPath: '/engines/zcode/session-db/db.sqlite' },
-            poolKey: 'shared',
-          },
-        })],
-        leafId: 'e2',
-      },
-    })
-    records.invalidateRecordEntries('s1', 'subagent-record')
-    await flushDebounce()
-    expect(publish).toHaveBeenCalledTimes(2)
   })
 
   it('增量路径：cursor 建立后失效走 getEntries(since)', async () => {
@@ -7869,64 +7288,6 @@ describe('subagentAction：命令转发', () => {
     await expect(records.subagentAction('s1', 'cancel', { subagentId: 'sa-1' })).rejects.toThrow('Session s1 not active')
   })
 })
-
-describe('引擎配置（getPiAgentDir 重定向临时目录，锁与原子写真实执行）', () => {
-  beforeEach(() => {
-    piAgentDirRef.dir = mkdtempSync(join(tmpdir(), 'session-子代理-engines-'))
-    mkdirSync(join(piAgentDirRef.dir, 'subagents'), { recursive: true })
-  })
-  afterEach(() => { piAgentDirRef.dir = '' })
-
-  it('engines.json + config.json 读取：返回动态清单与默认引擎', async () => {
-    writeFileSync(join(piAgentDirRef.dir, 'subagents', 'engines.json'), JSON.stringify({ engines: ['pi', 'codex'] }))
-    writeFileSync(join(piAgentDirRef.dir, 'subagents', 'config.json'), JSON.stringify({ defaultEngine: 'codex' }))
-    const { records } = makeRecords()
-    // u7 扩展（engine-provider-unification D5）：reply 恒带 engineModels（zcode 键 =
-    // deriveZcodeEngineModels 双源派生，测试环境读宿主真实 ~/.zcode——不锚内容只锚形态）
-    // 与 engineDefaults（config.json absent → {}）
-    const view = await records.getSubagentEngineConfig()
-    expect(view).toEqual(expect.objectContaining({ engines: ['pi', 'codex'], defaultEngine: 'codex', engineDefaults: {} }))
-    expect(Array.isArray(view.engineModels?.zcode)).toBe(true)
-  })
-
-  it('[W4] engines.json 缺失：runtime 自身发现回退（回退源单源化，静态 JSON 兜底已删）', async () => {
-    const discoverEngines = vi.fn(() => ['zcode', 'custom'])
-    const { records } = makeRecords({ discoverEngines })
-    const view2 = await records.getSubagentEngineConfig()
-    expect(view2).toEqual(expect.objectContaining({ engines: ['zcode', 'custom'], defaultEngine: 'pi', engineDefaults: {} }))
-    expect(Array.isArray(view2.engineModels?.zcode)).toBe(true)
-    expect(discoverEngines).toHaveBeenCalledOnce()
-  })
-
-  it('[W4] 发现零命中/失败：空清单（不再 [pi] 兜底——静态声明列出的 id 无 bin 可执行）', async () => {
-    const zero = makeRecords({ discoverEngines: vi.fn(() => []) })
-    expect(await zero.records.getSubagentEngineConfig()).toEqual(expect.objectContaining({ engines: [], defaultEngine: 'pi', engineDefaults: {} }))
-    const failed = makeRecords({ discoverEngines: vi.fn(() => { throw new Error('discovery down') }) })
-    expect(await failed.records.getSubagentEngineConfig()).toEqual(expect.objectContaining({ engines: [], defaultEngine: 'pi', engineDefaults: {} }))
-  })
-
-  it('setSubagentDefaultEngine：未知引擎 throw（GUI 端防呆）', async () => {
-    writeFileSync(join(piAgentDirRef.dir, 'subagents', 'engines.json'), JSON.stringify({ engines: ['pi'] }))
-    const { records } = makeRecords()
-    await expect(records.setSubagentDefaultEngine('unknown-engine')).rejects.toThrow("unknown subagent engine 'unknown-engine'")
-  })
-
-  it('setSubagentDefaultEngine：清单内引擎写入 config.json 且保留其他字段', async () => {
-    writeFileSync(join(piAgentDirRef.dir, 'subagents', 'engines.json'), JSON.stringify({ engines: ['pi', 'codex'] }))
-    writeFileSync(join(piAgentDirRef.dir, 'subagents', 'config.json'), JSON.stringify({ defaultEngine: 'pi', other: 'kept' }))
-    const { records } = makeRecords()
-    await records.setSubagentDefaultEngine('codex')
-    const written = JSON.parse(readFileSync(join(piAgentDirRef.dir, 'subagents', 'config.json'), 'utf8')) as Record<string, unknown>
-    expect(written.defaultEngine).toBe('codex')
-    expect(written.other).toBe('kept')
-  })
-})
-
-// ─── A2（adversarial-review-fixes MF-B）：subagentAction 定向文本挂注入 ───
-//
-// 锁定三件事：① message/start 分支在 encodeDirectiveText 之前经 injector.inject
-// （标记在原始文本上匹配）；② notice 在 client.prompt 成功之后发布（时机契约
-// 与 dispatcher 同款）；③ cancel / workflows 内部命令不经注入器。
 
 describe('subagentAction：skill 注入挂载（A2 MF-B）', () => {
   /** spy 注入器：记录调用文本，返回可辨识的改写产物 + 可编程 notices。 */

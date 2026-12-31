@@ -99,7 +99,17 @@ vi.mock('@/stores/panel', () => ({
 
 // ── chat store readers 面（core 流状态机的 degraded 位；记录版共享）──
 vi.mock('@/stores/chat', () => ({
+  // chat store 读口面 = composer-mount helper 的权威 stub 形态全集（Composer/ConversationPane/
+  // useQueueRows 链的读口全在此覆盖；degraded 位为本文件观测面单独记账）
   useChatStore: () => ({
+    isStreaming: ref(false),
+    isActive: () => false,
+    getRetryState: (_sessionId: string) => undefined,
+    isCompacting: () => false,
+    sessionPhase: (_sessionId: string) => ({ turn: 'idle', compacting: false, bash: false }),
+    getMessages: (_sessionId: string) => [],
+    getOccupancy: (_sessionId: string) => ({ turn: 'idle', compacting: false, bash: false }),
+    getBaselinePrependTick: () => 0,
     isSubagentStreamDegraded: (virtualId: string, subagentId: string) => {
       degradedQueries.push({ virtualId, subagentId })
       return degradedRef.value
@@ -129,7 +139,6 @@ vi.mock('@/composables/panel/useSubagentTabData', () => ({
     loadError: ref(null),
     loadSubagentData: vi.fn(async () => {}),
     stopSubagentStream: vi.fn(),
-    recordEngine: () => 'pi',
   }),
 }))
 // ModelSelectPopover：model-label 富形态（trigger 经 Popover 渲染；testid 面与简形态一致）
@@ -167,6 +176,12 @@ vi.mock('vue-i18n', () => ({
   })),
 }))
 
+// 文件级 pinia 激活（Composer setup 读真实 session/chat store 域——payload 后 Composer
+// setup 前段即 useSessionStore()，无插件挂载时 getActivePinia 抛错；tabs 节自有重播保持不动）
+beforeEach(() => {
+  setActivePinia(createPinia())
+})
+
 // ═══════════ 来源节：SubagentTab.degraded ═══════════
 
 const subagentRecordFixture: Record<string, unknown> = {
@@ -177,7 +192,6 @@ const subagentRecordFixture: Record<string, unknown> = {
   task: 't',
   status: 'running',
   model: 'p/stamped',
-  engine: undefined,
 }
 recordsListDyn = () => [subagentRecordFixture]
 
@@ -191,7 +205,6 @@ const subagentRecordFixture: Record<string, unknown> = {
   task: 't',
   status: 'running',
   model: 'p/stamped',
-  engine: undefined,
 }
 
 const DEGRADED_TESTID = 'subagent-stream-degraded'
@@ -266,7 +279,6 @@ describe('SubagentTab 无重复面板头（G9/F18/F20）', () => {
       task: 't',
       status: 'running',
       model: 'p/stamped',
-      engine: undefined,
     }
   }
 
@@ -291,17 +303,13 @@ describe('SubagentTab 无重复面板头（G9/F18/F20）', () => {
     void JSDOM
   })
 
-  it('删除重复面板头：不渲染 agent / slug / 引擎徽标 / 头部模型触发器（模型入口归 Composer subagent 通道）', () => {
+  it('删除重复面板头：不渲染 agent / slug；模型入口在 Composer subagent 通道（chatCapable 挂载门退役后恒挂载）', () => {
     const wrapper = mountTab()
     expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="subagent-engine-badge"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(false)
+    // [多引擎退役] chatCapable 挂载门删除（门恒真）→ Composer 通道恒挂载，模型入口
+    // 迁居 Composer 通道（SubagentChannelModel 渲染 subagent-model-trigger）。
+    expect(wrapper.find('[data-testid="subagent-model-trigger"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="subagent-model-source-badge"]').exists()).toBe(false)
-    // 只读行承载身份（短名 · 引擎）
-    const readonly = wrapper.find('[data-testid="drawer-subagent-readonly-text"]')
-    expect(readonly.exists()).toBe(true)
-    expect(readonly.text()).toContain('worker')
-    expect(readonly.text()).toContain('pi')
   })
 
   it('二次 tab 条短名仍在（tabLabel 口径不受头部删除影响）', () => {

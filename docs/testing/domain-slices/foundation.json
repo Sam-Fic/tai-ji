@@ -159,8 +159,7 @@
     "packages/ui/src/primitives/__tests__/primitives-variant.test.ts",
     "packages/ui/src/primitives/__tests__/sheet.test.ts",
     "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
-    "packages/shared/src/__tests__/update-domain.test.ts",
-    "packages/shared/src/__tests__/update-b1-ipc.test.ts"
+    "packages/shared/src/__tests__/update-domain.test.ts"
   ],
   "sharedBy": {
     "packages/core/src/transport/api/__tests__/errors.test.ts": [

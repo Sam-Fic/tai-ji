@@ -60,7 +60,9 @@ const { aggregateAnalysis } = await import('../../packages/core/src/domain/usage
 const storeMod = await import('../../packages/runtime/src/services/usage/usage-ledger-store.ts')
 const { buildComparison, aggregateStatsTotals, listModelCatalog, modelKeyOf } = await import('../../packages/core/src/domain/usage/stats-compare.ts')
 
-const ALL = ['main', 'subagent', 'workflow', 'zcode']
+const { USAGE_SOURCES } = await import('../../packages/shared/src/usage-ledger.ts')
+const ALL = [...USAGE_SOURCES]
+check('USAGE_SOURCES 精确为主会话/subagent/workflow（无 zcode）', JSON.stringify(ALL) === JSON.stringify(['main', 'subagent', 'workflow']), JSON.stringify(ALL))
 const baseFilter = { rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ALL }
 const agg = async (filter) => aggregateAnalysis((await storeMod.readLedger(undefined)).records, filter)
 

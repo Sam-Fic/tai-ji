@@ -257,6 +257,7 @@ export {
 // ── ./extensions/smart-context：smart-context 通知通道词表（custom_message customType 单源：
 // 写侧 = @zhushanwen/pi-smart-context 通知与后台压缩落盘信号，读侧 = runtime event-interpreter
 // 落盘信号分诊；历史上扩展本地常量，runtime 分诊引入后收敛单源）──
+export type { SubagentRawStdoutPayload } from './core/host-bridge/methods'
 export {
   SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
   COMPACTION_ENTRY_APPENDED_SOURCE,
@@ -312,13 +313,6 @@ export type {
 // [pi1-disposition-chat-flow D7①] plugin-bridge 协议段（marker/types/guards + 桶导出）
 // 随 plugin-bridge 整体退役删除；select 通道原语（core/select-rpc.ts）为公共层保留。
 
-// ── ./extensions/subagent-engine：引擎可发现性协议（engines.json 状态文件 + 引擎配置视图；实现在 extensions/universal/subagent-workflow + runtime RPC）──
-export type {
-  SubagentEnginesFile,
-  SubagentEngineConfigView,
-  SubagentEngineModelInfo,
-} from './extensions/subagent-engine/contract'
-export { SUBAGENTS_ENGINES_FILENAME } from './extensions/subagent-engine/contract'
 
 // ── ./extensions/subagent-projection：subagent 投影判据单点（占用谓词 / 失败轮 / 失败分类
 //    展示词——插件侧托盘 widget（subagent-workflow interface/gui/tray-widget.ts）与宿主

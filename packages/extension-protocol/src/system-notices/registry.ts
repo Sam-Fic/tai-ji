@@ -221,22 +221,6 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-base-tools',
     trigger: '后台 bash 终态边沿',
   },
-  // MF-1 回归锁：写侧 engine-awareness.ts 的 sendMessage 落 `display:true`（改造前透传
-  // 可见），误登记成 agent/false 会让这条从对话流消失。正文收敛为有界短语（from → to），
-  // 事实（source/from/to）进 details；原三行正文里的模型清单指路不是用户要读的东西，且同一
-  // handler 已把 <current_subagent_engine> / <available_<engine>_models> 段渲染进 system
-  // prompt——删掉不丢信息。无 entry marker、无端口账本，去重靠「事件本身一次性」。
-  {
-    customType: 'subagent-engine-changed',
-    source: 'engine-change',
-    audience: 'user',
-    channel: 'immediate',
-    display: true,
-    body: 'phrase',
-    dedupe: 'none',
-    owner: '@zhushanwen/pi-subagent-workflow',
-    trigger: 'before_agent_start（defaultEngine 变化；sendMessage 无 triggerTurn 同帧 append）',
-  },
   // MF-2 回归锁：写侧 scheduler runtime.ts 落 `display:true` 且 SKILL.md 逐字记载该契约
   // （content = task.prompt 原文）。载荷是用户自己写的定时任务 prompt——读者要原文，故
   // body:'payload'；steer + triggerTurn 是「到期必须唤醒 agent 执行」的唯一正确形态；

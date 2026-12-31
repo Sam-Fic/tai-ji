@@ -24,7 +24,7 @@ zcode subagent 会话库（SQLite）的唯一只读读取基座。三个消费�
     （防静默回滚），`-shm` 永不进拷贝集。
 - **sqlite-access**：行集查询（`getSessionTranscript`：session → message → part
   三级表，联合序）、schema 版本已知集门禁（`KNOWN_ZCODE_SCHEMA_VERSIONS`）、
-  库路径派生视图与白名单集合（路径段常量同源 `@zhushanwen/subagent-engine-sdk`，
+  库路径派生视图与白名单集合（路径段常量本地定义 `ZCODE_ISOLATED_DB_SEGMENTS`，
   `dataDir` 由调用方传入，本包不做宿主路径推导）。
 
 ## 测试（D3 源级双跑）

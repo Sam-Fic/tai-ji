@@ -25,8 +25,6 @@ const ARGS = process.argv.slice(2);
 const ROOT_FLAG = ARGS.indexOf("--root");
 const ROOT = ROOT_FLAG >= 0 ? resolve(process.cwd(), ARGS[ROOT_FLAG + 1]) : join(fileURLToPath(import.meta.url), "..", "..");
 
-const SDK_LOGGER_REL = "packages/subagent-engine-sdk/src/logger.ts";
-const SDK_REVERSE_REL = "packages/subagent-engine-sdk/src/protocol/reverse-channels.ts";
 const CORE_LOGGER_REL = "packages/subagent-core/src/core/logger.ts";
 const EXT_LOGGER_REL = "extensions/shared/ext-kit/src/logger/index.ts";
 
@@ -57,52 +55,26 @@ function sameSet(a, b) {
   return sa.size === sb.size && [...sa].every((v) => sb.has(v));
 }
 
-const members = extractUnionMembers(read(SDK_LOGGER_REL), "LogLevel");
+const members = extractUnionMembers(read(CORE_LOGGER_REL), "LogLevel");
 if (!members) {
-  fail(`${SDK_LOGGER_REL}：未找到 LogLevel 联合声明（唯一声明源缺失/改形）——恢复：在此文件声明 export type LogLevel = "debug" | "info" | "warn" | "error"`);
+  fail(`${CORE_LOGGER_REL}：未找到 LogLevel 联合声明（唯一声明源缺失/改形）——恢复：在此文件声明 export type LogLevel = "debug" | "info" | "warn" | "error"`);
 }
 
 if (members) {
-  ok(`${SDK_LOGGER_REL}：LogLevel = ${members.join(" | ")}（唯一声明源）`);
+  ok(`${CORE_LOGGER_REL}：LogLevel = ${members.join(" | ")}（唯一声明源）`);
 
-  // ② reverse-channels.ts 的 HostLogParams.level 引用 LogLevel
-  const reverse = read(SDK_REVERSE_REL);
-  const literalReverse = extractUnionMembers(reverse, "LogLevel");
-  if (literalReverse && !sameSet(literalReverse, members)) {
-    fail(`${SDK_REVERSE_REL}：出现本地 LogLevel 字面量联合（与 SDK 声明不一致）——恢复：改为 import type { LogLevel } from "../logger.ts" 并删除副本`);
-  }
-  if (!/level\s*:\s*LogLevel\s*;/.test(reverse)) {
-    fail(`${SDK_REVERSE_REL}：HostLogParams.level 未引用 LogLevel 类型——恢复：level: LogLevel（并 import type 自 ../logger.ts）`);
-  } else {
-    ok(`${SDK_REVERSE_REL}：HostLogParams.level 引用 LogLevel`);
-  }
 
-  // ③ core logger.ts re-export SDK 的 LogLevel（不自持字面量联合）
-  const core = read(CORE_LOGGER_REL);
-  const coreLiteral = extractUnionMembers(core, "LogLevel");
-  if (coreLiteral) {
-    fail(`${CORE_LOGGER_REL}：自持 LogLevel 字面量联合（与唯一声明源重复）——恢复：删本地声明，改从 @zhushanwen/subagent-engine-sdk import type + re-export`);
-  }
-  const coreImportsSdk = /import\s+type\s+\{[^}]*\bLogLevel\b[^}]*\}\s+from\s+["']@zhushanwen\/subagent-engine-sdk["']/.test(core);
-  const coreReexports = /export\s+type\s*\{\s*LogLevel\s*\}/.test(core);
-  if (!coreImportsSdk || !coreReexports) {
-    fail(`${CORE_LOGGER_REL}：未从 @zhushanwen/subagent-engine-sdk re-export LogLevel——恢复：import type { LogLevel } + export type { LogLevel }`);
-  } else {
-    ok(`${CORE_LOGGER_REL}：re-export SDK LogLevel`);
-  }
-
-  // ④ ext-kit logger 副本值集一致（C-ext-04 依赖分层约束不能 import SDK）
   const ext = read(EXT_LOGGER_REL);
   const extMembers = extractUnionMembers(ext, "LogLevel");
   if (!extMembers) {
-    fail(`${EXT_LOGGER_REL}：未找到 LogLevel 本地副本声明——恢复：type LogLevel = ${members.map((m) => `"${m}"`).join(" | ")}（与 SDK 声明同集）`);
+    fail(`${EXT_LOGGER_REL}：未找到 LogLevel 本地副本声明——恢复：type LogLevel = ${members.map((m) => `"${m}"`).join(" | ")}（与 core 声明同集）`);
   } else if (!sameSet(extMembers, members)) {
     fail(
-      `${EXT_LOGGER_REL}：LogLevel 副本与 SDK 唯一声明源漂移（副本 = ${extMembers.join(" | ")}，SDK = ${members.join(" | ")}）` +
-        `——恢复：两处同集同步（本包受 C-ext-04 依赖分层约束不 import SDK，副本由本检查对拍）`,
+      `${EXT_LOGGER_REL}：LogLevel 副本与 core 唯一声明源漂移（副本 = ${extMembers.join(" | ")}，core = ${members.join(" | ")}）` +
+        `——恢复：两处同集同步（本包受 C-ext-04 依赖分层约束不 import subagent-core，副本由本检查对拍）`,
     );
   } else {
-    ok(`${EXT_LOGGER_REL}：本地副本与 SDK 声明同集（${extMembers.length} 值）`);
+    ok(`${EXT_LOGGER_REL}：本地副本与 core 声明同集（${extMembers.length} 值）`);
   }
 }
 
@@ -110,4 +82,4 @@ if (failed) {
   console.error("\nlog-level SSOT 检查未通过——按上方 ✗ 逐条修复后重跑 node scripts/check-log-level-ssot.mjs");
   process.exit(1);
 }
-console.log("\nlog-level SSOT 检查通过（4 处 LogLevel 声明一致）");
+console.log("\nlog-level SSOT 检查通过（2 处 LogLevel 声明一致）");

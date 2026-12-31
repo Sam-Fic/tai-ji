@@ -12,6 +12,7 @@ import {
   type BridgeCallContext,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { MethodRouter } from '../method-router'
+import { registerSubagentRawStdoutBridgeMethod } from '../wiring'
 import {
   registerTransportHostBridgeMethods,
   type HostBridgeMethodRegistration,
@@ -52,6 +53,7 @@ function productionRegistry(): MethodRouter {
     policy: { allow: 'any', feature: 'child-bootstrap' },
     handle: () => ({}),
   })
+  registerSubagentRawStdoutBridgeMethod(router, () => {})
   return router
 }
 
@@ -60,6 +62,11 @@ describe('MF9 method contract (runtime side)', () => {
     const router = productionRegistry()
     // 双向等式：闭集 ⊆ 注册集 且 注册集 ⊆ 闭集（幽灵注册与缺失实现同样红）
     expect(router.registeredMethods().sort()).toEqual([...PI_TO_RUNTIME_METHODS].sort())
+  })
+
+  it('subagent.raw_stdout 注册策略与 HOST_BRIDGE_METHOD_POLICIES 声明一致', () => {
+    const router = productionRegistry()
+    expect(router.policyOf('subagent.raw_stdout')).toMatchObject(HOST_BRIDGE_METHOD_POLICIES['subagent.raw_stdout'])
   })
 
   it('refuses to register runtime-to-pi methods (their consumers live on the pi side)', () => {

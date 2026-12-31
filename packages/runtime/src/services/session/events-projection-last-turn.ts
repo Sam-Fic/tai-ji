@@ -18,9 +18,9 @@ export function resolveSubagentLastTurn(
   turnReceipt: SubagentEventFoldState['turnReceipt'],
 ): Subagent['lastTurn'] {
   if (turnReceipt === undefined) return undefined
-  const { engineStopReason, failure, promptDisposition, resultSummary, turns, usage, retryAttempts, observations } = turnReceipt
+  const { stopReason, failure, promptDisposition, resultSummary, turns, usage, retryAttempts, observations } = turnReceipt
   return {
-    ...(engineStopReason !== undefined ? { engineStopReason } : {}),
+    ...(stopReason !== undefined ? { stopReason } : {}),
     ...(failure !== undefined ? { failure } : {}),
     ...(promptDisposition !== undefined ? { promptDisposition } : {}),
     ...(resultSummary !== undefined ? { result: resultSummary } : {}),

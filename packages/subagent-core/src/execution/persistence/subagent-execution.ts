@@ -27,7 +27,7 @@
 // Core 层叶子原语：领域类型依赖 types.ts；事件归约委托 SDK agent-event-reducer（纯类型
 // 依赖模块，零 child_process 图）。零 Pi / Runtime / TUI 依赖。
 
-import { addUsage as sdkAddUsage, emptyTurn as sdkEmptyTurn, updateFromEvent as foldAgentEvent } from "@zhushanwen/subagent-engine-sdk/agent-event-reducer";
+import { addUsage as sdkAddUsage, emptyTurn as sdkEmptyTurn, updateFromEvent as foldAgentEvent } from "./agent-event-reducer.ts";
 
 import { permanentSessionStatusMachine } from "../domain/subagent-status-machine.ts";
 import type { SubagentClosedReason, TurnOutcome, SubagentStatus, SubagentProjectedOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
@@ -147,12 +147,7 @@ export function createSubagentState(
     parentSubagentId?: string;
     /** subagent 递归深度。顶层=0。 */
     depth?: number;
-    /** [modeless 波1] chatMode 停写删除——「模式」不再是子代理状态（万物可续）。 */
-    /** 实际执行引擎 id（P4 路由留痕，D9①）。缺省视为 pi（存量零迁移）。 */
-    engine?: string;
-    /** [A3/S3 修复] 来源身份冷 resume透传——origin/parentRunId 与 engine 同属 identity
-     *  域经 createSubagentState 重建：冷查链漏传会让 workflow 批成员 resume 后 origin=undefined，
-     *  绕过 messageHandler 的 one-shot 批成员检查。tool 来源两字段恒 undefined。 */
+    
     origin?: SubagentOrigin;
     /** origin="workflow" 时所属 workflow run 的 id（W2 写入）。 */
     parentRunId?: string;
@@ -173,8 +168,6 @@ export function createSubagentState(
     mainSessionId: identity.mainSessionId,
     parentSubagentId: identity.parentSubagentId,
     depth: identity.depth ?? 0,
-    engine: identity.engine,
-    // [A3/S3 修复] 冷 resume透传——origin 属 identity 域（见 identity 签名注释）
     origin: identity.origin,
     parentRunId: identity.parentRunId,
     // [M1] 组身份随 identity 域一次确定（创建期写点唯一；G1 不可变）

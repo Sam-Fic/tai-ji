@@ -210,6 +210,25 @@ const PAYLOAD_CHECKS: Readonly<Record<string, PayloadCheck>> = {
     if (!isOptionalString(record, "phase")) return "step.started.phase must be a string when present"
     if (typeof record.inputHash !== "string") return "step.started.inputHash must be a string"
     if (!isModelSelection(record.model)) return "step.started.model must be { provider, modelId, thinkingLevel? }"
+    if (
+      record.causedBy !== undefined &&
+      (!Array.isArray(record.causedBy) || !record.causedBy.every((id) => isIntegerAtLeast(id, 0)))
+    ) {
+      return "step.started.causedBy must be an array of non-negative integers when present"
+    }
+    if (
+      record.dispatchChain !== undefined &&
+      (!Array.isArray(record.dispatchChain) ||
+        !record.dispatchChain.every(
+          (frame) =>
+            typeof frame === "object" &&
+            frame !== null &&
+            isIntegerAtLeast((frame as { line?: unknown }).line, 1) &&
+            isIntegerAtLeast((frame as { column?: unknown }).column, 1),
+        ))
+    ) {
+      return "step.started.dispatchChain must be an array of { line, column } positive integers when present"
+    }
     return undefined
   },
   "step.bound": (record) => {

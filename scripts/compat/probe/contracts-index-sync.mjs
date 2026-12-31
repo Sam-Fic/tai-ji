@@ -68,7 +68,7 @@ async function walk(dir) {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) {
       const rel = relative(root, path).split(sep).join('/')
-      if (rel === 'apps/electron/resources/extensions' || rel === 'apps/electron/resources/engines') continue
+      if (rel === 'apps/electron/resources/extensions') continue
       out.push(...await walk(path))
     } else if (/\.(ts|js|mjs)$/.test(entry.name) && !/__(tests|test)__|\.test\.|\/test\//.test(path)) {
       out.push(path)

@@ -22,10 +22,7 @@
 // 通知门（notifyGateAllowsDelivery）双闸消费：成功分支 route 前 + 失败分支独立
 // 载荷发出前（B#19 投递门照迁移），与 onRunSettled 的 status 终态侧正交双闸。
 
-import type {
-  AgentOutcome,
-  ResumeAnchor,
-} from "@zhushanwen/subagent-engine-sdk";
+import type { AgentOutcome, ResumeAnchor } from "../pi/types.ts";
 
 import { toErrorMessage } from "../../core/error-message.ts";
 import { getLogger } from "../../core/logger.ts";
@@ -37,8 +34,6 @@ import { tryEnterRunning } from "../persistence/subagent-execution.ts";
 import { type SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
 import { type SubagentTurnExpectation, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 export type { SubagentTurnSettlementOutcome };
-import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
-import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 import { type BgNotifyRecord, notifyGateAllowsDelivery } from "../notify/notifier.ts";
 // [subagent-message-steer] 忙时受理的持久承诺队列（store 端口宿主注入；本模块只消费）。
 import {
@@ -62,7 +57,7 @@ const logger = getLogger("subagents");
  *  ——zcode 无 steer 通道、无锚不尝试 steer，均非本 helper 的合法输入面）。 */
 function piAnchorSessionFile(record: SubagentState): string | undefined {
   const anchor = transcriptAnchorOf(record);
-  return anchor !== undefined && anchor.engine === "pi" ? anchor.sessionFile : undefined;
+  return anchor !== undefined ? anchor.sessionFile : undefined;
 }
 
 /**
@@ -124,12 +119,6 @@ export function buildReopenSummaryPrompt(input: {
  * 两引擎恒 'shared'，锚点补全 handle 无需池定位。
  */
 export function resumeAnchorOf(record: SubagentState): ResumeAnchor {
-  const anchor = transcriptAnchorOf(record);
-  if (anchor !== undefined && anchor.engine === "zcode") {
-    return {
-      sessionRef: { sessionId: anchor.sessionId, dbPath: anchor.dbPath },
-    };
-  }
   return {
     sessionRef: {
       subagentId: record.id,
@@ -190,10 +179,7 @@ export interface ContinuationHost {
   notifyRecord(record: BgNotifyRecord): void;
   /** 红线②派发前兜底：镜像在途子进程活着 → kill 等退出（引擎存活期状态错配）。 */
   killStaleChild(subagentId: string): Promise<void>;
-  /** [modeless 波1] message 资格的引擎能力轴判据（conversation 位；unsupported /
-   *  未注册 = false）——与 record 形态无关（万物可续，无升级概念）。 */
-  engineSupportsConversation(record: SubagentState): boolean;
-  /** D4 resume 格的宿主侧：resume 后的 record register + 迁移上报（entry 落盘）。 */
+  
   resumeClosedRecord(record: SubagentState): void;
   /** [U4 / §3.2.3] reopen 降级原语接线（store.markReopened）：锚失效降级路径的同 id
    *  带历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘。
@@ -388,7 +374,6 @@ export class ConversationContinuation {
     if (record.closedReason !== undefined) return false;
     if (record.origin === "workflow") return false;
     if (this.activeRunId !== undefined) return false;
-    if (!this.host.engineSupportsConversation(record)) return false;
     const pending = this.queue?.pendingEntries() ?? [];
     if (pending.length === 0) return false;
     if (record.status !== "running") {
@@ -524,22 +509,22 @@ export class ConversationContinuation {
         // [U4] 锚字段缺失（从未开跑）：全新 session 直派；无历史回合可摘要（binding
         // 只在首回合 run 后存在），不注入 reopen 摘要。
         freshSession = true;
-      } else if (summaryPrefix === undefined && anchor?.engine === "pi" && !isAnchorResolvable(record)) {
-        // [U4] 续回合窗口内 pi transcript 文件被回收：全新 session 直派 + 摘要注入。
-        // 完整 reopen 降级（markReopened 世代推进）只在 idle-message 路径
-        //（resumeOrThrow）发生；本分支不推进世代（markReopened CAS 仅收 idle，
-        // U2 原语契约领地外不可放宽；round 连续保持通知去重键单调，磁盘一致性由
-        // run 应答回填 writeBindingForRecord 保证）——偏差登记见实现单元报告。
-        //
-        // [锚判据收窄] 与 resumeOrThrow 同判据（neverRan = turnCount===0，语义详见
-        // 其注）：首回合 flush 前中止/spawn 失败的 record 按「从未开跑」全新 session
-        // 直派，不注入摘要（「transcript 被回收」表述对从未落盘的文件是误导）；
-        // 跑过多回合后的真实回收（turnCount≥1，跨重启 fold 恢复）仍走摘要注入。
-        //
-        // [U3] zcode 锚不进本降级：库派生预检查对 zcode 系统性误判（app-server 入库
-        // 滞后于 create 应答，分钟级窗 + 部分行永不入库——详见 resumeOrThrow 注），
-        // 误触发会丢 resume 通道。zcode 锚活性由引擎真实 resume 结果承担（失败时
-        // 引擎注入锚失效声明段），此处带锚正常派发。
+      } else if (summaryPrefix === undefined && anchor !== undefined && !isAnchorResolvable(record)) {
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
         freshSession = true;
         if (record.turnCount !== 0) {
           summaryPrefix = this.reopenSummaryFor(record);
@@ -876,8 +861,8 @@ export class ConversationContinuation {
       ...(record.model !== undefined ? { model: record.model } : {}),
       error: `round did not complete: ${reason}`,
       ...(record.lastTurn?.failure !== undefined ? { lastTurnFailure: record.lastTurn.failure } : {}),
-      ...(record.lastTurn?.engineStopReason !== undefined
-        ? { lastTurnStopReason: record.lastTurn.engineStopReason }
+      ...(record.lastTurn?.stopReason !== undefined
+        ? { lastTurnStopReason: record.lastTurn.stopReason }
         : {}),
       startedAt: record.startedAt,
       endedAt: Date.now(),
@@ -931,8 +916,8 @@ export class ConversationContinuation {
     // 恢复（内存侧无递增写点）——真实「transcript 被回收」（跑过多回合后重启再续聊）
     // turnCount≥1 仍走完整 reopen 降级。
     const neverRan = record.turnCount === 0;
-    if (anchor !== undefined && anchor.engine === "pi" && !isAnchorResolvable(record) && !neverRan) {
-      // 摘要快照先于 markReopened（后者 round 归零——摘要须反映重开前的历史回合数）。
+    if (anchor !== undefined && !isAnchorResolvable(record) && !neverRan) {
+      
       const summary = buildReopenSummaryPrompt({
         id: record.id,
         task: record.task,
@@ -958,12 +943,9 @@ export class ConversationContinuation {
         );
       }
     }
-    // [modeless 波1·升级路径删除] chatMode 置位格消亡——「模式」不是 record 状态。
-    // 引擎能力轴的 message 资格检查保留（与 record 无关：pi native / zcode cold
-    // 均可续；unsupported 引擎硬拒 + fork/重派指引，防续聊行为悬空）。
-    if (!this.host.engineSupportsConversation(record)) {
-      throw engineConversationMessageUnsupportedError(resolveEngineRouteId(record, record.id));
-    }
+    
+    
+    
     if (!tryEnterRunning(record)) {
       // 判据刚确认 idle——竞态窗口（close/cancel 抢先翻位）的防御分支。
       throw new Error(

@@ -29,7 +29,8 @@
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { basename } from "node:path";
 
-import { getLogger, toErrorMessage } from "@zhushanwen/subagent-engine-sdk";
+import { getLogger } from "../../core/logger.ts";
+import { toErrorMessage } from "../../core/error-message.ts";
 
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";

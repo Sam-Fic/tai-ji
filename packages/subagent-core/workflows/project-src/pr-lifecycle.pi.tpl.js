@@ -1,15 +1,15 @@
 /* @pi-meta
 name: pr-lifecycle
-description: taiji PR 全链生命周期 workflow（3 个粗 step：prepare → local-verify（全部本地门禁、pre-CI 确定性与修复/评审/简化 agent 归一）→ pr-submit（代码冻结后一次 push 触发唯一一轮 PR CI）），承载 pr-cr-fix skill
-when: zcode 之外的 pi 主 agent 执行 pr-cr-fix skill 的完整 PR 生命周期
+description: taiji PR 全链生命周期 workflow（9 step 门禁与条件评审修复循环，终态停在 push 授权前），承载 pr-cr-fix skill 的开 PR 到 push 授权全流程
+when: pi 主 agent 执行 pr-cr-fix skill 的完整 PR 生命周期
 notFor: 只跑 review+fix 循环不进门禁不开 PR 的场景（用内置 review-fix-loop）与非 taiji 仓库
-phases: ['发起前检查', '本地门禁与修复简化', '一次推送开 PR']
+phases: ['发起前检查', '静态门禁', 'PR 元数据起草与 changeset 复核', '约束加载与覆盖率/度量门禁', '条件评审修复循环', '并行多维审查（4 个一批）', '聚合去重与修复分组', '分组并行修复（3 个一批）', '代码简化', '终局门禁']
 parameters:
   type: object
   properties:
     base:
       type: string
-      description: 审查/门禁基线 ref 名（必填，如目标 dev 分支或 main；git diff base...HEAD 口径，传 ref 名不传 hash）
+      description: 审查/门禁基线 ref 名（git diff base...HEAD；gate 脚本对该值做文本比对，传 ref 名不传 hash），默认 main
     worktree:
       type: string
       description: feat worktree 绝对路径（可选；会话目录已是该 worktree 时可省）
@@ -25,10 +25,7 @@ parameters:
       description: code-simplify 档位：apply（A 档高置信项自动改码并独立 commit）/ report（只产报告不改码），默认 apply
     skipSteps:
       type: string
-      description: 跳过的粗 step id，逗号分隔（人工接管逃生舱；合法值 prepare/local-verify/pr-submit，终态逐项披露；不建议跳过 local-verify；需人工保留 push 断点时传 "pr-submit"）
-    skipCrFix:
-      type: boolean
-      description: 仅跳过 local-verify 内的 cr-fix 子阶段（cr-fix 误报/申述经人工裁决后的重发接管逃生舱；不拆粗 step 粒度）
+      description: 跳过的 step id，逗号分隔（人工接管逃生舱；合法值 preflight/static-gate/pr-meta/pr-submit/constraints/gate-suite/cr-fix/simplify/final-gates，终态逐项披露）
     taskId:
       type: string
       description: 阶段观测任务 id（可选；与 executionId 同时给出才启用观测，缺省零行为差异）
@@ -45,21 +42,20 @@ usage: |
   - 发起：workflow_run 工具，本仓研发流程脚本经 skill 以绝对路径调用（name 传 <目标 worktree 根>/scripts/workflows/pr-lifecycle.js 绝对路径），参数放 args 对象，如
     {"name":"<目标 worktree 根>/scripts/workflows/pr-lifecycle.js","args":{"base":"main","maxRounds":10,"simplifyMode":"apply"}}（不平铺顶层）
   - 发起前披露义务：simplifyMode 默认 apply——code-simplify 的「先报告、确认后改」的人工确认环节被显式覆盖，
-    A 档（行为不变）高置信简化会在 pr-submit 一次 push 前自动改码并独立 commit；用户不接受时传 simplifyMode=report
-  - 终态 return：status=awaiting-push（成功：本地定稿 HEAD 已在 workflow 内 pr-submit 一次 push 到远端并开/更新 PR，
-    含 prUrl/headSha/remoteSynced=true/pushNeeded=false/gates/subStages/sweptFiles/skippedSteps/nextAction——主 agent 3b 无需再 push，
-    直接披露后进合并阶段等 PR CI）或 failed（含 failedStep/failedSubStep/error/failure/subStages/prUrl?/recovery）
+    A 档（行为不变）高置信简化会在 push 授权之前自动改码并独立 commit；用户不接受时传 simplifyMode=report
+  - 终态 return：status=awaiting-push（成功，含 prUrl/terminated/simplify/gates/review/skippedSteps/nextAction）
+    或 failed（含 failedStep/error/recovery）；push 需用户授权，主 agent 披露后请求确认
 */
-// 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
+// 构建产物注记：本文件由 packages/subagent-core/scripts/build-workflows.mjs 生成
 //（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
 // 落点 = 本仓 scripts/workflows/pr-lifecycle.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
-// ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
+// ── $ARGS（平铺字符串）→ args 对象 ──
 // 本层只做承载形态转换（字符串 → 对象/数字/数组）；白名单校验与类型 fail-fast 全部由
 // 公共体参数段接管（单一权威，两平台同一套报错）。_runId 是 pi 引擎注入的内部字段，
 // 不属于业务参数，不进 args。未知键同理交给公共体白名单报错。
 
-// $CTX 双引擎兼容 shim（同 dev-merge-gates 壳；ask 翻译 model 位依赖，旧沙箱无注入）
+// $CTX 兼容 shim（ask 翻译 model 位依赖，旧沙箱无注入）
 const strArg = (v) => (typeof v === "string" ? v.trim() : "");
 const splitList = (v) =>
   Array.isArray(v)
@@ -80,7 +76,6 @@ const args = {}; // 不透传 $ARGS 本体：引擎在其上附带 _runId 内部
   if (raw.reviewers !== undefined && String(strArg(raw.reviewers)) !== "") args.reviewers = splitList(raw.reviewers);
   if (raw.simplifyMode !== undefined) args.simplifyMode = strArg(raw.simplifyMode);
   if (raw.skipSteps !== undefined && String(strArg(raw.skipSteps)) !== "") args.skipSteps = splitList(raw.skipSteps);
-  if (raw.skipCrFix !== undefined) args.skipCrFix = raw.skipCrFix === true || strArg(raw.skipCrFix) === "true";
   if (raw.taskId !== undefined) args.taskId = strArg(raw.taskId);
   if (raw.executionId !== undefined) args.executionId = strArg(raw.executionId);
   if (raw.sampleType !== undefined) args.sampleType = strArg(raw.sampleType);

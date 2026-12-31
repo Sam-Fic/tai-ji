@@ -31,16 +31,6 @@
           "reason": "代码层静态 import boundedPrettySerialize/WorkflowRun/LauncherDeps 等（src/workflow/assembly.ts、src/workflow/commands.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/pi-subagent-cli",
-          "type": "runtime",
-          "reason": "代码层零 import——引擎包安装位：package.json dependencies 声明使引擎发现扫描器（src/host/pi-host.ts engineRoots 根 1「宿主包自身 node_modules」）能从本包 node_modules 枚举到引擎包；缺失时该发现根为空目录，pi 宿主的引擎发现依赖其余两根（<agentDir>/npm/node_modules 与 dev extensions 位）"
-        },
-        {
-          "package": "@zhushanwen/zcode-subagent-cli",
-          "type": "runtime",
-          "reason": "代码层零 import——引擎包安装位（同 pi-subagent-cli 条目：engineRoots 根 1 供引擎发现扫描器枚举）；缺失时 zcode 引擎在 pi 宿主不可发现，依赖其余两根"
-        },
-        {
           "package": "@zhushanwen/session-delivery",
           "type": "package",
           "reason": "代码层静态 import（src/delivery-records-count.ts：createDiskDeliveryStore/countUnsettledRecords/DELIVERY_RECORDS_DIRNAME/deliveryRecordsFileName——close 回执 pending:N 宿主计数端口，v13.1 D1a 波2）；缺失时模块加载失败、close 回执 pending 永缺"
@@ -233,11 +223,6 @@
           "package": "@zhushanwen/state-machine",
           "type": "package",
           "reason": "代码层静态 import defineStateMachine（src/quota-watch/watch-machine.ts top-level import——守望状态机按 ADR 声明式转移表，表外转移被拒），缺失时模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/subagent-engine-sdk",
-          "type": "package",
-          "reason": "代码层静态 import resolveEngineNodeLaunch/hostKindOf（src/quota-watch/arm.ts top-level import——守望 CLI 启动经 node 执行器矩阵，pi 宿主打包态走注入执行器），缺失时模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@taiji/shared",

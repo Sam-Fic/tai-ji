@@ -320,7 +320,7 @@ describe('openZcodeSessionDb 编排入口', () => {
   })
 })
 
-describe('库路径派生视图（SDK 常量同源）', () => {
+describe('库路径派生视图（本包 db-path 常量同源）', () => {
   it('隔离库 = dataDir + ZCODE_ISOLATED_DB_SEGMENTS', () => {
     expect(zcodeIsolatedDbPath('/data-root')).toBe(join('/data-root', 'engines', 'zcode', 'session-db', 'db.sqlite'))
   })

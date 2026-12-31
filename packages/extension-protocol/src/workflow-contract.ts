@@ -140,6 +140,73 @@ export interface WorkflowRunSpec { // oe-exempt:20261221:framework:B1 跨层契�
 }
 
 /** 步骤视图（Step 存储字段 + 步级派生字段）。 */
+
+// ── 静态 DAG 蓝图（scriptSource 一次性解析产物，随 WorkflowRunView.dag 下发）──
+
+/** 未标注 phase 的调用点落入的缺省分区名（分区清单恒不含它；老 run 名称匹配兼容桶）。 */
+export const WORKFLOW_DAG_DEFAULT_PHASE = 'default'
+
+/** 模板名变量段合成标记（字面 U+2026 省略号；解析器产出与展示层剥段共用，禁止两侧手抄第二份）。 */
+export const WORKFLOW_DAG_VAR_MARKER = '${…}'
+
+export type WorkflowDagNodeKind = 'agent' | 'effect' | 'runtime'
+
+export type WorkflowDagPhaseCertainty = 'single' | 'multi' | 'dynamic' | 'unphase'
+
+export interface WorkflowDispatchFrame { // oe-exempt:20261230:framework:跨层契约类型（worker 栈帧坐标，dispatchChain 单源形状）
+  /** 脚本相对行号（1-based，与 acorn loc.line 同基）。 */
+  line: number
+  /** 脚本相对列号（1-based，callee 起始列 = acorn col0 + 1）。 */
+  column: number
+}
+
+export interface WorkflowDagNode { // oe-exempt:20261230:framework:跨层契约类型（静态蓝图节点，core 解析器为定义源，单实现常态）
+  /** 节点 id（`agent-L<行>-C<列>` / `effect-L<行>-C<列>`；'runtime' 派生节点 = `rt-L<行>-C<列>`）。 */
+  id: string
+  kind: WorkflowDagNodeKind
+  /** 模板名（字面段原样 + `${…}` 变量段；非静态表达式整段 `*`）——老 run 名称匹配。 */
+  templateName: string
+  /** 实例匹配正则源（锚定 `^…$`；new RegExp 可编译）——老 run 名称匹配。 */
+  matchPattern: string
+  /** legacy 展示桶：single 时 = 唯一可达 phase；其余态落缺省分区名。 */
+  phase: string
+  /** 调用点行号（1-based，与 dispatchChain 帧同基）。 */
+  line: number
+  /** 调用点列号（1-based，与 dispatchChain 帧同基）。 */
+  col?: number
+  /** 显示名（名字表达式源文本形态：字面量去引号、模板保留原文）。 */
+  label?: string
+  phaseCertainty?: WorkflowDagPhaseCertainty
+  /** 静态可达 phase 字面量集合（按分区序）。 */
+  possiblePhases?: string[]
+}
+
+export type WorkflowDagEdgeKind = 'sequence' | 'conditional' | 'dataflow'
+
+export interface WorkflowDagEdge { // oe-exempt:20261230:framework:跨层契约类型（静态蓝图边，宁缺勿错口径）
+  id: string
+  from: string
+  to: string
+  kind: WorkflowDagEdgeKind
+  /** 条件边触发谓词原文（kind='conditional' 时携带）。 */
+  predicate?: string
+}
+
+export interface WorkflowDagPhase { // oe-exempt:20261230:framework:跨层契约类型（静态分区声明）
+  name: string
+  order: number
+}
+
+/** scriptSource 的静态蓝图（纯 JSON 可序列化；`WorkflowRunView.dag` 载荷，core 解析器为定义源）。 */
+export interface WorkflowStaticDag { // oe-exempt:20261230:framework:跨层契约类型（静态蓝图单源，core 解析器 + renderer 布局双侧消费）
+  nodes: WorkflowDagNode[]
+  edges: WorkflowDagEdge[]
+  phases: WorkflowDagPhase[]
+  /** parallel() 直呼实参子树内调用点节点 id 的分组（语法事实，与 phase 无关）。 */
+  parallelGroups: string[][]
+}
+
+
 export interface WorkflowStepView { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）
   stepIndex: number
   kind: StepKind
@@ -155,6 +222,10 @@ export interface WorkflowStepView { // oe-exempt:20261221:framework:B1 跨层契
   result?: StepOutcomeEnvelope
   spill?: SpillRef
   usage?: TokenCounters
+  /** @type {number[]} */
+  causedBy?: number[]
+  /** worker 栈帧捕获的脚本相对坐标链（内→外；静态蓝图挂接唯一事实源；老日志无此字段）。 */
+  dispatchChain?: WorkflowDispatchFrame[]
   /** 派生（§8.2）：settledAt − startedAt（未落定缺省）。 */
   durationMs?: number
   /** 派生（§8.2）：input + output + (cacheRead?) + (cacheWrite?)（无 usage 缺省）。 */
@@ -217,6 +288,8 @@ export interface WorkflowRunView { // oe-exempt:20261221:framework:B1 跨层契�
   ops: WorkflowRunOps
   /** 派生：Σ 所有 step.settled.usage（含历史 attempt；由事件流重放累计，非扁平 steps 求和）。 */
   usageTotal: TokenCounters
+  /** scriptSource 静态蓝图（解析失败/零节点/无 scriptSource 时缺席——视图回落列表的判据）。 */
+  dag?: WorkflowStaticDag
 }
 
 // ── 领域事件 DTO（8 类；信封无格式版本字段 v，seq 从 1 严格 +1） ──────────────
@@ -257,6 +330,10 @@ export type WorkflowEvent =
       phase?: string
       inputHash: string
       model: ModelSelection
+      /** @type {number[]} */
+      causedBy?: number[]
+      /** worker 栈帧捕获链（内→外；老日志无此字段）。 */
+      dispatchChain?: WorkflowDispatchFrame[]
     })
   | (WorkflowEventEnvelope & {
       type: 'step.bound'

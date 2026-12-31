@@ -170,9 +170,6 @@ ALLOWLIST: dict[str, str] = {
     # 非 session JSONL 本体，pi 唯一写方原则不破）。前置步骤 0b 进程检测 fail-fast
     # 保证运行时无 pi 并发写方。设计锚：extensions/universal/session/docs/reader/
     # 2026-09-10-session-root-discovery-and-env-transparency.md §6.11。
-    # db-isolation W5a 清理工具（dev-0.9.16 侧登记，registry §4 对应条目锚见该侧）：
-    # 残留清单/操作凭证落盘两写点，原行号键 :445/:464 转文件级。
-    "scripts/zcode-session-db-cleanup.mjs": "zcode 会话 db 清理工具：残留清单/操作凭证落盘两写点（原行号键 :445/:464 转文件级）",
     # 登记表 §4 ⑳（session-archive D1，ADR-0153）：归档域写点——压缩体/簿记（archive/
     # 树内）+ unarchive 解压 tmp+rename 中间态（写时 pi 已终止、原路径主文件不存在，
     # 互斥不变量 1）；fixture 构造器写点全在 mkdtemp tmp 树。
@@ -207,7 +204,6 @@ ALLOWLIST: dict[str, str] = {
     "scripts/usage-ledger/probe-source-grouping.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-torn-tail.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-stats-rows.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
-    "scripts/usage-ledger/probe-zcode-rowid.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/static-error-visible.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     # 登记表 §4 ㉕（frontend-incremental 真机验收 fixture）：dev 实例数据目录内全新合成
     # 会话 jsonl（resolveDevInstance 派生 dev 树，非 prod；写前无并发写方——pi 尚未见过
@@ -246,10 +242,6 @@ ALLOWLIST: dict[str, str] = {
 # ---------------------------------------------------------------------------
 ALLOWLIST_STMT_PATTERNS: dict[str, tuple[re.Pattern, ...]] = {
     # writeAtomic 内唯一写调用（fsMod.writeFileSync(tmp, content) 形态）
-    # 残留清单/操作凭证两写点（fs.writeFileSync(...) 同形态）
-    "scripts/zcode-session-db-cleanup.mjs": (
-        re.compile(r"\bfs\.writeFileSync\s*\("),
-    ),
     # 登记表 §4 ⑳（session-archive D1）：归档域写点——压缩体/解压 tmp+rename 与簿记
     # 原子写的已评审形态（writeFileSync(tmp…) 与 writeFileSync(簿记/fixture 构造…)）。
     "packages/runtime/src/services/archive/archive-service.ts": (

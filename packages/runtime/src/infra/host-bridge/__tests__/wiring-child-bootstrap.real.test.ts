@@ -64,6 +64,7 @@ describe('Host Bridge wiring (bootstrap + child bootstrap)', () => {
     runtime = createHostBridgeRuntime({
       dataDir,
       resolveSessionIdOf: () => 'main-session-1',
+      onSubagentRawStdout: () => {},
     })
   })
 

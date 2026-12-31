@@ -131,6 +131,12 @@ describe('method contract map', () => {
     }
     // host.issue_child_bootstrap 是 pi → runtime（pi 调 runtime 签发子票据，runtime wiring 注册）
     expect(HOST_BRIDGE_METHOD_POLICIES['host.issue_child_bootstrap'].direction).toBe('pi-to-runtime')
+    expect(HOST_BRIDGE_METHOD_POLICIES['subagent.raw_stdout']).toEqual({
+      direction: 'pi-to-runtime',
+      allow: 'any',
+      feature: 'commands',
+    })
+    expect(PI_TO_RUNTIME_METHODS).toContain('subagent.raw_stdout')
   })
 
   it('exposes no feature without a method referencing it', () => {

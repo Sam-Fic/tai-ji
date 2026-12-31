@@ -35,7 +35,6 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { readRuntimeLogs, type FauxStep } from './launch-app-real'
 
@@ -168,10 +167,6 @@ export function survivorSteps(model: string, streamText: string, extraSteps: Fau
 
 /** 轮询节奏常量（日志/文件轮询间隔） */
 const LOG_POLL_INTERVAL_MS = 500
-/** 引擎执行树死亡级联（stdin EOF → control 断连 → kill-on-disconnect）的宽限上界 */
-const ENGINE_TREE_GONE_TIMEOUT_MS = 15_000
-/** 引擎执行树归零核对间隔 */
-const TREE_POLL_INTERVAL_MS = 1000
 
 /** 轮询 readFn 产物直到 matcher 命中，返回命中行；超时返回 null（断言由调用方继续） */
 export async function waitForLogLine(
@@ -192,63 +187,4 @@ export async function waitForLogLine(
 /** runtime 日志按行谓词匹配（D8-a/D8-b/kill 串的读取口；路径 = readRuntimeLogs） */
 export function runtimeLogLines(dataDir: string): string[] {
   return readRuntimeLogs(dataDir).split('\n')
-}
-
-// ── 进程面（孤儿检查 / 引擎 pid 稳定性） ──────────────────────────────
-
-/** ps 单行最小字段集 */
-interface PsEntry {
-  pid: number
-  command: string
-}
-
-function psEntries(): PsEntry[] {
-  const out = execFileSync('ps', ['-Ao', 'pid=', '-o', 'command='], { encoding: 'utf8' })
-  return out.split('\n').flatMap((line) => {
-    const m = /^\s*(\d+)\s+(.+)$/.exec(line)
-    if (m === null) return []
-    return [{ pid: Number(m[1]), command: m[2] }]
-  })
-}
-
-/** 引擎执行树 marker（含子进程；孤儿子集都是这两族，见文件头 marker 说明） */
-const ENGINE_TREE_MARKERS = ['pi-subagent-cli.mjs', 'resources/pi/'] as const
-
-function pidsMatching(markers: readonly string[]): number[] {
-  // 排除宿主同跑实例：marker 是通用串（resources/pi/ / pi-subagent-cli.mjs），
-  // 同机其他 taiji 实例的引擎执行树进程同样命中，全局 ps 扫描凭 marker 无法区分。
-  // 判属锚点 = binary/cli 载体路径（REPO_ROOT）：被测实例全部引擎进程都从本 worktree
-  // 的 resources 加载（electron dist spawn 的 pi binary / cli 全在本仓下），
-  // argv 必含 REPO_ROOT；兄弟 worktree dev 实例与打包版 TaiJi.app 的载体路径都在别处。
-  // 不能凭 session-dir / 数据目录特征判属——数据目录走 env 不走 argv，两类外来实例
-  // 都实测出现过 argv 无 --session-dir 且无 ~/.taiji 提法的形态（兄弟 dev 的 rpc pi
-  // 曾因此落入「不含 ~/.taiji 兜底」误报孤儿，2026-09-19 终态确认实证，活态污染
-  // 3→6→8 个）；--append-system-prompt
-  // 等参数值也可能恰好落在本机 tmp 根下，任意 tmp 提法匹配同样不可靠。
-  return psEntries()
-    .filter((e) => markers.some((mk) => e.command.includes(mk)))
-    .filter((e) => e.command.includes(REPO_ROOT))
-    .map((e) => e.pid)
-    .sort((a, b) => a - b)
-}
-
-/** 引擎 CLI 进程 pid 集（D2b 稳定性断言范围：reload 前后同一集合 = 单例未被 dispose 重建） */
-export function engineCliPids(): number[] {
-  return pidsMatching(['pi-subagent-cli.mjs'])
-}
-
-/** 引擎执行树全量 pid（派发后采集 = 基线；清理后归零核对 = 无孤儿） */
-export function engineTreePids(): number[] {
-  return pidsMatching(ENGINE_TREE_MARKERS)
-}
-
-/** 轮询引擎执行树 pid 归零（相对基线；宽限给 stdin EOF → control 断连 → kill 级联留时） */
-export async function waitForEngineTreeGone(baselinePids: number[], timeoutMs = ENGINE_TREE_GONE_TIMEOUT_MS): Promise<number[]> {
-  const deadline = Date.now() + timeoutMs
-  let remaining = engineTreePids().filter((pid) => baselinePids.includes(pid))
-  while (remaining.length > 0 && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, TREE_POLL_INTERVAL_MS))
-    remaining = engineTreePids().filter((pid) => baselinePids.includes(pid))
-  }
-  return remaining
 }

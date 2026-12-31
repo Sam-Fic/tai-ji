@@ -86,7 +86,7 @@ export interface SessionImportSource {
 3. **实现 source 模块**（`packages/runtime/src/services/session/import-foo/`）：
    - `normalize.ts`（若源 id 含 `_` 或其他非法字符）：归一化幂等键 + 后置条件校验（§5-I2 完整规格）。
    - `converter.ts`：**纯函数**（输入源行集，输出 pi JSONL 行流）——不碰 IO，测试可用 fixture 直接喂。
-   - `sqlite-access.ts` / `file-access.ts`（按源形态）：只读访问层。sqlite 用 `node:sqlite` 只读 + 动态 import 经变量间接（esbuild CJS 会把字面量 `import("node:sqlite")` 规约成裸名 → ERR_MODULE_NOT_FOUND，参考 `packages/zcode-subagent-cli/src/reader.ts` 的 [HISTORICAL] 注释）。
+   - `sqlite-access.ts` / `file-access.ts`（按源形态）：只读访问层。sqlite 用 `node:sqlite` 只读 + 动态 import 经变量间接（esbuild CJS 会把字面量 `import("node:sqlite")` 规约成裸名 → ERR_MODULE_NOT_FOUND，参考 `packages/zcode-session-source/src/reader.ts` 的 [HISTORICAL] 注释）。
    - `index.ts`：组装 `SessionImportSource` 实现。
 4. **组合根注册**（`packages/runtime/src/index.ts`）：source 表加一项。
 5. **GUI**（`ImportSessionDialog.vue` + `useImportSession.ts`）：来源选择视图加一个选项卡（i18n zh/en 同步 `locales/*/importSession.ts`）；阶段二界面零改动（ImportCandidate 两源同构）。若源不支持换根，隐藏「选择其他目录」按钮。
@@ -124,7 +124,7 @@ session(id sess_<uuid>, directory, title NOT NULL, task_type, time_created/time_
 - 消息语义：一条 assistant message = 完整多步执行段（多个 step 循环）；转换按 `step-finish` 边界切分为多条 pi assistant entry
 - 候选范围：`task_type` 取 `interactive/fork/selection_side_chat`，排除 `subagent_child`（内部子任务噪音）
 - 索引齐备：`message_session_sequence_idx`、`part_session_idx`、`session_task_type_idx`——按会话取数、按类型筛会话毫秒级
-- 已知坑：①`packages/zcode-subagent-cli/src/reader.ts` 的 `toolFromPart` 兼容 state 双形态——内嵌 JSON 对象为主（0.16.5+ 宿主库全量形态）、旧 JSON 字符串回归兼容、两形态均非法时降级 state=undefined（status 落 `'unknown'`）；新增源的 tool part 解析按此三段优先链处理。②zcode `finish` 有 10 种取值，pi `StopReason` 是封闭枚举——需完备映射表（保底 `stop`，渲染链零消费安全）；③zcode `cost` 是 number，pi `Usage.cost` 是对象（映射到 `cost.total`）。④`tool` part 的 `state.metadata.serialization` 带 `{truncated, originalBytes, returnedBytes, budgetStrategy, artifactPath?}`——`truncated:true` 时 `state.output` 是截断版，全文在 zcode 私有 artifact 目录（不可搬运，计保真损失降级）
+- 已知坑：①`packages/zcode-session-source/src/` 工具 part 解析兼容 state 双形态——内嵌 JSON 对象为主（0.16.5+ 宿主库全量形态）、旧 JSON 字符串回归兼容、两形态均非法时降级 state=undefined（status 落 `'unknown'`）；新增源的 tool part 解析按此三段优先链处理。②zcode `finish` 有 10 种取值，pi `StopReason` 是封闭枚举——需完备映射表（保底 `stop`，渲染链零消费安全）；③zcode `cost` 是 number，pi `Usage.cost` 是对象（映射到 `cost.total`）。④`tool` part 的 `state.metadata.serialization` 带 `{truncated, originalBytes, returnedBytes, budgetStrategy, artifactPath?}`——`truncated:true` 时 `state.output` 是截断版，全文在 zcode 私有 artifact 目录（不可搬运，计保真损失降级）
 
 ### 6.1 消息语义层：可见性判据四字段（新增源前必读）
 

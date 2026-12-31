@@ -213,7 +213,7 @@ describe("case-r3-04: pending-hold 会话条目投影门", () => {
       notifyComplete,
       notifyRecord: vi.fn(),
       killStaleChild: async () => {},
-      engineSupportsConversation: () => true,
+
       resumeClosedRecord: vi.fn(),
       reopenRecord: () => false,
       startTurn: vi.fn(),

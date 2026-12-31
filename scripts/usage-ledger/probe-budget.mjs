@@ -4,6 +4,8 @@
  *
  * 顺带采集 rebuild 耗时与内存（D2 论据 A2/A6 的持续验证）。
  */
+import { makeProbeCheck } from './probe-check.mjs'
+const { check, failures: failuresCount } = makeProbeCheck()
 import { mkdtempSync, mkdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,8 +35,6 @@ const avgEventBytes = bytes / (rows.length - 1) // owner 是分摊项，按事�
 const projected100x = avgEventBytes * 5_376_500
 const avgB = Math.round(avgEventBytes)
 
-let failures = 0
-const check = (n, c, d) => { if (!c) { console.log(`FAIL ${n} ${d ?? ''}`); failures++ } else console.log(`ok   ${n}`) }
 check('平均每条事件记录 ≤200B（悲观上限）', avgEventBytes <= 200, `got ${avgB}B`)
 check('100× 投影 ≤1GB', projected100x <= 1024 ** 3, `got ${(projected100x / 1024 ** 3).toFixed(2)}GB`)
 
@@ -46,5 +46,5 @@ const heap = process.memoryUsage().heapUsed / 1024 ** 2
 console.log(`avgEventBytes=${avgB} projected100x=${(projected100x / 1024 ** 3).toFixed(2)}GB rebuildMs=${rebuildMs.toFixed(0)} heapMB=${heap.toFixed(0)}`)
 check('rebuild 吞吐在预算内（≤5s for 1.5k 行远低于）', rebuildMs < 5000, `got ${rebuildMs}ms`)
 
-console.log(failures === 0 ? 'budget-ok' : `FAILURES=${failures}`)
-process.exit(failures === 0 ? 0 : 1)
+console.log(failuresCount() === 0 ? 'budget-ok' : `FAILURES=${failuresCount()}`)
+process.exit(failuresCount() === 0 ? 0 : 1)

@@ -50,6 +50,7 @@ export type {
   BridgeCallContext,
   MethodPolicy,
   PiToRuntimeMethod,
+  SubagentRawStdoutPayload,
 } from './methods'
 
 export {

@@ -33,13 +33,11 @@ const BASE = resolve(process.cwd(), ROOT_FLAG >= 0 ? ARGS[ROOT_FLAG + 1] : ".");
  */
 const SCAN_ROOTS = [
   "packages/subagent-core/src",
-  "packages/subagent-engine-sdk/src",
   "extensions/universal/subagent-workflow/src",
 ].map((p) => join(BASE, p));
 
 const ALLOWED = new Map([
   ["packages/subagent-core/src/shared/global-slots.ts", "@zhushanwen/subagent-core."],
-  ["packages/subagent-engine-sdk/src/global-slots.ts", "@zhushanwen/subagent-engine-sdk."],
 ]);
 
 const LITERAL_RE = /Symbol\.for\(\s*"([^"]*)"\s*,?\s*\)/g;
@@ -84,7 +82,7 @@ for (const root of SCAN_ROOTS) {
         if (allowedPrefix === undefined) {
           violations.push(
             `${rel}:${index + 1} 槽键字面量散落在声明文件之外（"${literal}"）——` +
-            `改用 Symbol.for(GLOBAL_SLOT_KEYS.<槽名>) / Symbol.for(ENGINE_SDK_SLOT_KEYS.<槽名>)`,
+            `改用 Symbol.for(GLOBAL_SLOT_KEYS.<槽名>)`,
           );
         }
       }
@@ -123,9 +121,9 @@ if (violations.length > 0) {
   for (const v of violations) console.error(`  - ${v}`);
   console.error(
     "[global-slot-keys] 单一声明处 = packages/subagent-core/src/shared/global-slots.ts" +
-    "（core + 壳侧托管槽）与 packages/subagent-engine-sdk/src/global-slots.ts（SDK 自有槽）",
+    "（core + 壳侧托管槽）",
   );
   process.exit(1);
 }
-console.log(`[global-slot-keys] OK：${seen.size} 个槽键全部集中在两处声明文件，前缀与唯一性合规`);
+console.log(`[global-slot-keys] OK：${seen.size} 个槽键全部集中在单处声明文件，前缀与唯一性合规`);
 process.exit(0);

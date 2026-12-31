@@ -14,11 +14,13 @@ import {
   HOST_BRIDGE_ENDPOINT_FAMILY,
   encodeBootstrapArg,
   type BridgeBootstrapPayload,
+  type SubagentRawStdoutPayload,
 } from '@zhushanwen/extension-protocol/host-bridge'
 import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 import { HostBridgeServer, type BridgeCallIdentity } from './server'
 import { MethodRouter, type MethodRegistration } from './method-router'
 import { PrincipalRegistry, type Binding } from './principal-registry'
+import { parseSubagentRawStdoutPayload } from '../pi/raw-stdout-payload.js'
 
 /** 主 pi 目标的最小结构面（RpcClient 天然满足；测试可注入替身）。 */
 export type BootstrapTarget = {
@@ -32,12 +34,13 @@ export type HostBridgeRuntimeDeps = {
   /** 动态会话 id 解析（rekey / switch_session 后自动反映） */
   resolveSessionIdOf: (target: BootstrapTarget) => string | undefined
   onLog?: (msg: string, detail?: Record<string, unknown>) => void
+  onSubagentRawStdout: (sessionId: string, payload: SubagentRawStdoutPayload) => void
 }
 
 export type HostBridgeRuntime = {
   server: HostBridgeServer
   /** 断连收尸回调注入点（MF-5：组合根接 dialogQueue.cancelByOrigin；undefined = 未接线） */
-  setConnectionClosedHandler(handler: (processInstanceId: string, kind: 'main' | 'subagent') => void): void
+  setConnectionClosedHandler(handler: (processInstanceId: string, kind: 'main' | 'subagent', binding?: Binding) => void): void
   router: MethodRouter
   start(): Promise<void>
   stop(): Promise<void>
@@ -58,6 +61,32 @@ export type HostBridgeRuntime = {
   ): Promise<unknown>
 }
 
+export function registerSubagentRawStdoutBridgeMethod(
+  router: MethodRouter,
+  onRawStdout: (sessionId: string, payload: SubagentRawStdoutPayload) => void,
+): void {
+  router.register('subagent.raw_stdout', {
+    policy: { allow: 'any', feature: 'commands' },
+    handle: (params, ctx) => {
+      const payload = parseSubagentRawStdoutPayload(params)
+      if (payload === undefined) {
+        throw Object.assign(new Error('subagent.raw_stdout requires { subagentId: non-empty string, lines: string[] }'), {
+          code: 'invalid_params',
+        })
+      }
+      // 子代理桥连接归属 root 主会话；主桥连接取连接绑定的当前 sessionId
+      const sessionId = ctx.principal.kind === 'subagent' ? ctx.principal.rootSessionId : ctx.ownerSessionId
+      if (sessionId === '') {
+        throw Object.assign(new Error('subagent.raw_stdout session is not bound yet'), { code: 'not_authorized' })
+      }
+      // 数据帧（有行）与降级标记帧（degraded:true，恒空行）都投递 hub；纯空行数据帧仍过滤。
+      if (payload.lines.length > 0 || payload.degraded === true) onRawStdout(sessionId, payload)
+      return { ok: true }
+    },
+  })
+}
+
+
 export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridgeRuntime {
   const address = getIpcEndpoint().addressFor(deps.dataDir, HOST_BRIDGE_ENDPOINT_FAMILY)
   const registry = new PrincipalRegistry(address)
@@ -65,7 +94,7 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
   const mainOfTarget = new WeakMap<BootstrapTarget, string>()
   const mainTargets = new Map<string, BootstrapTarget>()
   const log = deps.onLog ?? (() => {})
-  let connectionClosedHandler: ((processInstanceId: string, kind: 'main' | 'subagent') => void) | undefined
+  let connectionClosedHandler: ((processInstanceId: string, kind: 'main' | 'subagent', binding?: Binding) => void) | undefined
 
   const resolveIdentity = (binding: Binding): BridgeCallIdentity => {
     if (binding.kind === 'main') {
@@ -100,7 +129,7 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
       })
     },
     onLog: (msg, detail) => log(msg, detail),
-    onConnectionClosed: (processInstanceId, kind) => connectionClosedHandler?.(processInstanceId, kind),
+    onConnectionClosed: (processInstanceId, kind, binding) => connectionClosedHandler?.(processInstanceId, kind, binding),
   })
 
   // 父主体为下一代签发独立票据（host.issue_child_bootstrap）：root 归属从认证主体继承，
@@ -126,6 +155,8 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
       })
     },
   })
+
+  registerSubagentRawStdoutBridgeMethod(router, deps.onSubagentRawStdout)
 
   async function attachMain(target: BootstrapTarget): Promise<string> {
     const existing = mainOfTarget.get(target)
@@ -157,7 +188,7 @@ export function createHostBridgeRuntime(deps: HostBridgeRuntimeDeps): HostBridge
   return {
     server,
     router,
-    setConnectionClosedHandler(handler: (processInstanceId: string, kind: 'main' | 'subagent') => void): void {
+    setConnectionClosedHandler(handler: (processInstanceId: string, kind: 'main' | 'subagent', binding?: Binding) => void): void {
       connectionClosedHandler = handler
     },
     async start(): Promise<void> {

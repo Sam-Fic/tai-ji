@@ -58,6 +58,19 @@ export type BridgeCallContext = {
   features: readonly HostBridgeFeature[]
 }
 
+export interface SubagentRawStdoutPayload {
+  subagentId: string
+  lines: string[]
+
+  /**
+   * 上游降级标记帧：true = 发送链已丢批（积压超限 / 桥断连期间送达失败），本帧 lines
+   * 恒为空。读侧（runtime tee）据此置 degraded，drawer 回落 snapshot/reload——丢批
+   * 不静默缺内容。正常数据帧不带该字段；标记帧与数据帧同通道同序（标记先于后续
+   * 数据帧送达），sticky 补发由发送侧 sender 负责。
+   */
+  degraded?: boolean
+}
+
 export type MethodPolicy = {
   /**
    * 通信方向（MF-9）：`pi-to-runtime` = 入站方法（runtime MethodRouter 注册消费）；
@@ -103,6 +116,7 @@ export const HOST_BRIDGE_METHOD_POLICIES: Readonly<Record<HostBridgeMethod, Meth
   'session.watch': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
   'session.set_model': { direction: 'pi-to-runtime', allow: 'main', feature: 'session-manager' },
   'message.manage': { direction: 'pi-to-runtime', allow: 'any', feature: 'session-manager' },
+  'subagent.raw_stdout': { direction: 'pi-to-runtime', allow: 'any', feature: 'commands' },
   // ── 命令式控制（runtime → pi 反向方法；pi 侧注册面 = host-bridge registerMethod +
   // 各扩展 deferred providers；runtime MethodRouter 对这些方法拒绝注册）──
   'system_prompt.get_current': { direction: 'runtime-to-pi', allow: 'main', feature: 'commands' },

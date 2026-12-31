@@ -12,12 +12,22 @@
 
 import { vi } from "vitest";
 
-import { DEFAULT_ENGINE_ID } from "../../engine/registry.ts";
-import type { EnginePort, EngineRunResult } from "../../engine/port.ts";
-import type { AgentOutcome } from "../../engine/types.ts";
 import { createSubagentState } from "../../persistence/subagent-execution.ts";
+import type { AgentOutcome } from "../../pi/types.ts";
 import type { SubagentResult, SubagentState } from "../../domain/subagent-model.ts";
-import type { ExecutionNestingContext } from "../../engine/common/nesting-guard.ts";
+import type { ExecutionNestingContext } from "../../pi/process/nesting-guard.ts";
+import { FakeRunnerPort } from "./fake-runner-port.ts";
+import type { SpawnRunParams, SpawnRunCallbacks, SpawnRunResult } from "../../pi/runner/spawn-runner.ts";
+
+
+// workflow harness 形态：run 即落定（原 mock engine.run 立即 resolve 语义）。
+class AutoSettleRunnerPort extends FakeRunnerPort {
+  override run(params: SpawnRunParams, callbacks: SpawnRunCallbacks): Promise<SpawnRunResult> {
+    const promise = super.run(params, callbacks);
+    for (const captured of this.runs) captured.settle();
+    return promise;
+  }
+}
 import type { NotifyHost } from "../../notify/notify-host.ts";
 import type { ResolvedIdentity } from "../../service/subagent-access.ts";
 import type { StreamSink } from "../../assembly/stream-sink.ts";
@@ -52,14 +62,8 @@ export function makeDispatchPendingHarness() {
     agentConfig: undefined,
     resolved: { model: undefined, thinkingLevel: undefined },
   };
-  const outcome: AgentOutcome = { engineId: DEFAULT_ENGINE_ID, content: "done" };
-  const engineRunResult = { handle: { data: { sessionRef: "sess-1" } }, outcome } as unknown as EngineRunResult;
-  const engine = {
-    id: DEFAULT_ENGINE_ID,
-    capabilities: () => ({}),
-    run: vi.fn(async () => engineRunResult),
-  } as unknown as EnginePort;
-
+  const outcome: AgentOutcome = { content: "done" };
+  const runnerPort = new AutoSettleRunnerPort();
   const record = makeWorkflowRecord("sa-pending-it");
 
   const emitPendingRegister = vi.fn();
@@ -69,17 +73,19 @@ export function makeDispatchPendingHarness() {
     assertReady: () => {},
     getExecNesting: () => ({ depth: 0 }) as unknown as ExecutionNestingContext,
     getModelService: () =>
-      ({ assertGlobalConfigReadable: () => {}, getAgentConfig: () => undefined, getGlobalConfig: () => ({ defaultEngine: "pi" }) }) as unknown as ModelConfigService,
-    resolveChatEnginePort: () => engine,
+      ({ getAgentConfig: () => undefined }) as unknown as ModelConfigService,
+    getRunnerPort: () => runnerPort,
+    getUiRequestHandler: () => undefined,
+    getHostBridgeCallbacks: () => ({}),
+    getSendRawStdout: () => undefined,
     resolveIdentity: vi.fn(async () => identity),
-    resolveIdentityForEngine: vi.fn(() => identity),
-    // [U5] async：await 首条事件落盘 promise（真实链 register 落盘完成后才返子代理）。
+    
     createRegisteredRecord: async () => record,
     peekMemberMemory: () => undefined,
     getNotifyHost: () => notifyHost,
     getStreamSink: () => null,
     getUiObservability: () => ({ getMode: () => "tui" }) as UiRequestObservability,
-    getMainSessionId: () => null,
+    getMainSessionId: () => "root-sess",
     acquirePoolOrFinalize: vi.fn(async () => undefined),
     outcomeToAgentResult: vi.fn((): SubagentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
     settleOneShotTurn: vi.fn(async () => {}),

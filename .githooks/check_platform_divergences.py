@@ -29,6 +29,10 @@ import sys
 # (文件相对路径或 glob, 模式名) → 理由。模式名见 PATTERNS。
 PLATFORM_SITE_ALLOWLIST = {
     # ── 单一事实源（收敛后的合法实现，ADR-0200）──
+    ("packages/subagent-core/src/execution/pi/runner/pi-invocation.ts", "process-platform"):
+        "runner 的 PATH 目录拆分（pi 可执行文件 PATH 探测）：PATH 环境值的分隔符是 OS 约定事实（win32 分号 / POSIX 冒号），非 UI 行为分支；runner 在打包 pi（Bun）宿主进程内运行，无能力位通道（ADR-0200 只覆盖窗口外壳）",
+    ("packages/subagent-core/src/execution/pi/runner/pi-invocation.ts", "platform-literal"):
+        "同上（pi-invocation）：pi 可执行探测的平台字面量（darwin/win32/linux 二进制名与路径判据）是分发/运行时事实，与 spawn-args 同族（进程/环境层），非 UI 分支",
     ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "detect-platform"):
         "全仓唯一平台判定实现（UA），能力经 shared deriveChromeCapabilities 派生",
     ("packages/shared/src/platform-capabilities.ts", "platform-kind"):
@@ -224,12 +228,14 @@ PLATFORM_SITE_ALLOWLIST = {
         "路径推导平台适配（既有域）",
     ("packages/extension-protocol/src/background-task-process.ts", "process-platform"):
         "后台任务进程管理平台分支（既有域）",
-    ("packages/subagent-core/src/execution/engine/client/*", "process-platform"):
-        "引擎进程管理平台分支（既有域）",
-    ("packages/zcode-subagent-cli/src/*", "process-platform"):
-        "zcode 引擎 spawn 平台分支（既有域）",
-    ("packages/subagent-engine-sdk/src/*", "process-platform"):
-        "引擎 SDK spawn 平台分支（既有域）",
+    ("packages/subagent-core/src/execution/pi/process/*", "process-platform"):
+        "pi 子进程 spawn/回收平台分支（既有域）",
+    ("packages/subagent-core/src/execution/pi/process/*", "platform-literal"):
+        "pi 子进程平台分支内 win32 字面量同一分支构造",
+    ("extensions/shared/ext-kit/src/node-executor.ts", "process-platform"):
+        "ext-kit node-executor win32 .cmd 入口识别",
+    ("extensions/shared/ext-kit/src/node-executor.ts", "platform-literal"):
+        "同上站点：win32 字面量与 process.platform 同一分支构造",
     ("packages/runtime/src/services/background-task/*", "process-platform"):
         "runtime 后台任务平台分支（既有域）",
     ("packages/runtime/src/services/skill-registry.ts", "process-platform"):

@@ -34,7 +34,7 @@
  * （探针硬约束：追加式非替换式，原文保留无信息丢失——§3.3.12 改写落盘约束）。
  */
 
-import type { AssertMutuallyAssignable, FailureCause } from '@zhushanwen/subagent-engine-sdk'
+import type { AssertMutuallyAssignable, FailureCause } from './subagent.js'
 import type { FailureCauseClass } from './subagent.js'
 import { isPlainRecord } from './record-guards'
 

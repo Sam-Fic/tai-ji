@@ -46,7 +46,6 @@
       "packages/runtime/src/services/session/cold-session-terminal.ts",
       "packages/runtime/src/services/session/create-idempotency.ts",
       "packages/runtime/src/services/session/edit-resend-orchestrator.ts",
-      "packages/runtime/src/services/session/engine-roots.ts",
       "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
       "packages/runtime/src/services/session/event-interpreter-compaction.ts",
       "packages/runtime/src/services/session/event-interpreter-file-changes.ts",
@@ -168,7 +167,6 @@
     "packages/runtime/src/services/__tests__/provider-store.part2.real.test.ts",
     "packages/runtime/src/services/__tests__/provider-store.real.test.ts",
     "packages/runtime/src/services/__tests__/replicated-state.test.ts",
-    "packages/runtime/src/services/__tests__/services-bundle.real.test.ts",
     "packages/runtime/src/services/__tests__/services-misc.real.test.ts",
     "packages/runtime/src/services/scanners/__tests__/scan-pi-sessions.test.ts",
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
@@ -177,7 +175,6 @@
     "packages/runtime/src/services/session/__tests__/prompt-template.real.test.ts",
     "packages/runtime/src/services/session/__tests__/prompt-template.test.ts",
     "packages/runtime/src/services/session/__tests__/session-delivery.outbox.real.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-delivery.part2.test.ts",
     "packages/runtime/src/services/session/__tests__/session-delivery.real.test.ts",
     "packages/runtime/src/services/session/__tests__/session-delivery.test.ts",
     "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts",
@@ -240,9 +237,6 @@
     ],
     "packages/runtime/src/services/__tests__/provider-store.real.test.ts": [
       "import"
-    ],
-    "packages/runtime/src/services/__tests__/services-bundle.real.test.ts": [
-      "provider"
     ],
     "packages/runtime/src/services/__tests__/services-misc.real.test.ts": [
       "import"

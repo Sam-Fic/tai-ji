@@ -16,7 +16,6 @@ import type { SubagentLastTurnView } from "../assembly/types.ts";
 
 /** shared wire 契约键集样例（satisfies 编译锚——shared 侧收窄/改名即本文件编译红）。 */
 const SHARED_LAST_TURN_SAMPLE = {
-  engineStopReason: "stop",
   failure: { class: "provider", kind: "rate_limited", retryable: true, raw: "429" },
   promptDisposition: "handled",
   result: "round reply",
@@ -28,7 +27,6 @@ const SHARED_LAST_TURN_SAMPLE = {
 
 /** core list 读模型键集样例（satisfies 编译锚——core 侧收窄/改名即本文件编译红）。 */
 const CORE_LAST_TURN_SAMPLE = {
-  engineStopReason: "stop",
   failure: { class: "provider", kind: "rate_limited", retryable: true, raw: "429" },
   promptDisposition: "handled",
   result: "round reply",

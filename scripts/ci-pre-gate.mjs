@@ -41,7 +41,6 @@ export const EXTRA_TYPECHECKS = [
   { ciKey: 'typecheck-packages::TypeCheck - main (electron)', item: { label: 'typecheck:electron-main', ...pnpmFilter('@taiji/electron', 'typecheck:main') } },
   { ciKey: 'typecheck-packages::TypeCheck - holder (electron)', item: { label: 'typecheck:electron-holder', ...pnpmFilter('@taiji/electron', 'typecheck:holder') } },
   { ciKey: 'typecheck-packages::TypeCheck - extension-protocol', item: { label: 'typecheck:extension-protocol', ...pnpmFilter('@zhushanwen/extension-protocol', 'typecheck') } },
-  { ciKey: 'typecheck-packages::TypeCheck - subagent-engine-sdk', item: { label: 'typecheck:subagent-engine-sdk', ...pnpmFilter('@zhushanwen/subagent-engine-sdk', 'typecheck') } },
   { ciKey: 'typecheck-packages::TypeCheck - subagent-core', item: { label: 'typecheck:subagent-core', ...pnpmFilter('@zhushanwen/subagent-core', 'typecheck') } },
 ]
 
@@ -55,17 +54,6 @@ export const INVARIANT_GUARDS = [
   { ciKey: 'invariants::Path whitelist check', cmd: pyCmd('.githooks/check_path_whitelist.py') },
   { ciKey: 'invariants::Runtime bundle static checks (noExternal parity + CJS bans)', cmd: { label: 'validate-runtime-bundle --static-only', cmd: 'bash', args: ['scripts/validate-runtime-bundle.sh', '--static-only'] } },
   { ciKey: 'invariants::pi semantics registry guard (G1)', cmd: nodeCmd('scripts/check-pi-semantics.mjs') },
-  {
-    ciKey: 'invariants::Engine package boundary guards (W9)',
-    cmd: {
-      label: 'engine-boundary 组',
-      steps: [
-        nodeCmd('.githooks/check-engine-sdk-boundary.mjs'),
-        nodeCmd('scripts/check-engine-package-boundary.mjs'),
-        nodeCmd('packages/subagent-core/scripts/check-engine-spawn-guard.mjs'),
-      ],
-    },
-  },
   { ciKey: 'invariants::pi sync derived anchors guard', cmd: nodeCmd('scripts/check-pi-sync.mjs') },
   { ciKey: 'invariants::Model reference drift guard (D8)', cmd: nodeCmd('scripts/check-model-references.mjs') },
   { ciKey: 'invariants::Thinking diff probe (G3)', cmd: nodeCmd('scripts/diff-probe-thinking.mjs') },
@@ -99,7 +87,6 @@ export const INVARIANT_GUARDS = [
   },
   { ciKey: 'invariants::Test suite wiring reconciliation', cmd: nodeCmd('scripts/check-test-suite-wiring.mjs') },
   { ciKey: 'invariants::Hook script antipattern guard (G3)', cmd: pyCmd('.githooks/check_hook_exitcode_antipattern.py') },
-  { ciKey: 'invariants::review-fix-loop dual-implementation parity guard', cmd: nodeCmd('scripts/check-rfl-parity.mjs') },
   { ciKey: 'invariants::History read-model anti-regression guard (RL1)', cmd: nodeCmd('scripts/check-history-read-model.mjs') },
 ]
 
@@ -110,8 +97,7 @@ export const INVARIANT_GUARDS = [
 export const PUBLISH_SURFACE_KEY = 'invariants::Publish surface guard (C-proc-11)'
 const DIST_BUILD_PACKAGES = [
   '@zhushanwen/state-machine', '@zhushanwen/extension-protocol', '@zhushanwen/session-delivery',
-  '@zhushanwen/subagent-core', '@zhushanwen/pi-rpc', '@zhushanwen/subagent-engine-sdk',
-  '@zhushanwen/pi-subagent-cli', '@zhushanwen/zcode-subagent-cli', '@zhushanwen/session-core',
+  '@zhushanwen/subagent-core', '@zhushanwen/pi-rpc', '@zhushanwen/session-core',
   '@zhushanwen/zcode-session-source',
 ]
 

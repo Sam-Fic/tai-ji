@@ -10,7 +10,7 @@
  *   事件 / 无实体，设计 D13）；脚本从未调用 phase 时该键缺席。
  */
 
-import type { StepOutcomeEnvelope } from "../domain/types.ts";
+import type { StepOutcomeEnvelope, WorkflowDispatchFrame } from "../domain/types.ts";
 
 /** $CTX 精确字段（脚本冻结上下文；时间与身份事实都由首帧固定，替代时钟通道）。 */
 export type WorkerScriptContext = {
@@ -28,8 +28,8 @@ export type WorkerScriptContext = {
  * 等待 worker 回执或挂死的派发（见 worker-host.ts abort 契约）。
  */
 export type WorkerOutbound =
-  | { type: "call"; callId: number; kind: "agent"; opts: unknown; phase?: string }
-  | { type: "call"; callId: number; kind: "effect"; name: string; input: unknown; phase?: string }
+  | { type: "call"; callId: number; kind: "agent"; opts: unknown; phase?: string; causedByCallIds?: number[]; dispatchChain?: WorkflowDispatchFrame[] }
+  | { type: "call"; callId: number; kind: "effect"; name: string; input: unknown; phase?: string; causedByCallIds?: number[]; dispatchChain?: WorkflowDispatchFrame[] }
   | { type: "phase"; name: string }
   | { type: "log"; level: "log" | "warn" | "error"; message: string }
   | { type: "return"; value: unknown }

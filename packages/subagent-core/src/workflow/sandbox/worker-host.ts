@@ -1,50 +1,33 @@
-/**
- * workflow worker 宿主句柄（B3 G3-3）。
- *
- * 职责边界：只管 worker_threads 线程生命周期与协议帧转发——启动、出站校验转发、
- * postCallResult、abort、dispose、退出事实上报。不做任何领域语义：不解释 return /
- * error 的含义、不派生 step / seq / replay / effect 注册表、不 import domain apply /
- * engine（这些归 B4 引擎）。不设任何时间窗判死（ADR-0190）：worker 退出只由
- * error / exit 事件的事实驱动上报。
- *
- * abort 契约（在途 call 结算由 host 负责，不依赖 worker 回执）：abort(reason) 向
- * worker 发 abort 帧并把 host 置为 aborting，然后对每个「已收到 call 帧且尚未被
- * postCallResult 结算」的 callId 各发一帧 `call-aborted`（WorkerOutbound 的 host 合成
- * 成员），信封为 { ok:false, error:{ code:"aborted", message: reason } }——即使下游
- * 派发挂死，调用方也能立即结算。abort 之后迟到的 call 帧同样立即以该帧结算而不进入
- * 在途集合；postCallResult 在 aborting 后被忽略（worker 侧已自行以 aborted 结算）。
- *
- * dispose 契约：幂等（同一 promise，重复调用返回同一引用）；只 terminate 一次；不设
- * 等待超时；等 worker.terminate() 的 promise 落定后确保 onExit 恰好上报一次；
- * dispose 调用后不再向 onMessage 投递任何消息。
- */
+
 
 import { Worker } from "node:worker_threads";
 
-import type { StepOutcomeEnvelope } from "../domain/types.ts";
+import type { StepOutcomeEnvelope, WorkflowDispatchFrame } from "../domain/types.ts";
 import { buildWorkerScript, type WorkerPayload } from "./worker-script-builder.ts";
 import type { WorkerOutbound } from "./worker-protocol.ts";
 
-/** Worker 退出信息（exitCode = 线程退出码；error = 线程级异常载荷，通常先于 exit 触发）。 */
+
 export type WorkerExitInfo = {
   exitCode: number;
-  /** 线程级 error 载荷（脚本语法错误 / 异步未捕获异常等）；无 error 事件退出时缺席。 */
+  
   error?: string;
 };
 
 export interface WorkflowWorkerHostDeps { // oe-exempt:20261221:framework:B3 宿主接线契约（跨层消费类型，单实现常态）
   payload: WorkerPayload;
-  /** 出站帧消费点（校验后的协议帧 + abort 合成的 call-aborted 帧）。 */
+  
   onMessage(message: WorkerOutbound): void;
-  /** 退出事实消费点（恰好一次）。 */
+  
   onExit(info: WorkerExitInfo): void;
-  /** 生成源码注入缝（测试可替换；缺省 buildWorkerScript）。 */
+  
   buildSource?: (payload: WorkerPayload) => string;
-  /** workerData 覆盖缝（缺省 { args, ctx }；仅测试注入用）。 */
+  
   workerData?: unknown;
+  
+  log?: (level: "warn" | "error", message: string, meta?: Record<string, unknown>) => void;
 }
 
-/** 沙箱 worker 句柄。生命周期：start() → 消息泵 → abort() / dispose()。 */
+
 export class WorkflowWorkerHost {
   private readonly deps: WorkflowWorkerHostDeps;
   private readonly source: string;
@@ -62,12 +45,12 @@ export class WorkflowWorkerHost {
     this.source = (deps.buildSource ?? buildWorkerScript)(deps.payload);
   }
 
-  /** 是否已退出（exit 事件已上报，或被 dispose 收束）。 */
+  
   get isExited(): boolean {
     return this.exited;
   }
 
-  /** 启动 worker（幂等：重复调用无副作用；dispose 后不再启动）。 */
+  
   start(): void {
     if (this.worker !== undefined || this.suppressMessages) return;
     const payload = this.deps.payload;
@@ -77,7 +60,7 @@ export class WorkflowWorkerHost {
     this.worker = worker;
     worker.on("message", (raw: unknown) => {
       if (this.suppressMessages || this.exited) return;
-      const message = asWorkerOutbound(raw);
+      const message = asWorkerOutbound(raw, this.deps.log);
       if (message === undefined) return;
       if (message.type === "call") {
         this.handleWorkerCall(message);
@@ -94,14 +77,14 @@ export class WorkflowWorkerHost {
     });
   }
 
-  /** 回发步骤结果（call-result 入站帧）。 */
+  
   postCallResult(callId: number, envelope: StepOutcomeEnvelope): void {
     if (this.suppressMessages || this.exited || this.aborting) return;
     this.pendingCallIds.delete(callId);
     this.worker?.postMessage({ type: "call-result", callId, envelope });
   }
 
-  /** 中止：向 worker 发 abort 帧，并把 host 追踪的在途 call 逐个以 aborted 结算。 */
+  
   abort(reason: string): void {
     if (this.aborting || this.exited || this.suppressMessages) return;
     this.aborting = true;
@@ -112,8 +95,8 @@ export class WorkflowWorkerHost {
       try {
         worker.postMessage({ type: "abort", reason: message });
       } catch (error) {
-        // best-effort：线程已不可达（已退出 / 端口关闭）时 abort 帧无处可送——把投递失败
-        // 原因记入 threadError 让随后的 onExit 仍带诊断，在途 call 仍在下方逐个结算。
+        
+        
         if (this.threadError === undefined) {
           this.threadError = error instanceof Error ? error.message : String(error);
         }
@@ -126,7 +109,7 @@ export class WorkflowWorkerHost {
     }
   }
 
-  /** 释放：幂等、terminate 一次、不设超时；dispose 后不再 onMessage。 */
+  
   dispose(): Promise<void> {
     if (this.disposePromise !== undefined) return this.disposePromise;
     this.suppressMessages = true;
@@ -144,7 +127,7 @@ export class WorkflowWorkerHost {
     return this.disposePromise;
   }
 
-  /** 追踪 call 帧：aborting 后迟到帧立即以 aborted 结算，其余入在途集合后转发。 */
+  
   private handleWorkerCall(frame: Extract<WorkerOutbound, { type: "call" }>): void {
     if (this.aborting) {
       const reason = this.abortReason === undefined ? "aborted" : this.abortReason;
@@ -155,7 +138,7 @@ export class WorkflowWorkerHost {
     this.deps.onMessage(frame);
   }
 
-  /** 退出上报闸门：onExit 恰好一次。 */
+  
   private finishExit(exitCode: number): void {
     if (this.exited) return;
     this.exited = true;
@@ -169,13 +152,13 @@ function abortedEnvelope(reason: string): StepOutcomeEnvelope {
   return { ok: false, error: { code: "aborted", message: reason } };
 }
 
-/** 出站帧形态守卫（非协议形态静默丢弃；不截断 / 不改写字段内容）。 */
-function asWorkerOutbound(raw: unknown): WorkerOutbound | undefined {
+
+function asWorkerOutbound(raw: unknown, log: WorkflowWorkerHostDeps["log"]): WorkerOutbound | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const record = raw as Record<string, unknown>;
   switch (record.type) {
     case "call":
-      return asCallFrame(record);
+      return asCallFrame(record, log);
     case "phase":
       return typeof record.name === "string" ? { type: "phase", name: record.name } : undefined;
     case "log":
@@ -198,16 +181,49 @@ function asWorkerOutbound(raw: unknown): WorkerOutbound | undefined {
   }
 }
 
-function asCallFrame(record: Record<string, unknown>): WorkerOutbound | undefined {
-  if (typeof record.callId !== "number" || !Number.isInteger(record.callId)) return undefined;
+/** 帧可选字段（phase / causedByCallIds / dispatchChain）——畸形整字段丢弃并补 warn。 */
+type CallFrameExtras = {
+  phase?: string;
+  causedByCallIds?: number[];
+  dispatchChain?: WorkflowDispatchFrame[];
+};
+
+function resolveCallFrameExtras(record: Record<string, unknown>, log: WorkflowWorkerHostDeps["log"]): CallFrameExtras {
   const phase = typeof record.phase === "string" ? record.phase : undefined;
+  const causedByCallIds = asCausalCallIds(record.causedByCallIds);
+  if (record.causedByCallIds !== undefined && causedByCallIds === undefined) {
+    log?.("warn", "workflow worker frame causedByCallIds malformed — field dropped", {
+      callId: record.callId,
+    });
+  }
+  const dispatchChain = asDispatchChain(record.dispatchChain);
+  if (record.dispatchChain !== undefined && dispatchChain === undefined) {
+    log?.("warn", "workflow worker frame dispatchChain malformed — field dropped", {
+      callId: record.callId,
+    });
+  }
+  return { phase, causedByCallIds, dispatchChain };
+}
+
+/** extras → 条件展开的帧可选字段（undefined 不产键）。 */
+function callFrameOptionalFields(extras: CallFrameExtras): CallFrameExtras {
+  return {
+    ...(extras.phase !== undefined ? { phase: extras.phase } : {}),
+    ...(extras.causedByCallIds !== undefined ? { causedByCallIds: extras.causedByCallIds } : {}),
+    ...(extras.dispatchChain !== undefined ? { dispatchChain: extras.dispatchChain } : {}),
+  };
+}
+
+function asCallFrame(record: Record<string, unknown>, log: WorkflowWorkerHostDeps["log"]): WorkerOutbound | undefined {
+  if (typeof record.callId !== "number" || !Number.isInteger(record.callId)) return undefined;
+  const extras = resolveCallFrameExtras(record, log);
   if (record.kind === "agent") {
     return {
       type: "call",
       callId: record.callId,
       kind: "agent",
       opts: record.opts,
-      ...(phase !== undefined ? { phase } : {}),
+      ...callFrameOptionalFields(extras),
     };
   }
   if (record.kind === "effect") {
@@ -218,8 +234,31 @@ function asCallFrame(record: Record<string, unknown>): WorkerOutbound | undefine
       kind: "effect",
       name: record.name,
       input: record.input,
-      ...(phase !== undefined ? { phase } : {}),
+      ...callFrameOptionalFields(extras),
     };
   }
   return undefined;
+}
+
+function asCausalCallIds(value: unknown): number[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (!value.every((id) => typeof id === "number" && Number.isInteger(id) && id >= 0)) return undefined;
+  return [...value];
+}
+
+/**
+ * dispatchChain 帧校验：数组、每项 { line, column } 均为 ≥1 整数（脚本相对 1-based
+ * 坐标）。畸形整字段丢弃（调用方补 warn）——静默放行半畸形链会让挂接坐标错位。
+ */
+function asDispatchChain(value: unknown): WorkflowDispatchFrame[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const frames: WorkflowDispatchFrame[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const record = item as Record<string, unknown>;
+    if (!Number.isInteger(record.line) || (record.line as number) < 1) return undefined;
+    if (!Number.isInteger(record.column) || (record.column as number) < 1) return undefined;
+    frames.push({ line: record.line as number, column: record.column as number });
+  }
+  return frames;
 }

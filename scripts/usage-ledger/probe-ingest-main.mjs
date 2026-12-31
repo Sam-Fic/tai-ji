@@ -22,11 +22,12 @@ write(1000)
 const { ingestSync } = await import('../../packages/runtime/src/services/usage/usage-ingest-service.ts')
 const storeMod = await import('../../packages/runtime/src/services/usage/usage-ledger-store.ts')
 const { aggregateAnalysis } = await import('../../packages/core/src/domain/usage/usage-analysis-math.ts')
+const { USAGE_SOURCES } = await import('../../packages/shared/src/usage-ledger.ts')
 let failures = 0
 const check = (n, c, d) => { if (!c) { console.log(`FAIL ${n} ${d ?? ''}`); failures++ } else console.log(`ok   ${n}`) }
 const totalInput = async () => {
   const all = (await storeMod.readLedger(undefined)).records
-  const agg = aggregateAnalysis(all, { rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] })
+  const agg = aggregateAnalysis(all, { rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: [...USAGE_SOURCES] })
   return agg.totals.input
 }
 

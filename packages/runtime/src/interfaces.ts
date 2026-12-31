@@ -54,7 +54,6 @@ import type {
   ProviderInstancesCorruption,
   ProviderModelRefreshReply,
 } from '@taiji/shared'
-import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 import type { SaveAppConfigResult } from './services/app-config-store.js'
 import type { AggregationRoutesReadResult } from './services/provider-config-helper.js'
 import type { DirScopes } from './services/skill-dir-config.js'
@@ -277,24 +276,6 @@ export interface ISessionService {
    * 词表）。同步内存读（SubagentTee 三元组单次读出，构造性一致无锁）。
    */
   getSubagentStreamState(sessionId: string, subagentId: string): ServerMessageMap['session.getSubagentStreamState']
-  /**
-   * [U7] 子代理引擎配置视图（engines.json 动态引擎列表 + config.json defaultEngine 合成）。
-   * 纯磁盘读取，不依赖 pi 进程活跃；engines.json 缺失/损坏时 engines 兜底 ['pi']。
-   */
-  getSubagentEngineConfig(): Promise<SubagentEngineConfigView>
-  /**
-   * [U7] 设置全局默认子代理引擎（读改写 config.json defaultEngine，保留其他字段，
-   * tmp+rename 原子写）。engineId 不在 engines.json 清单内时 throw（防写坏配置）。
-   * 生效时机：新 session（extension 在 session_start 读 config——与模型配置同节奏）。
-   */
-  setSubagentDefaultEngine(engineId: string): Promise<void>
-  /**
-   * engine-provider-unification D5：设置 per-engine 默认模型偏好（读改写 config.json
-   * engineDefaults 键，与 setSubagentDefaultEngine 同锁原子写）。modelRef 不在该引擎
-   * 模型清单内时 throw（防写坏配置）。生效时机：下次派发（派发时点直读，活跃 session
-   * 保存即生效——设计 D6）。
-   */
-  setSubagentEngineDefaultModel(engineId: string, modelRef: string): Promise<void>
   /**
    * 获取 session 的 plan 模式状态派生视图（plan 模式重设计 D1⑥ 冷路径，session.getPlanState
    * RPC 后端）。纯磁盘读取（主 session JSONL 最后一条 plan-state entry → scanPlanStateEntries
@@ -839,8 +820,7 @@ export interface IAuthService {
   /**
    * 启动 OAuth login（异步执行）。无 oauthConfig / 已有进行中 flow → started:false + error。
    * onAuthenticated（可选）：flow 成功把凭据写入 auth.json（并广播 auth.success）后回调——
-   * 凭据域变更的联动消费方（如 zcode provider 镜像同步）经此事件驱动重跑，禁止时间轮询
-   * （事实驱动，ADR-0122）。
+   * 凭据域变更的联动消费方经此事件驱动重跑，禁止时间轮询（事实驱动，ADR-0122）。
    */
   login(providerId: string, onAuthenticated?: () => void): { started: boolean; error?: string }
   /** 中止进行中 flow。幂等：无 flow 返回 cancelled:false。 */

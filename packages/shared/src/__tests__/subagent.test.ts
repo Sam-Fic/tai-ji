@@ -49,7 +49,6 @@ describe('Subagent.lastTurn wire 契约（u-foundation F4——字段存在性 +
     // 类型层验证：lastTurn?: SubagentLastTurn 在 Subagent 上（编译期承载，
     // 运行时构造一次完整载荷证明形状可满足）。
     const lastTurn: SubagentLastTurn = {
-      engineStopReason: 'error',
       failure: {
         class: 'provider',
         kind: 'rate_limited',
@@ -75,7 +74,6 @@ describe('Subagent.lastTurn wire 契约（u-foundation F4——字段存在性 +
     }
     // wire 往返保真（跨进程载荷逐字序列化）。
     const wire = JSON.parse(JSON.stringify(record)) as Subagent
-    expect(wire.lastTurn?.engineStopReason).toBe('error')
     expect(wire.lastTurn?.failure?.class).toBe('provider')
     expect(wire.lastTurn?.failure?.kind).toBe('rate_limited')
   })
@@ -98,9 +96,8 @@ describe('Subagent.lastTurn wire 契约（u-foundation F4——字段存在性 +
     expect(isRedOf(providerFailure)).toBe(true)
   })
 
-  it('被接管轮形态：engineStopReason 无值 + promptDisposition=handled + 无 failure（§3.3.1 第三形态的契约承载）', () => {
+  it('被接管轮形态：promptDisposition=handled + 无 failure（§3.3.1 第三形态的契约承载）', () => {
     const takenOver: SubagentLastTurn = { promptDisposition: 'handled', result: '' }
-    expect(takenOver.engineStopReason).toBeUndefined()
     expect(takenOver.failure).toBeUndefined()
     expect(takenOver.promptDisposition).toBe('handled')
   })

@@ -28,9 +28,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync, unlinkSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { readJsonFileSync } from '../../utils/json-store.js'
 import { isEnoent } from '../../utils/errors.js'
 import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type {
@@ -39,45 +37,24 @@ import type {
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
-import { isPlainRecord, isSubagentRunning } from '@taiji/shared'
+import { isSubagentRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；旧 workflow-record 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
   getSubagentRecordsDir,
-  readGlobalConfig,
 } from '@zhushanwen/subagent-core'
 import { scanPlanStateEntries, INACTIVE_PLAN_STATE_VIEW } from './plan-state-extractor.js'
 // 悬停详情卡消息计数（通道 2）：流式计数会话 JSONL 的用户+助手消息条数
 import { countSessionMessagesInFile } from './session-message-count.js'
-// PLAN_STATE_CUSTOM_TYPE canonical = extension-protocol legacy-entries（D-B4-1 从 shared
-// constants 迁出——plan-state entry 契约与 legacy 读取同域单源；包依赖，与下方 engines
-// 契约同引法）
-import type { SubagentEngineConfigView, SubagentEnginesFile, SubagentEngineModelInfo } from '@zhushanwen/extension-protocol'
-// engine-provider-unification D5 + engine-ref-translation D3：zcode 模型清单派生（u1-sync，
-// 真实 provider_config.json ∪ taiji 同步副本 ∪ 内建目录 account: 直通家族，任一源不可读按空集继续）
-import { deriveZcodeEngineModels, locateZcodeBuiltinCatalogSync, type ZcodeModelListPaths } from '../zcode-provider-sync.js'
-import { SUBAGENTS_ENGINES_FILENAME, PLAN_STATE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
-// paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
-// Node 端从子路径 import
 import { getDataDir } from '@taiji/shared/paths'
 // session 存储树根公式（subagent 会话 jsonl 路径穿越守卫锚；零 env 纯公式模块，
 // dataDir 由本进程 getDataDir() 提供）
 import { getSessionStoreDir } from '@taiji/shared/session-store-paths'
-// zcode 同步副本段常量单源（SDK zcode-db-paths.ts）——与引擎读侧（zcode-subagent-cli
-// preparer 解析链）同源 import；SDK 是跨包契约根，不违 C-ext-13 的「runtime 不 import
-// 引擎包」红线（control-server.ts 同款先例）
-import { ZCODE_PI_SYNCED_PROVIDER_CONFIG_SEGMENTS } from '@zhushanwen/subagent-engine-sdk'
 import type { IProcessManager, IPiEngine } from '../ports/pi-engine.js'
 import { getHistoryFromFilePath, type HistoryFileReadResult } from '../session-history.js'
 import { extractSubagentsFromSessionFile } from './subagent-extractor.js'
-import {
-  extractRecordEngine,
-  readEngineSubagentHistory,
-  readPiSessionLatestModelChange,
-  DEFAULT_SUBAGENT_ENGINE,
-} from './subagent-engine-history.js'
-import type { SessionModelChangeEntry } from './subagent-engine-history.js'
+import { extractLatestModelChangeFromJsonl } from '../../infra/pi/session-model-tail-read.js'
 import { scanRecordFamilyEntriesFromSessionFile, scanRecordFamilyInSegments } from './session-file-extraction.js'
 // 覆盖查询定位锚透传形态（N+1 全目录扫描修复：调用方一次解析、链内透传）
 import type { SessionMetaRef } from './model-override-query.js'
@@ -85,20 +62,18 @@ import { SessionEventProjection } from './events-projection.js'
 // [event-push-channel] 运行日志事件推送消费方注册（constructor 内 setLogReportSink）
 import { setLogReportSink } from './log-report-router.js'
 import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
-import { getConfigDir, getPiAgentDir } from '../../infra/pi/pi-paths.js'
+import { PLAN_STATE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { getConfigDir } from '../../infra/pi/pi-paths.js'
 // [U2 路径解析单点直查 D5] 单文件直查原语：header 惰性读（parseSessionHeader 只读
 // 首行）+ sessionMetaCache 按 id 反查（零 IO 内存遍历，定位消费只需要 id/cwd/path
 // 三个 mtime 不变字段——不走七项元数据全提取管线，SI6 处置）
 import { parseSessionHeader } from '../../infra/pi/session-file-utils.js'
 import { findCachedSessionFileById } from '../../infra/pi/session-file-locator.js'
 import { logger } from '../../infra/logger.js'
-import { discoverAndRegisterEngines, engineConversationCapable } from '@zhushanwen/subagent-core/engine/engine-discovery-scan'
 import { getSubagentMessageResultsDir } from '@zhushanwen/subagent-core'
 import { isStrictlyUnder } from '../../utils/path-utils.js'
 import type { ISessionStore } from '../ports/session.js'
 import { toErrorMessage } from '../../utils/errors.js'
-import { withFileLockSync } from '../../utils/file-lock.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEntryNotFoundError } from './trace-sync.js'
 import { LateBoundSkillSource, SkillInjector } from './skill-injector.js'
 import { publishSkillNotices } from './skill-notice-publisher.js'
@@ -319,25 +294,6 @@ export interface SessionRecordsDeps {
    */
   notifyCountsChanged?(sessionId: string): void
   /**
-   * [W4] 冷启动引擎发现回退（engines.json 缺失/损坏时）。缺省 = core 发现器三级
-   * 扫描（L1 env TAIJI_AGENT_ENGINE_ROOTS / 宿主根 / L2 node 解析 / L3 config.json），
-   * 与派发同源（设计 §3.4 派生视图表「冷启动回退源单源化」）。测试注入 fake 隔离
-   * 宿主 node_modules 的真实引擎包（零命中断言需要确定性空环境）。
-   *
-   * [W8] deprecated 死键 getExtensionPaths 已随构造点同批删除（本文件字段 +
-   * session-service.ts 装配点）——W4 登记的保留期结束。
-   */
-  discoverEngines?(): string[]
-  /**
-   * engine-provider-unification D5：zcode 模型清单派生源路径（真实 provider_config.json
-   * 与 taiji 同步副本——deriveZcodeEngineModels 消费）。缺省 = 真实 ~/.zcode/v2/
-   * provider_config.json + <dataDir>/engines/zcode/pi-synced-provider-config.json
-   * （副本段常量单源 = SDK zcode-db-paths.ts ZCODE_PI_SYNCED_PROVIDER_CONFIG_SEGMENTS，
-   * 与 zcode-subagent-cli preparer 解析链同源 import——SDK 契约根，不违 C-ext-13）。
-   * 测试注入隔离真实 ~/.zcode 树（缺省会读到宿主真实配置，断言不可控）。
-   */
-  zcodeModelListPaths?: ZcodeModelListPaths
-  /**
    * [U3 同步预算 D3] 查询通道核对段的同步预算字节阈值（超阈值增量与截断整建转异步）。
    * 缺省 = QUERY_SYNC_BUDGET_BYTES（生产常量）；测试注入小阈值即可用 KB 级 fixture
    * 构造超预算形态（单测缩数据量判据——不构造 MB 级文件）。
@@ -364,30 +320,6 @@ export interface SessionRecordsDeps {
   }
 }
 
-/** JSON 落盘缩进（全仓 JSON_INDENT = 2 约定）。 */
-const JSON_INDENT = 2
-
-/**
- * config.json 写锁参数覆盖（仅测试用）。生产保持 file-lock.ts 默认值
- * （stale 30s / 重试间隔 25ms / 预算 1s），与 pi-settings-store / rename-session-config
- * 同协议。
- *
-/** config.json RMW 的统一取锁入口（引擎配置两个 setter 共用）。 */
-function withConfigLock<T>(configPath: string, fn: () => T): T {
-  return withFileLockSync(configPath, fn)
-}
-
-/**
- * config.json 锁内读取（引擎配置两 RMW 方法共用的读半段）：无文件 / 坏 JSON /
- * 非对象形态（合法 JSON 但标量/数组——JSON.parse 不抛错，后续属性赋值会炸）一律
- * 归 {} 新建基底——「坏 JSON → 新建」语义的完整覆盖（setSubagentDefaultEngine
- * docstring 先例；非对象形态属实现遗漏，D5 单元补齐）。
- */
-function readConfigJsonForRmw(configPath: string): Record<string, unknown> {
-  const read = readJsonFileSync(configPath)
-  return read.kind === 'ok' && isPlainRecord(read.value) ? read.value : {}
-}
-
 /**
  * [enhanceSubagentDetails 拆分] 子代理级覆盖状态判据：workflow origin 成员跳过
  * （其覆盖作用域 = 所属 run，归 run 级查询分发，见
@@ -403,14 +335,9 @@ function recordModelOverride(
   return query.getRecordOverride(sessionId, record.subagentId, resolved)
 }
 
-/**
- * [enhanceSubagentDetails 拆分] 最近生效值判据：仅 pi 引擎成员派生（源 = 成员 pi
- * session 文件 model_change 尾条目，实际执行事实权威）；非 pi 成员 / 文件不存在 /
- * 无条目按无值（未发生热切 = 无分叉态，字段本无消费场景）。
- */
-function recordRecentEffectiveModel(record: Subagent): SessionModelChangeEntry | undefined {
-  if (extractRecordEngine(record) !== DEFAULT_SUBAGENT_ENGINE || record.sessionFile === null) return undefined
-  return readPiSessionLatestModelChange(record.sessionFile)
+function recordRecentEffectiveModel(record: Subagent): { provider: string; modelId: string } | undefined {
+  if (record.sessionFile === null) return undefined
+  return extractLatestModelChangeFromJsonl(record.sessionFile)
 }
 
 /**
@@ -1306,13 +1233,10 @@ export class SessionRecords {
   ): Subagent {
     const override = recordModelOverride(sessionId, query, record, resolved)
     const recent = recordRecentEffectiveModel(record)
-    ensureEngineRegistryForProjection()
-    const chatCapable = engineConversationCapable(extractRecordEngine(record))
     return {
       ...record,
       ...(override !== undefined ? { modelOverride: override } : {}),
       ...(recent !== undefined ? { recentEffectiveModel: recent } : {}),
-      chatCapable,
     }
   }
 
@@ -1455,6 +1379,26 @@ export class SessionRecords {
   }
 
   /**
+   * 子代理 canonical model 同步查询（内存投影，供 subagent-stream tee 逐帧求值；纯内存零 IO）。
+   * 优先取事件 fold 的 modelOverride.ref（`${provider}/${modelId}`）或 record 已增强的
+   * modelOverride.model，否则取投影初始 record.model；投影未拉或记录缺失返回 undefined，
+   * 消费侧（quota-call-monitor）对 undefined 自然跳过。实时值随事件 fold 即时更新，
+   * 完整终态视图仍由 session.subagents/reload 拉齐。
+   */
+  getSubagentModel(sessionId: string, subagentId: string): string | undefined {
+    const cache = this.recordEntriesCaches.get(sessionId)
+    if (cache === undefined) return undefined
+    const foldOverride = cache.projection?.sources.recordFolds.get(subagentId)?.modelOverride
+    if (foldOverride !== undefined) return `${foldOverride.ref.provider}/${foldOverride.ref.modelId}`
+    const record = cache.subagents.get(subagentId)
+    if (record === undefined) return undefined
+    if (record.modelOverride !== undefined && record.modelOverride.model.trim() !== '') {
+      return record.modelOverride.model
+    }
+    return record.model
+  }
+
+  /**
    * 指定 run 下精确 slug 集合是否有运行中子代理（无绑定 subagentId 时的保守兜底；调用方仅传
    * 未截断的短 slug，本方法不匹配 agent 类型名、不按 stepIndex 匹配）。无缓存分区返回 false，
    * 不触发扫描不拉取。
@@ -1528,14 +1472,6 @@ export class SessionRecords {
     const record = subagents.find((s) => s.subagentId === subagentId)
     if (!record) return { messages: [], truncated: false }
 
-    // P5 分协议路由：非 pi 引擎（record.engine 字段路由，缺省 pi）走 extractor 的
-    // 三级降级读取链（①引擎原生 reader ②事件流 ③outcome-only）。pi 的现有直读链
-    // 零变化（A1 守护）
-    const engine = extractRecordEngine(record)
-    if (engine !== DEFAULT_SUBAGENT_ENGINE) {
-      return { messages: await readEngineSubagentHistory(record, getDataDir()), truncated: false }
-    }
-
     if (!record.sessionFile) return { messages: [], truncated: false }
 
     // 路径穿越校验：sessionFile 必须严格落在 session 存储树（<dataDir>/ext-sessions/，
@@ -1550,155 +1486,6 @@ export class SessionRecords {
     // 直读 subagent JSONL，复用 getHistoryFromFilePath 转换链路（parseJsonl + filter + convertHistory）。
     // subagent JSONL 格式与主 session 一致（pi SessionManager._persist 写入）。
     return getHistoryFromFilePath(record.sessionFile, this.deps.sessionStore)
-  }
-
-  /**
-   * [U7] 子代理引擎配置视图：engines.json（extension 权威写入的动态引擎列表）+
-   * config.json defaultEngine/engineDefaults（extension ModelConfigService 读同一文件）。
-   * 纯磁盘读取，Settings 冷启动（无活跃 session）也可用。
-   *
-   * engine-provider-unification D5 扩展：reply 增 engineModels（per-engine 可选模型
-   * 清单——目前仅 zcode 有派生源，deriveZcodeEngineModels 双源回落内建：副本存在 →
-   * 副本派生；副本缺失 → 回落真实 ~/.zcode/v2/provider_config.json）与 engineDefaults
-   *（per-engine 默认模型偏好）。config.json 读取改经 readGlobalConfig（u5 sanitize
-   * 单源——engineDefaults 条目级清洗内建；缺失/坏 JSON 缺省语义与旧手读形态一致：
-   * defaultEngine 缺省 'pi'、engineDefaults 缺省空表）。
-   *
-   * 回退链（[W4] 冷启动回退源单源化，设计 §3.4 派生视图表）：engines.json 缺失/损坏
-   * → **runtime 自身三级发现**（discoverEngines 回退，与派发同源）。不保留静态 JSON
-   * 兜底（H5 后扩展包 taiji.subagentEngines 声明已废弃）：零命中返回空清单——
-   * 静态声明列出的 id 无 bin 可执行，会造成「能选不能跑」，与「不可用引擎不进清单」
-   * 派生视图规则冲突；GUI 按既有语义对清单外派发给 engine_not_found + 安装指引。
-   */
-  async getSubagentEngineConfig(): Promise<SubagentEngineConfigView> {
-    const subagentsDir = join(getPiAgentDir(), 'subagents')
-    let engines: string[] | undefined
-    try {
-      const raw = readFileSync(join(subagentsDir, SUBAGENTS_ENGINES_FILENAME), 'utf8')
-      const parsed = JSON.parse(raw) as Partial<SubagentEnginesFile>
-      if (Array.isArray(parsed.engines) && parsed.engines.every((e) => typeof e === 'string') && parsed.engines.length > 0) {
-        engines = parsed.engines
-      }
-    } catch (e) {
-      // 缺失/损坏 → runtime 自身发现回退
-      console.warn(`[session-service] read engines.json failed, falling back to runtime discovery: ${toErrorMessage(e)}`)
-    }
-    if (engines === undefined) {
-      engines = this.readDiscoveredEnginesFallback()
-    }
-    // config.json 经 readGlobalConfig 三态读取（defaultEngine/engineDefaults 同一次读取，
-    // sanitize 单源）；absent（无配置文件，首次安装常态）/failed（坏 JSON，readGlobalConfig
-    // 侧已落 warn）均取缺省——与旧手读 catch 容错语义一致
-    const read = readGlobalConfig(getPiAgentDir())
-    const defaultEngine = read.status === 'ok' && read.config.defaultEngine !== undefined
-      ? read.config.defaultEngine
-      : 'pi'
-    const engineDefaults = read.status === 'ok' && read.config.engineDefaults !== undefined
-      ? read.config.engineDefaults
-      : {}
-    // zcode 模型清单：每次调用现派生（拉为主，无缓存）；ZcodeEngineModelEntry 与
-    // SubagentEngineModelInfo 字段一致（id/name），结构兼容直传
-    const engineModels: Record<string, SubagentEngineModelInfo[]> = {
-      zcode: deriveZcodeEngineModels(this.zcodeModelListPaths()),
-    }
-    return { engines, defaultEngine, engineModels, engineDefaults }
-  }
-
-  /**
-   * zcode 模型清单派生路径（deps 注入优先，缺省同源拼装）。
-   */
-  private zcodeModelListPaths(): ZcodeModelListPaths {
-    return this.deps.zcodeModelListPaths ?? {
-      realProviderConfigPath: join(homedir(), '.zcode', 'v2', 'provider_config.json'),
-      syncedCopyPath: join(getDataDir(), ...ZCODE_PI_SYNCED_PROVIDER_CONFIG_SEGMENTS),
-      builtinCatalogPath: locateZcodeBuiltinCatalogSync(),
-    }
-  }
-
-  /**
-   * [W4] 冷启动发现回退：runtime 自身三级发现（core 发现器），清单 = 已发现且可执行
-   * 的引擎 id（发现即装载进注册表——W8 宿主接线后 runtime 派发同源消费）。失败或
-   * 零命中返回空清单（无静态 JSON 兜底，§3.4 派生视图表）。
-   */
-  private readDiscoveredEnginesFallback(): string[] {
-    const discover = this.deps.discoverEngines ?? defaultRuntimeEngineDiscovery
-    try {
-      return discover()
-    } catch (e) {
-      console.warn(`[session-service] runtime engine discovery failed, returning empty engine list: ${toErrorMessage(e)}`)
-      return []
-    }
-  }
-
-  /**
-   * [U7] 设置全局默认子代理引擎：读改写 config.json（保留其他字段）+ tmp+rename 原子写。
-   * engineId 校验：engines.json 清单内才允许（防 GUI 端把未知引擎写进配置）。
-   *
-   * 🔒 跨进程锁（C-data-09）：config.json 与 agent bash 写（subagent-ext-config skill
-   * 指导）、用户手编构成多写方——RMW 全程持 withFileLockSync（lockfile = config.json.lock，
-   * 协议对齐 ext-config-rmw ext-config / settings.json 先例）。锁失败 fail-fast
-   * 抛错（ELOCKED，预算 1s），经 RPC 错误通路返回 GUI。不取锁的 bash/手编写方作为
-   * last-write-wins 残余风险由 data-source-registry.md §6 登记。
-   */
-  async setSubagentDefaultEngine(engineId: string): Promise<void> {
-    const view = await this.getSubagentEngineConfig()
-    if (!view.engines.includes(engineId)) {
-      throw new Error(`unknown subagent engine '${engineId}' (available: ${view.engines.join(', ')})`)
-    }
-    const configPath = join(getPiAgentDir(), 'subagents', 'config.json')
-    withConfigLock(configPath, () => {
-      // 无既有配置 / 坏 JSON / 非对象 → 新建（extension 读侧对缺字段的容忍与 DEFAULT_CONFIG 对齐）
-      const conf = readConfigJsonForRmw(configPath)
-      if (conf['defaultEngine'] === engineId) return
-      conf['defaultEngine'] = engineId
-      // subagents 目录无需再建：withFileLockSync 取锁前已兜底 mkdir dirname(configPath)
-      // （无锁时代这行 mkdir 承重，引入锁后成为死代码）。原子写单点走 fs-utils.atomicWrite
-      // （tmp+rename）；写失败时 .tmp 残留不被清理——与 ext-config-rmw ext-config
-      // 先例同款取舍，磁盘孤儿文件无害，不在此另复制一份清理逻辑
-      atomicWrite(configPath, JSON.stringify(conf, null, JSON_INDENT), `${process.pid}-${Date.now()}`)
-    })
-  }
-
-  /**
-   * engine-provider-unification D5：设置 per-engine 默认模型偏好（config.json
-   * engineDefaults 键，值 = 模型全 ref）。写入前校验 modelRef ∈ 该引擎模型清单
-   * （清单派生与 reply 同源同函数——写入时点校验保证当时有效；provider 事后被删/
-   * 禁的失效偏好不自动清理（D5 减法裁决），派发第四层显式报错 + 指引重选）。
-   *
-   * 🔒 同锁 RMW（与 setSubagentDefaultEngine 同款）：config.json.lock 全程持
-   * withFileLockSync，既有 engineDefaults 条目经 readGlobalConfig 取 sanitize 后
-   * 合法值（u5 sanitizeEngineDefaults 内建——坏条目剔除不连坐），未知字段原样保留。
-   * 锁失败 fail-fast（ELOCKED），经 RPC 错误通路返回 GUI。
-   */
-  async setSubagentEngineDefaultModel(engineId: string, modelRef: string): Promise<void> {
-    const view = await this.getSubagentEngineConfig()
-    const models = view.engineModels?.[engineId]
-    if (models === undefined) {
-      throw new Error(
-        `engine '${engineId}' has no selectable model list (per-engine default model applies to engines with a model list; ` +
-        `recovery: check the engine and provider/model in taiji settings)`,
-      )
-    }
-    if (!models.some((m) => m.id === modelRef)) {
-      throw new Error(
-        `unknown model '${modelRef}' for engine '${engineId}' (available: ${models.map((m) => m.id).join(', ')}) — ` +
-        `recovery: check the provider/model in taiji settings and pick a model from the list`,
-      )
-    }
-    const configPath = join(getPiAgentDir(), 'subagents', 'config.json')
-    withConfigLock(configPath, () => {
-      // 无既有配置 / 坏 JSON / 非对象 → 新建（与 setSubagentDefaultEngine 同款取舍）
-      const conf = readConfigJsonForRmw(configPath)
-      // 既有偏好经 readGlobalConfig sanitize 后取用（用户手编脏条目不连坐合法偏好）；
-      // 其余字段原样保留（defaultEngine/未知键）
-      const read = readGlobalConfig(getPiAgentDir())
-      const existing = read.status === 'ok' ? read.config.engineDefaults : undefined
-      const defaults: Record<string, string> = { ...(existing ?? {}) }
-      if (defaults[engineId] === modelRef) return
-      defaults[engineId] = modelRef
-      conf['engineDefaults'] = defaults
-      atomicWrite(configPath, JSON.stringify(conf, null, JSON_INDENT), `${process.pid}-${Date.now()}`)
-    })
   }
 
   /**
@@ -2059,8 +1846,6 @@ function subagentIdentityEquals(a: Subagent, b: Subagent): boolean {
 function recordRunConfigEquals(a: Subagent, b: Subagent): boolean {
   return a.model === b.model
     && a.thinkingLevel === b.thinkingLevel
-    && a.engine === b.engine
-    && engineHandleEquals(a.engineHandle, b.engineHandle)
 }
 
 /** [统计组] 执行统计五标量：轮数 / token / 耗时 / 起止时间戳。 */
@@ -2096,72 +1881,4 @@ function recordStateEquals(a: Subagent, b: Subagent): boolean {
     && a.lastTurn === b.lastTurn
 }
 
-/**
- * [engine 域浅比较] string Record 键值逐一比对（键序无关——sessionRef 是引擎自定义
- * 键集合，两轮解析的键插入序不保证稳定，禁 JSON.stringify 全量比较）。
- */
-function stringRecordEquals(a: Record<string, string>, b: Record<string, string>): boolean {
-  const aKeys = Object.keys(a)
-  if (aKeys.length !== Object.keys(b).length) return false
-  return aKeys.every((key) => a[key] === b[key])
-}
-
-/**
- * [engine 域浅比较] engineHandle 字段级：sessionRef 键值逐一比对
- *（zcode 锚 = sessionRef.{sessionId,dbPath}，sessionId 换新即真变化）。
- * [Batch C-8] poolKey 比对删除（字段已退役；存量 handle 的 poolKey 键读侧忽略）。
- * [引擎运行日志退役] eventsPath 比对删除（字段已退役）。
- */
-function engineHandleEquals(
-  a: Subagent['engineHandle'],
-  b: Subagent['engineHandle'],
-): boolean {
-  if (a === b) return true
-  if (a === undefined || b === undefined) return false
-  return stringRecordEquals(a.sessionRef, b.sessionRef)
-}
-
-/**
- * [W4] runtime 侧缺省引擎发现（SessionRecordsDeps.discoverEngines 缺省实现）：
- * core 发现器三级扫描（env 根 / 宿主根 / node 解析 / config.json engines 段），
- * hostKind = 'runtime'（EngineClient pidfile 实例维度与 pi 壳区分）、agentDir =
- * pi agentDir（L3 config.json 与 engines.json 同目录锚）、dataDir = runtime 数据根
- * （TAIJI_AGENT_DATA_DIR，与 pi 壳注入引擎的 L0 值同源）。发现即装载注册表（幂等
- * 覆盖）——W8 宿主接线后 runtime 派发路径直接消费同一批 descriptor。
- */
-function defaultRuntimeEngineDiscovery(): string[] {
-  const result = discoverAndRegisterEngines({
-    hostKind: 'runtime',
-    agentDir: getPiAgentDir(),
-    dataDir: getDataDir(),
-  })
-  return result.discovered.map((entry) => entry.id)
-}
-
-/**
- * 投影期能力派生的注册表装载（幂等单次，subagent-composer chatCapable）：引擎注册表
- * 只在「engines.json 缺失 → 发现回退」路径被动装载——engines.json 在场（模板种子 /
- * 常态安装）时全进程零扫描，getEngineDescriptor 恒 undefined，能力派生恒保守 false。
- * 本处在首个子代理能力派生前触发一次全量扫描；env 根由 ProcessManager 构造期
- * ensureRuntimeEngineRootsEnv 补齐（先于任何发现调用点），此后扫描可命中 staged 引擎。
- * 进程生命周期内只扫一次：引擎集变更（装包/升级）经引擎包升级流程重启生效，注册表
- * same-id 覆盖语义对单次扫描内的重复发现幂等。扫描失败 warn 后按保守缺省派生（false）。
- */
-let projectionEngineDiscoveryDone = false
-function ensureEngineRegistryForProjection(): void {
-  if (projectionEngineDiscoveryDone) return
-  projectionEngineDiscoveryDone = true
-  try {
-    discoverAndRegisterEngines({
-      hostKind: 'runtime',
-      agentDir: getPiAgentDir(),
-      dataDir: getDataDir(),
-    })
-  } catch (e) {
-    // 降级策略（方法头注释契约）：扫描失败按保守缺省派生（chatCapable false），
-    // 不向投影调用方传播——能力误判 true 的代价（composer 通道打开但引擎不可用）
-    // 高于误判 false 的代价（用户重开面板触发重扫），此处只留痕失败原因。
-    console.warn(`[session-records] engine discovery for chatCapable projection failed: ${toErrorMessage(e)}`)
-  }
-}
 
