@@ -24,7 +24,11 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { Language, Parser } from "web-tree-sitter";
+// web-tree-sitter 仅在真正解析 bash 时才需要（182KB）：顶层静态 import 会把它带进
+// 启动期静态图（bundle 产物 index.js 文本变大，jiti 冷缓存 Babel 转换开销随之变大）；
+// getBashParser 本就是 async + 首调初始化，改函数内动态 import 后 esbuild 把它拆到
+// 独立 chunk，只在首次 getBashParser() 时加载。类型用 import type（零运行时代价）。
+import type { Parser } from "web-tree-sitter";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
@@ -109,6 +113,10 @@ export function getBashParser(): Promise<Parser | null> {
 	parserPromise = (async () => {
 		try {
 			const { bashWasmPath, runtimeWasmDir } = resolveWasmPaths();
+
+			// 懒加载运行时（见顶部 import 注释）；模块解析/加载失败同样被下方 catch
+			// 捕获，fail-closed 语义与 wasm 加载失败一致。
+			const { Language, Parser } = await import("web-tree-sitter");
 
 			// locateFile 让 emscripten 从 web-tree-sitter 目录加载 tree-sitter.wasm 运行时。
 			await Parser.init({

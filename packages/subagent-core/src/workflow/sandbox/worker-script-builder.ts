@@ -7,7 +7,8 @@
  * ctx 只走 workerData 结构化通道，不内联。
  *
  * 形参表单源：脚本体经 `new AsyncFunction(...WORKFLOW_FACADE_NAMES, body)` 构造，
- * 列表直接 import 自 ./static-check.ts（静态检查的 facade 允许名单是唯一权威）。下方
+ * 列表直接 import 自 ./facade-names.ts（facade 允许名单唯一权威模块；拆出 static-check
+ * 是为了让启动期消费不静态连带 acorn，见该文件头注）。下方
  * FACADE_VALUE_EXPRESSIONS 以 WORKFLOW_FACADE_NAMES 的联合类型为键——名单增删会在
  * tsc 层强制同步改这里，运行时再由生成的 worker 代码对 __facadeValues 逐名核对（缺一
  * 发 error 帧 facade_unavailable 且不执行脚本）。
@@ -39,7 +40,7 @@
  *   exit 1 退出（host 记入 onExit.error）。
  */
 
-import { WORKFLOW_FACADE_NAMES } from "./static-check.ts";
+import { WORKFLOW_FACADE_NAMES } from "./facade-names.ts";
 import type { WorkerScriptContext } from "./worker-protocol.ts";
 
 /** 生成 worker 源码所需的载荷（scriptSource 内联；args/ctx 走 workerData）。 */

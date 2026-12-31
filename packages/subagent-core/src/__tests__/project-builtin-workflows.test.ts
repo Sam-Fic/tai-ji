@@ -11,7 +11,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { parseResourceMeta } from "../shared/meta-parser.ts";
-import { checkScriptStatic, WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/static-check.ts";
+import { checkScriptStatic } from "../workflow/sandbox/static-check.ts";
+import { WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/facade-names.ts";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(TEST_DIR, "..", "..");
@@ -93,10 +94,10 @@ describe("项目内置 workflow 产物", () => {
     }
   });
 
-  it("4 个产物 checkScriptStatic 零违规、AsyncFunction 构造通过、无拼接标记与 model 透传", () => {
+  it("4 个产物 checkScriptStatic 零违规、AsyncFunction 构造通过、无拼接标记与 model 透传", async () => {
     for (const name of NAMES) {
       const source = readFileSync(piProductFile(name), "utf8");
-      expect(checkScriptStatic(source)).toEqual([]);
+      expect(await checkScriptStatic(source)).toEqual([]);
       expect(() => new AsyncFunction(...WORKFLOW_FACADE_NAMES, source)).not.toThrow();
       expect(source).not.toContain("@@STITCH@@");
       expect(source).not.toContain("@@PI_SHIM@@");

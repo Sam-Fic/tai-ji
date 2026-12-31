@@ -207,14 +207,18 @@ describe("builtin-ext-bundle (wave:builtin-ext-bundle)", () => {
 			: [];
 		expect(chunkFiles.length, "共享 chunk 目录存在且非空（splitting 在场）").toBeGreaterThan(0);
 
-		// 定义锚：esbuild keepNames 保留类名，产物定义形态 `SubagentService = class …`
-		//（源码 class 声明经转换；不含 = 的纯引用行不匹配）
-		const DEFINE_ANCHOR = /SubagentService\s*=/;
-		const definers = [...pkgIndexes, ...chunkFiles].filter((p) => DEFINE_ANCHOR.test(readFileSync(p, "utf8")));
+		// 定义锚：minify + keepNames 产物的类名注册形态 `s(this,"SubagentService")`
+		//（带引号字面量仅由 keepNames 名字注册产生；裸字样会被提示/日志文案干扰）
+		const DEFINE_ANCHOR = '"SubagentService"';
+		const definers = [...pkgIndexes, ...chunkFiles].filter((p) => readFileSync(p, "utf8").includes(DEFINE_ANCHOR));
 		expect(definers.length, "subagent-core 定义在全 staged 产物恰好一份（去重生效）").toBe(1);
 		expect(definers[0].split(sep).includes("_shared"), "定义落在共享 chunk 目录").toBe(true);
 
-		const consumers = pkgIndexes.filter((p) => readFileSync(p, "utf8").includes("SubagentService"));
+		// 消费判定：入口对定义 chunk 的 import 边（静态 from / side-effect / 动态 import 三形态
+		//都含 chunk 文件名）。字符串锚在 minify 后已不可靠——消费方引用经改名、文案字样反成噪声；
+		// 按 import 边判定保持「跨包共享」语义。
+		const definerChunk = definers[0].split(sep).pop();
+		const consumers = pkgIndexes.filter((p) => readFileSync(p, "utf8").includes(definerChunk));
 		expect(consumers.length, "引用该依赖的入口 ≥2（确为跨包共享，去重有意义）").toBeGreaterThanOrEqual(2);
 	});
 

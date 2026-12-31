@@ -109,7 +109,7 @@ export class WorkflowEngine {
         { reason: "meta_invalid" },
       );
     }
-    const violations = checkScriptStatic(input.scriptSource);
+    const violations = await checkScriptStatic(input.scriptSource);
     if (violations.length > 0) {
       throw new WorkflowOpError(
         "invalid_script",
