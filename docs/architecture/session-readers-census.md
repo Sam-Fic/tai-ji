@@ -136,8 +136,8 @@ grep -rnE '(readFileSync|openSync)\([^)]*[sS]essionFile' packages/subagent-core/
 
 | 模块 | 读取点 | 归类 | 判定理由 | 接入单元 |
 |------|--------|------|----------|----------|
-| `services/session/subagent-extractor.ts`（经 `session-file-extraction.ts` 共享骨架） | `scanSubagentEntries` / `extractSubagentsFromSessionFile` | 照实 | run 真实执行过，与工具副作用残留同口径 | — |
-| `services/session/session-file-extraction.ts` | `extractRecordsFromSessionFile` 读取骨架 | 随消费方 | subagent 照实（结果仅进子代理族与 plan-state 条目）；plan（U6d）随树——骨架自身不判语义 | — |
+| `services/session/subagent-extractor.ts`（entry 派生经 `events-projection.ts` / `session-file-extraction.ts` 流式扫描喂入） | `scanSubagentEntries` | 照实 | run 真实执行过，与工具副作用残留同口径 | — |
+| `services/session/session-file-extraction.ts` | `scanRecordFamilyEntriesFromSessionFile` / `scanRecordFamilyInSegments` 流式扫描 | 随消费方 | subagent 照实（结果仅进子代理族与 plan-state 条目）；plan（U6d）随树——扫描器自身不判语义 | — |
 | `services/usage/usage-session-extractor.ts` | `createReadStream` + readline 逐行扫描 sessions 目录（R3 读者；账本入账提取器） | 照实 | token 真实消耗过；usage 页照计被撤子树消耗（A14 验收锚） | — |
 | `infra/pi/session-file-utils.ts` | `extractSessionName`（侧栏名 fallback） | 照实 + 已知边界 | 名字是已发生事实，残影可接受（见 §7 边界 ②） | U6d（注释登记） |
 | `infra/pi/session-file-utils.ts` | `extractSessionOutcome`（JSONL fallback） | 照实 + 已知边界 | 结局为已发生事实（同上） | U6d（注释登记） |

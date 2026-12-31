@@ -49,7 +49,7 @@ import { TraceSync } from './trace-sync.js'
 import type { SessionTraceSnapshot } from './trace-sync.js'
 import { SessionRecords } from './session-records.js'
 import { createModelOverrideQuery } from './model-override-query.js'
-import type { OversizeAwareResult } from './session-records.js'
+import type { SubagentQueryResult } from './session-records.js'
 import { SessionModelControl } from './session-model-control.js'
 import { isModelInRegistry, isProviderInstance, providerHasCredential } from './session-model-guards.js'
 import { SessionHistoryReader } from './history-reader.js'
@@ -1485,7 +1485,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   // ── subagent/workflow 记录域（S6 迁出至 session-records.ts；磁盘扫描/引擎配置/动作详见该模块）──
 
   /** subagent 列表（冷启动磁盘扫描，实现迁 session-records.ts）。 */
-  async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> { return this.records.getSubagents(sessionId) }
+  async getSubagents(sessionId: string): Promise<SubagentQueryResult<Subagent>> { return this.records.getSubagents(sessionId) }
   /** subagent 对话流历史（records.sessionFile 直读 + 非 pi 引擎降级链，实现迁 session-records.ts）。 */
   async getSubagentHistory(sessionId: string, subagentId: string): Promise<HistoryFileReadResult> { return this.records.getSubagentHistory(sessionId, subagentId) }
   /**

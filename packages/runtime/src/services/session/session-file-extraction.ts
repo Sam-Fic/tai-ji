@@ -1,94 +1,31 @@
 /**
- * 会话文件读取策略双轨（W1 [D6/D7]）：
- * - 旧格式惰性兼容读路径 extractRecordsFromSessionFile：读侧换源后调用方收窄为
- *   oversize 分流（v1 巨文件时代会话，>32MB）——32MB 预检与 oversize 语义退役至
- *   此专属。行为冻结：预检/降级/错误分级语义保持改造前逐字不变；
- * - 新路径冷启动流式扫描 scanRecordFamilyEntriesFromSessionFile：按块读 + 行预过滤
- *   + 仅子代理族与 plan-state 条目进结果（[U5 plan 冷路径归一 D6] 起 plan-state 条目
- *   同批进产出——getPlanState 冷启动派生的喂数通道；不整串落盘、不解析全部对话行），
- *   运行日志派生视图的 entry 源冷启动专用（events-projection.ts 消费）。同步驱动（readSync）
- *   供同步回执链（buildProjection / reconcileProjectionOnQuery）；异步驱动
- *   scanRecordFamilyInSegments 供异步整建/续读（fs.promises 读盘，行切分状态机单源共用）。
+ * 会话文件读取路径（单轨，W1 流式扫描）：冷启动按块读 + 行预过滤 + 仅子代理族与
+ * plan-state 条目进结果（[U5 plan 冷路径归一 D6] 起 plan-state 条目同批进产出——
+ * getPlanState 冷启动派生的喂数通道；不整串落盘、不解析全部对话行），运行日志派生
+ * 视图的 entry 源（events-projection.ts 消费）。同步驱动（readSync）供同步回执链
+ * （buildProjection / reconcileProjectionOnQuery）；异步驱动 scanRecordFamilyInSegments
+ * 供异步整建/续读（fs.promises 读盘，行切分状态机单源共用）。
  *
- * subagent-extractor 与 workflow-extractor 的文件读取骨架此前逐字复制（statSync 预检 →
- * oversize 降级 warn → readFileSync → parseJsonl → entry 扫描），两份漂移即行为分叉；
- * 本骨架把读取/预检/降级语义收单点，两个 extractor 只提供各自的日志标签、降级文案
- * 与 entry 扫描器。
+ * 无文件大小门槛（2026-12-31 用户裁决废弃 READ_PRECHECK 32MB 超限放弃提取）：流式扫描
+ * 内存占用 = 单 chunk + 命中行，与文件大小无关，任意大小的会话文件都完整提取——
+ * 实测 37MB 会话曾被 32MB 预检降级为空列表（subagent 列表不可见事故）。
+ * 旧的全量读 + oversize 预检骨架（extractRecordsFromSessionFile）已随阈值一并退役。
  *
- * 错误分级契约（renderer 侧栏 stale 检查的前提，两 extractor 原样保留）：
- * - ENOENT → 空列表 + oversize:false（pi session 文件延迟写入的合法窗口）
+ * 错误分级契约（renderer 侧栏 stale 检查的前提）：
+ * - ENOENT → 空列表 + 游标原地不动（pi session 文件延迟写入的合法窗口）
  * - 其他读错误 → 原样上抛（RPC 报错，renderer catch 保留旧分区 + 重试态，不与「真实删空」混淆）
- * - 预检 stat 失败（含 ENOENT）→ 走原读路径，错误分级由 readFileSync 承担，预检不引入新抛错
  */
 
-import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
+import { closeSync, openSync, readSync } from 'node:fs'
 import { open as openAsync, stat as statAsync, type FileHandle } from 'node:fs/promises'
 import { tryStatOrNull } from '../../utils/stat-or-null.js'
-import { parseJsonl } from '../../utils/jsonl.js'
-import { isEnoent } from '../../utils/errors.js'
 import { warnOnce } from '../../utils/warn-once.js'
-import { BYTES_PER_MB, READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
 } from '@zhushanwen/subagent-core'
 import { PLAN_STATE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
-/** extract*FromSessionFile 的结果形状：子代理 + oversize 正交降级标志（不往子代理
- * 里塞哨兵记录；正交字段先例 = HistoryFileReadResult {messages, truncated} /
- * traceEntries source:'oversize'）。 */
-export interface SessionFileExtraction<T> {
-  /** 派生记录列表；oversize 时恒空数组（不做尾读部分提取——extractor 是全文扫描
-   * 语义，部分提取的记录缺失面难界定，memory-leak-remediation 三审 INFO-3） */
-  records: T[]
-  /** 主 session JSONL 超预检阈值的降级标记（true = 未读文件，子代理为降级空列表） */
-  oversize: boolean
-}
-
-/** 各 extractor 注入的差异点：日志标签、降级文案的被提取对象名、entry 扫描器。 */
-export interface SessionFileExtractionReader<T> {
-  /** warn 留痕的日志前缀（如 'subagent-extractor'） */
-  warnTag: string
-  /** oversize 降级文案中的被提取对象名（如 'subagent' / 'workflow'） */
-  subject: string
-  /** entry 扫描器（与实时增量拉取同一份派生代码） */
-  scan: (entries: unknown[]) => T[]
-}
-
-/**
- * 从主 session JSONL 文件提取记录（冷启动 / RPC 路径的共享骨架）。
- *
- * [G3 / crash-resilience D5⑤] READ_PRECHECK 预检：statSync 大小 > READ_PRECHECK_MAX_BYTES
- * （32MB，与 session-file-utils 全量读预检同阈值同标尺）时不读全文，降级返回空列表 +
- * oversize 标记 + warn 留痕（对齐 trace-sync D5④ 的 oversize 降级范式）。
- */
-export function extractRecordsFromSessionFile<T>(
-  filePath: string,
-  reader: SessionFileExtractionReader<T>,
-): SessionFileExtraction<T> {
-  // 预检失败不改变错误契约：fall through 到读路径，由 readFileSync 产生原分级错误
-  const fileSize = tryStatOrNull(filePath)?.size ?? -1
-  if (fileSize > READ_PRECHECK_MAX_BYTES) {
-    console.warn(
-      `[${reader.warnTag}] session file oversize ` +
-      `(${(fileSize / BYTES_PER_MB).toFixed(1)} MB > ${(READ_PRECHECK_MAX_BYTES / BYTES_PER_MB).toFixed(0)} MB), ` +
-      `skip ${reader.subject} extraction (degraded to empty list): ${filePath}`,
-    )
-    return { records: [], oversize: true }
-  }
-
-  let content: string
-  try {
-    content = readFileSync(filePath, 'utf-8')
-  } catch (e) {
-    if (isEnoent(e)) return { records: [], oversize: false }
-    throw e
-  }
-
-  const entries = parseJsonl(content)
-  return { records: reader.scan(entries), oversize: false }
-}
-
-// ── [W1 / D6] 新路径冷启动流式扫描（32MB 扫描上界）─────────────
+// ── 冷启动流式扫描 ─────────────
 
 /**
  * 行预过滤线索（substring 先行，命中才 JSON.parse——会话文件主体是对话 entry，
@@ -147,9 +84,6 @@ export interface RecordFamilyScanResult {
  * 语义非风险）。缺省 = 单片读全程（既有语义不变）。
  *
  * 与上方全文兼容路径的区别：按块读 + 行预过滤 + 仅子代理族 entry 进结果。
- * 返回 null = 扫描字节上界外（v1 巨文件时代会话 / stat 与读之间增长超界的竞态
- * 防御）——调用方回落旧格式惰性兼容读路径，游标不得登记。
- *
  * ENOENT / 打开失败 → 空条目、游标原地不动（pi session 文件延迟写入的合法窗口，
  * 与既有骨架分级一致：缺文件必然无子代理；归零会诱导上层把重写后的文件当增量续读）。
  *
@@ -207,7 +141,7 @@ function consumeTailSegment(
 interface LineChunkScanState {
   readonly chunkCap: number
   readonly position: number
-  feed(chunk: Buffer, bytesRead: number): { done: true; result: RecordFamilyScanResult | null } | { done: false }
+  feed(chunk: Buffer, bytesRead: number): { done: true; result: RecordFamilyScanResult } | { done: false }
   end(): RecordFamilyScanResult
 }
 
@@ -242,7 +176,6 @@ function createLineChunkScan(
     },
     feed(chunk, bytesRead) {
       position += bytesRead
-      if (position - startOffset > READ_PRECHECK_MAX_BYTES) return { done: true, result: null } // 防御：stat 与读之间增长超界
       appendPending(chunk, bytesRead)
       const lastNewline = pending.lastIndexOf(LINE_FEED_BYTE, pendingLen - 1)
       if (lastNewline === -1) return { done: false }
@@ -275,11 +208,10 @@ export function scanRecordFamilyEntriesFromSessionFile(
   filePath: string,
   startOffset = 0,
   opts?: { maxBytes?: number },
-): RecordFamilyScanResult | null {
+): RecordFamilyScanResult {
   const fileStat = tryStatOrNull(filePath)
   if (!fileStat) return { entries: [], nextOffset: startOffset, truncated: false }
   const size = fileStat.size
-  if (size > READ_PRECHECK_MAX_BYTES) return null
   if (size < startOffset) {
     return { entries: [], nextOffset: 0, truncated: true }
   }
@@ -313,14 +245,13 @@ async function scanRecordFamilyEntriesFromSessionFileAsync(
   filePath: string,
   startOffset: number,
   maxBytes: number,
-): Promise<RecordFamilyScanResult | null> {
+): Promise<RecordFamilyScanResult> {
   let size: number
   try {
     size = (await statAsync(filePath)).size
   } catch {
     return { entries: [], nextOffset: startOffset, truncated: false }
   }
-  if (size > READ_PRECHECK_MAX_BYTES) return null
   if (size < startOffset) {
     return { entries: [], nextOffset: 0, truncated: true }
   }
@@ -371,8 +302,8 @@ function collectRecordFamilyLine(filePath: string, line: string, entries: unknow
 /**
  * [U3 异步读入通道] 子代理族条目分片扫描生成器：每片 ≤ segmentBudgetBytes（软预算，
  * 行边界停），每片经 fs.promises 异步读盘（read 在 libuv 线程池执行，await 读即让出
- * 事件循环——查询应答与 /health 等请求可交错，无定时器切片）。到文件尾（或 truncated /
- * 超界 null）即止，不追任务执行期间的新追加——游标推进到扫描时点 EOF，剩余增量留给
+ * 事件循环——查询应答与 /health 等请求可交错，无定时器切片）。到文件尾（或 truncated）
+ * 即止，不追任务执行期间的新追加——游标推进到扫描时点 EOF，剩余增量留给
  * 下一轮核对（收敛语义，见 session-records异步读入任务）。
  *
  * 单源义务：分片调度节奏（片大小与读/切行状态机）只有这一份——异步整建（events-projection
@@ -383,12 +314,12 @@ export async function* scanRecordFamilyInSegments(
   filePath: string,
   startOffset: number,
   segmentBudgetBytes: number,
-): AsyncGenerator<RecordFamilyScanResult | null> {
+): AsyncGenerator<RecordFamilyScanResult> {
   let offset = startOffset
   for (;;) {
     const scan = await scanRecordFamilyEntriesFromSessionFileAsync(filePath, offset, segmentBudgetBytes)
     yield scan
-    if (scan === null || scan.truncated || !scan.hasMore) return
+    if (scan.truncated || !scan.hasMore) return
     offset = scan.nextOffset
   }
 }

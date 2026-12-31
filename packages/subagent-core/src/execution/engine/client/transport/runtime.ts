@@ -46,9 +46,8 @@ import type {
 /**
  * RuntimeEngineTransport 构造参数（上限透传共享客户端；测试注入小值）。
  *
- * 握手/开启/关闭无时间窗（ADR-0190 本地等待族全退役）：本端不设 connect/hello/open/close
- * 超时，终局事实源只有应答帧与连接死亡——超时裁决归 runtime（engine_open_failed
- * {engine_open_timeout}、hello 超时销毁连接、engine_close 宽限到期杀组回 engine_closed）。
+ * 握手/开启/关闭无时间窗（ADR-0190）：本端与 runtime 侧均不设 connect/hello/open/close
+ * 超时（runtime 侧 D8 残留三窗于 2026-12-31 全部退役），终局事实源只有应答帧与连接死亡。
  * 故此处不接受时间窗参数：接受却不生效会让调用方误以为有兜底。
  */
 export type RuntimeEngineTransportOptions = {

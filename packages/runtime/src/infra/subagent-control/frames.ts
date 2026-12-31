@@ -45,12 +45,9 @@ export const CHANNEL_QUEUE_MAX_FRAMES = 4096
 export const CONNECTION_QUEUE_MAX_BYTES = 256 * 1024 * 1024
 /** 每连接 channel 数上限（超出回 engine_open_failed channel_limit）。 */
 export const MAX_CHANNELS_PER_CONNECTION = 256
-/** hello 等待窗（连接建立到 hello 帧；超时断连）。 */
-export const CONTROL_HELLO_TIMEOUT_MS = 10_000
-/** engine_open 处理窗（占位登记到 spawn 应答；超时中止 + 杀组）。 */
-export const ENGINE_OPEN_TIMEOUT_MS = 10_000
-/** engine_close 有界等待（dispose 异步落盘窗口；超时即杀组，D7 时间窗登记）。 */
-export const ENGINE_CLOSE_GRACE_MS = 3_000
+// 时间判死窗常量已全数退役（CONTROL_HELLO_TIMEOUT_MS / ENGINE_OPEN_TIMEOUT_MS /
+// ENGINE_CLOSE_GRACE_MS / OVERFLOW_FLUSH_TIMEOUT_MS，2026-12-31 ADR-0190 对齐）：
+// hello / open / close / flush 只由事件推进，不设墙钟定时器杀组或断连。
 /** stderr 尾部环缓冲容量（engine_closed.stderrTail，排障用）。 */
 export const STDERR_TAIL_CHARS = 400
 /** 超长帧归因提取的头部字节数（D8：读前 1KB 提取 v/kind/channelId）。 */
@@ -222,7 +219,7 @@ function toEngineCloseFrame(parsed: Record<string, unknown>): ControlEngineClose
 // 帧的 code 是 runtime 侧行内词表（设计 §3.4.3 只点名 session/channel_limit，spawn
 // 失败透传 SDK EngineSdkError.code 如 engine_not_found）。消费方（core control-shared
 // 的 mapControlError）逐 code 收敛：engine_ 前缀码原样透传
-//（engine_open_timeout / engine_frame_too_large / engine_backpressure_overflow）；
+//（engine_frame_too_large / engine_backpressure_overflow）；
 // 非 engine_ 前缀按语义分流——channel_limit → engine_backpressure_overflow（detail
 // 显式标注「通道数上限，非字节背压」）、invalid_launch / spawn_failed → engine_crashed、
 // session / duplicate → engine_transport_unavailable、unknown_channel → **原 code 透传**
@@ -235,7 +232,6 @@ export const CONTROL_FRAME_ERROR_CODES = {
   channelLimit: 'channel_limit',
   duplicate: 'duplicate',
   invalidLaunch: 'invalid_launch',
-  openTimeout: 'engine_open_timeout',
   spawnFailed: 'spawn_failed',
   unknownChannel: 'unknown_channel',
   frameTooLarge: 'engine_frame_too_large',

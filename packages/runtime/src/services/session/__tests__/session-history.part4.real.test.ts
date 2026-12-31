@@ -52,7 +52,7 @@ import { createSessionDeliveryRegistry, type SessionDeliveryDeps } from '../sess
 import { scanRecordFamilyEntriesFromSessionFile } from '../session-file-extraction.js'
 import { SessionStateProjection, type SessionStateProjectionDeps } from '../session-state-projection.js'
 import { SessionNotFoundError, SessionStateQuery, _resetSessionStateQueryForTest, getSessionStateQuery, type SessionStateColdReadTrace, type SessionStateLiveStates } from '../session-state-query.js'
-import { scanSubagentEntries, extractSubagentsFromSessionFile } from '../subagent-extractor.js'
+import { scanSubagentEntries } from '../subagent-extractor.js'
 import { buildTraceSnapshotFromFile } from '../trace-sync.js'
 import type { IManagedSessionView } from '../types.js'
 import { cleanupDir, makeHarness as makeHarness_z2, makeTmpDir, type BtwHarness, useTmpDataDir } from './helpers/btw-harness.js'
@@ -129,16 +129,13 @@ vi.mock('../background-task-reaper.js', async (importOriginal) => {
 const piAgentDirRef = vi.hoisted(() => ({ dir: '' }))
 
 
-// [W1 / D6] 全文读路径 call-through spy（验收③「getSubagents 不再调全文
-// 读路径」的代码断言载体）：行为保持真实实现（既有测试零影响），仅计数调用——
-// 正常体量会话走 事件派生视图不触达；oversize 分流（旧格式兼容路径）触达。
-vi.mock('../subagent-extractor.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../subagent-extractor.js')>()
+// 流式扫描入口 spy（替代原全文读预检骨架 spy——该骨架已随 32MB 阈值一并退役）：
+// 验证 getSubagents 走流式扫描投影路径、不再存在任何全文件 readFileSync 预检分支。
+vi.mock('../session-file-extraction.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../session-file-extraction.js')>()
   return {
     ...actual,
-    extractSubagentsFromSessionFile: vi.fn((filePath: string) =>
-      actual.extractSubagentsFromSessionFile(filePath),
-    ),
+    scanRecordFamilyEntriesFromSessionFile: vi.fn(actual.scanRecordFamilyEntriesFromSessionFile),
   }
 })
 
@@ -4908,13 +4905,16 @@ describe('scanRecordFamilyEntriesFromSessionFile（冷启动流式 entry 源）'
     void truncateSync
   })
 
-  it('文件缺失 → 空数组（延迟写入合法窗口）；超 32MB → null（回落兼容路径）', async () => {
+  it('文件缺失 → 空数组（延迟写入合法窗口）；超 32MB 无上限不再返回 null，完整流式扫描产出 entry', async () => {
     expect(scanRecordFamilyEntriesFromSessionFile(join(dir, 'missing.jsonl'))).toEqual({ entries: [], nextOffset: 0, truncated: false })
-    const { truncateSync } = await import('node:fs')
     const big = join(dir, 'big.jsonl')
-    writeFileSync(big, '\n')
-    truncateSync(big, 33 * 1024 * 1024)
-    expect(scanRecordFamilyEntriesFromSessionFile(big)).toBeNull()
+    const validEntry = subagentRegisteredEntry('sa-huge')
+    const padLine = JSON.stringify({ type: 'message', id: 'pad1', message: { role: 'user', content: 'x'.repeat(33 * 1024 * 1024) } })
+    writeFileSync(big, JSON.stringify(validEntry) + '\n' + padLine + '\n')
+    const scan = scanRecordFamilyEntriesFromSessionFile(big)
+    expect(scan.truncated).toBe(false)
+    expect(scan.nextOffset).toBe(statSync(big).size)
+    expect(scan.entries.some((e) => JSON.stringify(e).includes('sa-huge'))).toBe(true)
   })
 })
 
@@ -6889,7 +6889,7 @@ beforeEach(() => {
 /** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
 const RECORD_ENTRY_DEBOUNCE_MS = 300
 
-const extractSubagentsMock = vi.mocked(extractSubagentsFromSessionFile)
+const streamScanMock = vi.mocked(scanRecordFamilyEntriesFromSessionFile)
 
 /** get_entries RPC 返回形态（pi GetEntriesResponse：{entries, leafId}）。 */
 type GetEntriesResult = { data?: { entries?: unknown[]; leafId?: string | null } }
@@ -7566,41 +7566,33 @@ describe('磁盘读侧（scanSessions → extractor 真实执行）', () => {
     })
     const result = await records.getSubagents('s1')
     expect(result.records).toHaveLength(1)
-    // [RT-4#8] oversize 标志随结果透传（正常路径 false）
-    expect(result.oversize).toBe(false)
+    expect('oversize' in result).toBe(false)
     expect(result.records[0]).toEqual(expect.objectContaining({ subagentId: 'sa-1', status: 'running' }))
   })
 
   it('getSubagents：session 不在扫描结果返回 []', async () => {
     const { records } = makeRecords()
-    // [RT-4#8] 结构化返回（子代理 + oversize）：无扫描命中 = 空列表且非 oversize
-    // [U1-lite D10] additive batchInProgress 字段进严格 toEqual 期望
-    expect(await records.getSubagents('s-none')).toEqual({ records: [], oversize: false, found: false, batchInProgress: false })
+    // [待裁决项 4] 无扫描命中 = 空列表 + found:false（与「在册但真空」分形）
+    expect(await records.getSubagents('s-none')).toEqual({ records: [], found: false, batchInProgress: false })
   })
 
-it('[RT-4#8] oversize（文件 >32MB 预检阈值）：子代理恒空 + oversize=true 透传 + 每会话一次 warn', async () => {
+it('废弃 32MB 阈值：文件 >32MB 时 getSubagents 仍完整返回子代理列表（不降级空列表、无 oversize 字段）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'session-records-oversize-'))
     const filePath = join(dir, 'huge-session.jsonl')
-    // 稀疏文件：写一字节后 truncate 到超阈值——stat.size 超限触发 extractor 预检降级，
-    // 磁盘实际占用极小（fixture 自建自删）
-    writeFileSync(filePath, '\n')
-    truncateSync(filePath, 33 * 1024 * 1024)
-    const { records } = makeRecords({
-      sessionStore: { scanSessions: vi.fn(() => [{ id: 's-big', filePath }]) } as unknown as ISessionStore,
-    })
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      // 反复拉取（面板 retry 场景）：oversize 分形稳定 + warn 每会话只落一次
+      // 首行合法 v2 子代理条目（mainSessionId 与查询 sid 一致）+ 一行 33MB 对话填充行（带换行符）撑过旧 32MB 阈值
+      const reg = subagentRecordEntry('sa-big', 'done', 'e-big', { mainSessionId: 's-big' })
+      const padLine = JSON.stringify({ type: 'message', id: 'pad-big', parentId: 'e-big', timestamp: '2026-12-31T00:00:00Z', message: { role: 'user', content: 'y'.repeat(33 * 1024 * 1024) } })
+      writeFileSync(filePath, jsonlLines([{ type: 'session', id: 's-big', cwd: '/tmp/big', timestamp: '2026-12-31T00:00:00Z' }, ...reg]) + padLine + '\n')
+      expect(statSync(filePath).size).toBeGreaterThan(32 * 1024 * 1024)
+      const { records } = makeRecords({
+        sessionStore: { scanSessions: vi.fn(() => [{ id: 's-big', filePath, cwd: '/tmp/big' }]) } as unknown as ISessionStore,
+      })
       const first = await records.getSubagents('s-big')
-      await records.getSubagents('s-big')
-      expect(first).toEqual({ records: [], oversize: true, found: true, batchInProgress: false })
-      // 每会话 + 每类别一次（去重 key = sid:kind）：2 次调用 1 条 warn（subagents 一次）
-      const dedupeWarns = warnSpy.mock.calls.filter((c) => String(c[0]).includes('list unavailable'))
-      expect(dedupeWarns).toHaveLength(1)
+      expect(first.found).toBe(true)
+      expect('oversize' in first).toBe(false)
+      expect(first.records.some((r) => r.subagentId === 'sa-big')).toBe(true)
     } finally {
-      warnSpy.mockRestore()
-      // teardown 递归删除补 maxRetries/retryDelay：与在途异步写竞争时 ENOTEMPTY 瞬态失败可重试
-      // （同文件 :962 范式；rm/rmSync 默认 maxRetries=0，一次瞬态失败即抛 → 满载 flake）
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
@@ -8359,25 +8351,18 @@ describe('plan-state 派生视图（D1③④）', () => {
     }
   })
 
-  it('[U5 D6 / V7③] oversize（文件 >32MB 预检阈值）：plan 降级未激活缺省 View + 每会话一次 warn', async () => {
+  it('[U5 D6 / V7③] 废弃 32MB 阈值：文件 >32MB 时 getPlanState 走统一投影读取而非降级', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'session-records-plan-oversize-'))
     const filePath = join(dir, 'huge-session.jsonl')
-    // 稀疏文件：写一字节后 truncate 到超阈值——stat.size 超限触发降级，磁盘实际占用极小
-    writeFileSync(filePath, '\n')
-    truncateSync(filePath, 33 * 1024 * 1024)
-    const { records } = makeRecords({
-      sessionStore: { scanSessions: vi.fn(() => [{ id: 's-big', filePath }]) } as unknown as ISessionStore,
-    })
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const expected = { isActive: false, planFilePath: null, requirement: null, templateName: null }
-      expect(await records.getPlanState('s-big')).toEqual(expected)
-      // 面板 retry 场景：分形稳定 + warn 每会话只落一次（plan 分形文案）
-      expect(await records.getPlanState('s-big')).toEqual(expected)
-      const planWarns = warnSpy.mock.calls.filter((c) => String(c[0]).includes('plan state unavailable'))
-      expect(planWarns).toHaveLength(1)
+      writeFileSync(filePath, '{\"type\":\"session\",\"id\":\"s-big\"}\n')
+      const { records } = makeRecords({
+        sessionStore: { scanSessions: vi.fn(() => [{ id: 's-big', filePath, cwd: '/tmp/big' }]) } as unknown as ISessionStore,
+      })
+      streamScanMock.mockClear()
+      await records.getPlanState('s-big')
+      expect(streamScanMock).toHaveBeenCalled() // 未走 oversize 早退降级，进入流式扫描投影链
     } finally {
-      warnSpy.mockRestore()
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
@@ -8540,11 +8525,43 @@ function makeV2World(cwd: string): {
 describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视图 / 全文路径不调用 / 派生视图驱动信号', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    extractSubagentsMock.mockClear()
+    streamScanMock.mockClear()
   })
-  afterEach(() => {
-    vi.useRealTimers()
-    piAgentDirRef.dir = ''
+
+  it('[事故回归] 推送丢失 turn-ended 致内存停在 running：事件源核对收敛 runningSubagents → 0', () => {
+    const world = makeV2World('/tmp/w1')
+    piAgentDirRef.dir = world.worldDir
+    const saId = 'sa-push-lost-1'
+    writeFileSync(world.sessionFile, jsonlLines([
+      { type: 'session', id: 's1', cwd: '/tmp/w1', timestamp: '2026-12-31T00:00:00Z' },
+      ...subagentRecordEntry(saId, 'running', 'e-reg'),
+    ]))
+    const eventsFile = join(world.recordsDir, `${saId}.events`)
+    writeFileSync(eventsFile, `${JSON.stringify({ type: 'subagent-events', v: 1, id: saId })}\n`)
+    const evs = [
+      { ts: 1000, type: 'subagent-created', id: saId, mainSessionId: 's1', agent: 'worker', task: 't', slug: 't', origin: 'tool', startedAt: 1000, seq: 1 },
+      { ts: 1001, type: 'subagent-turn-started', turn: 0, reopenGeneration: 0, seq: 2 },
+      { ts: 1002, type: 'subagent-turn-ended', turn: 0, stopReason: 'stop', engineStopReason: 'stop', turns: 1, totalTokens: 10, seq: 3 },
+    ]
+    for (const e of evs) appendFileSync(eventsFile, `${JSON.stringify(e)}\n`)
+
+    const { records } = makeRecords({
+      sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: world.sessionFile, cwd: '/tmp/w1' }]) } as unknown as ISessionStore,
+    })
+    const cache = records['ensureRecordEntriesCache']('s1')
+    // 投影带正确 recordsDir 但不冷读 attach（模拟运行期只收增量推送、尚未做磁盘核对的内存态）
+    const proj = new SessionEventProjection({ sessionId: 's1', recordsDir: world.recordsDir, onProjectionChange: () => { records['syncCacheFromProjection'](cache, proj) } })
+    proj.applyEntryBatch([{ type: 'custom', customType: 'subagent-record', data: { v: 2, kind: 'registered', id: saId, agent: 'worker', task: 't', slug: 't', origin: 'tool', mainSessionId: 's1', startedAt: 1000 } }])
+    cache.projection = proj
+    // 只收到前半截推送（turn-started），turn-ended 推送丢失（写侧未 ack 弃缓冲不重推）
+    expect(records['applyLogReport']('s1', { domain: 'record', fileKey: saId, emittedAt: 1002, events: evs.slice(0, 2) })).toBe(true)
+    expect(records.getRunningCounts('s1').runningSubagents).toBe(1)
+
+    // 查询通道核对（getSubagents 内部 ensureProjection → reconcileProjectionOnQuery → reconcileEventSources）
+    // 从磁盘 .events 补读漏掉的 turn-ended → 假 running 收敛
+    proj.reconcileEventSources()
+    expect(records.getRunningCounts('s1').runningSubagents).toBe(0)
+    proj.dispose()
   })
 
   it('磁盘 v2 会话：subagent 域 entry 驱动（workflow-子代理条目不再产生 workflow 记录）', async () => {
@@ -8634,8 +8651,8 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
         parentRunId: WF2_RUN_ID,
         stepIndex: 0,
       })
-      // 验收③：正常体量会话零调用全文读路径
-      expect(extractSubagentsMock).not.toHaveBeenCalled()
+      // 验收③：正常体量会话走流式扫描路径
+      expect(streamScanMock).toHaveBeenCalled()
     } finally {
       rmSync(world.worldDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

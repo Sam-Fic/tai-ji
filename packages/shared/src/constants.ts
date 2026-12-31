@@ -511,19 +511,15 @@ export const NOTICE_APPEND_LOG_UNAVAILABLE = 'notice_append_log_unavailable' as 
 export const CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES: number = OUTBOUND_FRAME_WARN_BYTES
 
 /**
- * runtime 全量读预检阈值（默认 32MB）[D5]。
+ * 全量读/逆序读预算阈值（32MB）[D5]。
  *
- * 全量读入口统一 statSync 大小预检：① getHistoryFromFilePath（含 subagent 历史
- * 消费方）② 离线尾读 fallback ③ findLastEntryField fallback ④ readSessionJsonlText
- * （Trace 视图）⑤ restore 附着 normalize ⑥ workflow 子代理事件流拉取
- * （workflow-run-events-reader，2026-10-02 增——子代理含无上界 worker-log 行且信号
- * force 重新拉取放大读侧）。超限按调用方语义分档降级（逆序分块读 / oversize 标记 /
- * 跳过 normalize + warn），消除「读巨文件 → OOM」恶性循环。
+ * 当前剩余用途均为「路径选择或单次扫描预算」（数据可经分块/窗口路径获取）：
+ * ① getHistoryFromFilePath 最近窗口预算 ② 逆序分块读单次总读取量上限
+ * ③ findLastEntryField 逆序分块预算 ④ readSessionJsonlText（Trace 视图）
+ * ⑤ restore 附着 normalize 的最小流式扫描预算。
  *
- * 校准依据：本机实测 session 历史文件最大 6MB（探针 P-hist-sizes，`du` 实测）、单
- * session tee 累计流量最大 198MB——32MB ≈ 历史文件实测最大值的 5 倍余量，正常流量
- * 永不触发（命中即防御纵深）；与 OUTBOUND_FRAME_TRUNCATE_BYTES 同值（同一风险标尺）；
- * D5 ②档「分块扩窗」的总读取量上限亦取此值。
+ * 注意：主会话 subagent/plan 提取链已不再使用本阈值（2026-12-31 用户裁决废弃
+ * 32MB 超限放弃提取——该阈值曾以「历史最大 6MB 的 5 倍余量」标定，被 37MB 正常会话击穿）。
  */
 // eslint-disable-next-line no-magic-numbers -- 设计标定阈值非魔法数，校准依据见上方 JSDoc
 export const READ_PRECHECK_MAX_BYTES: number = 32 * 1024 * 1024

@@ -110,7 +110,6 @@ export function sharedControlClientsSlot<T>(): Map<string, T> {
 
 /** runtime 裁决字面 → SDK 错误码收敛表（按 D10 语义分流；唯一收敛点）。 */
 const CONTROL_CODE_TO_TRANSPORT_CODE: Record<string, string> = {
-  engine_open_timeout: "engine_open_timeout",
   engine_frame_too_large: "engine_frame_too_large",
   engine_backpressure_overflow: "engine_backpressure_overflow",
   // 连接级 channel 上限与写队列溢出同属资源耗尽面（D8：显式失败、不丢帧）；

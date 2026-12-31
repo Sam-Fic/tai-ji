@@ -38,7 +38,23 @@ import { SessionRecords, encodeDirectiveText, type SessionRecordsDeps } from '..
 import type { SessionRegisteredSource } from '../session-state-projection.js'
 import type { SkillInjector, SkillInjectionResult } from '../skill-injector.js'
 import { readPiSessionLatestModelChange, DEFAULT_SUBAGENT_ENGINE, extractRecordEngine } from '../subagent-engine-history.js'
-import { extractSubagentsFromSessionFile, scanSubagentEntries } from '../subagent-extractor.js'
+import { scanSubagentEntries } from '../subagent-extractor.js'
+// 纯 entry 扫描器入口测试辅助（原生产 extractSubagentsFromSessionFile 预检骨架已随 32MB 阈值退役）：
+// 本 describe 测的是 scanSubagentEntries 对各类历史 entry 形态的解析；>32MB 文件提取行为直接测生产流式扫描函数。
+function extractSubagentsFromSessionFile(filePath: string): { records: ReturnType<typeof scanSubagentEntries>; oversize: boolean } {
+  try {
+    const content = readFileSync(filePath, 'utf-8')
+    const entries: unknown[] = []
+    for (const line of content.split('\n')) {
+      if (!line.trim()) continue
+      try { entries.push(JSON.parse(line)) } catch { /* 测试夹具坏行跳过 */ }
+    }
+    return { records: scanSubagentEntries(entries), oversize: false }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { records: [], oversize: false }
+    throw e
+  }
+}
 import { scanRecordFamilyEntriesFromSessionFile, scanRecordFamilyInSegments, type RecordFamilyScanResult } from '../session-file-extraction.js'
 import { encodeCwd } from '../../../infra/pi/pi-paths.js'
 import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
@@ -1467,7 +1483,7 @@ describe('encodeCwd', () => {
   })
 })
 
-describe('extractSubagentsFromSessionFile', () => {
+describe('scanSubagentEntries 文件条目解析', () => {
   let tempDir: string
 
   beforeEach(() => {
@@ -1693,10 +1709,8 @@ describe('extractSubagentsFromSessionFile', () => {
     expect(oversize).toBe(false)
   })
 
-  it('[G3] READ_PRECHECK 预检：>32MB 降级返回空列表 + oversize 标记（不读全文）', () => {
+  it('废弃 32MB 阈值：>32MB 文件流式扫描不降级，完整提取首行合法 v2 注册条目', () => {
     const sessionFile = join(tempDir, 'oversize-session.jsonl')
-    // 首行是合法 v2 注册条目（预检失效被误读时会产出 1 条记录——若本用例断言翻红即
-    // 说明预检未挡住读路径）；其余为 >32MB 单行填充（JSON.parse 失败行，仅撑体积）
     const recordLine = JSON.stringify({
       type: 'custom',
       customType: SUBAGENT_RECORD_CUSTOM_TYPE,
@@ -1716,19 +1730,18 @@ describe('extractSubagentsFromSessionFile', () => {
         startedAt: 1000,
       },
     })
-    // 阈值 + 1B 超限（READ_PRECHECK_MAX_BYTES = 32MB，shared SSOT——导入引用而非写死，
-    // 阈值调整时本用例跟随）
-    const paddingBytes = READ_PRECHECK_MAX_BYTES + 1 - (Buffer.byteLength(recordLine) + 1)
-    writeFileSync(sessionFile, recordLine + '\n' + 'x'.repeat(paddingBytes))
+    // 写一行 33MB 合法 JSON 填充行（带换行符，预过滤不命中）使文件超旧 32MB 阈值
+    const padLine = JSON.stringify({ type: 'message', id: 'pad', message: { role: 'user', content: 'x'.repeat(33 * 1024 * 1024) } })
+    writeFileSync(sessionFile, recordLine + '\n' + padLine + '\n')
 
-    const { records, oversize } = extractSubagentsFromSessionFile(sessionFile)
-
-    // 降级契约：不读全文 → 记录空列表 + oversize 正交标记（侧栏面板据此显示「会话过大」）
-    expect(oversize).toBe(true)
-    expect(records).toEqual([])
+    const scan = scanRecordFamilyEntriesFromSessionFile(sessionFile)
+    expect(scan).not.toBeNull()
+    const records = scanSubagentEntries(scan.entries)
+    expect(records).toHaveLength(1)
+    expect(records[0].subagentId).toBe('sub-oversize-guard')
   })
 
-  it('[G3] 预检阈值内（<32MB）正常提取：oversize=false', () => {
+  it('常规大小文件正常提取子代理', () => {
     const sessionFile = join(tempDir, 'normal-session.jsonl')
     const entries = [
       {

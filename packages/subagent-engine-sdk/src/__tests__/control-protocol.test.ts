@@ -52,13 +52,12 @@ describe("帧 kind 词表（§3.4.3 帧表 10 成员）", () => {
   });
 });
 
-describe("engine_closed reason 值域（D8/D10：四值）", () => {
-  it("值域成员精确锁定（engine_exit/engine_signal/killed_by_control/open_timeout）", () => {
+describe("engine_closed reason 值域（D8/D10：三值，open_timeout 已退役）", () => {
+  it("值域成员精确锁定（engine_exit/engine_signal/killed_by_control）", () => {
     expect(SUBAGENT_CONTROL_CLOSED_REASONS).toEqual({
       engineExit: "engine_exit",
       engineSignal: "engine_signal",
       killedByControl: "killed_by_control",
-      openTimeout: "open_timeout",
     });
   });
 

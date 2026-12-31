@@ -333,6 +333,65 @@ const BASE_OPTS = {
 const REQUIRED_L0_KEYS = ENGINE_ENV_L0_INFRA_KEYS
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
+describe('down-queue.end() 保序 EOF（engine_close 事件驱动）', () => {
+  it('无积压时立即 end stdin 一次（幂等）', () => {
+    const calls: string[] = []
+    const stdin: DownStdin = {
+      destroyed: false,
+      write: () => true,
+      once: () => undefined,
+      end: () => { calls.push('end') },
+    }
+    const q = new ChannelDownQueue({
+      channelId: 'ch-eof',
+      getStdin: () => stdin,
+      channelMaxBytes: 1024 * 1024,
+      channelMaxFrames: 100,
+      getConnectionBytes: () => 0,
+      setConnectionBytes: () => undefined,
+      connectionMaxBytes: 1024 * 1024,
+      onOverflow: () => undefined,
+    })
+    q.end()
+    q.end()
+    expect(calls).toEqual(['end'])
+  })
+
+  it('背压积压时先 flush 完全部排队帧再 end（不丢尾帧、不重写）', () => {
+    const written: string[] = []
+    let ended = 0
+    let drainCb: (() => void) | undefined
+    const stdin: DownStdin = {
+      destroyed: false,
+      write: (chunk: string) => {
+        written.push(chunk)
+        return written.length !== 1 // 首帧 write=false 制造背压，后续 true
+      },
+      once: (_ev: 'drain', cb: () => void) => { drainCb = cb },
+      end: () => { ended += 1 },
+    }
+    const q = new ChannelDownQueue({
+      channelId: 'ch-bp-eof',
+      getStdin: () => stdin,
+      channelMaxBytes: 1024 * 1024,
+      channelMaxFrames: 100,
+      getConnectionBytes: () => 0,
+      setConnectionBytes: () => undefined,
+      connectionMaxBytes: 1024 * 1024,
+      onOverflow: () => undefined,
+    })
+    q.push('f1')
+    q.push('f2')
+    q.push('f3')
+    q.end()
+    expect(ended).toBe(0) // 队列未排空，尚未发 EOF
+    expect(written).toEqual(['f1\n']) // 首帧已受理不重写
+    drainCb?.()
+    expect(written).toEqual(['f1\n', 'f2\n', 'f3\n'])
+    expect(ended).toBe(1)
+  })
+})
+
 describe('engine-launch-env', () => {
 describe('buildEngineLaunchEnv 键集合（锚定 u-foundation 冻结清单）', () => {
   const env = buildEngineLaunchEnv(BASE_OPTS)
@@ -668,7 +727,7 @@ const servers: SubagentControlServer[] = []
 async function setupServer_mirror(overrides: Record<string, unknown> = {}): Promise<SubagentControlServer> {
   const dataDir = await makeTmpDir()
   tmpDirs.push(dataDir)
-  const server = makeServer(dataDir, { closeGraceMs: 200, ...overrides })
+  const server = makeServer(dataDir, { ...overrides })
   servers.push(server)
   await server.init()
   return server
@@ -2013,7 +2072,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     })
 
     it('跨连接树杀：嵌套通道在独立连接（同 mainSessionId）→ 父连接断开 fan-out 连带孙代', async () => {
-      const { server } = await setupServer_z2({ closeGraceMs: 10_000 })
+      const { server } = await setupServer_z2()
       // 连接 1 = 顶层扩展（父通道 A，subagentId rec-A）
       const topAgent = new TestAgent(server.listeningSocketPath)
       await topAgent.opened

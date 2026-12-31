@@ -3639,11 +3639,8 @@ export interface ServerMessageMapBase {
   // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + record 事件文件运行日志 tail
   //   双增量源喂入，主 session JSONL 不再全文重读——v2 注册/终态条目稀疏化后 entry 通道只承载
   //   锚点与终态，运行态细粒度来自运行日志）。信号形态与字段不动（W3 领地）。
-  // oversize（RT-4#8）：W1 起仅旧格式惰性兼容读路径可产生（v1 全量快照 entry 时代的 32MB 预检
-  //   降级保留在兼容层；v2 条目时代主 session 不再被运行态撑大，该形态对新会话结构性消失）。
-  //   true 让「列表不可用」与「无 subagent」显式分形，面板据此显示降级提示；缺省 false
-  //   （mock / 旧 runtime / 广播帧不带，消费方按 false 处理）。协议先例 = traceEntries 的
-  //   source='oversize'。
+  // 无 oversize 降级字段（2026-12-31 废弃 32MB 预检放弃提取阈值）：任意大小的会话文件统一
+  //   经流式扫描进派生视图，subagents 恒为当前完整列表。
   // found（待裁决项 4）：RPC reply 专用会话存在性标志——false = 主会话文件不在册（pi 首条
   //   消息前延迟落盘窗口 / 扫描竞态），「读不到会话」与「会话存在但列表为空」显式分形，
   //   消费方（store）拿 false 保留既有分区不覆盖、true 的空列表是真实空（直接覆盖）；缺省
@@ -3653,7 +3650,7 @@ export interface ServerMessageMapBase {
   //   无旧数据的会话显示骨架屏、不把部分数据当全量照显）归后续波次（u-m2/SC9）接线，
   //   本字段当前仅机制半边；缺省 false（mock / 旧 runtime 不带，消费方按 false 处理）。
   //   广播帧（批末快照）与 RPC reply 均携带。
-  'session.subagents': { sessionId: string; subagents: Subagent[]; oversize?: boolean; found?: boolean; batchInProgress?: boolean }
+  'session.subagents': { sessionId: string; subagents: Subagent[]; found?: boolean; batchInProgress?: boolean }
   // session.planState：plan 模式状态派生视图（runtime 读 session JSONL 最后一条 plan-state entry
   // 派生，冷热两路径共用同一份派生代码）。live 路径 = 派生视图链 stateSnapshot('plan') 广播；
   // 冷读路径 = session.getPlanState RPC reply 复用本 payload。docs 缺省 = 旧 schema entry（D4 降级）。
