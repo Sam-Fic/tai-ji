@@ -14,7 +14,7 @@ scheduler 是全仓唯一「数据面已完全插件化、内容渲染已用通�
 
 已在插件侧（且是全仓最干净的样板）：
 
-1. 数据生产：`@zhushanwen/pi-scheduler`（`extensions/universal/scheduler/src/`，19 个生产文件 5393 行）把任务集写成独立 JSON 快照（`<piAgentDir>/scheduler/<root>/<cwd segments>/<sessionId>.json`，v2 schema、按 owner sessionId 分片、原子替换写；读写单实现 = `packages/extension-protocol/src/extensions/scheduler/store.ts`，写侧 `extensions/universal/scheduler/src/backend.ts` 的 `persistTasks`）。
+1. 数据生产：`@zhushanwen/pi-goal`（scheduler 子扩展，`extensions/universal/goal/src/scheduler/`，19 个生产文件 5393 行）把任务集写成独立 JSON 快照（`<piAgentDir>/scheduler/<root>/<cwd segments>/<sessionId>.json`，v2 schema、按 owner sessionId 分片、原子替换写；读写单实现 = `packages/extension-protocol/src/extensions/scheduler/store.ts`，写侧 `extensions/universal/goal/src/scheduler/backend.ts` 的 `persistTasks`）。
 2. 数据消费：builtin plugin `scheduler-manager`（`resources/plugins/scheduler-manager/index.ts`，706 行）直读同一快照文件（`sessions.get` 取 cwd → `schedulerStoreFilePath` 推导路径 → `readSchedulerStore` 一次 JSON.parse），组装 `GuiComponent[]`（`buildModalTree`，`index.ts:199`），再 `api.views.update` 推给宿主。
 3. 渲染：`packages/ui/src/extension-host/ViewHost.vue:48-53` 从 `ViewHostStore` 取分区树，交 `GuiComponentRenderer` 递归渲染；调度器业务语义在宿主侧为零。
 4. 写操作：树内 `action-bar` → `ACTION_EXECUTOR_KEY`（`packages/ui/src/rendering-protocol/action-executor-key.ts:22`，壳层 provide 于 `packages/renderer/src/composables/shell/useExtensionHostBridge.ts:559-567`）→ `CommandRegistry.execute` → `plugin.executeCommand` → 插件 handler。宿主只当执行器。
@@ -38,9 +38,9 @@ scheduler 是全仓唯一「数据面已完全插件化、内容渲染已用通�
 - **第 2 步：overlay tab 注册表（类型面已落地，派生面未换）**。W4 已消解（`OverlayTab` 已开放 `string` + `isKnownOverlayTab`）；挂载点已注册三族（`drawer.tab` / `overlay.content` / `settings.section`，`bootstrap.ts:94-99`）；`OVERLAY_REGISTRY` 已补齐 4 条。剩 W5+W6+W7——tab 元信息（label/icon/空态）仍内置（`tabSegments` computed 声明对象、数据源非注册表），标题/内容分支未收敛为单条 `<ViewHost>`，payload/opener 未泛化。
 - **第 3 步：headerAction hover 预览面泛化**。消除 W2。QuickCard 里除「底部直开 overlay 条」外全是通用机制（hover 160ms 开、pin、ViewHost 渲染、disabled 挡开合）；把底部动作条改成声明字段后，任意插件都能声明「我的 headerAction 有 hover 预览面板」。
 
-做完这 3 步，宿主对 scheduler 的专属认知 = 0 行（`SCHEDULER_MODAL_VIEW_ID` 常量被声明内 viewId 取代）。对照 todo/goal 已达成的 A 级形态（`extensions/universal/todo/src/model.ts` 的 `buildGui()`，前端零专属代码），差距恰好就是这三步。
+做完这 3 步，宿主对 scheduler 的专属认知 = 0 行（`SCHEDULER_MODAL_VIEW_ID` 常量被声明内 viewId 取代）。对照 todo/goal 已达成的 A 级形态（`extensions/universal/goal/src/todo/model.ts` 的 `buildGui()`，前端零专属代码），差距恰好就是这三步。
 
-另需登记一个既有事实（非缺陷，属冗余入口）：scheduler 同时存在两条显示通道——headerAction 的 clock 按钮（`core/extension-host/builtin-contributions.ts:59`）与 pi extension 推的协议 widget（`extensions/universal/scheduler/src/widget.ts:151` 的 `setWidgetDual(ctx, 'scheduler', ...)`，key = `'scheduler'`）。后者经 `ViewHostStore` 出现在托盘 widget 区（`packages/renderer/src/components/panel/tray/ComposerTray.vue:425-432` 无任何 key 过滤），与左簇 clock 在有任务时同时可见。两者数据源不同（widget 由 pi extension 直推、headerAction 树由插件直读快照），语义重叠，插件化时可一并裁决是否保留双通道。
+另需登记一个既有事实（非缺陷，属冗余入口）：scheduler 同时存在两条显示通道——headerAction 的 clock 按钮（`core/extension-host/builtin-contributions.ts:59`）与 pi extension 推的协议 widget（`extensions/universal/goal/src/scheduler/widget.ts:151` 的 `setWidgetDual(ctx, 'scheduler', ...)`，key = `'scheduler'`）。后者经 `ViewHostStore` 出现在托盘 widget 区（`packages/renderer/src/components/panel/tray/ComposerTray.vue:425-432` 无任何 key 过滤），与左簇 clock 在有任务时同时可见。两者数据源不同（widget 由 pi extension 直推、headerAction 树由插件直读快照），语义重叠，插件化时可一并裁决是否保留双通道。
 
 ---
 
@@ -49,7 +49,7 @@ scheduler 是全仓唯一「数据面已完全插件化、内容渲染已用通�
 ### 1.1 生产侧（pi extension 写盘）
 
 ```
-@zhushanwen/pi-scheduler (extensions/universal/scheduler/)
+@zhushanwen/pi-goal（scheduler 子扩展，extensions/universal/goal/src/scheduler/）
   service.create / toggle / delete / run       service.ts
     → runtime 更新内存任务集 → persistTasks    runtime.ts
       → backend.persistTasks(tasks)            backend.ts
@@ -224,20 +224,20 @@ interface PluginContributesHeaderAction {
 
 (a) tool 调用与结果：走通用 `ToolRow`。
 
-- 工具定义：`extensions/universal/scheduler/src/tool.ts`（`schedule` 与 `schedule_control` 两个工具）。
+- 工具定义：`extensions/universal/goal/src/scheduler/tool.ts`（`schedule` 与 `schedule_control` 两个工具）。
 - 摘要：`tool.ts:156-180` 的 `withScheduleSummary` 往 `details.summary` 写一行摘要；宿主侧通用读取 `packages/ui/src/features/chat/ToolRow.vue:403-410`（`details.summary` 优先于按 input 派生摘要）。`schedule` 不在 `TOOL_ICON_MAP`（`packages/ui/src/features/chat/block-icon.ts:51-58`）内，图标落 `'tool-other'` 兜底——这是「未声明图标」的缺省，不是缺陷。
-- TUI 渲染器 `renderResult`（`extensions/universal/scheduler/src/render-result.ts`，46 行）只在 TUI 生效，与 renderer 无关。
+- TUI 渲染器 `renderResult`（`extensions/universal/goal/src/scheduler/render-result.ts`，46 行）只在 TUI 生效，与 renderer 无关。
 
 (b) 创建确认表单：走统一提问表单协议（`ui-form`）。
 
-- 现行路径：`extensions/universal/scheduler/src/interaction.ts:166-175` 调 `uiFormInteract`，问题载荷 `[{ type: 'schedule', question: SCHEDULE_FORM_QUESTION, initial: draft }]`（`:168`），`expectTurn: false`（`:172`，命令路径提交后无 turn 跟随）。
+- 现行路径：`extensions/universal/goal/src/scheduler/interaction.ts:166-175` 调 `uiFormInteract`，问题载荷 `[{ type: 'schedule', question: SCHEDULE_FORM_QUESTION, initial: draft }]`（`:168`），`expectTurn: false`（`:172`，命令路径提交后无 turn 跟随）。
 - 协议定义：`packages/extension-protocol/src/extensions/ui-form/types.ts:61-68` `ScheduleQuestion`（`type: 'schedule'`，`initial?: ScheduleDraft`），属 `FormQuestion` 判别联合（`:71`）。`SCHEDULE_CREATE_MARKER` 值在同包 `scheduler-create/marker.ts:8`。
 - runtime 翻译：`runtime/src/infra/pi/event-adapter.ts:1061-1069` 的 `MARKER_DIALOG_FALLBACKS` 表，`{ marker: SCHEDULE_CREATE_MARKER, translate: tryTranslateScheduleCreateSelect }`（`:1066`）；实现 `:915-934`（`isScheduleDraft` 校验后产 `form: true` + `scheduleCreate: true` + `scheduleDraft`）。
 - 前端渲染：`packages/renderer/src/components/extension/form/FormOverlay.vue` 的 schedule 题型分支 `:289-304`（`<ScheduleForm>` 在 `:304`）；`ScheduleForm.vue` 494 行（once/recurring 双模式、cron 快捷、DateTimePicker、cron 预览、`canSubmit`/`submit` expose `:300`）。挂载源分流在 `Panel.vue:138-150`（`questions` 源 vs `draft` 源）。
 
 (c) 到期通知：走 notify / custom 消息，无专属渲染。
 
-- 派发：`extensions/universal/scheduler/src/backend.ts` 的 `deliverDispatch`（经投递端口 `port.deliver`，timing 恒 `steer`，幂等键 `${taskId}:${dispatchEpoch}`；端口缺席时降级直发 `pi.sendMessage`。端口拒收 rejected → runtime 走 failed 记账，下个 tick 重试）。
+- 派发：`extensions/universal/goal/src/scheduler/backend.ts` 的 `deliverDispatch`（经投递端口 `port.deliver`，timing 恒 `steer`，幂等键 `${taskId}:${dispatchEpoch}`；端口缺席时降级直发 `pi.sendMessage`。端口拒收 rejected → runtime 走 failed 记账，下个 tick 重试）。
 - 呈现：落 `SystemNotice.vue` 通用 display:true 分支（`packages/ui/src/features/chat/SystemNotice.vue:244` 注释点名 scheduler 派发提示同族同规格）。
 
 (d) 附带事实：widget 推送（1 处，`widget.ts:151`）推的是**协议 widget**，进托盘 widget 区，不进对话流。
@@ -253,7 +253,7 @@ interface PluginContributesHeaderAction {
 | L2-2 | `FormQuestion` 的 `type: 'schedule'` 领域原语 | `extension-protocol/src/extensions/ui-form/types.ts:61-71` | 协议内置原语（本非插件贡献位） |
 | L2-3 | `FormOverlay` schedule 题型分支 | `FormOverlay.vue:289-304`（另 `:98`、`:137-143`） | 约 18 行 + 提交门委托 |
 | L2-4 | legacy `SCHEDULE_CREATE_MARKER` 翻译分支 | `event-adapter.ts:915-934` + 表项 `:1066` + `scheduler-create/*`（205 行） | legacy 窗口，注释自述随 D7 退役 |
-| L2-5 | widget 推送键 `'scheduler'` | `extensions/universal/scheduler/src/widget.ts:151` | 字符串 key，非类型化 |
+| L2-5 | widget 推送键 `'scheduler'` | `extensions/universal/goal/src/scheduler/widget.ts:151` | 字符串 key，非类型化 |
 | L2-6 | 快照挂载自举缺口（overlay tab 用 `empty='hidden'`） | `WorkflowVizOverlay.vue:326` vs `SchedulerQuickCard.vue:80` | 拉取通道覆盖缺口 |
 
 合计 6 个：1 个 494 行整表单、1 个协议原语（本不该插件化）、其余 4 个小分支/常量/缺口。
@@ -437,11 +437,11 @@ scheduler 在本层固定点 = **0**（既不声明、也不渲染、也不在�
 | `packages/extension-protocol/src/extensions/scheduler-create/helpers.ts` | 135 | 校验/序列化 |
 | `packages/extension-protocol/src/extensions/scheduler-create/marker.ts` | 8 | legacy marker |
 | `packages/extension-protocol/src/extensions/ui-form/types.ts` | 85 | `ScheduleQuestion` 原语（`:61-68`） |
-| `extensions/universal/scheduler/src/interaction.ts` | 304 | `uiFormInteract` 调用 |
-| `extensions/universal/scheduler/src/tool.ts` | 224 | 工具定义 + summary |
-| `extensions/universal/scheduler/src/render-result.ts` | 46 | TUI renderResult |
-| `extensions/universal/scheduler/src/commands.ts` | 241 | `/schedule` 注册 |
-| `extensions/universal/scheduler/src/widget.ts` | 152 | 协议 widget 推送 |
+| `extensions/universal/goal/src/scheduler/interaction.ts` | 304 | `uiFormInteract` 调用 |
+| `extensions/universal/goal/src/scheduler/tool.ts` | 224 | 工具定义 + summary |
+| `extensions/universal/goal/src/scheduler/render-result.ts` | 46 | TUI renderResult |
+| `extensions/universal/goal/src/scheduler/commands.ts` | 241 | `/schedule` 注册 |
+| `extensions/universal/goal/src/scheduler/widget.ts` | 152 | 协议 widget 推送 |
 | `packages/runtime/src/infra/pi/event-adapter.ts` | 2099 | 15 行命中（legacy marker 分支） |
 
 层 3（drawer）：scheduler 专属 0 文件 0 行。域外约束 2 处（`core/domain/drawer/types.ts` 45 行、`registry.ts` 178 行）。
@@ -462,8 +462,8 @@ scheduler 在本层固定点 = **0**（既不声明、也不渲染、也不在�
 
 | 单元 | 行数 | 文件数 |
 |---|---|---|
-| `extensions/universal/scheduler/src/`（生产） | 5393 | 19 |
-| `extensions/universal/scheduler/src/__tests__/` | 7543 | 29 |
+| `extensions/universal/goal/src/scheduler/`（生产） | 5393 | 19 |
+| `extensions/universal/goal/src/scheduler/__tests__/` | 7543 | 29 |
 | `resources/plugins/scheduler-manager/index.ts` | 706 | 1 |
 | `resources/plugins/scheduler-manager/__tests__/index.test.ts` | 925 | 1 |
 
@@ -479,7 +479,7 @@ scheduler 在本层固定点 = **0**（既不声明、也不渲染、也不在�
 | `packages/ui/src` | 6 |
 | `packages/extension-protocol/src` | 10 |
 | `packages/shared/src` | 3 |
-| `extensions/universal/scheduler/src` | 12 |
+| `extensions/universal/goal/src/scheduler` | 12 |
 | `resources/plugins/scheduler-manager` | 1 |
 
 全仓（含测试与脚本）文件命中数 = 125；生产口径 = 66（含跨域词形误命中，如 `terminal-service.ts` 的 "scheduled" 词、`useTurnElapsed.ts` 的 `scheduleTick` 函数名，不属本域）。
@@ -537,7 +537,7 @@ scheduler 在本层固定点 = **0**（既不声明、也不渲染、也不在�
 | # | 需求 | 现状 | 工作量 |
 |---|---|---|---|
 | E-1 | 树的形状不需要 extension 改（已由 `scheduler-manager` 插件产） | 已完成 | 无 |
-| E-2 | 若把 headerAction 预览也改为插件自报（如预览用哪种原语） | `pi-scheduler` 与 `scheduler-manager` 都不需要改：预览内容就是同一棵 `SCHEDULER_MODAL_VIEW_ID` 树 | 无 |
+| E-2 | 若把 headerAction 预览也改为插件自报（如预览用哪种原语） | `pi-goal`（scheduler 子扩展）与 `scheduler-manager` 都不需要改：预览内容就是同一棵 `SCHEDULER_MODAL_VIEW_ID` 树 | 无 |
 | E-3 | widget 双通道裁决（是否停推协议 widget） | 现状 `widget.ts:151` 推 key='scheduler'；若裁决停止，只删 `setSchedulerWidget` 调用点 + `widget.ts` 152 行（`index.ts:29` 的 import、`:137`/`:181` 的触发点） | 小 |
 | E-4 | legacy `SCHEDULE_CREATE_MARKER` 退役 | 现由 `scheduler-create/` 承载；新路径（`uiFormInteract`）已上线。退役 = 删 marker + helpers + event-adapter 表项 `:1066` + `tryTranslateScheduleCreateSelect` `:915-934` | 小 |
 | E-5 | tab 图标/名称为中文硬编码问题 | 声明里 `title: '定时任务'`（`builtin-contributions.ts:59`）是中文硬编码；i18n 化需要声明支持 i18n key（当前 `title` 只能是字符串）。同类问题在 `overlayTabScheduler` i18n key（`renderer/src/i18n/locales/zh-CN/workflow-viz.ts:21`）已存在 | 小（声明加 `titleKey?` 或宿主侧映射） |
@@ -654,7 +654,7 @@ scheduler 在本层固定点 = **0**（既不声明、也不渲染、也不在�
 | 6 | `SchedulerQuickCard.test.ts`（重写）、`composer-tray.test.ts` |
 | 7 | `runtime/test/event-adapter-schedule-create.test.ts`（删）、`schedule-create-inline.test.ts`（删）、`resources/plugins/scheduler-manager/__tests__/index.test.ts`（925 行，写路径不受影响但需确认） |
 
-e2e 影响面（按 `docs/testing/e2e-map.json` 的 SCHED 域登记）：`scripts/verify-scheduler-e2e.cjs`（真实 pi 进程 + faux LLM，S1-S23 契约）只覆盖 extension 侧创建/持久化路径，**不涉及 renderer tab 结构**。步骤 3/5/6 属 renderer 容器改造，理论不影响该 e2e；但 `SCHED` 域登记了 `extensions/universal/scheduler/**` 与 `scripts/verify-scheduler-e2e.cjs` 的触发路径，改 `extensions/` 时（步骤 7）需按改动范围跑一次。
+e2e 影响面（按 `docs/testing/e2e-map.json` 的 SCHED 域登记）：`scripts/verify-scheduler-e2e.cjs`（真实 pi 进程 + faux LLM，S1-S23 契约）只覆盖 extension 侧创建/持久化路径，**不涉及 renderer tab 结构**。步骤 3/5/6 属 renderer 容器改造，理论不影响该 e2e；但 `SCHED` 域登记了 `extensions/universal/goal/src/scheduler/**` 与 `scripts/verify-scheduler-e2e.cjs` 的触发路径，改 `extensions/` 时（步骤 7）需按改动范围跑一次。
 
 ---
 

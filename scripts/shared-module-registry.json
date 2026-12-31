@@ -38,6 +38,14 @@
       "purpose": "Extension 领域 DTO（runtime ↔ renderer 流转的扩展相关 payload：ExtensionInfo / UI 交互 / 安装流 / 状态推送 + 内置/必装判定纯函数）。"
     },
     {
+      "file": "extension-features.ts",
+      "purpose": "扩展子开关契约（W0）：features 声明形状 / 子键 codec `npm:<pkg>#<featureId>` / 声明结构校验 / 生效派生（default ∧ 未被禁用键关闭）。"
+    },
+    {
+      "file": "extension-aliases.ts",
+      "purpose": "旧扩展包名 → 合包目标（包 + 可选子开关）别名归一表（19 条，按目标包在场 gating）；disabled 键迁移与预设名单归一纯函数。"
+    },
+    {
       "file": "file-binary.ts",
       "purpose": "file.readBinary / file.readBinaryIfChanged 领域 DTO（remote-host-parity F18/F19/E14）：runtime ↔ core/renderer 共享的二进制字节读 reply 契约（sha256 内容哈希 + base64 载荷 + IfChanged 短路形态），图片族与产物拉取共用字节通道的类型 SSOT。"
     },
@@ -223,7 +231,7 @@
     },
     {
       "file": "record-guards.ts",
-      "purpose": "通用 record 形状守卫单点（isRecord / isPlainRecord / isOptionalField 纯 unknown 收窄，零领域语义）：quota-fetchers wire 解析、runtime remote-config guard 与 subagent-control 帧解析、MCP 配置读侧跨层共用——曾驻留配额域包致无关域反向依赖并各自复制本地副本（dmg-r1-3），收编 shared 后经 @taiji/shared/record-guards 子路径发布。"
+      "purpose": "通用 record 形状守卫单点（isRecord / isPlainRecord / isOptionalField 纯 unknown 收窄，零领域语义）：quota-fetchers wire 解析、runtime remote-config guard、MCP 配置读侧跨层共用——曾驻留配额域包致无关域反向依赖并各自复制本地副本（dmg-r1-3），收编 shared 后经 @taiji/shared/record-guards 子路径发布。"
     },
     {
       "file": "remote-access.ts",
@@ -302,6 +310,10 @@
       "purpose": "语音合成朗读（TTS）契约类型 —— shared 协议层 SSOT。"
     },
     {
+      "file": "update-domain.ts",
+      "purpose": "WS update 域契约 SSOT：status/check/download/install 四 RPC 与 progress/error 广播帧的字面量常量、payload/reply 形状、升级状态机转移表判定与帧校验纯函数——runtime 升级域、electron main 与客户端三端同源消费，禁止本地重抄形状。"
+    },
+    {
       "file": "update.ts",
       "purpose": "自动升级相关共享类型（前端 + main + preload 三方共享）。"
     },
@@ -352,6 +364,10 @@
     {
       "file": "provider-catalog-discovery.ts",
       "purpose": "Provider 官网目录直拉域纯语义 SSOT：解析 profile 词表 + per-provider 直拉登记表 + 全 null 打底黑名单档位默认表 + parseCatalog/buildDiscoveredEntry/mergeDiscoveryIntoInstance 纯函数（追加落 discoveredFromCatalog 来源标记 / rich 已有条目仅更显式字段 / id-only 不动已有 / 锁定跳过）+ isUserLocked 判定。消费方 = runtime provider-catalog-discovery 同步服务与 provider-catalog 展示合并；条目字段类型契约经 shared provider.ts 供 core/ui 消费。"
+    },
+    {
+      "file": "update-b1-ipc.ts",
+      "purpose": "B1 Node IPC 消息契约 SSOT：main→runtime 的 check/download 委托请求、runtime→main 的 install 请求与进度事件、install 受理凭据与通用终态回执（action×outcome 判别，磁盘终态引用指向 update-result.json / preloaded-update.json）的消息类型常量、帧形状与校验纯函数——electron main（受理/凭据/回执侧）与 runtime 升级域（请求/进度侧）两端同源消费，方向由帧 type 集合与 B1_RESULT_ACTION_DIRECTIONS 判别表承载，通道分工语义见 ipc-channels UPDATE_CHANNEL_SEMANTICS，禁止本地重抄形状。"
     }
   ]
 }

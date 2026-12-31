@@ -11,9 +11,9 @@ describe('chat-log static-scan 身份不变量（filelog-retire 后）', () => {
     // 全包只剩 system-prompt 留痕一个 appendEntry 写点——身份无第二 custom entry
     // 写点（taiji.client-msg-id 等历史写入通道不得复活）。
     const sources = [
-      read('extensions/taiji/host-internals/src/index.ts'),
-      read('extensions/taiji/host-internals/src/host-commands.ts'),
-      read('extensions/taiji/host-internals/src/marker-context-filter.ts'),
+      read('extensions/taiji/host-bridge/src/internals/index.ts'),
+      read('extensions/taiji/host-bridge/src/internals/host-commands.ts'),
+      read('extensions/taiji/host-bridge/src/internals/marker-context-filter.ts'),
     ]
     expect(sources.flatMap((src) => findAppendEntryCalls(src).map((call) => call.value)))
       .toEqual(['taiji:current-system-prompt'])

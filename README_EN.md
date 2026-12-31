@@ -8,7 +8,7 @@
   <a href="README.md">简体中文</a> | <a href="README_EN.md">English</a> | <a href="https://github.com/zhushanwen321/tai-ji/releases">Download</a>
 </p>
 
-TaiJi is an AI Agent desktop workbench (macOS / Windows / Linux) that puts multiple AI sessions in a single window: run several tasks side by side, watch the AI think, edit files, and run commands as it happens, and fork a session to retry whenever a reply goes the wrong way. Built on the [pi](https://github.com/badlogic/pi-mono) agent kernel, with 21 extensions bundled and ready out of the box.
+TaiJi is an AI Agent desktop workbench (macOS / Windows / Linux) that puts multiple AI sessions in a single window: run several tasks side by side, watch the AI think, edit files, and run commands as it happens, and fork a session to retry whenever a reply goes the wrong way. Built on the [pi](https://github.com/badlogic/pi-mono) agent kernel, with 10 extensions bundled and ready out of the box.
 
 <p align="center">
   <img src="docs/assets/screenshot/screenshot.png" alt="TaiJi main window: multi-session sidebar and live agent conversation stream with thinking, tool calls, and file edits" width="900" />
@@ -20,7 +20,7 @@ TaiJi is an AI Agent desktop workbench (macOS / Windows / Linux) that puts multi
 
 ## Quick Start
 
-Current latest version: **v0.13.21** ([view all releases](https://github.com/zhushanwen321/tai-ji/releases)). After installation, the app automatically checks for new versions and offers a one-click upgrade.
+Current latest version: **v0.13.22** ([view all releases](https://github.com/zhushanwen321/tai-ji/releases)). After installation, the app automatically checks for new versions and offers a one-click upgrade.
 
 <!-- INSTALL:BEGIN -->
 <!-- Version numbers inside this block are replaced automatically by .agents/skills/merge/scripts/update-readme-install.mjs after each official release; outside the block only the "Current latest version" line above is updated along with it, all other content is left untouched. -->
@@ -33,7 +33,7 @@ The script detects your OS and architecture, downloads the package, verifies its
 
 ```bash
 # Mainland China (GitCode mirror)
-curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/install.sh | bash
+curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/install.sh | bash
 
 # Everywhere else (GitHub)
 curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/install.sh | bash -s -- --mirror github
@@ -43,7 +43,7 @@ curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/inst
 
 ```powershell
 # Mainland China (GitCode mirror)
-Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/install.ps1" -OutFile install.ps1 -UseBasicParsing
+Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/install.ps1" -OutFile install.ps1 -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File install.ps1
 
 # Everywhere else (GitHub)
@@ -53,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Mirror github
 
 Notes:
 
-- Both commands install the latest stable release. The script looks up the latest version when it runs; the `v0.13.21` in the address is only where the script itself is downloaded from.
+- Both commands install the latest stable release. The script looks up the latest version when it runs; the `v0.13.22` in the address is only where the script itself is downloaded from.
 - On Windows the commands first save the script as `install.ps1` in the current directory and then run it. Delete the file afterwards.
 - On macOS, if TaiJi is running, the installer asks before quitting it, because quitting interrupts the sessions running inside it.
 - The scripts accept a version (`--version` / `-Version`) and a mirror (`--mirror` / `-Mirror`). Full usage is in `install.sh` and `install.ps1` at the repository root.
@@ -67,22 +67,22 @@ Mirror repository: [gitcode.com/qq_18433817/tai-ji](https://gitcode.com/qq_18433
 
 **macOS (Apple Silicon)**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **macOS (Intel)**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **Linux**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
 ```
 
 **Windows (PowerShell)**
 ```powershell
-Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
+Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
 ```
 
 </details>
@@ -94,22 +94,22 @@ Repository: [github.com/zhushanwen321/tai-ji](https://github.com/zhushanwen321/t
 
 **macOS (Apple Silicon)**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **macOS (Intel)**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **Linux**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
 ```
 
 **Windows (PowerShell)**
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
+Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
 ```
 
 </details>
@@ -143,8 +143,8 @@ Dispatch independent tasks to subagents running in parallel, or compose multi-st
 ### Workbench integration
 Sidebar file tree (smooth on large directories + git badges), drawer terminal (per-session state), Git/worktree management, and a built-in browser pane.
 
-### 21 built-in extensions
-Agent capabilities are implemented through the pi extension mechanism, covering permissions, scheduled tasks, context compaction, structured output, and more. 21 extensions ship bundled with the app (17 universal + 4 TaiJi-integration-specific); 18 of the universal extensions are usable standalone outside taiji (5 of the packages mark low-frequency tools `exposure: "deferred"`, activated on demand via pi's built-in `tool_search` — standalone pi users must add `"defaultTools": ["+tool_search"]` to `settings.json`, see each package README). See the [extension development guide](docs/extensions/development-guide.md).
+### 10 built-in extensions
+Agent capabilities are implemented through the pi extension mechanism, covering permissions, scheduled tasks, context compaction, structured output, and more. 10 extensions ship bundled with the app (8 universal + 2 TaiJi-integration-specific); 8 of the universal extensions are usable standalone outside taiji (several packages mark low-frequency tools `exposure: "deferred"`, activated on demand via pi's built-in `tool_search` — standalone pi users must add `"defaultTools": ["+tool_search"]` to `settings.json`, see each package README). See the [extension development guide](docs/extensions/development-guide.md).
 
 ---
 
@@ -185,32 +185,22 @@ Agent capabilities are implemented through the pi extension mechanism, covering 
 
 ## Extension Ecosystem
 
-TaiJi's Agent capabilities are implemented through the pi extension mechanism; source lives in [`extensions/`](extensions/) (22 `@zhushanwen/pi-*` packages + the `shared/` library), 21 of which ship bundled with the app.
+TaiJi's Agent capabilities are implemented through the pi extension mechanism; source lives in [`extensions/`](extensions/) (10 `@zhushanwen/pi-*` packages + 1 `shared/` library), 10 of which ship bundled with the app (8 general-purpose + 2 TaiJi-integration-specific).
 
-The following 18 extensions are usable standalone outside taiji (all published to npm, or loadable via `--extension`). Note: 5 of the packages mark low-frequency tools `exposure: "deferred"` — they activate on demand via pi's built-in `tool_search`. Standalone pi users must add `"defaultTools": ["+tool_search"]` to `<agentDir>/settings.json` (default `~/.pi/agent/settings.json`; the `+` prefix keeps the default tool set), otherwise these tools stay invisible to the model — activation instructions live in each package README's "Tool activation (deferred)" section:
+The following 8 extensions are usable standalone outside taiji (all published to npm, or loadable via `--extension`). Note: several packages mark low-frequency tools `exposure: "deferred"` — they activate on demand via pi's built-in `tool_search`. Standalone pi users must add `"defaultTools": ["+tool_search"]` to `<agentDir>/settings.json` (default `~/.pi/agent/settings.json`; the `+` prefix keeps the default tool set), otherwise these tools stay invisible to the model — activation instructions live in each package README's "Tool activation (deferred)" section:
 
 | Extension | Purpose |
 |------|------|
 | [`pi-subagent-workflow`](extensions/universal/subagent-workflow/README.md) | Unified subagent execution + multi-agent workflow orchestration |
-| [`pi-goal`](extensions/universal/goal/README.md) | `/goal` persistent goal-driven autonomous loop |
-| [`pi-todo`](extensions/universal/todo/README.md) | AI-driven todo list |
-| [`pi-ask-user`](extensions/universal/ask-user/README.md) | Structured multi-question input |
-| [`pi-permission`](extensions/universal/permission/README.md) | Four permission modes + three-layer decision pipeline |
-| [`pi-scheduler`](extensions/universal/scheduler/README.md) | Scheduled task scheduling (cron / interval) |
-| [`pi-session-reader`](extensions/universal/session-reader/README.md) | Read / query session history |
-| [`pi-session-manager`](extensions/universal/session-manager/README.md) | Agent-managed child sessions |
-| [`pi-rename-session`](extensions/universal/rename-session/README.md) | Auto-generate session titles |
+| [`pi-goal`](extensions/universal/goal/README.md) | `/goal` persistent goal-driven autonomous loop + plan mode + todo list + scheduler (merged) |
+| [`pi-permission`](extensions/universal/permission/README.md) | Four permission modes + three-layer decision pipeline + structured multi-question input (ask_user, W7 merged) |
+| [`pi-session`](extensions/universal/session/README.md) | Read / query session history across harnesses + agent-managed child sessions + auto session titles (W5 merged) |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent-driven context compaction |
-| [`pi-structured-output`](extensions/universal/structured-output/README.md) | Structured output (JSON Schema) |
-| [`pi-pending-notifications`](extensions/universal/pending-notifications/README.md) | Cross-extension async operation management |
-| [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | Bash tool enhancement |
-| [`pi-plan`](extensions/universal/plan/README.md) | Lightweight plan mode |
-| [`pi-cache-probe`](extensions/universal/cache-probe/README.md) | Cache prefix fingerprint collection |
-| [`pi-provider-live-sync`](extensions/universal/provider-live-sync/README.md) | Provider config real-time sync |
-| [`pi-network-proxy`](extensions/universal/network-proxy/README.md) | LLM network proxy (per-hostname traffic splitting + request counters) |
-| [`pi-retry-rules`](extensions/universal/retry-rules/README.md) | LLM retryable-error rules (auto-retry for provider throttling errors) |
+| [`pi-base-tools`](extensions/universal/base-tools/README.md) | Bash tool enhancement (foreground-idle-to-background + background task management + tool error audit) + structured output (JSON Schema; daily + workflow gate variants) (W7 merged) |
+| [`pi-notify`](extensions/universal/notify/README.md) | Async claim ledger + unified delivery port (pending_notifications / collect_results + delivery-port) |
+| [`pi-provider`](extensions/universal/provider/README.md) | Provider runtime: aggregation routes + quota watch + config live sync + LLM network proxy + retryable-error rules (W6 merged) |
 
-The remaining 4 (`canvas` / `host-internals` / `system-prompt` / `system-prompt-trace`, npm package names have `pi-` prefix) are taiji-integration-specific, source code under `extensions/taiji/`. For extension development, see [docs/extensions/development-guide.md](docs/extensions/development-guide.md).
+The remaining 2 (`canvas` / `host-bridge`; both taiji-integration-specific, source code under `extensions/taiji/`). For extension development, see [docs/extensions/development-guide.md](docs/extensions/development-guide.md).
 
 ---
 

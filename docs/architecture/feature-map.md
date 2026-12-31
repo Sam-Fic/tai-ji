@@ -14,7 +14,7 @@
 
 ### 当前状态（截至本快照）
 
-- 设计已实施全单元落毕（U1-U9 + u-foundation + U6b/U8a/U8b，dev-flow），偏差 40+ 条登记于 impl-plan §5（`.taiji-harness/`，不入库）；约束已回写 C-data-20 / C-data-22 / C-proc-13。
+- 设计已实施全单元落毕（U1-U9 + u-foundation + U6b/U8a/U8b，dev-flow），偏差 40+ 条登记于 impl-plan §5（`.taiji-harness/`，不入库）；约束已回写 C-data-20 / C-proc-13（C-data-22 zcode 会话库 TTL 已随 2026-12-29 多引擎抽象退役删除，constraints.json 不再登记）。
 - 验收（phase 5）已收官：三个真实缺陷 P1（cancel settle-window 重校准 + stale round-arrival 检查）/ P2（resurrectColdRecord 补 engine/engineHandle 水合）/ P3（worktree 重建闭环）已修复（`d01f0f225` / `5dcb99453` / `8ea19681e`），scripts PASS（`a2a1f0df4`）。
 - 工作分支 `feat-subagent-continuout-chat-refactor`（已合流 dev-0.9.19 基线）。
 
@@ -48,7 +48,7 @@
 
 | 防线 | 载体 |
 |------|------|
-| D1 extension 检查 | `extensions/shared/ext-guards/src/index.ts`（guardStaleCtx：代际检查主判 + stale 文案兜底分诊）；6 包接入（smart-context / plan / scheduler / structured-output / subagent-workflow）；21 包普查判定表 [stale-ctx-audit.md](../../../extensions/shared/ext-guards/docs/stale-ctx-audit.md)；PS-30 文案门禁探针（pi-semantics.json + check-pi-semantics.mjs）；约束 C-pi-17（2026-09-13 改号）|
+| D1 extension 检查 | `extensions/shared/ext-kit/src/guards/index.ts`（guardStaleCtx：代际检查主判 + stale 文案兜底分诊）；6 包接入（smart-context / plan / scheduler / structured-output / subagent-workflow）；21 包普查判定表 [stale-ctx-audit.md](../../../extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md)；PS-30 文案门禁探针（pi-semantics.json + check-pi-semantics.mjs）；约束 C-pi-17（2026-09-13 改号）|
 | D2 renderer 恢复 | `apps/electron/main/window/recovery-policy.ts`（60s 滑窗 ≤3 次熔断）+ `window-factory.ts`（render-process-gone 自动 reload / 静态错误页）；错误捕获三件套 + renderer-log IPC 落盘（`apps/electron/main/logs/`，限流合并）；恢复提示条 `useCrashRecoveryNotice.ts` + CrashRecoveredBar；约束 C-proc-16 |
 | D3 出站帧检查 | `packages/runtime/src/services/message-bus/outbound-frame-registry.ts`（8 条大字段穷举）+ `message-bus.ts` push 截断（seq 语义内，drop 时 rollbackSeq）+ `transport/message-broker.ts` reply 超限 envelope；8MB 告警 / 32MB 截断双档；约束 C-comm-14 |
 | D4/D5 历史预算 | 读侧：`services/session-history.ts` + `services/session/history-reverse-read.ts` + `infra/pi/session-file-streaming.ts`（32MB 预检五档 + 逆序分块尾读）；传输侧：20 turns / 640KB 双预算 + 游标分页（`session.history` RPC cursor 参数，core `useChat.ts` 翻页 + `truncated-window.ts` 窗口态 SSOT）；「加载更早」prepend + **触顶自动续载**（renderer `useLoadMoreHistory.onScrollOffset`，2026-09-19）+ 顶部条 **pill 化**（`TruncatedHistoryBar` 悬浮胶囊，条高 52→44 与预留常量恒等、条下净空 22→30px，2026-10-15） |

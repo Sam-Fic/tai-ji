@@ -90,3 +90,19 @@ export {
   type StartupPlan,
   takeStartupPlan,
 } from './outbox.js'
+
+export {
+  type DeliveryProjectionState,
+  type DeliveryFacts,
+  initialDeliveryFacts,
+  projectDeliveryState,
+  attemptedFacts,
+  failedFacts,
+  deferralFacts,
+  retryAcceptedFacts,
+  resendFacts,
+  deliveredFacts,
+  factsFromDeliveryEntry,
+  factsFromOutboxMessage,
+  factsFromDeliveryRecord,
+} from './projection.js'

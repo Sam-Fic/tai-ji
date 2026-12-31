@@ -106,7 +106,6 @@ export async function waitForRuns(opts) {
     // 不传 = 旧纯判定语义逐字节不变）：recoverFailed(failing) 返回 { retry: true } 表示
     // 已自动处理（如基础设施取消 rerun）继续等待；返回 { retry: false, diagnosis } 或
     // 缺 diagnosis 时判 fail。collectTimeoutDiagnosis(runs) 超时返回时附带诊断。
-    recoverFailed,
     collectTimeoutDiagnosis,
   } = opts
 

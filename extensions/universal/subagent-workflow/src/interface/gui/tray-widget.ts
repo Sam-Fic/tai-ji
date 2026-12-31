@@ -30,8 +30,8 @@ import {
   type HostContainerAction,
 } from "@zhushanwen/extension-protocol";
 import { displayAgentName, getSubagentService, type SubagentView } from "@zhushanwen/subagent-core";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { t, readUiLocale, type UiLocale } from "../../i18n.ts";
 import { buildDualSegmentTrayWidget } from "./tray-widget-dual-segment.ts";
 

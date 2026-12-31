@@ -57,7 +57,7 @@ describe("createGoal — 唯一创建入口", () => {
 	it("成功创建：state 构造 + persist", () => {
 		const session = createGoalSession();
 		const ports = makeFakePorts();
-		const ok = createGoal(session, "my objective", {}, ports);
+		const ok = createGoal(session, "my objective", ports);
 		expect(ok).toBe(true);
 		expect(session.state).not.toBeNull();
 		expect(session.state!.objective).toBe("my objective");
@@ -67,17 +67,26 @@ describe("createGoal — 唯一创建入口", () => {
 	it("U23c: createGoal(..., slug, successCriteria) → state.successCriteria 深等于入参数组", () => {
 		const session = createGoalSession();
 		const ports = makeFakePorts();
-		const ok = createGoal(session, "obj", {}, ports, "slug", ["a", "b"]);
+		const ok = createGoal(session, "obj", ports, "slug", ["a", "b"]);
 		expect(ok).toBe(true);
 		// string[] 透传：types/goal/service 类型链的直接断言
 		expect(session.state!.successCriteria).toEqual(["a", "b"]);
 	});
 
+	it("initialNoAsk 托管创建：首条快照含 noAsk + noProgressTurns 归零", () => {
+		const session = createGoalSession();
+		const ports = makeFakePorts();
+		const ok = createGoal(session, "obj", ports, undefined, undefined, true);
+		expect(ok).toBe(true);
+		expect(session.state!.noAsk).toBe(true);
+		expect(session.state!.noProgressTurns).toBe(0);
+	});
+
 	it("已有 active goal → 拒绝创建（返回 false）", () => {
 		const session = createGoalSession();
 		const ports = makeFakePorts();
-		createGoal(session, "first", {}, ports);
-		const ok = createGoal(session, "second", {}, ports);
+		createGoal(session, "first", ports);
+		const ok = createGoal(session, "second", ports);
 		expect(ok).toBe(false);
 		expect(session.state!.objective).toBe("first"); // 保持原 goal
 	});
@@ -87,7 +96,7 @@ describe("createGoal — 唯一创建入口", () => {
 		const ports = makeFakePorts();
 		session.state = makeState();
 		session.state.status = "complete"; // 终态
-		const ok = createGoal(session, "new", {}, ports);
+		const ok = createGoal(session, "new", ports);
 		expect(ok).toBe(true);
 		expect(session.state.objective).toBe("new");
 	});
@@ -111,13 +120,6 @@ describe("finalizeGoal — history 写入矩阵", () => {
 		expect(ports.history.length).toBe(1);
 	});
 
-	it("budget_limited → 写 history", () => {
-		const ports = makeFakePorts();
-		const state = makeState();
-		finalizeGoal(state, "budget_limited", ports);
-		expect(ports.history.length).toBe(1);
-	});
-
 	it("终态 goal 再 finalize → throw（查表非法转换）", () => {
 		const ports = makeFakePorts();
 		const state = makeState();
@@ -131,10 +133,10 @@ describe("finalizeGoal — history 写入矩阵", () => {
 // ── applyEvent — 简单事件（路径 B）────────────────────
 
 describe("applyEvent — 简单事件", () => {
-	it("message_end 累加 assistant token（FR-8.6）", () => {
+	it("message_end 累加 assistant token 到会话内存 usage（FR-8.6；D50 不持久化）", () => {
 		const session = createGoalSession();
 		session.state = makeState();
-		const before = session.state.tokensUsed;
+		const before = session.usage.cumulative;
 		applyEvent(session, "message_end", {
 			message: {
 				role: "assistant",
@@ -142,32 +144,34 @@ describe("applyEvent — 简单事件", () => {
 			},
 		});
 		// accumulateTokens: 100×1 + 20×0.02 + 50×2 = 200.4（加权口径，对齐 workflow 包）
-		expect(session.state.tokensUsed).toBe(before + 200.4);
+		expect(session.usage.cumulative).toBe(before + 200.4);
+		// D50：token 记账不进持久化状态
+		expect(session.state!.tokensUsed).toBeUndefined();
 	});
 
 	it("message_end 忽略非 assistant 消息", () => {
 		const session = createGoalSession();
 		session.state = makeState();
-		const before = session.state.tokensUsed;
+		const before = session.usage.cumulative;
 		applyEvent(session, "message_end", {
 			message: { role: "user", usage: { input: 100, output: 50 } },
 		});
-		expect(session.state.tokensUsed).toBe(before);
+		expect(session.usage.cumulative).toBe(before);
 	});
 
 	it("message_end 缺 usage → 不变", () => {
 		const session = createGoalSession();
 		session.state = makeState();
-		const before = session.state.tokensUsed;
+		const before = session.usage.cumulative;
 		applyEvent(session, "message_end", { message: { role: "assistant" } });
-		expect(session.state.tokensUsed).toBe(before);
+		expect(session.usage.cumulative).toBe(before);
 	});
 
 	it("回归#1: message_end 非 active（blocked）→ 不累加 token（FR-8.6 G-R2-001）", () => {
 		const session = createGoalSession();
 		session.state = makeState();
 		session.state.status = "blocked"; // 非 active
-		const before = session.state.tokensUsed;
+		const before = session.usage.cumulative;
 		applyEvent(session, "message_end", {
 			message: {
 				role: "assistant",
@@ -175,7 +179,7 @@ describe("applyEvent — 简单事件", () => {
 			},
 		});
 		// 回归修复：blocked 状态不累加 token（原 bug：缺 isActiveStatus 检查）
-		expect(session.state.tokensUsed).toBe(before);
+		expect(session.usage.cumulative).toBe(before);
 	});
 
 	it("turn_end → currentTurnIndex++（H3：applyEvent void，updateWidget 由 turn-end handler 直接调用）", () => {
@@ -200,54 +204,25 @@ describe("applyEvent — 简单事件", () => {
 	});
 });
 
-// ── persistAndUpdate — #5 budget 终态检查（事件路径单一检查点，NFR F2）──
+// ── persistAndUpdate — 事件路径 persist + widget ──────
 
-describe("persistAndUpdate — #5 budget 终态检查（事件路径单一检查点）", () => {
-	it("active + token 超额（steering 已发）→ status 转 budget_limited + 写 history", () => {
+describe("persistAndUpdate — 事件路径 persist", () => {
+	it("active → 正常 persist（无终态、无 history）", () => {
 		const session = createGoalSession();
-		session.state = {
-			...makeState(),
-			status: "active",
-			timeStartedAt: 0, // 关闭时间累计，保证 tick 不额外累加
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 1000, // >= tokenBudget
-			budgetLimitSteeringSent: true, // token terminal 要求 steering 已发
-		};
+		session.state = makeState();
 		const ports = makeFakePorts();
 		const stale = persistAndUpdate(session, ports);
 
 		expect(stale).toBe(false);
-		expect(session.state!.status).toBe("budget_limited");
-		expect(ports.history.length).toBe(1); // FR-8.7: 终态写 history
-		expect((ports.history[0] as { status: string }).status).toBe("budget_limited");
+		expect(session.state!.status).toBe("active"); // 未变（D50：无预算终态转换）
+		expect(ports.history.length).toBe(0);
+		expect(ports.states.length).toBe(1); // 正常 appendState
 	});
 
-	it("token 终态分支不重复 appendState（finalizeAndPersist 已含持久化）", () => {
+	it("非 active（blocked）→ 正常 persist，保持 blocked", () => {
 		const session = createGoalSession();
-		session.state = {
-			...makeState(),
-			status: "active",
-			timeStartedAt: 0,
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 1000,
-			budgetLimitSteeringSent: true,
-		};
-		const ports = makeFakePorts();
-		persistAndUpdate(session, ports);
-		// 仅 finalizeAndPersist 内部 1 次 appendState，不再走正常 appendState
-		expect(ports.states.length).toBe(1);
-	});
-
-	it("非 active（blocked）→ 不触发 budget 检查，保持 blocked", () => {
-		const session = createGoalSession();
-		session.state = {
-			...makeState(),
-			status: "blocked",
-			timeStartedAt: 0,
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 1000, // 已超额，但 blocked 不检查
-			budgetLimitSteeringSent: true,
-		};
+		session.state = makeState();
+		session.state.status = "blocked";
 		const ports = makeFakePorts();
 		persistAndUpdate(session, ports);
 
@@ -256,37 +231,19 @@ describe("persistAndUpdate — #5 budget 终态检查（事件路径单一检查
 		expect(ports.states.length).toBe(1); // 走正常 appendState 路径
 	});
 
-	it("active 但未超额 → 正常 persist（无终态、无 history）", () => {
+	it("checkStale 触发 → 返回 true（state 已被新 goal 覆盖）", () => {
 		const session = createGoalSession();
-		session.state = {
-			...makeState(),
-			status: "active",
-			timeStartedAt: 0,
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 100, // 未超额
-		};
-		const ports = makeFakePorts();
-		persistAndUpdate(session, ports);
-
-		expect(session.state!.status).toBe("active"); // 未变
-		expect(ports.history.length).toBe(0);
-		expect(ports.states.length).toBe(1); // 正常 appendState
-	});
-
-	it("终态处理后 checkStale 触发 → 返回 true（status 已转终态）", () => {
-		const session = createGoalSession();
-		session.state = {
-			...makeState(),
-			status: "active",
-			timeStartedAt: 0,
-			budget: { tokenBudget: 1000 },
-			tokensUsed: 1000,
-			budgetLimitSteeringSent: true,
-		};
+		session.state = makeState();
 		const ports = makeFakePorts();
 		const stale = persistAndUpdate(session, ports, () => true);
 		expect(stale).toBe(true);
-		// finalizeAndPersist 已执行，status 已转终态
-		expect(session.state!.status).toBe("budget_limited");
+		expect(ports.states.length).toBe(1);
+	});
+
+	it("session.state=null → 返回 false，零副作用", () => {
+		const session = createGoalSession();
+		const ports = makeFakePorts();
+		expect(persistAndUpdate(session, ports)).toBe(false);
+		expect(ports.states.length).toBe(0);
 	});
 });

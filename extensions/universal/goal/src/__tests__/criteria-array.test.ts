@@ -239,15 +239,7 @@ function makeLegacyData(successCriteria: unknown): Record<string, unknown> {
 		objective: "test",
 		status: "active",
 		successCriteria,
-		tokensUsed: 0,
-		timeStartedAt: 1000,
-		timeUsedSeconds: 0,
-		budget: {},
-		budgetLimitSteeringSent: false,
 		lastBlockerReason: null,
-		tokenWarning70Sent: false,
-		tokenWarning90Sent: false,
-		lastTurnTokensUsed: 0,
 		currentTurnIndex: 0,
 	};
 }
@@ -256,7 +248,7 @@ function makeLegacyData(successCriteria: unknown): Record<string, unknown> {
 
 describe("GoalRuntimeState.successCriteria — string[] 类型", () => {
 	it("createGoalState 返回 string[] 类型的 successCriteria", () => {
-		const state = createGoalState("obj", undefined, undefined, ["criterion 1", "criterion 2"]);
+		const state = createGoalState("obj", undefined, ["criterion 1", "criterion 2"]);
 		expect(Array.isArray(state.successCriteria)).toBe(true);
 		expect(state.successCriteria).toEqual(["criterion 1", "criterion 2"]);
 	});
@@ -271,7 +263,7 @@ describe("GoalRuntimeState.successCriteria — string[] 类型", () => {
 
 describe("serializeState / deserializeState — string[] round-trip", () => {
 	it("successCriteria string[] 正确 round-trip", () => {
-		const state = createGoalState("obj", undefined, "slug", ["a", "b", "c"]);
+		const state = createGoalState("obj", "slug", ["a", "b", "c"]);
 		const serialized = serializeState(state);
 		const deserialized = deserializeState(serialized as unknown as Record<string, unknown>);
 		expect(deserialized.successCriteria).toEqual(["a", "b", "c"]);
@@ -285,7 +277,7 @@ describe("serializeState / deserializeState — string[] round-trip", () => {
 	});
 
 	it("makeHistoryEntry 数组 round-trip 深相等（U15b：history 数据数组形态不丢）", () => {
-		const state = createGoalState("obj", undefined, "slug", ["a", "b"]);
+		const state = createGoalState("obj", "slug", ["a", "b"]);
 		const entry = makeHistoryEntry(state);
 		// history entry 经 JSON 序列化（appendHistory 落盘）→ 反序列化后仍为同形态数组
 		const restored = JSON.parse(JSON.stringify(entry)) as { successCriteria?: string[] };
@@ -357,7 +349,7 @@ describe("deserializeState — 旧数据迁移 string → string[]（按行拆�
 
 describe("makeHistoryEntry — 数组形态透传", () => {
 	it("state.successCriteria 数组透传到 entry（类型链不变形）", () => {
-		const state = createGoalState("obj", undefined, "slug", ["x", "y"]) as GoalRuntimeState;
+		const state = createGoalState("obj", "slug", ["x", "y"]) as GoalRuntimeState;
 		expect(makeHistoryEntry(state).successCriteria).toEqual(["x", "y"]);
 	});
 });
@@ -478,7 +470,8 @@ describe("第 3 层：promptGuidelines create 条目（触发纪律，不复述�
 
 	it("create 条目含禁止场景纪律（琐碎任务/已有目标不建 + 恢复指引）", () => {
 		expect(CREATE_GUIDELINE_LINE).toContain("trivial single-step tasks");
-		expect(CREATE_GUIDELINE_LINE).toContain("/goal resume or /goal clear");
+		expect(CREATE_GUIDELINE_LINE).toContain("goal_control(resume)"); // agent 可恢复（MF-3 对齐）
+		expect(CREATE_GUIDELINE_LINE).toContain("/goal clear to reset");
 	});
 
 	it("create 条目不复述粒度约束（负断言：回填即红）", () => {

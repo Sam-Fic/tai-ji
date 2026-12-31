@@ -1,19 +1,43 @@
 {
   "name": "goal",
-  "summary": "目标跟踪（extensions/universal/goal 整包单域：goal 工具与服务状态机）",
+  "summary": "目标跟踪 + 计划模式 + 待办 + 定时调度（extensions/universal/goal 合并包单域：goal/plan/todo/scheduler 子上下文 + protocol plan/scheduler 协议 + runtime plan-state-extractor + renderer plan store/use-plan-sync/plan 组件）",
   "layers": [
-    "extension"
+    "extension",
+    "protocol",
+    "runtime"
   ],
   "scope": {
     "extension": [
       "extensions/universal/goal/**"
+    ],
+    "protocol": [
+      "packages/extension-protocol/src/extensions/plan/**",
+      "packages/extension-protocol/src/extensions/scheduler/**",
+      "packages/extension-protocol/src/extensions/scheduler-create/**",
+      "packages/extension-protocol/src/scheduler-store-entry.ts"
+    ],
+    "runtime": [
+      "packages/runtime/src/services/session/plan-state-extractor.ts"
     ]
   },
   "tests": [
     "extensions/universal/goal/**",
-    "extensions/universal/goal/src/__tests__/continuation.test.ts"
+    "packages/extension-protocol/src/extensions/plan/**",
+    "packages/extension-protocol/src/extensions/scheduler/**",
+    "packages/extension-protocol/src/extensions/scheduler-create/**",
+    "packages/shared/src/__tests__/plan-protocol.test.ts"
   ],
   "sharedBy": {},
-  "contracts": [],
-  "e2eRules": []
+  "contracts": [
+    {
+      "carrier": "extensions/universal/goal/src/plan/state.ts",
+      "on": [
+        "chat"
+      ],
+      "note": "plan-state entry 派生视图链：plan ext 落 entry（customType 字面量）→ runtime event-adapter/session-records/plan-state-extractor 派生 → session.planState 广播 → renderer plan-store；改 entry 词表或 schema 时 chat 域派生通道联动"
+    }
+  ],
+  "e2eRules": [
+    "E2E-PLANMODE-01"
+  ]
 }

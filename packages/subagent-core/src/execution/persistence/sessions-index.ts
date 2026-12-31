@@ -133,16 +133,25 @@ export interface SessionsIndexNegativeEntry {
 /** 磁盘 JSON 格式版本（唯一写点 = 索引重建；读侧按 it 拒旧格式）。 */
 export const SESSIONS_INDEX_VERSION = 6;
 
-/** 磁盘 JSON 顶层结构（key = jsonl basename 不含路径）。 */
+
+/** 索引内 per-file 纳秒 mtime 水印（十进制字符串落盘，避免 BigInt 进 JSON.stringify）。 */
+export interface IndexNanosecondStamp {
+  jsonl: string;
+  events?: string;
+}
+
 export interface SessionsIndexFile {
   version: typeof SESSIONS_INDEX_VERSION;
   pid: number;
   entries: Record<string, SessionsIndexEntry | SessionsIndexNegativeEntry>;
+  /** 缺省 = 旧版落盘索引：读侧按索引缓存不可用处理并触发重扫，不抛错不污染缓存。 */
+  mtimeNs?: Record<string, IndexNanosecondStamp>;
 }
 
 /** saveIndex 输入（内存形态）。 */
 export interface SessionsIndexData {
   entries: Map<string, SessionsIndexEntry | SessionsIndexNegativeEntry>;
+  mtimeNs?: Record<string, IndexNanosecondStamp>;
 }
 
 /** loadIndex 输出。恒返回该形态对象（不抛、不返回 null）。 */
@@ -150,6 +159,8 @@ export interface LoadedSessionsIndex {
   entries: Map<string, SessionsIndexEntry | SessionsIndexNegativeEntry>;
   /** true = 磁盘版本高于自身：条目整体不消费，且本进程及后续不得写盘（防 v1/v2 互相覆盖振荡）。 */
   higherVersion: boolean;
+
+  mtimeNs?: Record<string, IndexNanosecondStamp>;
 }
 
 // ============================================================
@@ -341,17 +352,25 @@ function collectValidEntries(
   return entries;
 }
 
-/**
- * 读取指定目录（subagent 树根段 `<root>/<mainSessionId>/subagents/`，即 sessionsDir
- * 的父目录）的 sessions-index.json。永不抛：
- *   - 文件不存在/读失败/JSON.parse 失败/顶层结构不符/版本低于自身
- *     → { entries: 空 Map, higherVersion: false }（空索引 = 今天的全量行为）
- *   - 版本高于自身 → { entries: 空 Map, higherVersion: true }
- *     （整体忽略——即使 entries 合法也不消费，防陈旧 schema 灌入；SubagentStore 据此抑制落盘）
- *   - 版本匹配 → 逐条 validateIndexEntry（坏条目丢弃，其余保留）
- *
- * 只读精确路径 INDEX_FILENAME：.tmp. 残留文件不匹配文件名，天然被忽略。
- */
+
+const NANOSECONDS_DIGITS_RE = /^\d+$/;
+
+function parseIndexMtimeNs(raw: unknown): Record<string, IndexNanosecondStamp> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const out: Record<string, IndexNanosecondStamp> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== "object" || value === null) continue;
+    const v = value as Record<string, unknown>;
+    if (typeof v.jsonl !== "string" || !NANOSECONDS_DIGITS_RE.test(v.jsonl)) continue;
+    if (v.events !== undefined && (typeof v.events !== "string" || !NANOSECONDS_DIGITS_RE.test(v.events))) continue;
+    out[key] = {
+      jsonl: v.jsonl,
+      ...(typeof v.events === "string" ? { events: v.events } : {}),
+    };
+  }
+  return out;
+}
+
 export function loadIndex(indexDir: string): LoadedSessionsIndex {
   const empty: LoadedSessionsIndex = { entries: new Map(), higherVersion: false };
   const indexPath = path.join(indexDir, INDEX_FILENAME);
@@ -377,7 +396,12 @@ export function loadIndex(indexDir: string): LoadedSessionsIndex {
     return empty;
   }
 
-  return { entries: collectValidEntries(top.entries), higherVersion: false };
+  const mtimeNs = parseIndexMtimeNs((top as Record<string, unknown>).mtimeNs);
+  return {
+    entries: collectValidEntries(top.entries),
+    higherVersion: false,
+    ...(mtimeNs !== undefined ? { mtimeNs } : {}),
+  };
 }
 
 // ============================================================
@@ -398,10 +422,27 @@ export function loadIndex(indexDir: string): LoadedSessionsIndex {
  */
 export async function saveIndex(indexDir: string, data: SessionsIndexData): Promise<void> {
   const filePath = path.join(indexDir, INDEX_FILENAME);
+  const fileEntries = Object.fromEntries(data.entries);
+  const mtimeNs: Record<string, IndexNanosecondStamp> = { ...(data.mtimeNs ?? {}) };
+  // 调用方未显式提供 mtimeNs（直接调 saveIndex 的兼容路径）时尽力按 sessions 目录实文件补齐，
+  // 保证落盘索引始终携带纳秒水印；文件不可 stat 的条目留空，读回时按 stale 重扫。
+  for (const key of Object.keys(fileEntries)) {
+    if (mtimeNs[key] !== undefined) continue;
+    try {
+      const st = fs.statSync(path.join(indexDir, "sessions", path.basename(key)), { bigint: true });
+      mtimeNs[key] = { jsonl: st.mtimeNs.toString() };
+    } catch (e) {
+      // 文件不存在或无 stat 权限：不写水印，下次 loadIndex 按缺水印重扫（best-effort 补齐）
+      logger.warn("[subagents] sessions-index mtime stat failed", {
+        detail: { entry: path.basename(key), error: e instanceof Error ? e.message : String(e) },
+      });
+    }
+  }
   const file: SessionsIndexFile = {
     version: INDEX_VERSION,
     pid: process.pid,
-    entries: Object.fromEntries(data.entries),
+    entries: fileEntries,
+    ...(Object.keys(mtimeNs).length > 0 ? { mtimeNs } : {}),
   };
   await writeAtomicFile(filePath, JSON.stringify(file), { ensureDir: false });
 }

@@ -7,12 +7,15 @@
  * 映射规则在此逐分支锁定——
  * - 新字段直读（八值白名单穷举，合法值原样透传）；
  * - 旧字段映射（awaiting→reviewing / revising→revising / 无→planning|idle 按 isActive）；
+ * - wire 层不收窄：8 值原样透传（8→5 领域收窄在 pi-goal applyPlanStateEntry 域边界）；
  * - 垃圾值防御（非法 state / 非法 reviewState / 非法 resumeHint 不进映射结果）；
  * - PLAN_STATE_CUSTOM_TYPE 字面量冻结锚（磁盘形态，改即历史会话失联）。
  */
 import { describe, it, expect } from 'vitest'
+
 import { PLAN_LIFECYCLE_STATES } from './state-machine'
-import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readResumeHint } from './legacy-entries'
+
+import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readResumeHint, readPlanDocMetas } from './legacy-entries'
 
 describe('PLAN_STATE_CUSTOM_TYPE 字面量冻结锚', () => {
   it("恒为 'plan-state'（扩展写侧落盘与 runtime 派生视图链共用判别键，改即历史会话失联）", () => {
@@ -21,7 +24,7 @@ describe('PLAN_STATE_CUSTOM_TYPE 字面量冻结锚', () => {
 })
 
 describe('readLifecycleState：新字段直读', () => {
-  it('八值白名单逐值原样透传（合法 state 不走映射）', () => {
+  it('八值白名单逐值原样透传（wire 层不收窄：revising/dispatching 旧值原样返回，领域收窄在 pi-goal 域边界）', () => {
     for (const state of PLAN_LIFECYCLE_STATES) {
       expect(readLifecycleState({ state }, true)).toBe(state)
       expect(readLifecycleState({ state }, false)).toBe(state)
@@ -39,7 +42,7 @@ describe('readLifecycleState：旧 entry 映射（原 5 对等价契约的映射
     expect(readLifecycleState({ reviewState: 'awaiting' }, false)).toBe('reviewing')
   })
 
-  it("reviewState 'revising' → revising（等价对样本 ① 的映射路径）", () => {
+  it("reviewState 'revising' → revising（等价对样本 ① 的映射路径；wire 层透传旧值）", () => {
     expect(readLifecycleState({ reviewState: 'revising' }, true)).toBe('revising')
     expect(readLifecycleState({ reviewState: 'revising' }, false)).toBe('revising')
   })
@@ -83,5 +86,28 @@ describe('readResumeHint', () => {
 
   it("resumeHint 垃圾值不挡 reviewStateSource 映射（与原两份拷贝逐字同构的次序锁定）", () => {
     expect(readResumeHint({ resumeHint: 'bogus', reviewStateSource: 'resubmit' })).toBe('resubmit')
+  })
+})
+
+describe('readPlanDocMetas：docs 白名单重建（读方①②共用单源）', () => {
+  it('旧 entry 四字段输出（缺 sourceSkill/version 归默认值，不落 artifactId 键）', () => {
+    expect(readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md' }])).toEqual([
+      { fileName: 'a.md', absPath: '/p/a.md', sourceSkill: '', version: 1 },
+    ])
+    expect('artifactId' in readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: 'x', version: 2 }])[0]!).toBe(false)
+  })
+
+  it('artifactId 为 string 时透传；非 string / 空串不透传', () => {
+    expect(
+      readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: 'x', version: 2, artifactId: 's/plan/a/a.md' }])[0]?.artifactId,
+    ).toBe('s/plan/a/a.md')
+    expect(readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: '', version: 1, artifactId: '' }])[0]?.artifactId).toBeUndefined()
+    expect(readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: '', version: 1, artifactId: 3 }])[0]?.artifactId).toBeUndefined()
+  })
+
+  it('缺 fileName/absPath 或非数组输入丢弃/空', () => {
+    expect(readPlanDocMetas([{ absPath: '/p/a.md' }, null, { fileName: 'b.md', absPath: '/p/b.md', sourceSkill: 's', version: 1 }])).toHaveLength(1)
+    expect(readPlanDocMetas('nope')).toEqual([])
+    expect(readPlanDocMetas(undefined)).toEqual([])
   })
 })

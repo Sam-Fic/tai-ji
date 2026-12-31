@@ -645,6 +645,7 @@ export class PresetService {
       preset.extensionMode,
       preset.allowedExtensions ?? [],
       preset.deniedExtensions ?? [],
+      new Set(deduped.map(r => r.name)),
     )
     // 过滤后可加载的路径（builtin infrastructure 包已在 deduped 内，见函数头注释）。
     // .filter(r => r.loadable) 排除被 disabled 的普通包（applyPresetMode 不过滤 disabled，

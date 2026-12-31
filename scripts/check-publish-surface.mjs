@@ -37,6 +37,12 @@
  *    npm publish 时 publishConfig.exports 整体替换顶层 exports——替换面缺键的
  *    子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED（subagent-core ./workflow
  *    等子入口形态）；通配键按 Node exports 模式语义兼容。
+ * 6. publishConfig 指针目标文件在磁盘存在（fail-closed）：publishConfig 的
+ *    main / module / types / exports 指针是 npm 安装态的入口（顶层指针指向 src
+ *    供 workspace 形态），npm publish 不构建、照原样打包——指针指向实际不存在的
+ *    产物（如 .mjs/.d.mts 而 tsup 产出 .js/.d.ts）时发布即断链，消费方 import
+ *    ERR_MODULE_NOT_FOUND。指针相对包目录解析须命中磁盘上的非空文件；exports
+ *    通配目标按通配前的静态前缀目录判定（须存在且含 ≥1 文件）。
  *
  * 体积估算 warning（不红，设计 D7 机器回显）：files 条目磁盘求和超 5MB 输出
  * warning，提示触发 D7 重审——重审触发不靠发布者人眼看 npm pack 输出。
@@ -63,6 +69,7 @@ export {
   checkReverseCoverage,
   checkDependencyClosure,
   checkExportsKeyCoverage,
+  checkPublishConfigTargets,
   exportsKeyCovers,
   estimateFilesSize,
   runGuard,
@@ -81,33 +88,20 @@ const SIZE_WARN_BYTES = 5 * 1024 * 1024
  *   npm view $(node -p "require('$d/package.json').name") version; done
  */
 const PUBLISHED_REGISTRY_PACKAGES = new Set([
-  // extensions/taiji 组（2）。@zhushanwen/pi-host-internals 待首次 publish 后按上方
+  // extensions/taiji 组：W4 合包后 @zhushanwen/pi-host-bridge 待首次 publish 后按上方
   // 维护纪律登记（禁预登——未发布先登 = 假绿）。
-  '@zhushanwen/pi-system-prompt',
-  '@zhushanwen/pi-system-prompt-trace',
-  // extensions/universal 组（16）
-  '@zhushanwen/pi-ask-user',
-  '@zhushanwen/pi-base-tool-enhance',
-  '@zhushanwen/pi-cache-probe',
+  // extensions/universal 组（已登记 4；pi-plan / pi-scheduler / pi-todo 已随 W3 并入 pi-goal；
+  // pi-session-reader / pi-session-manager / pi-rename-session 已随 W5 并入 pi-session；
+  // pi-provider-aggregation / pi-provider-live-sync / pi-network-proxy / pi-retry-rules 已随 W6
+  // 并入 pi-provider；pi-ask-user 已随 W7 并入 pi-permission；pi-base-tool-enhance /
+  // pi-structured-output 已随 W7 并入 pi-base-tools——新包 pi-session / pi-provider /
+  // pi-base-tools / pi-notify 待首次 publish 后按维护纪律登记）
   '@zhushanwen/pi-goal',
-  '@zhushanwen/pi-pending-notifications',
   '@zhushanwen/pi-permission',
-  '@zhushanwen/pi-plan',
-  '@zhushanwen/pi-provider-live-sync',
-  '@zhushanwen/pi-rename-session',
-  '@zhushanwen/pi-scheduler',
-  '@zhushanwen/pi-session-manager',
-  '@zhushanwen/pi-session-reader',
   '@zhushanwen/pi-smart-context',
-  '@zhushanwen/pi-structured-output',
   '@zhushanwen/pi-subagent-workflow',
-  '@zhushanwen/pi-todo',
-  // extensions/shared 组（4）
-  '@zhushanwen/pi-ext-guards',
-  '@zhushanwen/pi-extension-logger',
-  '@zhushanwen/pi-file-lock',
-  '@zhushanwen/pi-llm-shared',
-  // packages 组（9）
+  // extensions/shared 组（0）：pi-ext-kit 待首次 publish 后按维护纪律登记
+  // packages 组（10）
   // extension-protocol / session-delivery：原 @taiji/* scope（npm 无 taiji org，
   // 2026-09-16 改发 @zhushanwen），随 npm-extension-protocol-first 首发登记
   // session-core / zcode-session-source：随 v0.10.4 npm 批次首发登记
@@ -116,12 +110,9 @@ const PUBLISHED_REGISTRY_PACKAGES = new Set([
   '@zhushanwen/session-core',
   '@zhushanwen/session-delivery',
   '@zhushanwen/pi-rpc',
-  '@zhushanwen/pi-subagent-cli',
   '@zhushanwen/state-machine',
   '@zhushanwen/subagent-core',
-  '@zhushanwen/subagent-engine-sdk',
   '@zhushanwen/zcode-session-source',
-  '@zhushanwen/zcode-subagent-cli',
 ])
 
 /**
@@ -594,6 +585,87 @@ function checkExportsKeyCoverage(topExports, pubExports) {
   return problems
 }
 
+// ---------- 检查项 6：publishConfig 指针目标存在性（发布断链方向） ----------
+
+/** 递归收集 exports 树里的全部字符串目标（标签按 Node 字段路径拼：exports["."].import） */
+function collectExportTargets(node, label, out) {
+  if (typeof node === 'string') {
+    out.push({ field: label, target: node })
+    return
+  }
+  if (!node || typeof node !== 'object') return
+  for (const [k, v] of Object.entries(node)) {
+    const child = k.startsWith('.') ? `${label}[${JSON.stringify(k)}]` : `${label}.${k}`
+    collectExportTargets(v, child, out)
+  }
+}
+
+/**
+ * 检查项 6：publishConfig 的入口指针（main / module / types / exports）必须命中
+ * 磁盘上的非空文件。指针相对包目录解析；exports 通配目标（含 `*`）按通配前的
+ * 静态前缀目录判定（目录须存在且含 ≥1 文件——Node exports 模式语义下目标整体
+ * 是路径模式，无法枚举具体文件）。publishConfig 缺席 = 无替换发生，不参与检查。
+ */
+function collectPublishConfigTargets(publishConfig) {
+  const targets = []
+  for (const field of ['main', 'module', 'types', 'typings', 'browser']) {
+    if (typeof publishConfig[field] === 'string') targets.push({ field, target: publishConfig[field] })
+  }
+  if (publishConfig.exports && typeof publishConfig.exports === 'object') {
+    collectExportTargets(publishConfig.exports, 'exports', targets)
+  }
+  return targets
+}
+
+/** 通配目标（含 `*`）的静态前缀目录判定：目录存在且含 ≥1 文件。 */
+function wildcardPrefixDirOk(pkgDir, target) {
+  const prefix = target.slice(0, target.indexOf('*'))
+  const slash = prefix.lastIndexOf('/')
+  const dir = join(pkgDir, slash === -1 ? '.' : prefix.slice(0, slash))
+  return existsSync(dir) && statSync(dir).isDirectory() && listDirFiles(dir).length > 0
+}
+
+function wildcardTargetProblem(pkgDir, field, target) {
+  if (wildcardPrefixDirOk(pkgDir, target)) return null
+  return [
+    `publishConfig.${field} 通配目标 "${target}" 的静态前缀目录在磁盘上不存在或为空（发布即断链）`,
+    `  ——npm publish 不构建，盘上无该产物则 tarball 缺失该子入口`,
+    `  修复：核对包内构建配置与产物目录名后改指针，或先构建出该产物再跑本检查`,
+  ].join('\n')
+}
+
+function fileTargetProblem(pkgDir, field, target) {
+  const abs = join(pkgDir, target)
+  if (!existsSync(abs)) {
+    return [
+      `publishConfig.${field} 指向 "${target}" 在磁盘上不存在（npm 发布即断链）`,
+      `  ——npm publish 不构建、照原样打包；指针缺失时消费方 import ERR_MODULE_NOT_FOUND`,
+      `  修复：把指针改成实际产物（对照包内构建配置的输出名，如 tsup format=esm 产出 .js + .d.ts）`,
+    ].join('\n')
+  }
+  const st = statSync(abs)
+  if (!st.isFile() || st.size === 0) {
+    return [
+      `publishConfig.${field} 指向 "${target}" 不是非空文件（发布即断链）`,
+      `  ——npm publish 照原样打包，指针指向目录/空文件时消费方 import 必失败`,
+      `  修复：把指针改成实际产物文件（对照包内构建配置的输出名）`,
+    ].join('\n')
+  }
+  return null
+}
+
+function checkPublishConfigTargets(pkgDir, publishConfig) {
+  const problems = []
+  if (!publishConfig || typeof publishConfig !== 'object') return problems
+  for (const { field, target } of collectPublishConfigTargets(publishConfig)) {
+    const problem = target.includes('*')
+      ? wildcardTargetProblem(pkgDir, field, target)
+      : fileTargetProblem(pkgDir, field, target)
+    if (problem !== null) problems.push(problem)
+  }
+  return problems
+}
+
 // ---------- 体积估算（设计 D7 机器回显，不红） ----------
 
 /** files 条目磁盘求和（目录递归 / glob 匹配 / 精确文件；幽灵条目自然跳过） */
@@ -640,6 +712,7 @@ function runGuard(rootDir) {
     for (const p of checkReverseCoverage(pkg.dir, pkg.files)) failures.push(label + p)
     for (const p of checkDependencyClosure(pkg.dir, workspaceByName, pendingPkgs)) failures.push(label + p)
     for (const p of checkExportsKeyCoverage(pkgJson.exports, pkgJson.publishConfig?.exports)) failures.push(label + p)
+    for (const p of checkPublishConfigTargets(pkg.dir, pkgJson.publishConfig)) failures.push(label + p)
     const bundleDir = join(pkg.dir, 'dist.bundle')
     if (existsSync(bundleDir) && statSync(bundleDir).isDirectory()) {
       const { problems, notices: probeNotices } = checkSelfContained(
@@ -672,7 +745,7 @@ function main() {
     )
     process.exit(1)
   }
-  console.log(`✓ 发布范围一致（${guarded.length} 个 dist 发布包：幽灵条目 / 产物目录反向覆盖 / 自包含探针 / workspace 依赖发布闭包 / exports 键集覆盖 全绿）`)
+  console.log(`✓ 发布范围一致（${guarded.length} 个 dist 发布包：幽灵条目 / 产物目录反向覆盖 / 自包含探针 / workspace 依赖发布闭包 / exports 键集覆盖 / publishConfig 指针存在 全绿）`)
   process.exit(0)
 }
 

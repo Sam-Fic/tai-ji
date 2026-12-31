@@ -1,6 +1,6 @@
 # 子代理身份 env 与递归可见性（现行机制）
 
-> **本文件定位**：递归 subagent 跨层可见性的**现行机制权威**——回答「子代理进程怎么知道自己是谁、挂在哪、深度多少；这些身份经哪条链路跨进程传递；谁在读、漏了会怎样」。键值语义的代码单源 = SDK `src/identity-env.ts`（`SUBAGENT_IDENTITY_ENV`），引擎侧义务见 [engine-development-guide.md §9](../extensions/subagents/engine-development-guide.md)。
+> **本文件定位**：递归 subagent 跨层可见性的**现行机制权威**——回答「子代理进程怎么知道自己是谁、挂在哪、深度多少；这些身份经哪条链路跨进程传递；谁在读、漏了会怎样」。键值语义的代码单源 = core `execution/pi/process/identity-env.ts`（`SUBAGENT_IDENTITY_ENV`）。
 
 ## 1. 机制要解决什么
 
@@ -24,7 +24,7 @@
 | `PI_SUBAGENT_DEPTH` | 执行嵌套深度（子进程 = 父进程 + 1） | 视为 0 |
 | `PI_SUBAGENT_FORK_DEPTH` | fork 链深度（root 侧一次设定，链上不变） | 视为 0 |
 | `PI_SUBAGENT_PARENT_SUBAGENT_ID` | 父 record id（嵌套时 = 父进程自身的 selfSubagentId） | 无父（顶层派发） |
-| `PI_SUBAGENT_AGENT` / `PI_SUBAGENT_TASK` | agent 名 / 任务文本（身份条目展示用；`TASK` 在写入点截断——前 2000 字符 + `…[truncated N chars]`，常量 = SDK `PI_SUBAGENT_TASK_MAX_CHARS`） | 壳读者按空串兜底 |
+| `PI_SUBAGENT_AGENT` / `PI_SUBAGENT_TASK` | agent 名 / 任务文本（身份条目展示用；`TASK` 在写入点截断——前 2000 字符 + `…[truncated N chars]`，常量 = core `execution/pi/process/identity-env.ts` 的 `PI_SUBAGENT_TASK_MAX_CHARS`） | 壳读者按空串兜底 |
 | `PI_SUBAGENT_MODE` | 执行形态（信封权威值；core 现役词表只有 `background`，env 侧保持字符串以容纳其它引擎） | 信封缺席时继承父进程判定，顶层缺省 `background` |
 | `PI_SUBAGENT_SLUG` / `PI_SUBAGENT_STARTED_AT` | 短标签 / 起始时刻（epoch ms）——来源 = `ctx.identity` 信封（宿主权威值） | 信封缺席时 slug 可选、startedAt 回落 `Date.now()` |
 | `PI_SUBAGENT_WORKTREE` | worktree 隔离标志（`"true"` = 是） | 视为否 |
@@ -39,9 +39,9 @@ core 派发 run（run.params.task + ctx.identity 信封；宿主侧构造单点 
         → core 读者 + 壳身份条目
 ```
 
-写入方 = 各引擎在 spawn 任务子进程时按 **per-run 值**写回（pi 引擎实现 = `packages/pi-subagent-cli/src/spawn-runner.ts` 的 `applyIdentityEnvToChildEnv`，纯函数，可单测）。写在 deny 剥除**之后**：当前 deny 名单不含这些键，但按身份键终端写回先例统一在终态写入，防将来 deny 名单扩展时静默失效。
+写入方 = pi runner 在 spawn 任务子进程时按 **per-run 值**写回（实现 = `packages/subagent-core/src/execution/pi/runner/child-env.ts`，纯函数，可单测）。写在 deny 剥除**之后**：当前 deny 名单不含这些键，但按身份键终端写回先例统一在终态写入，防将来 deny 名单扩展时静默失效。
 
-**为什么不是宿主级注入**：SDK 的 `EngineChildEnvOptions.identityEnv` 是**引擎宿主级**通道，而引擎宿主是长驻进程（每窗口一个），身份却是 per-run 的（子进程自己的 subagentId / depth 每次 run 都不同）。宿主级钉值只能得到粗粒度值，无法承载本机制；身份必须随 run 参数走协议，由引擎在 spawn 时写回。
+**为什么不是宿主级注入**：宿主级 env 是长驻进程级通道，身份却是 per-run 的（子进程自己的 subagentId / depth 每次 run 都不同）。宿主级钉值只能得到粗粒度值，无法承载本机制；身份必须随 run 参数走协议，由引擎在 spawn 时写回。
 
 ### `PI_SUBAGENT_TASK` 截断与派生视图消费方（D2）
 
@@ -69,20 +69,20 @@ LLM 可见渲染范围（execution-tree 既有 50 字符上限）不变；全文
 2. **无条件注入**：不区分 background / chat / fork 形态，一律注入（fork 子代理顺带获得正确可见性）。
 3. **`mainSessionId` 取环境优先**：`env.ROOT_SESSION_ID ?? 本进程 sessionId`——有 env 即子进程（贯穿真 ROOT），无 env 即自己是 root（行为与单层派发一致）。`sessionId`（本进程 pi session，事件路由用）与 `mainSessionId`（所属根 session，record 归属过滤用）语义正交，不可合并。
 4. **嵌套上下文用「ALS 基线 + 进程级兜底字段」双保险**：`initSession` 时 `enterWith` 建立基线，同时写实例字段兜底——pi 事件回调模型下 `enterWith` alone 不可靠，`createRecordForMode` 读点必须能回落到进程级字段。
-5. **键名单源**：写入方与读者共取 SDK `SUBAGENT_IDENTITY_ENV`，禁止任何一侧自持字面量——两侧漂移会让机制静默失效（典型形态：写入方改了键名，读者恒判「主进程」）。
+5. **键名单源**：写入方与读者共取 core `execution/pi/process/identity-env.ts` 的 `SUBAGENT_IDENTITY_ENV`，禁止任何一侧自持字面量——两侧漂移会让机制静默失效（典型形态：写入方改了键名，读者恒判「主进程」）。
 
 ## 6. 已知边界
 
 - **嵌套子不能活过父的当前轮**（结构性限制，与身份传递正交）：嵌套子（depth>0）record 挂在派生它的父 pi 进程内存，父轮末回收经 `disposeAllRecords("parent-shutdown")` 连带收起；「宿主接管嵌套子生命周期」是架构级方向，未排期。详见 [永久会话模型](subagent-permanent-session-model.md)。
-- `PI_SUBAGENT_SLUG` / `PI_SUBAGENT_STARTED_AT` 属 record 级字段，当前协议未携带 → 引擎不写，壳读者回落（slug 可选 / `Date.now()`）。补齐需把 record 身份挂上 `RunContextParams`（additive 变更），并同批更新 engine-development-guide §9。
+- `PI_SUBAGENT_SLUG` / `PI_SUBAGENT_STARTED_AT` 属 record 级字段，当前 run 参数未携带 → runner 不写，壳读者回落（slug 可选 / `Date.now()`）。补齐需把 record 身份挂上 run 参数（additive 变更）。
 - 真机嵌套派发（父→子→孙）验收需真实模型，未纳入自动回归；单元层已由「引擎侧写回单测 + core 读者基线测试」双向覆盖。
 
 ## 7. 代码落点
 
 | 面 | 落点 |
 |---|---|
-| 键单源 | `packages/subagent-engine-sdk/src/identity-env.ts` |
-| 引擎写入方 | pi：`packages/pi-subagent-cli/src/spawn-runner.ts`（`applyIdentityEnvToChildEnv`，在 `buildOutboundChildEnv` deny 终态之后） |
+| 键单源 | `packages/subagent-core/src/execution/pi/process/identity-env.ts` |
+| 写入方 | `packages/subagent-core/src/execution/pi/runner/child-env.ts`（在 `buildOutboundChildEnv` deny 终态之后） |
 | core 读者 | `packages/subagent-core/src/execution/service/subagent-access.ts`、`packages/subagent-core/src/execution/service/session-baselines.ts` |
 | 壳身份条目 | `extensions/universal/subagent-workflow/src/session-lifecycle.ts`（`appendSubagentIdentityEntry`） |
-| 引擎侧义务登记 | [engine-development-guide.md §9](../extensions/subagents/engine-development-guide.md) |
+| 义务登记 | 本文件 §2 键表 |

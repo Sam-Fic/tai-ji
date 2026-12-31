@@ -205,6 +205,10 @@ export function mkPi(
     registerMcpServer: vi.fn(),
     unregisterMcpServer: vi.fn(),
     getMcpServers: vi.fn(() => []),
+    // pi 1.12.0 新增成员：codemode 工具命名空间的 pending 声明/查询——本包测试不消费，
+    // 结构对齐实装 ExtensionAPI（C-proc-23 typecheck 检出 fixture 形状漂移，生产零改动）
+    registerPendingNamespace: vi.fn(),
+    getPendingNamespaces: vi.fn(() => []),
     events: {
       emit: vi.fn(),
       on: vi.fn(() => () => {}),

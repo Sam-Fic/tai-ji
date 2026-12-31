@@ -55,39 +55,76 @@ import type { PiEntry, PiMessageEntry } from '../../../../core/src/domain/chat/a
  *
  * 导出供等价性测试（lift 保真断言）消费，生产调用方只有 convertPiHistory。
  */
+/** 单条 wire 记录的公共切片（role 判别用 rec / entryId / 毫秒时间戳）。 */
+type HistoryItemContext = {
+  rec: Record<string, unknown>
+  entryId: string | undefined
+  tsMs: number
+}
+
+/** 逐条守卫读取：非对象条目 warn + 跳过（index 对齐 entryIds 水位）。 */
+function entryContextOf(item: unknown, index: number, entryIds: string[] | undefined): HistoryItemContext | undefined {
+  if (typeof item !== 'object' || item === null) {
+    console.warn(`[message-converter] skipping non-object history item at index ${index}`)
+    return undefined
+  }
+  const rec = item as Record<string, unknown>
+  const inlineId = typeof rec.__entryId === 'string' ? rec.__entryId : undefined
+  return {
+    rec,
+    entryId: entryIds?.[index] ?? inlineId,
+    tsMs: typeof rec.timestamp === 'number' ? rec.timestamp : Date.now(),
+  }
+}
+
+function modelChangeEntry(ctx: HistoryItemContext): PiEntry {
+  return {
+    type: 'model_change',
+    ...(ctx.entryId !== undefined && { id: ctx.entryId }),
+    parentId: null,
+    timestamp: new Date(ctx.tsMs).toISOString(),
+    ...(typeof ctx.rec.provider === 'string' && { provider: ctx.rec.provider }),
+    ...(typeof ctx.rec.modelId === 'string' && { modelId: ctx.rec.modelId }),
+  }
+}
+
+function contextEditEntry(ctx: HistoryItemContext): PiEntry | undefined {
+  // targetId 缺失（畸形伪消息）→ 丢弃该条（无目标可回填，reducer no-op 等价）。
+  const targetId = typeof ctx.rec.targetId === 'string' ? ctx.rec.targetId : undefined
+  if (targetId === undefined) return undefined
+  return {
+    type: 'context_edit',
+    ...(ctx.entryId !== undefined && { id: ctx.entryId }),
+    parentId: null,
+    timestamp: new Date(ctx.tsMs).toISOString(),
+    targetId,
+    replacement: ctx.rec.replacement ?? null,
+  }
+}
+
+/**
+ * wire 伪角色专用 entry 还原：modelChange / contextEdit（mapSessionEntries 映射形态）
+ * 与尾读确认路径携带的专用 entry 走 reducer 同一分支；其余记录走通用 message entry。
+ */
+function liftHistoryItem(ctx: HistoryItemContext): PiEntry | undefined {
+  if (ctx.rec.role === 'modelChange') return modelChangeEntry(ctx)
+  if (ctx.rec.role === 'contextEdit') return contextEditEntry(ctx)
+  return {
+    type: 'message',
+    ...(ctx.entryId !== undefined && { id: ctx.entryId }),
+    parentId: null,
+    timestamp: new Date(ctx.tsMs).toISOString(),
+    message: ctx.rec,
+  }
+}
+
 export function liftHistoryToEntries(raw: unknown[], entryIds?: string[]): PiEntry[] {
   const entries: PiEntry[] = []
   for (let i = 0; i < raw.length; i++) {
-    const item = raw[i]
-    if (typeof item !== 'object' || item === null) {
-      console.warn(`[message-converter] skipping non-object history item at index ${i}`)
-      continue
-    }
-    const rec = item as Record<string, unknown>
-    const inlineId = typeof rec.__entryId === 'string' ? rec.__entryId : undefined
-    const entryId = entryIds?.[i] ?? inlineId
-    const tsMs = typeof rec.timestamp === 'number' ? rec.timestamp : Date.now()
-    // wire 伪角色 modelChange（mapSessionEntries 对 pi model_change entry 的映射形态）：还原成
-    // 专用 entry，与尾读确认路径携带的 model_change entry 走 reducer 同一分支
-    if (rec.role === 'modelChange') {
-      entries.push({
-        type: 'model_change',
-        ...(entryId !== undefined && { id: entryId }),
-        parentId: null,
-        timestamp: new Date(tsMs).toISOString(),
-        ...(typeof rec.provider === 'string' && { provider: rec.provider }),
-        ...(typeof rec.modelId === 'string' && { modelId: rec.modelId }),
-      })
-      continue
-    }
-    const entry: PiMessageEntry = {
-      type: 'message',
-      ...(entryId !== undefined && { id: entryId }),
-      parentId: null,
-      timestamp: new Date(tsMs).toISOString(),
-      message: rec,
-    }
-    entries.push(entry)
+    const ctx = entryContextOf(raw[i], i, entryIds)
+    if (ctx === undefined) continue
+    const entry = liftHistoryItem(ctx)
+    if (entry !== undefined) entries.push(entry)
   }
   return entries
 }

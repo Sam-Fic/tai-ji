@@ -383,6 +383,72 @@ describe('plan-state entry 等价（A7 静态 fixture）：live 增量折叠 ≡
 });
 
 // ======================================================================
+// ← W3 goal/plan/todo/scheduler 合包回放等价（case-g-goal-replay-01）
+// ======================================================================
+
+describe('W3 合包 custom entry 回放等价：goal-state / plan-state / todo-context / pi-scheduler:dispatched', () => {
+  const w3Ts = (ms: number): string => new Date(ms).toISOString()
+  const w3Custom = (customType: string, data: unknown, idSuffix: string, ms: number): PiEntry =>
+    ({
+      type: 'custom',
+      id: `0198aabb-ccdd-7e10-8f00-0000000000${idSuffix}`,
+      parentId: null,
+      timestamp: w3Ts(ms),
+      customType,
+      data,
+    }) as unknown as PiEntry
+
+  const entries: PiEntry[] = [
+    {
+      type: 'message',
+      id: '0198aabb-ccdd-7e10-8f00-000000000010',
+      parentId: null,
+      timestamp: w3Ts(1000),
+      message: { role: 'user', content: [{ type: 'text', text: 'W3 replay fixture' }], timestamp: 1000 },
+    } as unknown as PiEntry,
+    w3Custom('goal-state', { goalId: 'g1', objective: 'ship', status: 'active', tokensUsed: 0, budget: {}, tokenWarning70Sent: false }, '11', 2000),
+    w3Custom('goal-history', { goalId: 'g1', status: 'complete' }, '12', 3000),
+    w3Custom('goal:log', { timestamp: 3000, level: 'debug', component: 'goal', message: 'tick' }, '13', 4000),
+    w3Custom('plan-state', {
+      isActive: true,
+      planFilePath: '/tmp/taiji-harness/w3/plan.md',
+      requirement: 'W3 merge',
+      templateName: 'feature',
+      state: 'planning',
+    }, '14', 5000),
+    w3Custom('todo-context', { todos: [{ id: 1, text: 'merge', status: 'pending' }] }, '15', 6000),
+    w3Custom('pi-scheduler:dispatched', { taskId: 't1' }, '16', 7000),
+    w3Custom('pending:register', { id: 'n1', type: 'session', name: 'w3' }, '17', 8000),
+  ]
+
+  it('apply-entry 归类与重放确定性：同一序列两次重放 deep-equal，custom entry 零派生消息', () => {
+    const a = replayEntries(entries)
+    const b = replayEntries(entries)
+    expect(a).toEqual(b)
+    // custom entry（含 goal/plan/todo/scheduler customType）不进对话流，不位移消息派生
+    expect(a.messages).toHaveLength(1)
+    expect(a.messages[0]).toMatchObject({ role: 'user' })
+  })
+
+  it('双 fold 路径同 reducer：单条逐喂 ≡ 批量 replayEntries', () => {
+    const folded = entries.reduce((st, e) => applyEntry(st, e), createInitialChatViewState())
+    const batched = replayEntries(entries)
+    expect(folded).toEqual(batched)
+  })
+
+  it('plan-state 派生仍取最后一条合法 plan-state（合包不改存储/回放）', () => {
+    const view = scanPlanStateEntries(entries as unknown[])
+    expect(view).toMatchObject({
+      isActive: true,
+      planFilePath: '/tmp/taiji-harness/w3/plan.md',
+      requirement: 'W3 merge',
+      templateName: 'feature',
+      state: 'planning',
+    })
+  })
+})
+
+// ======================================================================
 // ← src/__tests__/equivalence/pending-notify-ledger-replay.test.ts
 // ======================================================================
 

@@ -16,7 +16,7 @@ import { toErrorMessage } from '../utils/error-message'
 import { appendUpdateError } from './error-log.js'
 import { ensurePiInstalled } from './pi-guidance.js'
 import { hasInstalledPi, type PiProgress } from './pi-runtime-cache.js'
-import { readProxyConfig, resolveProxyUrl } from './proxy-config.js'
+import { readProxyConfig, resolveProxyUrl, stripCredential } from './proxy-config.js'
 import { UPDATE_ERROR_MESSAGES, type UpdateErrorCode } from './types.js'
 
 // pi 下载进度回调形态单点定义在 pi-runtime-cache.ts（与 PiCacheOptions 同文件）；此处 re-export
@@ -40,14 +40,17 @@ export class PiPrefetchError extends Error {
 export async function ensureReleasePi(release: LatestReleaseInfo, onProgress?: PiProgress): Promise<void> {
   const version = release.compat?.piVersion
   if (version === undefined) return
-  await ensurePiVersion(version, onProgress)
+  // 平台包版本 = release 的 Taiji app 版本（每次 release 重新发布 bundled 二进制），
+  // 上游 piVersion 仍是 1.12.x 语义；旧版本按上游版本发的包在未传 packageVersion 时保持兼容。
+  await ensurePiVersion(version, onProgress, release.version)
 }
 
-/** 指定版本未装则下载；失败包成 PiPrefetchError，调用方据此区分「应用包有效、只差 pi」。 */
-export async function ensurePiVersion(version: string, onProgress?: PiProgress): Promise<void> {
-  if (hasInstalledPi(getDataDir(), version)) return
+/** 指定 pi 版本的平台包未装（按 packageVersion 定位缓存目录）则下载；失败包成 PiPrefetchError。 */
+export async function ensurePiVersion(version: string, onProgress?: PiProgress, packageVersion?: string): Promise<void> {
+  const targetVersion = packageVersion ?? version
+  if (hasInstalledPi(getDataDir(), targetVersion)) return
   try {
-    await ensurePiInstalled(getDataDir(), version, onProgress)
+    await ensurePiInstalled(getDataDir(), version, onProgress, targetVersion)
   } catch (err) {
     throw new PiPrefetchError(version, toErrorMessage(err))
   }
@@ -105,6 +108,29 @@ export async function restartRuntimeOntoCachedPi(deps: IpcHandlerDeps): Promise<
  * 点全仓已达 4 处），扩 payload 字段漏改任意一处即静默丢字段——三件套统一从本 helper 走。
  * 既有 download/install catch 构造点（errorCode 可选、stage 随错误分类）形状不同，后续跟进。
  */
+export class ReportedUpdateFailure {
+  readonly stage: UpdateStage
+  readonly message: string
+  readonly errorCode: string | undefined
+  readonly suggestion: string | undefined
+
+  constructor(payload: { stage: UpdateStage; message: string; errorCode?: string; suggestion?: string }) {
+    this.stage = payload.stage
+    this.message = payload.message
+    this.errorCode = payload.errorCode
+    this.suggestion = payload.suggestion
+  }
+}
+
+export function isReportedUpdateFailure(value: unknown): value is ReportedUpdateFailure {
+  return value instanceof ReportedUpdateFailure
+}
+
+function sanitizedProxyUrlForLog(): string | undefined {
+  const url = resolveProxyUrl(readProxyConfig())
+  return url === undefined ? undefined : stripCredential(url).safeUrl
+}
+
 export function reportUpdateErrorAndThrow(
   deps: IpcHandlerDeps,
   params: { source: string; stage: UpdateStage; errorCode: UpdateErrorCode; message: string; suggestion: string; rawCause: string },
@@ -121,13 +147,13 @@ export function reportUpdateErrorAndThrow(
     stage: params.stage,
     errorCode: errorPayload.errorCode,
     rawCause: params.rawCause,
-    proxyUrl: resolveProxyUrl(readProxyConfig()),
+    proxyUrl: sanitizedProxyUrlForLog(),
   })
   const win = deps.getMainWindow()
   if (win && !win.isDestroyed()) {
     win.webContents.send(UPDATE_ERROR, errorPayload)
   }
-  throw { message: errorPayload.message, stage: errorPayload.stage, errorCode: errorPayload.errorCode, suggestion: errorPayload.suggestion }
+  throw new ReportedUpdateFailure(errorPayload)
 }
 
 /**

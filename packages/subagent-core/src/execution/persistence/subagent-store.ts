@@ -15,8 +15,7 @@
 // 职责：
 //   - 持有 running 子代理（终态/回收子代理在 archive 时立即从内存移除）
 //   - onChange 订阅（TUI widget/list 据此重渲）
-//   - collectRecords：内存(running) ∪ 磁盘(sessions/*.jsonl 重建) ∪ 主 session entry 源
-//     （[U7/B-restart] zcode 子代理专用缺员补源）∪ manifest（manifest 目录 <id>.json 补充）四源合并
+//   - collectRecords：内存(running) ∪ 磁盘(sessions/*.jsonl 重建) ∪ manifest（manifest 目录 <id>.json 补充）三源合并
 //   - 提供 snapshot() 只读视图给 TUI（永不返回可变引用）
 //
 // ════════════════════════════════════════════════════════════════════
@@ -102,8 +101,6 @@ import { bestEffortPiCall } from "../assembly/best-effort.ts";
 
 import { snapshot as toSnapshot } from "./subagent-execution.ts";
 import { SUBAGENT_EVENTS_SUFFIX, subagentEventsPath } from "./subagent-events.ts";
-// [U7 / §3.2.7 统计口径] zcodeAnchorBasePath 供 zcode 锚的 binding/写权声明键派生
-// （U6-D2 交接：binding 键 = 锚基底 + 扩展名，pi 锚基底 = 子 session 文件路径）；
 // [身份换源第二步] scanFile 的身份/统计读侧已全部换源事件流折叠——本文件对
 // .binding 只剩戳职责（写面覆盖写变 mtime，击穿缓存），读函数零调用。
 import type { BindingMarker } from "./state-marker.ts";
@@ -138,11 +135,8 @@ import { runRetentionMaintenanceSweep } from "./run-state-evidence.ts";
 import { MANIFEST_INDENT_SPACES, materializeBoundRecordManifest, withEventsWatermark } from "./manifest-store.ts";
 import type { SubagentManifest, ManifestStore } from "./manifest-store.ts";
 import { INDEX_WRITE_MIN_INTERVAL_MS, loadIndex, saveIndex } from "./sessions-index.ts";
-import type { SessionsIndexEntry, SessionsIndexNegativeEntry } from "./sessions-index.ts";
-// [H4 三轴拆分] 重建与投影轴（subagent-store-rebuild.ts）：buildRecord 重建单规则 /
-// entry 重建族 / manifest 读写投影 / 缓存戳类型——纯读纯投影纯函数（无写面，
-// D7 七名写函数零 import），容器扫描与原语实现共同消费。依赖方向单向：
-// store → rebuild（rebuild 不回 import store，无环）。
+import type { IndexNanosecondStamp, SessionsIndexEntry, SessionsIndexNegativeEntry } from "./sessions-index.ts";
+
 import {
   buildFileCacheEntry,
   buildRecord,
@@ -160,6 +154,7 @@ import {
   sameStamp,
   stateMarkerFromFold,
   statStamp,
+  NS_PER_MS_BIGINT,
   terminalManifestRecord,
   v2PairToRecord,
 } from "./subagent-store-rebuild.ts";
@@ -191,7 +186,7 @@ import {
   settleTurnImpl,
   startTurnImpl,
 } from "./subagent-store-turns.ts";
-import type { TurnsCtx } from "./subagent-store-turns.ts";
+import type { TurnsCtx, SubagentTurnWriteGate } from "./subagent-store-turns.ts";
 import { reconstructFromFile } from "./session-reconstructor.ts";
 import type { MemberEdgeKind } from "../domain/group-types.ts";
 import type { IdentityHeaderRecon } from "./session-reconstructor.ts";
@@ -317,9 +312,9 @@ export class SubagentStore {
    * 调用方退 binding。
    */
   private fileToSubagentId: { dirMtimeMs: number; byFile: Map<string, string> } | null = null;
-  /** [perf] sessionsDir 最近一次全量扫描的 mtime（快路径判变，见 reconstructAll）。
-   *  null = 未扫过 / 已 dispose。 */
-  private dirStamp: { mtimeMs: number } | null = null;
+  
+  private dirStamp: { mtimeNs: bigint; files: string[] } | null = null;
+  private indexMtimeNs: Record<string, IndexNanosecondStamp> | undefined;
 
   /** [perf L-1] 首扫惰性装载的磁盘索引只读映像（key = jsonl basename）。
    *  扫描尾（flushIndexAfterScan）与 readdir 失败路径释放——运行期索引不再被读（L1 接管）。 */
@@ -653,10 +648,10 @@ export class SubagentStore {
   /**
    * 类外状态写点上报（subagent-store 内的迁移点 register/archive 已内置）。
    *
-   * [W1 / D2 停写写点] 本方法原承载的 v1 全量快照 entry（engineHandle / turns
+   * [W1 / D2 停写写点] 本方法原承载的 v1 全量快照 entry（turns
    * 过程投影——D2 明文停写面）退役：可观测面改走事件文件——锚字段随 created
    *（创建即知）与 turn-ended / settled（晚知）事件落盘；本写点只负责锚定 manifest
-   * 派生视图物化（zcode 运行窗口锚定，D2 决策 9）。锚未变（高频 turns 归约后的
+   * 派生视图物化（运行窗口锚定）。锚未变（高频 turns 归约后的
    * 过渡调用）时零写入。pi 未注入（session_start 前）语义不变——不阻断主流程。
    */
   reportSessionTransition(record: SubagentState): void {
@@ -672,7 +667,7 @@ export class SubagentStore {
    * 的数据源缺口）：sessionFile 已回填且角色标记未落定时每次 transition 尝试，
    * 成功（已落盘/已确认在场）后内存停试（Set 守卫，热路径零 fs）。pi 延迟写入
    * 窗口内 JSONL 未落盘 → false → 下一 transition 自然重试（outcome 回填时点文件
-   * 必在）。zcode 子代理无 sessionFile 恒 false——不标记停试，代价仅参数检查。
+   * 必在）。
    */
   private maybeWriteRoleBinding(record: SubagentState): void {
     if (record.sessionFile === undefined) return;
@@ -738,8 +733,8 @@ export class SubagentStore {
    *
    * @returns false = id 不在内存（debug 留痕，无副作用）。
    */
-  startTurn(id: string): boolean {
-    const started = startTurnImpl(id, this.turnsCtx);
+  startTurn(id: string, gate?: SubagentTurnWriteGate): boolean {
+    const started = startTurnImpl(id, this.turnsCtx, gate);
     // [组边沿② turn-started] 成员重新在途（续聊翻边——新事实经下一落定边沿进组交付）。
     if (started) {
       const record = this.records.get(id);
@@ -767,8 +762,8 @@ export class SubagentStore {
    *      事实快照（SubagentTurnFacts：停因/失败分类/接管三态/落定回合数 turns/usage/重试计数/
    *      观察项/诊断 tee 路径——下回合开始不清）；结清发射按回合结束事实产 SettlementReason
    *      （completed/failed/cancelled/no_result，turnSettlementReasonOf——簿记⑧同点）；
-   *      ⑪ [A-lite / U7] 回合结束磁盘面（锚分派对齐 settleSession：
-   *      pi 腿 binding 快照 / zcode 腿锚键 binding 快照——回合结束停因由 subagent-turn-ended
+   *      ⑪ [A-lite / U7] 回合结束磁盘面（binding 快照对齐 settleSession：
+   *      sessionFile 锚 binding 快照——回合结束停因由 subagent-turn-ended
    *      事件承载，正常回合结束后
    *      宿主崩溃 resume 水合 turns/tokens 不归零）；⑫ [B2] 回合结束派生 manifest 投影
    *      （writeDerivedManifest——session-reader manifest 直读主路径的数据源，
@@ -781,8 +776,8 @@ export class SubagentStore {
    * @throws Error 子代理终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
    *         fail-fast，对齐 settleTurnToIdle A3 断言）。
    */
-  settleTurn(id: string, outcome: SubagentTurnSettlementOutcome): boolean {
-    const settled = settleTurnImpl(id, outcome, this.turnsCtx);
+  settleTurn(id: string, outcome: SubagentTurnSettlementOutcome, gate?: SubagentTurnWriteGate): boolean {
+    const settled = settleTurnImpl(id, outcome, this.turnsCtx, gate);
     // [组边沿③ turn-ended] 回合落定（idle ⟺ 无在途回合——组 due 判据的落定位）。
     if (settled) {
       const record = this.records.get(id);
@@ -853,12 +848,8 @@ export class SubagentStore {
    * 随归口消灭）。中间形态推演（G3 单点论证）见设计 D3c (i)(ii)(iii)：三形态无卡死态、
    * 无双写窗。
    *
-   * [U7 / §3.2.6 锚分派] zcode 锚不再被「no sessionFile anchor」硬拒：写权声明的
-   * 物理对象 = 会话库条目（dbPath 单库共享，双宿主开同一 dataDir 时互斥语义与 pi
-   * 同构），声明键 = transcriptRef 派生锚基底（zcodeAnchorBasePath）。zcode 无 pi
-   * 文件锚（binding 快照走派生锚键基底）。
-   * zcode 的异进程占用探针收编到 acquire 点（cold-lookup 探针面只覆盖 sessionFile
-   * 形态——findColdLookupCandidate 对无 sessionFile 候选不探）。
+   * [U7 / §3.2.6 写权声明] 声明键 = 子 session 文件。
+   * 异进程占用探针在 acquire 点执行（cold-lookup 候选定位探针与本处双层）。
    *
    * [U7 / §3.2.7] resume 统计基线水合先于 acquire/register：冷 resume 链的 createSubagentState
    * 产物 turnCount/totalTokens/round/epoch 全部归零，不水合则 register/reportSessionTransition
@@ -868,8 +859,8 @@ export class SubagentStore {
    * @param 子代理调用方重建的可变子代理（createSubagentState 产物）
    * @param wasClosed 磁盘候选是否为 closed 形态（cold-lookup 的 found.status 判定；
    *        翻回语义由 subagent-reopened 事件承载，不驱动磁盘动作）
-   * @throws Error acquire 失败（含双锚皆缺——无锚点无法声明写权）；
-   *         zcode 锚被异进程持有时 ReopenDeniedError（含 pid 与恢复指引）。
+   * @throws Error acquire 失败（锚缺席——无锚点无法声明写权）；
+   *         锚被异进程持有时 ReopenDeniedError（含 pid 与恢复指引）。
    */
   markResumed(record: SubagentState, wasClosed: boolean): void {
     markResumedImpl(record, wasClosed, this.terminalCtx);
@@ -905,7 +896,7 @@ export class SubagentStore {
    *
    * 写序（事件流形态；`.state` 落定已退场，终局落定由事件承载）：
    *   ① usage 快照落 binding（§3.2.7 统计口径——binding 快照为基准；含 round 推进；
-   *      锚分派 pi sessionFile / zcode 派生锚键）；
+   *      锚 = sessionFile）；
    *   ② subagent-settled 事件（settleViaRunLog——**先事件后派生**：manifest 落盘嵌
    *      events 水位，事件追加必须在落盘之前）；
    *   ③ manifest 派生投影（settle 非终态 → legacy "running"——session-reader 视角
@@ -929,7 +920,7 @@ export class SubagentStore {
 
   /**
    * 意图原语：带历史重开（reopen，锚失效降级路径 §3.2.3）。同 id 不换——新
-   * transcriptRef（pi 新 sessionFile / zcode 新 sessionId）+ round 归零 + epoch+1 +
+   * transcriptRef（新 sessionFile）+ round 归零 + epoch+1 +
    * stopReason=reopened；首回合 prompt 的历史摘要注入编排留调用方（U4 reopen 降级
    * 路径接线）。触发方式：仅用户显式 message（不自动重开）。
    *
@@ -937,11 +928,9 @@ export class SubagentStore {
    *
    * epoch 持久化（跨重启单调是硬要求，丢 epoch 会被二次 reopen 击穿）：pi 锚经
    * writeBinding 在新 sessionFile 旁落盘完整 binding（新锚旁无存量 binding 可
-   * merge——updateBinding 不造新，reopen 的新文件锚必须走创建入口）；
-   * [U7 / U6-D2 收编] zcode 锚同款落盘（锚键基底派生，见 zcodeAnchorBasePath）。
-   * 宿主闭包 reopenRecord 的 engine 分派（run-orchestration 领地，U6b 接线）只构造
-   * pi 锚——zcode 腿接线前本分支经内存 idle 子代理的显式 transcriptRef 可达，写面
-   * 就位即 U6b 的依赖锚点。残留 lastAbandonedTurn 不迁移（跨 epoch 自然失效，
+   * merge——updateBinding 不造新，reopen 的新文件锚必须走创建入口）。
+   * 宿主闭包 reopenRecord（run-orchestration 领地）只构造
+   * pi 锚。残留 lastAbandonedTurn 不迁移（跨 epoch 自然失效，
    * §3.2.7——判定第一步以子代理当前 epoch 为基准丢弃旧世代回注）。`.alive` 写权
    * 声明迁移归调用方编排（acquireWriteLease 于新锚确立时）。
    *
@@ -984,11 +973,10 @@ export class SubagentStore {
       setAt: override.setAt,
       ts: Date.now(),
     });
-    // [顺带发现 4 / D3 缺陷五] 派生 manifest 投影随覆盖写点同步刷新（写序 = 事件先、
-    // manifest 后——水位构造性新鲜）：磁盘快照在该写点不再停留陈旧值；zcode 成员的
-    // manifest 兜底载体对 run 级查询（parentRunId 反查）保持新鲜可见（缺陷六可见性
-    // 窗口的收窄面）。与回合结束 writeDerivedManifest 同款写面（D7：manifest 写函数调用
-    // 字面只留本文件）。
+    // [顺带发现 4] 派生 manifest 投影随覆盖写点同步刷新（写序 = 事件先、
+    // manifest 后——水位构造性新鲜）：磁盘快照在该写点不再停留陈旧值，manifest
+    // 载体对 run 级查询（parentRunId 反查）保持新鲜可见。与回合结束 writeDerivedManifest
+    // 同款写面（D7：manifest 写函数调用字面只留本文件）。
     this.writeManifestPersisted(record.id, derivedManifestRecord(recordToSubagent(record)));
     this.notifyChange();
     return true;
@@ -1227,8 +1215,6 @@ export class SubagentStore {
    */
   private ensureSessionFileForPiRecord(record: SubagentState): void {
     if (record.sessionFile !== undefined) return;
-    // 引擎判据与创建点 isPiEngine 同口径：缺省 = pi（历史调用方零感知）。
-    if (record.engine !== undefined && record.engine !== "pi") return;
     const mainSessionId = record.mainSessionId;
     if (mainSessionId === undefined || mainSessionId === "") return;
     const resolved = findSessionFileBySubagentIdentity(
@@ -1357,9 +1343,8 @@ export class SubagentStore {
   }
 
   /**
-   * collectRecords / collectRecordsByParentRunId 共用的四源合并（磁盘重建 ∪ 主
-   * session entry 源 ∪ manifest 补充 ∪ 内存覆盖；entry 源 [U7 / B-restart] 只补
-   * zcode 子代理，见 1.7 段注）。返回 byId Map（内存优先——running 子代理是活态
+   * collectRecords / collectRecordsByParentRunId 共用的三源合并（磁盘重建 ∪
+   * manifest 补充 ∪ 内存覆盖）。返回 byId Map（内存优先——running 子代理是活态
    * 比磁盘重建新）。
    * [D1 ⑤] 磁盘重建投影本身不做任何 origin 过滤——子代理全量重建，过滤只在上层
    * 查询消费面按参数生效。
@@ -1372,9 +1357,8 @@ export class SubagentStore {
       byId.set(rec.id, rec);
     }
 
-    // [metrics-gate cyclo 偿还] 四源合并按源拆私有 helper（行为保持：合并次序 / 判据 /
-    // 逐字段投影逐字节等价，各 helper 共享 byId 引用原地写入）。
-    this.mergeEntrySourceRecords(byId, mainSessionFilter);
+    
+    
     this.mergeManifestRecords(byId, mainSessionFilter);
     this.mergeMemoryRecords(byId, mainSessionFilter);
     this.rebuildMissingManifests(byId);
@@ -1413,27 +1397,8 @@ export class SubagentStore {
     }
   }
 
-  /** mergedRecords 源 1.7（主 session entry 源，[U7 / B-restart store 面]）。行为保持：
-   *  自 mergedRecords 原样提取，判据与投影零变化。 */
-  private mergeEntrySourceRecords(byId: Map<string, SubagentView>, mainSessionFilter: string | undefined): void {
-    // 主 session entry 源：补「磁盘扫描缺员」的 **zcode record**（无子 session 文件
-    // 不在扫描集，重启后唯一 store 侧可见面）。锚恢复 = entry 的
-    // engineHandle.sessionRef（zcode 锚单源，冷查链 resumeColdRecord 经
-    // transcriptAnchorOf 派生消费）；统计/round 随 entry 投影（best-effort 过程面，
-    // settle 权威值在 binding——markResumed 水合覆盖）。刻意收窄到
-    // engine==='zcode'：pi entry-only record（spawn 窗口 entry-born / 旧终态 entry）
-    // 的 store 可见性语义是 U8 投影面决策域（H4 M1「不重落盘」守护），不随 zcode
-    // 锚恢复顺带变更。manifest 投影契约扩展（engineHandle 下行）归 U8。
-    for (const rec of this.entrySourceRecords()) {
-      if (byId.has(rec.id)) continue;
-      if (rec.engine !== "zcode") continue;
-      if (mainSessionFilter !== undefined && rec.mainSessionId !== mainSessionFilter) continue;
-      byId.set(rec.id, rec);
-    }
-  }
-
-  /** mergedRecords 源 1.5（manifest 源补充 orphan 记录，FR-8）。行为保持：自
-   *  mergedRecords 原样提取，优先级（内存 > 磁盘重建 > manifest）与损坏处置零变化。 */
+  
+  
   private mergeManifestRecords(byId: Map<string, SubagentView>, mainSessionFilter: string | undefined): void {
     // manifest 仅补充 session.jsonl 重建失败的记录。
     if (this.manifestStore) {
@@ -1543,7 +1508,7 @@ export class SubagentStore {
    *
    * 收编动作链（adopted 返回值的完整面）：append subagent-settled 事件（stopReason
    * 缺省 interrupted-by-restart；统计终值取 fold 的回合结束快照，缺事件诚实 0）→ 幂等补写
-   * v2 终态条目（engine/engineHandle/sessionFile 取 fold.anchor——「运行日志
+   * v2 终态条目（sessionFile 取 fold.anchor——「运行日志
    * 整文件损坏但终态条目完好」的反向组合，条目缺则补）→ 落盘 manifest（投影：
    * session-reader 与查询面的重启可见性恢复通道——验收⑤的 v2 新路径）。
    */
@@ -1590,10 +1555,9 @@ export class SubagentStore {
       if (!st.registered || isNonInterruptedSettledEvidence(st)) continue;
       if (mainSessionFilter !== undefined && st.mainSessionId !== mainSessionFilter) continue;
       if (this.records.has(id)) continue; // 内存活子代理：在途，不得误杀
-      // 活体保护：pi 锚在且异宿主在持（与 v1 段 findForeignLiveInstance 同判）——
-      // zcode 锚（sessionFile 缺席 / 空串形态）零探查（cold-lookup 探针面只覆盖 sessionFile
-      // 形态，对齐 markResumed 的 zcode 分支语义）。锚取自 fold.anchor（created /
-      // turn-ended / settled 锚字段归并，旧 bound 事件读侧折算同槽位）。
+      // 活体保护：pi 锚在且异宿主在持（与 v1 段 findForeignLiveInstance 同判）。
+      // 锚取自 fold.anchor（created / turn-ended / settled 锚字段归并，旧 bound
+      // 事件读侧折算同槽位）。
       const anchor = this.eventStreamFace.foldOf(id).anchor;
       if (
         anchor?.sessionFile !== undefined &&
@@ -1838,43 +1802,40 @@ export class SubagentStore {
    * mainSessionId 缺失（旧文件，未带身份字段）一律排除（无法判定归属）。
    */
   private reconstructAll(mainSessionFilter?: string): SubagentView[] {
-    // [perf] 目录 mtime 快路径：sessionsDir mtime 未变 ⇒ 文件集合与 sidecar 集合都未变
-    //（任何文件新建/删除/重命名都改目录 mtime），且 jsonl append 不影响 light 态
-    //（identity/status 由首行与 sidecar 决定，进度重数据走 getFullRecord 的独立 stat
-    //校验）→ 跳过 readdir + N×3 statSync，直接复用缓存 light。/subagents overlay 打开
-    //期间 250ms 动画 timer + 120ms debounce 双驱动高频扫描，快路径把 ~N×3 stat 降到
-    // 1 次（目录本身）。
-    // 已知局限（与 mtime 缓存同族）：目录 mtime 粒度粗糙的文件系统（NFS/2s FAT）
-    // 可能漏判——APFS 微秒级可靠。
-    const dirMtimeMs = this.statSessionsDirMtime();
-    if (dirMtimeMs === null) return [];
-    // [perf L-1] 首扫（dirStamp===null）惰性装载磁盘索引。必须位于 statSync 之后：
-    // sessionsDir 不存在的 early-return 不装载映像（防解析产物滞留内存）；首扫时
-    // 下方快路径条件必不成立，插在快路径 if 前后等价。
+    
+    
+    
+    
+    
+    
+    
+    
+    const dirMtimeNs = this.statSessionsDirMtime();
+    if (dirMtimeNs === null) return [];
+    
+    
+    
     if (this.dirStamp === null) {
       const loaded = loadIndex(path.dirname(this.sessionsDir()));
       this.indexEntries = loaded.entries;
+      this.indexMtimeNs = loaded.mtimeNs;
       this.indexHigherVersion = loaded.higherVersion;
     }
-    if (this.dirStamp !== null && this.dirStamp.mtimeMs === dirMtimeMs) {
+    if (
+      // dirStamp 只缓存「目录文件名列表 + 目录 mtimeNs」，不把 fileCache.light 当新鲜事实：
+      // 目录 mtime 只在目录项增删时变化，重写已存在文件内容不改目录 mtime。快路径按文件名
+      // 逐个 scanFile（内部 per-file statStamp mtimeNs + isFreshCache，未变命中内存、变了重探，
+      // 负缓存 fold 校验亦在 scanFile 内）；增删文件改目录 mtimeNs → 走下方慢路径 readdir 同步。
+      this.dirStamp !== null &&
+      this.dirStamp.mtimeNs === dirMtimeNs
+    ) {
       const out: SubagentView[] = [];
-      let negativeBroken = false;
-      for (const [file, entry] of this.fileCache) {
-        if (entry.negative) {
-          // [②B 负缓存事件侧信号] 锚字段（created / 落定事件携带）落盘不改 sessionsDir mtime
-          // （事件文件在 recordsDir）——快路径跳过负条目前必须做同一反查：命中 =
-          // 负条目过期，落全量扫描重建；miss = 维持快路径零读取语义。跨进程残余
-          // 形态由生产绑定路径覆盖（锚回填站点必写 binding，binding 戳变化先
-          // 一步改 jsonl 侧戳、快路径条件本就不成立）。
-          if (this.identityFromFoldByFile(file) !== undefined) {
-            negativeBroken = true;
-            break;
-          }
-          continue;
-        }
-        out.push(entry.light);
+      for (const file of this.dirStamp.files) {
+        const entry = this.scanFile(file);
+        if (entry !== null) out.push(entry.light);
       }
-      if (!negativeBroken) return this.filterByRoot(out, mainSessionFilter);
+      this.flushIndexAfterScan();
+      return this.filterByRoot(out, mainSessionFilter);
     }
 
     const files = this.readSessionsDirFiles();
@@ -1897,20 +1858,17 @@ export class SubagentStore {
       const entry = this.scanFile(file);
       if (entry) out.push(entry.light);
     }
-    this.dirStamp = { mtimeMs: dirMtimeMs };
+    this.dirStamp = { mtimeNs: dirMtimeNs, files };
     this.flushIndexAfterScan();
     return this.filterByRoot(out, mainSessionFilter);
   }
 
-  /**
-   * sessionsDir 的 mtime；目录不存在/不可读返回 null。
-   * ENOENT = 无 session 文件（boot 早期/目录被清的合法缺省，静默空表）；其余读失败
-   * warn 留痕——冷查链把空表当 not-found 消费，IO 故障静默伪装成「无子代理」会掩盖
-   * 持续故障。调用方必须「先 stat（本方法）后装载索引」：目录不存在时不装映像。
-   */
-  private statSessionsDirMtime(): number | null {
+  
+  private statSessionsDirMtime(): bigint | null {
     try {
-      return fs.statSync(this.sessionsDir()).mtimeMs;
+      // bigint 纳秒 mtime（Bun 1.3.x 的 number 型 mtimeMs 毫秒截断会破同毫秒失效判定，
+      // 单源登记见 resource-discovery.ts MtimeCacheEntry）
+      return fs.statSync(this.sessionsDir(), { bigint: true }).mtimeNs;
     } catch (err) {
       if (!isMissingFsError(err)) {
         logger.warn(`[subagents] reconstructAll: sessions dir stat failed (falling back to empty) at ${this.sessionsDir()}: ${toErrorMessage(err)}`);
@@ -1919,11 +1877,16 @@ export class SubagentStore {
     }
   }
 
-  /**
-   * sessionsDir 下全部 .jsonl 绝对路径；读失败返回 null。
-   * 与 statSessionsDirMtime 同判：ENOENT = 合法缺省静默；其余读失败 warn 留痕
-   * （空表不得伪装 not-found），并释放索引映像（内存卫生）。
-   */
+  
+  private isSessionFileGone(file: string): boolean {
+    try {
+      fs.statSync(file);
+      return false;
+    } catch (err) {
+      return isMissingFsError(err);
+    }
+  }
+
   private readSessionsDirFiles(): string[] | null {
     try {
       const sessionsDir = this.sessionsDir();
@@ -1959,6 +1922,12 @@ export class SubagentStore {
   private scanFile(file: string): FileCacheEntry | null {
     const jsonl = statStamp(file);
     if (!jsonl) {
+      // ENOENT/ENOTDIR = 文件确已删除：清缓存并返回空；EACCES 等暂不可 stat（如父目录权限窗）
+      // 保留既有缓存项作降级返回（下次扫描仍会重试 per-file stat），不误删健康缓存。
+      const cached = this.fileCache.get(file);
+      if (cached !== undefined && !this.isSessionFileGone(file)) {
+        return cached.negative ? null : cached;
+      }
       this.fileCache.delete(file);
       return null;
     }
@@ -2070,56 +2039,61 @@ export class SubagentStore {
    * （「确认无 identity」跨实例持久，零探测跳过，与内存负缓存同款形态）。
    */
   private buildEntryFromIndex(file: string, stamps: FileStamps): FileCacheEntry | null | undefined {
-    if (this.indexEntries === null) return undefined;
-    const hit = this.indexEntries.get(path.basename(file));
-    if (hit === undefined || hit.mtimeMs !== stamps.jsonl.mtimeMs || hit.size !== stamps.jsonl.size) {
-      return undefined;
-    }
-    if (hit.negative === true) {
-      // [②B 负缓存事件侧信号] 同 scanFile 内存负缓存分支：锚字段落进既有事件文件
-      // （无 binding 写、jsonl 戳不变）时，反查命中即负条目过期——返回 undefined 落回
-      // 探测重建；反查 miss 才落负缓存（零探测跳过）。跨进程残余形态由生产绑定路径
-      // 覆盖（锚回填站点必写 binding，binding 戳变化打破负缓存）。
-      if (this.identityFromFoldByFile(file) === undefined) {
-        this.fileCache.set(file, { negative: true, ...stamps });
-        return null;
-      }
-      return undefined;
-    }
+    const fresh = this.freshIndexHit(file, stamps);
+    if (fresh === undefined) return undefined;
+    const { hit, nsHit } = fresh;
+    if (hit.negative === true) return this.resolveNegativeIndexEntry(file, stamps);
     // 事件戳校验（缓存键第四维）：索引里的事件文件戳与当前不符 → 该条目过期（终态
     // 落定可能已变），落回探测重建；负条目无此维度。
     const events = this.eventsStampOfId(hit.id);
-    const hitEvents: Stamp | null =
-      hit.eventsMtimeMs !== undefined && hit.eventsSize !== undefined
-        ? { mtimeMs: hit.eventsMtimeMs, size: hit.eventsSize }
-        : null;
-    if (!sameNullableStamp(hitEvents, events)) return undefined;
+    if (!sameNullableStamp(indexHitEventsStamp(nsHit, hit), events)) return undefined;
     // 终态落定自索引读出（快路径换源：不再读 `.state` sidecar，也不读 binding）；
     // 统计域同源（v3：turns/totalTokens 随落定入索引——快路径零内容读取即可回答
     // 「为什么停/何时停/停时多少量」）。无落定条目（无落定事件 = 在途中断）不投影。
-    const state: BindingMarker | undefined =
-      hit.receipt !== undefined
-        ? { status: "idle", reason: hit.receipt.stopReason, endedAt: hit.receipt.endedAt }
-        : undefined;
     const entry = buildFileCacheEntry(
       identityBaseFromIndexEntry(hit, file),
       file,
       stamps,
-      state,
+      indexReceiptState(hit),
       events,
     );
-    // 统计域补投影（与探测分支 receiptStatisticsFromFold 同形）：落定在场的条目
-    // turns/totalTokens 取索引自承值；round 索引不承载（既有缺口——round 只在
-    // turn-started/reopened 事件与 binding，索引命中路径 round 缺席，下回合戳变化
-    // 重探补齐），登记于此。
-    if (hit.receipt !== undefined) {
-      if (hit.totalTokens !== undefined) entry.light.totalTokens = hit.totalTokens;
-      if (hit.turns !== undefined) entry.light.turns = hit.turns;
-      if (hit.receipt.endedAt !== undefined) entry.light.endedAt = hit.receipt.endedAt;
-    }
+    applyIndexReceiptStats(entry, hit);
     this.fileCache.set(file, entry);
     this.idToFile.set(hit.id, file);
     return entry;
+  }
+
+  /** 索引命中且戳新鲜（jsonl 毫秒/字节/纳秒三重戳核验）；任一不命中/不新鲜 → undefined。 */
+  private freshIndexHit(
+    file: string,
+    stamps: FileStamps,
+  ): { hit: SessionsIndexEntry | SessionsIndexNegativeEntry; nsHit: IndexNanosecondStamp } | undefined {
+    if (this.indexEntries === null) return undefined;
+    const baseName = path.basename(file);
+    const hit = this.indexEntries.get(baseName);
+    if (hit === undefined || hit.mtimeMs !== stamps.jsonl.mtimeMs || hit.size !== stamps.jsonl.size) {
+      return undefined;
+    }
+    // 纳秒水印缺失（旧版索引）或不匹配一律判索引不新鲜，回退 probeAndCache 重读，绝不返回旧内容。
+    const nsHit = this.indexMtimeNs?.[baseName];
+    if (nsHit === undefined || nsHit.jsonl !== stamps.jsonl.mtimeNs.toString()) {
+      return undefined;
+    }
+    return { hit, nsHit };
+  }
+
+  /**
+   * 负条目过期判定：[②B 负缓存事件侧信号] 同 scanFile 内存负缓存分支：锚字段落进既有事件文件
+   * （无 binding 写、jsonl 戳不变）时，反查命中即负条目过期——返回 undefined 落回
+   * 探测重建；反查 miss 才落负缓存（零探测跳过）。跨进程残余形态由生产绑定路径
+   * 覆盖（锚回填站点必写 binding，binding 戳变化打破负缓存）。
+   */
+  private resolveNegativeIndexEntry(file: string, stamps: FileStamps): null | undefined {
+    if (this.identityFromFoldByFile(file) === undefined) {
+      this.fileCache.set(file, { negative: true, ...stamps });
+      return null;
+    }
+    return undefined;
   }
 
   /**
@@ -2141,7 +2115,7 @@ export class SubagentStore {
     const entries = this.projectIndexEntries();
     this.indexDirty = false; // 发起时消费（写失败在 .catch 恢复）
     const subagentsTreeDir = path.dirname(this.sessionsDir());
-    saveIndex(subagentsTreeDir, { entries })
+    saveIndex(subagentsTreeDir, { entries, mtimeNs: this.projectIndexMtimeNs() })
       .then(() => {
         this.lastIndexWriteAt = Date.now(); // 仅成功分支推进节流窗
       })
@@ -2273,13 +2247,21 @@ export class SubagentStore {
     return entries;
   }
 
-  /**
-   * [perf] byId 索引直查 light record（单文件 stat 校验，不触发 getFullRecord 的
-   * 全量重建）。idToFile 未热（进程重启后尚未扫描过）时返回 undefined，调用方
-   * 自行兜底全目录扫描——用于把「跨重启后每条 message 一次 collectRecords 全扫」
-   * 降为 O(1) 索引命中。（反查 miss 的索引自愈不在此层——miss 契约被 cold-lookup
-   * 链与 binding 测试钉死；manifest 惰性重建挂 mergedRecords，见其注释。）
-   */
+  
+  private projectIndexMtimeNs(): Record<string, IndexNanosecondStamp> {
+    const out: Record<string, IndexNanosecondStamp> = {};
+    for (const [file, cached] of this.fileCache) {
+      const base = path.basename(file);
+      out[base] = cached.negative
+        ? { jsonl: cached.jsonl.mtimeNs.toString() }
+        : {
+          jsonl: cached.jsonl.mtimeNs.toString(),
+          ...(cached.events !== null ? { events: cached.events.mtimeNs.toString() } : {}),
+        };
+    }
+    return out;
+  }
+
   findLightById(id: string): SubagentView | undefined {
     const file = this.idToFile.get(id);
     if (!file) return undefined;
@@ -2287,13 +2269,11 @@ export class SubagentStore {
   }
 
   /**
-   * [D3 缺陷五] manifest 兜底的单 id 读取（getMutable / findLightById 双 miss 后的
-   * 第三源）：zcode 成员无子 session 文件（不在文件扫描集）、settle 后出内存——
-   * 锚定 manifest（锚回填 / 回合落定时物化）是其磁盘唯一载体，run 级全切的成员引擎转发面对它不可达
-   * = 无码 plain Error 误入聚合失败名单（分型 readback 失败）。只服务引擎路由解析：
-   * 消费的 identity 域字段（origin/parentRunId/engine/engineHandle）在创建/绑定后
-   * 不变，陈旧 manifest 的身份域仍可信——不做水位校验（状态域消费方禁用本方法，
-   * 状态读取走 mergedRecords 四源合并）。读不到/损坏/状态越界 → undefined。
+   * manifest 兜底的单 id 读取（getMutable / findLightById 双 miss 后的
+   * 补充源）：settle 后出内存的成员，锚定 manifest（锚回填 / 回合落定时物化）
+   * 是其磁盘载体。只服务路由解析：消费的 identity 域字段（origin/parentRunId）
+   * 在创建/绑定后不变，陈旧 manifest 的身份域仍可信——不做水位校验（状态域消费方
+   * 禁用本方法，状态读取走 mergedRecords 三源合并）。读不到/损坏/状态越界 → undefined。
    */
   findByIdManifestFallback(id: string): SubagentView | undefined {
     const manifestDir = this.getManifestDir?.();
@@ -2389,6 +2369,30 @@ export class SubagentStore {
  * （缺席 = 未启用），不拷贝保持 undefined。origin/parentRunId/groupId 值已过
  * loadIndex 守卫（undefined/string 形态），直传即安全。
  */
+/** 索引事件戳重建（ns 字符串→Stamp）；ns 或 eventsSize 缺席 → null（与当前 events 不等即过期）。 */
+function indexHitEventsStamp(nsHit: IndexNanosecondStamp, hit: SessionsIndexEntry): Stamp | null {
+  if (nsHit.events === undefined) return null;
+  if (hit.eventsSize === undefined) return null;
+  const hitEventsNs = BigInt(nsHit.events);
+  return { mtimeNs: hitEventsNs, mtimeMs: Number(hitEventsNs / NS_PER_MS_BIGINT), size: hit.eventsSize };
+}
+
+/** 索引 receipt → 终态落定 marker（无落定条目 = 在途中断，不投影）。 */
+function indexReceiptState(hit: SessionsIndexEntry): BindingMarker | undefined {
+  if (hit.receipt === undefined) return undefined;
+  return { status: "idle", reason: hit.receipt.stopReason, endedAt: hit.receipt.endedAt };
+}
+
+/** 统计域补投影（与探测分支 receiptStatisticsFromFold 同形）：turns/totalTokens/endedAt 取索引自承值；
+ * round 索引不承载（既有缺口——round 只在 turn-started/reopened 事件与 binding，索引命中路径
+ * round 缺席，下回合戳变化重探补齐），登记于此。 */
+function applyIndexReceiptStats(entry: FileCacheEntry, hit: SessionsIndexEntry): void {
+  if (hit.receipt === undefined) return;
+  if (hit.totalTokens !== undefined) entry.light.totalTokens = hit.totalTokens;
+  if (hit.turns !== undefined) entry.light.turns = hit.turns;
+  if (hit.receipt.endedAt !== undefined) entry.light.endedAt = hit.receipt.endedAt;
+}
+
 function identityBaseFromIndexEntry(hit: SessionsIndexEntry, file: string): IdentityHeaderRecon {
   return {
     id: hit.id,

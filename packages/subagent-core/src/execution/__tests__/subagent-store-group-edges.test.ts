@@ -10,16 +10,36 @@
 // register 首事件/冷路径的时序语义属 mock 型逻辑，真盘面归 record-store-persistence-suite。
 // 装配链（service:387 接线 / reconcile 行为）见 group-assembly-wiring.test.ts 与
 // group-tracker-fs.test.ts。
+// 另含 markResumed 异进程占用探针回归锚（S-1-1：死分支修复——同属 store 原语 mock 型
+// 逻辑；真实 .alive 盘面归门控持久化套件）。
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
+// alive-store partial mock：探针/写权面换 spy（磁盘零触达）。既有用例不设 sessionFile
+// 零触达；spies 由 markResumed 探针块自控基线。
+const { foreignLiveSpy, writeAliveMarkerSpy, removeAliveMarkerSpy } = vi.hoisted(() => ({
+  foreignLiveSpy: vi.fn<() => { pid: number; id: string; startedAt: number } | undefined>(),
+  writeAliveMarkerSpy: vi.fn(),
+  removeAliveMarkerSpy: vi.fn(),
+}));
+vi.mock("../persistence/alive-store.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../persistence/alive-store.ts")>();
+  return {
+    ...actual,
+    findForeignLiveInstance: foreignLiveSpy,
+    writeAliveMarker: writeAliveMarkerSpy,
+    removeAliveMarker: removeAliveMarkerSpy,
+  };
+});
+
 import { createSubagentState } from "../persistence/subagent-execution.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
+import { ReopenDeniedError } from "../domain/subagent-types.ts";
 import { SubagentStore } from "../persistence/subagent-store.ts";
 import type { MemberEdgeKind } from "../domain/group-types.ts";
 
@@ -184,5 +204,54 @@ describe("register 首事件/冷路径边沿时序（事件面假体注入）", 
     await expect(store.register(makeRecord("sa-fail"))).rejects.toThrow("disk full");
     expect(log).toHaveLength(0);
     expect(store.getMutable("sa-fail")).toBeUndefined();
+  });
+});
+
+// ── [S-1-1 回归锚] markResumed 异进程占用探针：ReopenDeniedError 兜底复活 ──
+//
+// 历史缺陷：探针被 if (sessionFile === undefined) 包裹（死分支——锚缺失已先抛错），
+// findForeignLiveInstance 永不执行，ReopenDeniedError 兜底失效。本块钉住修复后契约：
+// foreign 在册 → 拒绝先于 acquire（「占用拒绝 ≠ acquire 失败」错误语义分离保持）；
+// 探针放行 → 正常 acquire（self-pid 声明）+ resumeClosed 翻 running + 入册。
+describe("markResumed 异进程占用探针（ReopenDeniedError 兜底复活）", () => {
+  beforeEach(() => {
+    foreignLiveSpy.mockReset().mockReturnValue(undefined);
+    writeAliveMarkerSpy.mockReset();
+    removeAliveMarkerSpy.mockReset();
+  });
+
+  /** resume 形态 record：锚在（sessionFile 必填——markResumed 锚检查前置）+ status=idle（resume CAS 源）。 */
+  function makeResumeRecord(id: string): SubagentState {
+    const rec = makeRecord(id);
+    rec.sessionFile = `/unused-sessions/${id}.jsonl`;
+    rec.status = "idle";
+    return rec;
+  }
+
+  it("异进程活实例在册 → ReopenDeniedError（拒绝先于 acquire，不声明写权、不翻内存、不入册）", async () => {
+    const store = new SubagentStore(() => "/unused-sessions");
+    const rec = makeResumeRecord("sa-resume-blocked");
+    foreignLiveSpy.mockReturnValue({ pid: 4242, id: rec.id, startedAt: Date.now() });
+
+    expect(() => store.markResumed(rec, true)).toThrow(ReopenDeniedError);
+    // 探针以锚（sessionFile）为查询键；拒绝在 acquire 之前（写权零声明）。
+    expect(foreignLiveSpy).toHaveBeenCalledWith("/unused-sessions/sa-resume-blocked.jsonl");
+    expect(writeAliveMarkerSpy).not.toHaveBeenCalled();
+    expect(rec.status).toBe("idle");
+    expect(store.getMutable(rec.id)).toBeUndefined();
+  });
+
+  it("探针放行（无 foreign）→ 正常 acquire（self-pid 写权声明）+ resumeClosed 翻 running + 入册", async () => {
+    const store = new SubagentStore(() => "/unused-sessions");
+    const rec = makeResumeRecord("sa-resume-pass");
+
+    store.markResumed(rec, true);
+
+    // acquire-first：写权声明（self-pid，声明键 = sessionFile）先于内存翻边。
+    expect(writeAliveMarkerSpy).toHaveBeenCalledTimes(1);
+    expect(writeAliveMarkerSpy.mock.calls[0]?.[0]).toBe("/unused-sessions/sa-resume-pass.jsonl");
+    expect(writeAliveMarkerSpy.mock.calls[0]?.[1]).toMatchObject({ pid: process.pid, id: rec.id });
+    expect(rec.status).toBe("running");
+    await vi.waitFor(() => expect(store.getMutable(rec.id)).toBeDefined());
   });
 });

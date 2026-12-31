@@ -11,7 +11,6 @@ pi extension 跨层契约包：类型 + helper 函数 + 共享行为原语，零
   - `scheduler/` —— scheduler 任务条目契约 + 时间格式化（纯契约与纯函数，零 pi/node 依赖）；任务库快照文件契约 `store.ts`（含 node:fs/node:path，走独立子出口）
   - `scheduler-create/` —— scheduler 创建确认共享资产（ScheduleDraft / ScheduleFormResult 类型 + 形状与时间折叠检查 + marker）
   - `session-manager/` —— agent-managed session 嵌套 `{action, params}` 契约（select 通道 + marker）
-  - `subagent-engine/` —— 引擎可发现性（`engines.json` 状态文件 + 引擎配置视图）
   - `subagent-inflight/` —— subagent 在途聚合上报（绝对计数报告 + marker，select 通道）
   - `subagent-notify/` —— subagent-workflow 通知通道 customType 常量唯一来源（workflow 结果 / 后台通知 / subagent 指令三类）
   - `ui-form/` —— 统一提问表单协议（ask-user / scheduler / plan 三方提问统一入口：类型 + marker + 交互 helper + 检查）

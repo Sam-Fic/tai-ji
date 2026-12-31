@@ -31,6 +31,7 @@ process.env.TAIJI_AGENT_DATA_DIR = dir
 const { ingestSync } = await import('../../packages/runtime/src/services/usage/usage-ingest-service.ts')
 const storeMod = await import('../../packages/runtime/src/services/usage/usage-ledger-store.ts')
 const { aggregateAnalysis } = await import('../../packages/core/src/domain/usage/usage-analysis-math.ts')
+const { USAGE_SOURCES } = await import('../../packages/shared/src/usage-ledger.ts')
 
 let failures = 0
 const check = (n, c, d) => { if (!c) { console.log(`FAIL ${n} ${d ?? ''}`); failures++ } else console.log(`ok   ${n}`) }
@@ -48,15 +49,15 @@ check('工具事件带工具名', subEvents.some((e) => e.t === 't' && e.tn === 
 // 来源分组：workflow（run 非空）与 subagent 分开计入
 const agg = aggregateAnalysis(all, {
   rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false,
-  sources: ['main', 'subagent', 'workflow', 'zcode'],
+  sources: [...USAGE_SOURCES],
 })
 check('workflow 来源计数 ≥1（run 归属生效）', agg.perSource.workflow.calls >= 1, `got ${agg.perSource.workflow.calls}`)
 check('subagent 来源不重复计同一批（run 非空的归 workflow）', agg.perSource.subagent.calls === 0, `got ${agg.perSource.subagent.calls}`)
 check('perRun 含 wf-probe-1', Object.keys(agg.perRun ?? {}).includes('wf-probe-1'))
 
-// zcode 源：库不存在 → 空源 + failed 计数，不崩
-check('zcode 库缺失不崩（failed 计数 ≥0）', result.counters.failed >= 0)
+
+check('仅扫描 main/subagent 两源（本夹具仅 1 个 subagent 会话，无 zcode 源扫描与失败）', result.counters.scanned === 1 && result.counters.failed === 0, JSON.stringify(result.counters))
 console.log(`ingest=${JSON.stringify(result.counters)} events=${subEvents.length} owners=${owners.length}`)
 
-console.log(failures === 0 ? 'subagent-ingested\nzcode-mapped' : `FAILURES=${failures}`)
+console.log(failures === 0 ? 'subagent-ingested\npi-mapped' : `FAILURES=${failures}`)
 process.exit(failures === 0 ? 0 : 1)

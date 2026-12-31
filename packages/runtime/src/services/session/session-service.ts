@@ -28,17 +28,12 @@
  * 先行 → tombstone → dropPartition → trash」的跨文件顺序 + B5 禁止挂回本汇聚链）在该
  * 文件头**;本文件保留公开 wrapper（调用点与测试锁定侧不变）。
  */
-import { existsSync, unlinkSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { getDataDir } from '@taiji/shared/paths'
 import { countRunningWorkflowRuns, hasRunningWorkflowRun } from './workflow-run-facts.js'
 import type {
   SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, Subagent, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, SessionSurface } from '@taiji/shared'
-import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
-// subagent 流状态只读快照形状（B2 subagent-stream-chunk §4.1）：type-only import——
-// services 层不 value import 有状态 IO infra（control server 句柄归组合根 index.ts，
-// 经 setSubagentStreamStateSource 晚绑定注入，同 setBtwService 模式），仅借 infra 侧
-// 接口类型对齐 wire 契约（与 shared session.getSubagentStreamState reply 逐字段一致）。
-import type { SubagentTeeStreamState } from '../../infra/subagent-control/subagent-tee.js'
+import type { SubagentTeeStreamState } from '../ports/subagent-stream.js'
 import type {
   ISessionService, IMessageBroker, SessionCreateOptions,
   IEventAdapter, IExtensionService, IConfigService,
@@ -49,7 +44,7 @@ import { TraceSync } from './trace-sync.js'
 import type { SessionTraceSnapshot } from './trace-sync.js'
 import { SessionRecords } from './session-records.js'
 import { createModelOverrideQuery } from './model-override-query.js'
-import type { OversizeAwareResult } from './session-records.js'
+import type { SubagentQueryResult } from './session-records.js'
 import { SessionModelControl } from './session-model-control.js'
 import { isModelInRegistry, isProviderInstance, providerHasCredential } from './session-model-guards.js'
 import { SessionHistoryReader } from './history-reader.js'
@@ -64,6 +59,8 @@ import { buildSessionSummary, type SessionSummaryProjectionExtras } from './sess
 import type { SessionSummaryPublisher } from './session-summary-publisher.js'
 import { createProjectionBusView } from './projection-bus-view.js'
 // D1 运行日志登记（crash-forensics §3.3 D1）：crash / deleted 事件的 runtime 侧双写源。
+import { clearSessionOutcomeFields } from '../../infra/pi/session-file-utils.js'
+import type { SessionOrigin } from '@zhushanwen/session-core'
 import { getCrashLog } from '../../infra/crash-log.js'
 import { captureMachinePiDigest } from '../../infra/crash-correlation.js'
 // crash-forensics 运行日志登记挂点域（D1 detailDigest 格式化 + D3 checkpoint / D5 mirror 的
@@ -133,8 +130,8 @@ import { userStoppedMarkStore } from './user-stopped-mark-store.js'
 /**
  * background 任务完成通知补投触发（bg-task-notify-durability 第二触发点）的内部命令。
  * 触发无节流——原 60s per-session 节流窗已随 ADR-0122 防御机制清查退役，高频防护
- * 由扩展侧三判据早退承担。命令名与扩展侧注册（extensions/universal/base-tool-enhance
- * src/index.ts 的 pi.registerCommand）是跨包字符串契约，字面量锤定不 import（先例
+ * 由扩展侧三判据早退承担。命令名与扩展侧注册（extensions/universal/base-tools
+ * src/enhance/index.ts 的 pi.registerCommand）是跨包字符串契约，字面量锤定不 import（先例
  * trace-sync 的 /__taiji_get_system_prompt__）——`/__` 双下划线前缀 = 内部命令（前端
  * internal-command-filter 过滤不显示），两处注释互为指针，改名必须同批。
  */
@@ -524,10 +521,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       // disabled-packages.json；未注入 extensionService 的测试构造按 fail-open 返 true）。
       isRouteExtensionLoadable: () => !(this.extensionService?.isRouteExtensionDisabled() ?? false),
       // 按需重载 pi 模型快照（自愈链唯一刷新入口）：编排见 model-snapshot-refresh.ts。
-      // 晚绑定——dispatcher 在 assembleSubmodules 中晚于本构造赋值。
+      // 晚绑定——dispatcher 在 assembleSubmodules 中晚于本构造赋值。Host Bridge 直发
+      //（C2 命令式控制）：callPiBridge 缺席（端口未实装）→ {ok:false} 走旧命令链。
       refreshModelSnapshot: (sessionId) => refreshModelSnapshotViaCommand(
         this.dispatcher ? (sid, line, req) => this.dispatcher.sendSystemCommand(sid, line, req) : undefined,
         sessionId,
+        (sid, method, params) => this.pm.callPiBridge?.(sid, method, params) ?? Promise.resolve({ ok: false as const }),
       ),
     })
     // history 读编排域（S6 迁出、turn-boundary-index 落位 history-reader.ts）：deps 窄注入——pm（在场性
@@ -701,6 +700,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       notifyEntryInvalidation: (sessionId) => this.revocationSignalNotifier?.(sessionId),
       registry: () => this.deliveryRegistry,
       sendSystemCommand: (sid, cmd, req) => this.dispatcher.sendSystemCommand(sid, cmd, req),
+      // Host Bridge 直发（C1 命令式控制）：callPiBridge 缺席（端口未实装）→ {ok:false} 走旧命令链。
+      callPiBridge: (sid, method, params) => this.pm.callPiBridge?.(sid, method, params) ?? Promise.resolve({ ok: false as const }),
       sendMessage: (sid, content, images, clientUuid) =>
         this.sendMessage(sid, content, images, clientUuid),
     })
@@ -1229,8 +1230,30 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * pi-reclaimed / error）抛错 → RPC reject → renderer useChat.compactBackground catch 后
    * toast compactStartFailed 兜底（受理≠成功，扩展侧启动失败的独立通知在 smart-context
    * 侧即时投递，两回执链互补）。
+   *
+   * Host Bridge 直发（C2 命令式控制）：通道 READY → `context.compact` 反向方法（pi 侧
+   * handler 与 `__taiji_compact__` 命令同一执行体；params 直传解码后原文——旧链的
+   * percent 编码是命令 args 通道的传输形态，桥接 params 无此环节）。ok:true = 受理
+   *（与旧链 'sent' 等价；busy / 启动失败的独立可见仍走扩展侧即时通知回执链，受理语义
+   * 不变）；未 READY（{ok:false}）或端口未实装 → 旧 sendSystemCommand 链（仅未发帧前
+   * 回退，保留 requireCommand 探测）；已发帧后失败 throw = 明确失败不回退（禁止双发）。
    */
   async compactBackground(sessionId: string, customInstructions?: string): Promise<void> {
+    const callPiBridge = this.pm.callPiBridge?.bind(this.pm)
+    if (callPiBridge !== undefined) {
+      try {
+        const bridged = await callPiBridge(
+          sessionId,
+          'context.compact',
+          customInstructions !== undefined ? { customInstructions } : {},
+        )
+        if (bridged.ok) return
+      } catch (err) {
+        throw new Error(
+          `后台压缩未启动：Host Bridge 调用失败（压缩指令可能已在引擎侧受理，请检查压缩状态后重试）：${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
     const args = customInstructions !== undefined ? ` ${encodeURIComponent(customInstructions)}` : ''
     const outcome = await this.sendSystemCommand(sessionId, `${BG_COMPACT_COMMAND}${args}`, BG_COMPACT_COMMAND_NAME)
     if (outcome.kind === 'sent') return
@@ -1485,8 +1508,10 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   // ── subagent/workflow 记录域（S6 迁出至 session-records.ts；磁盘扫描/引擎配置/动作详见该模块）──
 
   /** subagent 列表（冷启动磁盘扫描，实现迁 session-records.ts）。 */
-  async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> { return this.records.getSubagents(sessionId) }
-  /** subagent 对话流历史（records.sessionFile 直读 + 非 pi 引擎降级链，实现迁 session-records.ts）。 */
+  async getSubagents(sessionId: string): Promise<SubagentQueryResult<Subagent>> { return this.records.getSubagents(sessionId) }
+  /** 子代理 canonical model 同步查询（内存投影，实时值随事件 fold 即时更新）。 */
+  getSubagentModel(sessionId: string, subagentId: string): string | undefined { return this.records.getSubagentModel(sessionId, subagentId) }
+  /** subagent 对话流历史（records.sessionFile 直读，实现迁 session-records.ts）。 */
   async getSubagentHistory(sessionId: string, subagentId: string): Promise<HistoryFileReadResult> { return this.records.getSubagentHistory(sessionId, subagentId) }
   /**
    * 运行中 subagent 流状态只读快照（B2 subagent-stream-chunk §4.1，session.getSubagentStreamState
@@ -1498,12 +1523,6 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     const state = this.subagentStreamStateSource?.(sessionId, subagentId)
     return state ?? { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
   }
-  /** [U7] 引擎配置视图（engines.json + config.json，实现迁 session-records.ts）。 */
-  async getSubagentEngineConfig(): Promise<SubagentEngineConfigView> { return this.records.getSubagentEngineConfig() }
-  /** [U7] 设置默认引擎（带跨进程锁的 RMW + 原子写，实现迁 session-records.ts）。 */
-  async setSubagentDefaultEngine(engineId: string): Promise<void> { return this.records.setSubagentDefaultEngine(engineId) }
-  /** engine-provider-unification D5：per-engine 默认模型偏好写入（同锁 RMW，实现迁 session-records.ts）。 */
-  async setSubagentEngineDefaultModel(engineId: string, modelRef: string): Promise<void> { return this.records.setSubagentEngineDefaultModel(engineId, modelRef) }
   /**
    * plan 模式状态派生视图（plan 模式重设计 D1⑥ 冷路径，u1-rpc 补接线）：对称 getSubagents
    * 转发形态，实现迁 session-records.ts（磁盘 JSONL → scanPlanStateEntries 派生，
@@ -1568,8 +1587,29 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 退出后重进 plan，僵尸 ready 审批条不再出现）；回调缺失跳过（仅测试最小构造形态）。
    * 退出结果经派生视图链 session.planState 广播推回（isActive=false），不在此处回包——
    * reply 由 transport handler 负责。
+   *
+   * Host Bridge 直发（C2 命令式控制）：通道 READY → `plan.abort` 反向方法（pi 侧
+   * handler 与 /plan abort 命令同一执行体 runPlanAbort，退出结果 notify 与命令路一致；
+   * params = {} 无参数）。ok:true → 失效链回调上抛后返回；未 READY（{ok:false}）或
+   * 端口未实装 → 旧 prompt 链（ensureActive + prompt 语义原样保留，仅未发帧前回退）；
+   * 已发帧后失败 throw = 明确失败不回退（禁止双发）——上抛给 transport handler 的
+   * catch 转 abort_plan_failed error envelope（与旧链 ensureActive/prompt 失败同一传导形态）。
    */
   async abortPlan(sessionId: string): Promise<void> {
+    const callPiBridge = this.pm.callPiBridge?.bind(this.pm)
+    if (callPiBridge !== undefined) {
+      try {
+        const bridged = await callPiBridge(sessionId, 'plan.abort', {})
+        if (bridged.ok) {
+          this.onPlanAborted?.(sessionId)
+          return
+        }
+      } catch (err) {
+        throw new Error(
+          `plan 退出未确认：Host Bridge 调用失败（退出命令可能已在引擎侧受理，请核对 plan 状态后重试）：${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
     const client = await this.ensureActive(sessionId)
     await client.prompt('/plan abort')
     this.onPlanAborted?.(sessionId)
@@ -1677,9 +1717,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   clearSessionOutcome(sessionId: string): void {
     const session = this.lifecycle.get(sessionId)
     if (!session?.sessionFilePath) return
-    try { unlinkSync(session.sessionFilePath + '.meta.json') } catch { void 0 }
-    this.sessionStore.invalidateMetaCache(session.sessionFilePath)
-    this.sessionStore.invalidateScanCache()
+    // R2 W6：只清终态键（type/outcome/reason/timestamp），origin 与未知键逐字节保留；
+    // 原语内部负责 meta/scan 双层缓存失效（与 persistSessionEnd 写后失效同源）。
+    clearSessionOutcomeFields(session.sessionFilePath)
   }
 
   /**
@@ -1871,8 +1911,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     metaOverride?: { modelId?: string; thinkingLevel?: string },
     spawnExtensionPaths?: readonly string[],
     surface?: SessionSurface,
+    origin?: SessionOrigin,
   ): Promise<IManagedSessionView> {
-    return this.lifecycle.registerSession(id, client, cwd, label, sessionFilePath, parentSession, forkEntryId, modelOverride, metaOverride, spawnExtensionPaths, surface)
+    return this.lifecycle.registerSession(id, client, cwd, label, sessionFilePath, parentSession, forkEntryId, modelOverride, metaOverride, spawnExtensionPaths, surface, origin)
   }
 
   // ── 私有协作者 ────────────────────────────────────────────────
@@ -1933,12 +1974,35 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * maintenance 维护豁免口（SendCommandOptions）已随 ADR-0122 防御机制清查退役；
    * 60s 触发节流（BG_RECONCILE_TRIGGER_THROTTLE_MS 抑制窗）同批退役——无待补任务时
    * 扩展侧三判据早退，零输出零 turn。
+   *
+   * Host Bridge 直发（C2 命令式控制）：通道 READY → `background.reconcile` 反向方法
+   * （pi 侧 handler 与 `__taiji_bg_reconcile__` 命令共用同一条三域对账编排）；未 READY
+   * （{ok:false}）或端口未实装 → 旧 prompt 链（仅未发帧前回退）；已发帧后失败 throw →
+   * warn 留痕不回退（fire-and-forget 语义保持：不炸 getCommands 调用方，且禁止双发）。
    */
   private maybeTriggerBgReconcile(sessionId: string, client: IPiEngine): void {
-    // fire-and-forget：void 前缀表达「不消费结果」，.catch 防 unhandled rejection
-    void client.prompt(BG_RECONCILE_COMMAND).catch((err) => {
-      console.warn(`[session-service] bg reconcile trigger failed (sessionId=${sessionId}):`, err)
-    })
+    const triggerViaCommand = (): void => {
+      // fire-and-forget：void 前缀表达「不消费结果」，.catch 防 unhandled rejection
+      void client.prompt(BG_RECONCILE_COMMAND).catch((err) => {
+        console.warn(`[session-service] bg reconcile trigger failed (sessionId=${sessionId}):`, err)
+      })
+    }
+    const callPiBridge = this.pm.callPiBridge?.bind(this.pm)
+    if (callPiBridge === undefined) {
+      triggerViaCommand()
+      return
+    }
+    void callPiBridge(sessionId, 'background.reconcile', {})
+      .then((bridged) => {
+        if (bridged.ok) return
+        triggerViaCommand()
+      })
+      .catch((err) => {
+        console.warn(
+          `[session-service] bg reconcile bridge call failed (post-send failure, no fallback, sessionId=${sessionId}):`,
+          err,
+        )
+      })
   }
 
   /**

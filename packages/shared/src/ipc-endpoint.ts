@@ -50,7 +50,7 @@ export const unixSocketEndpoint = {
     const bytes = Buffer.byteLength(addr, 'utf8')
     if (bytes > UNIX_SOCKET_PATH_MAX_BYTES) {
       throw new Error(
-        `[subagent-control] socket path too long for unix domain socket: ${addr} `
+        `[ipc-endpoint] socket path too long for unix domain socket: ${addr} `
         + `(${bytes} bytes > ${UNIX_SOCKET_PATH_MAX_BYTES}). `
         + 'Recovery: 缩短数据目录路径（TAIJI_AGENT_DATA_DIR）后重启。',
       )

@@ -153,8 +153,8 @@ describe('ChatView density（remote-use-mobile-v2 §6.2）', () => {
 
 // ── ChangeSetCard 双密度（mobile-v3 P0 枝 3，R3-1「density」单测承载：G7 / G17）──────
 // 桌面分支字节不变由上方快照承载；本组锁双密度行为分流：桌面 = 初值收起 / 卡头 = 折叠
-// 开关（openDrawer 零调用）/ 无折叠 chevron；移动 = 初值展开 / 卡头 = 打开首文件 diff /
-// chevron 折叠且零 openDrawer、aria-label 随折叠态翻转（@click.stop 不冒泡）。
+// 开关（openDrawer 零调用）/ 无折叠 chevron；移动 = 初值收起 / 卡头 = 打开首文件 diff /
+// chevron 展开/折叠且零 openDrawer、aria-label 随折叠态翻转（@click.stop 不冒泡）。
 
 describe('ChangeSetCard density（变更集卡双密度行为分流）', () => {
   const fileChanges = [
@@ -184,23 +184,23 @@ describe('ChangeSetCard density（变更集卡双密度行为分流）', () => {
     expect(openDrawer).not.toHaveBeenCalled()
   })
 
-  it('density：移动初值展开、卡头点击打开首文件 diff（折叠态不变）、toggle 只折叠且零 openDrawer、aria-label 翻转', async () => {
+  it('density：移动初值收起、卡头点击打开首文件 diff（保持收起）、toggle 展开/折叠且零 openDrawer、aria-label 翻转', async () => {
     const { wrapper, openDrawer } = mountCard('mobile')
-    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(true)
-    // 卡头点击 = 打开首文件（不折叠）
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="change-set-toggle"]').attributes('aria-label')).toBe('common.expand')
+    // 卡头点击 = 打开首文件（不触发展开）
     await wrapper.find('[data-testid="change-set-header"]').trigger('click')
     expect(openDrawer).toHaveBeenCalledTimes(1)
     expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: 'src/app.ts' })
-    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(true)
-    // chevron 只折叠 / 展开不打开 diff；aria-label 随折叠态翻转
-    const toggle = wrapper.find('[data-testid="change-set-toggle"]')
-    expect(toggle.attributes('aria-label')).toBe('common.collapse')
-    await toggle.trigger('click')
     expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(false)
-    expect(openDrawer).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="change-set-toggle"]').attributes('aria-label')).toBe('common.expand')
-    await wrapper.find('[data-testid="change-set-toggle"]').trigger('click')
+    // chevron 只展开 / 折叠不打开 diff；aria-label 随折叠态翻转
+    const toggle = wrapper.find('[data-testid="change-set-toggle"]')
+    await toggle.trigger('click')
     expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="change-set-toggle"]').attributes('aria-label')).toBe('common.collapse')
+    await wrapper.find('[data-testid="change-set-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(false)
     expect(openDrawer).toHaveBeenCalledTimes(1)
   })
 
@@ -241,7 +241,7 @@ function makeSegment(over: Partial<ProcessSegment> = {}): ProcessSegment {
     members: [],
     groups: [],
     units: [],
-    counts: { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 0, totalDurationMs: 0, failedCount: 0 },
+    counts: { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 0, totalDurationMs: 0, failedCount: 0, retryCount: 0 },
     followedByText: true,
     ...over,
   }
@@ -361,8 +361,10 @@ describe('Wave-D ChangeSetCard mobile 形态（比例条 / pill 中性字 / chev
     expect(mobile.find('[data-testid="change-set-toggle"] .size-3').exists()).toBe(true)
   })
 
-  it('逐文件 +/-（spec §9.2.3）：mobile 默认展开态下文件行直接可见 +N/−N 计数', () => {
+  it('逐文件 +/-（spec §9.2.3）：mobile 默认收起，手动展开后文件行可见 +N/−N 计数', async () => {
     const wrapper = mountCs('mobile')
+    expect(wrapper.findAll('[data-testid="change-set-file"]')).toHaveLength(0)
+    await wrapper.find('[data-testid="change-set-toggle"]').trigger('click')
     const firstFile = wrapper.findAll('[data-testid="change-set-file"]').at(0)
     expect(firstFile?.text()).toContain('+2')
     expect(firstFile?.text()).toContain('-1')
@@ -380,7 +382,7 @@ describe('Wave-D ChangeSetCard mobile 形态（比例条 / pill 中性字 / chev
 describe('Wave-D 过程卡 mobile 密度（卡面方向反转 / 44px 卡头 / 聚合头文案 + 时长 / 46px 成员行 + 结果摘要）', () => {
   const twoStepsOneThinking = makeSegment({
     members: [flatMember('tool', 0), flatMember('thinking', 1), flatMember('tool', 2)],
-    counts: { categoryCounts: { explore: 2, edit: 0, exec: 0 }, thinkingCount: 1, totalDurationMs: 1200, failedCount: 0 },
+    counts: { categoryCounts: { explore: 2, edit: 0, exec: 0 }, thinkingCount: 1, totalDurationMs: 1200, failedCount: 0, retryCount: 0 },
   })
 
   it('卡面方向反转（§13.4 卡片必须比页底亮）：mobile = --bg-card 亮底 + 1px --border + radius 12；desktop 维持 --bg-input 凹陷档', () => {

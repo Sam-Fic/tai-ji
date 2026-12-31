@@ -244,17 +244,20 @@ report('baseline_ref', true, `基线 ${BASELINE_REF} @ ${baseline.out.trim().sli
 // ── A5：探针身份 env 剥离清单 ⊇ SDK SUBAGENT_IDENTITY_ENV（D4-10 机器对账）──
 // 清单是 SSOT 手抄副本——无对账则 SDK 新增身份键时探针静默漏剥（今日中性、潜伏脆弱）。
 try {
-  const sdk = readFileSync(join(process.cwd(), 'packages/subagent-engine-sdk/src/identity-env.ts'), 'utf8')
+  const sdk = readFileSync(
+    join(process.cwd(), 'packages/subagent-core/src/execution/pi/process/identity-env.ts'),
+    'utf8',
+  )
   const probe = readFileSync(join(process.cwd(), 'scripts/verify-quota-call-refresh.mjs'), 'utf8')
   const need = [...sdk.matchAll(/"PI_SUBAGENT_[A-Z_]+"/g)].map((m) => m[0].slice(1, -1))
   const miss = need.filter((k) => !probe.includes(`'${k}'`))
   report(
     'A5_probe_identity_env_superset',
     miss.length === 0,
-    `SDK 身份键 ${need.length} 个，探针${miss.length === 0 ? '全覆盖' : '缺失 [' + miss.join(', ') + ']'}（probe_identity_env_superset=${miss.length === 0 ? 1 : 0}）`,
+    `core 身份键 ${need.length} 个，探针${miss.length === 0 ? '全覆盖' : '缺失 [' + miss.join(', ') + ']'}（probe_identity_env_superset=${miss.length === 0 ? 1 : 0}）`,
   )
 } catch (err) {
-  report('A5_probe_identity_env_superset', false, `读取 SDK/探针异常：${String(err && err.message ? err.message : err)}`)
+  report('A5_probe_identity_env_superset', false, `读取 core 身份键/探针异常：${String(err && err.message ? err.message : err)}`)
 }
 
 

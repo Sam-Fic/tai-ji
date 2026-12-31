@@ -24,7 +24,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { ZCODE_HOST_DB_SUFFIX, ZCODE_ISOLATED_DB_SEGMENTS } from '@zhushanwen/subagent-engine-sdk'
+import { ZCODE_HOST_DB_SUFFIX, ZCODE_ISOLATED_DB_SEGMENTS } from './db-path.ts'
 
 import { openWithRecovery, type RecoveryLevel } from './recovery.ts'
 import type { SqliteDb } from './sqlite-driver.ts'
@@ -55,8 +55,14 @@ export function zcodeImportDbAllowlist(dataDir: string): readonly string[] {
   return [zcodeIsolatedDbPath(dataDir), hostZcodeDbPath()]
 }
 
-/** schema 版本已知集（宿主 schema 0.16.5 消费方子集；版本超出即 drift 信号）。 */
-export const KNOWN_ZCODE_SCHEMA_VERSIONS: readonly string[] = ['0.16.5']
+/**
+ * schema 版本已知集（列级兼容实测准入；版本超出即 drift 信号，fail-visible 不静默）。
+ * 0.16.5 = 门初版钉定值；0.17.3 / 0.18.4 = 2026-12 真库全链核验准入（宿主库已升 0.18.4、
+ * 隔离库 0.17.3——session/message/part 列映射与 converter JSON 形状经真库探针逐项核对：
+ * 列类型守卫零抛、parts 已解析对象零坏行、convertZcodeTranscript entries role 直方图正常、
+ * 字节聚合非空。准入方式 = 实测通过才加，不做前向猜测）。
+ */
+export const KNOWN_ZCODE_SCHEMA_VERSIONS: readonly string[] = ['0.16.5', '0.17.3', '0.18.4']
 
 /** schema 版本不认识（读 schema_migration 失败或版本超出已知集）。 */
 export class ZcodeSchemaDriftError extends Error {

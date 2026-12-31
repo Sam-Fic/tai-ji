@@ -26,7 +26,7 @@ interface ZcodeModelDef {
   modalities?: { input?: Array<'text' | 'image'>; output?: string[] }
 }
 
-interface ZcodeProviderEntry {
+type ZcodeProviderEntry = {
   name?: string
   /** 'anthropic' | 'openai' | 'openai-compatible' | 其他 */
   kind?: string
@@ -35,7 +35,7 @@ interface ZcodeProviderEntry {
   models?: Record<string, ZcodeModelDef>
 }
 
-interface ZcodeConfigJson {
+type ZcodeConfigJson = {
   provider?: Record<string, ZcodeProviderEntry>
 }
 

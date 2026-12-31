@@ -35,39 +35,39 @@ function fakeGit(routes) {
 describe('extractChangedPkgs：registry 目录匹配 + src 过滤 + 去重 + 最长前缀', () => {
   // pkgEntries 形态 = runCheck 从 loadPackageRegistry 推导的可版本化包（dir 仓库相对）
   const entries = [
-    { name: '@zhushanwen/pi-todo', dir: 'extensions/universal/todo' },
+    { name: '@zhushanwen/pi-goal', dir: 'extensions/universal/goal' },
     { name: '@zhushanwen/pi-system-prompt', dir: 'extensions/taiji/system-prompt' },
-    { name: '@zhushanwen/pi-file-lock', dir: 'extensions/shared/file-lock' },
+    { name: '@zhushanwen/pi-ext-kit/file-lock', dir: 'extensions/shared/file-lock' },
     { name: '@zhushanwen/session-delivery', dir: 'packages/session-delivery' },
   ]
 
   it('分组布局（taiji/universal/shared）与 packages/ 都识别——packages/ 是 v0.11.16 漏声明直穿的形态', () => {
     const files = [
-      'extensions/universal/todo/src/index.ts',
+      'extensions/universal/goal/src/index.ts',
       'extensions/taiji/system-prompt/src/foo.ts',
       'extensions/shared/file-lock/src/lock.ts',
       'packages/session-delivery/src/a.ts',
     ]
     expect(extractChangedPkgs(files, entries)).toEqual([
-      '@zhushanwen/pi-todo',
+      '@zhushanwen/pi-goal',
       '@zhushanwen/pi-system-prompt',
-      '@zhushanwen/pi-file-lock',
+      '@zhushanwen/pi-ext-kit/file-lock',
       '@zhushanwen/session-delivery',
     ])
   })
   it('非 src 改动（README/docs/examples/workflows）不算发布改动', () => {
     const files = [
-      'extensions/universal/todo/README.md',
-      'extensions/universal/todo/docs/guide.md',
-      'extensions/universal/todo/examples/demo.ts',
-      'extensions/universal/todo/workflows/wf.js',
+      'extensions/universal/goal/README.md',
+      'extensions/universal/goal/docs/guide.md',
+      'extensions/universal/goal/examples/demo.ts',
+      'extensions/universal/goal/workflows/wf.js',
       'packages/session-delivery/package.json',
     ]
     expect(extractChangedPkgs(files, entries)).toEqual([])
   })
   it('不在 registry 清单内的目录（含已删除的包 / workspace 外目录）不触发', () => {
-    const files = ['extensions/universal/removed-pkg/src/x.ts', 'extensions/universal/todo/src/y.ts']
-    expect(extractChangedPkgs(files, entries)).toEqual(['@zhushanwen/pi-todo'])
+    const files = ['extensions/universal/removed-pkg/src/x.ts', 'extensions/universal/goal/src/y.ts']
+    expect(extractChangedPkgs(files, entries)).toEqual(['@zhushanwen/pi-goal'])
   })
   it('同包多文件去重；嵌套目录取最长前缀', () => {
     const nested = [
@@ -270,7 +270,7 @@ describe('端到端（临时 git 仓库跑真实脚本进程）', () => {
       writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: `@zhushanwen/pi-${name}` }))
       writeFileSync(join(pkgDir, 'src', 'index.ts'), 'export const a = 1\n')
     }
-    mk('todo')
+    mk('goal')
     mk('bar')
     git(['add', '-A'])
     git(['commit', '-qm', 'init'])
@@ -279,17 +279,17 @@ describe('端到端（临时 git 仓库跑真实脚本进程）', () => {
     git(['add', '-A'])
     git(['commit', '-qm', 'dev line change'])
     git(['checkout', '-qb', 'feat'])
-    writeFileSync(join(dir, 'extensions/universal/todo/src/index.ts'), 'export const a = 3\n')
+    writeFileSync(join(dir, 'extensions/universal/goal/src/index.ts'), 'export const a = 3\n')
     git(['add', '-A'])
     git(['commit', '-qm', 'feat change'])
     // 缺省（main）：分支增量混入 dev 线的 bar——周期后段每个 PR 都为整条 dev 线举证
     const byMain = runCheck({ root: dir, git })
     expect(byMain.base).toBe('main')
-    expect(byMain.changed.sort()).toEqual(['@zhushanwen/pi-bar', '@zhushanwen/pi-todo'])
+    expect(byMain.changed.sort()).toEqual(['@zhushanwen/pi-bar', '@zhushanwen/pi-goal'])
     // 显式 --base dev-0.11.16：只判本分支的 todo
     const byDev = runCheck({ root: dir, git, base: 'dev-0.11.16' })
     expect(byDev.base).toBe('dev-0.11.16')
-    expect(byDev.changed).toEqual(['@zhushanwen/pi-todo'])
+    expect(byDev.changed).toEqual(['@zhushanwen/pi-goal'])
   })
 
   it('--json 单行输出含 status/changed/missing/lines（pr-pre-merge.sh 消费契约）', () => {

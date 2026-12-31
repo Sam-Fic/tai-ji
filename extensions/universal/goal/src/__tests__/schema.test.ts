@@ -30,7 +30,6 @@ describe("GoalControlParams — 扁平 Object（OpenAI 兼容）", () => {
 	it.each([
 		["create 完整", { action: "create", objective: "x", successCriteria: ["y"] }],
 		["create + slug", { action: "create", slug: "refactor-auth", objective: "x", successCriteria: ["y"] }],
-		["create + tokenBudget", { action: "create", objective: "x", successCriteria: ["y"], tokenBudget: 8000 }],
 		["complete 完整", { action: "complete", evidence: "tests green" }],
 		["report_blocked 完整", { action: "report_blocked", reason: "stuck" }],
 	])("valid: %s → 通过", (_name, params) => {
@@ -50,6 +49,7 @@ describe("GoalControlParams — 扁平 Object（OpenAI 兼容）", () => {
 		["缺 action", { objective: "x", successCriteria: ["y"] }],
 		["未知 action（不在 union 内）", { action: "unknown" }],
 		["create 含额外字段（additionalProperties:false）", { action: "create", objective: "x", successCriteria: ["y"], foo: 1 }],
+		["create 含 tokenBudget（D50：参数已退役，additionalProperties:false 拒绝）", { action: "create", objective: "x", successCriteria: ["y"], tokenBudget: 8000 }],
 	])("invalid: %s → 拒绝", (_name, params) => {
 		expect(Value.Check(GoalControlParams, params)).toBe(false);
 	});
@@ -59,11 +59,15 @@ describe("GoalControlParams — 扁平 Object（OpenAI 兼容）", () => {
 
 describe("persisted goal-state schema — serializeState 输出（P-m14-2）", () => {
 	// D2 一步删除 lastProgressTurn/objectiveUpdatedAt 后，新写入的 goal-state entry
-	// 不得再携带这两个 write-only 字段。serializeState 是浅拷贝透传（{ ...state, budget: {...} }），
-	// 字段从 GoalRuntimeState 删除后输出自动少两键——此处断言删除完整（fixture 残留即红）。
-	it("新写入 entry（serializeState(createGoalState)）不含已删两字段", () => {
-		const serialized = serializeState(createGoalState("obj"));
+	// 不得再携带这两个 write-only 字段。serializeState 是浅拷贝透传（{ ...state }），
+	// 字段从 GoalRuntimeState 删除后输出自动少键——此处断言删除完整（fixture 残留即红）。
+	// D50：预算族键同口径断言（serialize 输出零预算键）。
+	it("新写入 entry（serializeState(createGoalState)）不含已删字段与预算族键", () => {
+		const serialized = serializeState(createGoalState("obj")) as unknown as Record<string, unknown>;
 		expect(serialized).not.toHaveProperty("lastProgressTurn");
 		expect(serialized).not.toHaveProperty("objectiveUpdatedAt");
+		for (const key of ["tokensUsed", "timeStartedAt", "timeUsedSeconds", "budget", "budgetLimitSteeringSent", "tokenWarning70Sent", "tokenWarning90Sent", "lastTurnTokensUsed"]) {
+			expect(serialized).not.toHaveProperty(key);
+		}
 	});
 });

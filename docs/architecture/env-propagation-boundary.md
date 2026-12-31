@@ -22,8 +22,8 @@
 1. pre-commit hook 运行 `scripts/validate-runtime-bundle.sh`；
 2. 该脚本 [6/6] 步骤以 `node apps/electron/dist/runtime/index.cjs --port=<port>` 启动隔离 runtime；
 3. 这个 runtime **继承了会话进程链上的 `TAIJI_AGENT_PACKAGED=1`**；
-4. runtime 启动时 control server 初始化链解析 pi 命令（`packages/runtime/src/infra/pi/process-manager.ts` / `infra/subagent-control/control-server.ts`），`findPiExecutable` 命中打包分支（`packages/runtime/src/infra/pi/find-pi-executable.ts:26`），要求 cwd 下存在捆绑二进制；
-5. 开发目录没有 `<root>/pi/pi-darwin-arm64` → `findPackagedPi` 抛错（`find-pi-executable.ts:45-54`）→ `[runtime] fatal: subagent control server init failed` → 健康检查失败 → **commit 被自家构建校验挡住**。
+4. runtime 启动链解析 pi 命令（`packages/runtime/src/infra/pi/process-manager.ts`），`findPiExecutable` 命中打包分支（`packages/runtime/src/infra/pi/find-pi-executable.ts:26`），要求 cwd 下存在捆绑二进制；
+5. 开发目录没有 `<root>/pi/pi-darwin-arm64` → `findPackagedPi` 抛错（`find-pi-executable.ts:45-54`）→ runtime 启动 fatal → 健康检查失败 → **commit 被自家构建校验挡住**。
 
 临时绕法是 hook 触发前 `env -u TAIJI_AGENT_PACKAGED`。绕法的存在说明缺陷已知但没有收敛机制，下一个新变量必然重演。已有反例先例：`terminal-service.ts` 曾因 `ELECTRON_RUN_AS_NODE` 泄漏污染用户终端，PR #105 做了点位删除，但同类思路没有推广到其他边界。
 
@@ -97,7 +97,7 @@
 | B2 | main → runtime | `supervisor/process-control.ts:258`（extras :259-266） | 入站白名单（SSOT+`ELECTRON_`）+ extras + undefined⇒删除 | **健康**（本项目唯一完备的双向契约样板） |
 | B3 | runtime → 主会话 pi | `infra/pi/rpc-client.ts:162,:168,:255` | 第二份私有 buildSafeEnv（:15-29，不支持 undefined 删除语义，与 main 版行为已漂移）+ 裸 `'TAIJI_'` 整段放行 | **本案泄道**；两份 buildSafeEnv 即重复实现漂移的既成证据 |
 | B4 | pi → 全部后代 | pi 上游实现 | 全量/近似继承（本会话 bash 实测携带 4 个 TAIJI_/PI_* 变量） | 不可治理（红线），倒逼必须在 B3 封堵 |
-| B5 | runtime → 引擎进程 → 嵌套 task pi | `infra/subagent-control/control-server.ts`（`buildEngineLaunchEnv`）+ 引擎侧 `buildOutboundChildEnv` | 引擎 env 经 SDK `buildEngineChildEnv` 三层契约；task pi 由引擎出站构建器（deny 兜底）组装 | 泄漏沿嵌套链传播，中途有 deny 二次拦截 |
+| B5 | 宿主 pi → 嵌套 task pi | core `execution/pi/process/env.ts`（`buildOutboundChildEnv`） | task pi 出站 env 由 core 出站构建器（deny 兜底）组装 | 泄漏沿嵌套链传播，中途有 deny 二次拦截 |
 | B6 | runtime → plugin 宿主/沙箱 | `plugin-host-process.ts:392,:394,:397` | `{...process.env}` 全量 + 强制 `ELECTRON_RUN_AS_NODE=1`（sandbox 另注 `TAIJI_PLUGIN_SANDBOX_DIR`） | 产品标志一并漏入三方插件进程 |
 | B7 | runtime → 用户终端 PTY | `terminal-service.ts:430`（buildEnv :430-457） | 全量副本，仅删 ELECTRON_ 三键（PR #105 先例） | PACKAGED/TOKEN 仍漏入用户 shell |
 | B8 | runtime → 自有脚本/git | `shell-runner.ts:63`、`git-executor.ts:40-47`、`reap-orphan-pi.ts:225`(ps 只读无害) | 未提供 env ⇒ **隐式全量继承**（含 `ELECTRON_RUN_AS_NODE=1`） | 与 PR #105 同病未治：worktree 脚本内再起 node/electron 会退化为 Electron GUI 语义 |
@@ -113,7 +113,7 @@
 | 变量 | 设置点 | 穿越 | 消费点 | 泄露危害判定 |
 |------|--------|------|--------|---------------|
 | `TAIJI_AGENT_PACKAGED` | main 注入（`process-control.ts:260`；dev 下 undefined 清残留 `safe-env.ts:36-40`） | B2 合规；B3/B4/B5/B6/B7/B8 无合规依据 | runtime 六处（§2.2 图）；**生产代码消费者全部位于 runtime 进程自身**，pi 子树零消费（grep 证实） | **有害**（本案元凶，探针 P1/P2 实锤）。出站应为零 |
-| `TAIJI_AGENT_DATA_DIR` | 用户 shell；dev 缺省 `~/.taiji-dev`（`main.ts:123`） | B2 extras(:262)；B3 **显式注入**（`process-manager.ts:124`，与白名单双保险） | runtime `shared getDataDir()`（`shared/src/paths.ts:40-42`）；pi 内 extensions（`packages/subagent-core/src/execution/engine/common/data-dir.ts:43`——session 存储树 base 同通道，subagent-core `store-base.ts`，C-ext-31） | **合法跨界功能契约**，应显式 forward，不应靠前缀侥幸 |
+| `TAIJI_AGENT_DATA_DIR` | 用户 shell；dev 缺省 `~/.taiji-dev`（`main.ts:123`） | B2 extras(:262)；B3 **显式注入**（`process-manager.ts:124`，与白名单双保险） | runtime `shared getDataDir()`（`shared/src/paths.ts:40-42`）；pi 内 extensions（`packages/subagent-core/src/execution/pi/process/data-dir.ts`——session 存储树 base 同通道，subagent-core `store-base.ts`，C-ext-31） | **合法跨界功能契约**，应显式 forward，不应靠前缀侥幸 |
 | `TAIJI_AGENT_PORT_OFFSET` | 用户 shell；dev 缺省（`main.ts:125`） | B2 extras(:263)；随白名单漏入 B3 后 | main/runtime 端口计算；pi 子树零消费 | 无害但违反最小暴露；观察名单（D3） |
 | `TAIJI_RUNTIME_TOKEN` | main 注入（`:266`，WS 鉴权令牌） | B2 extras；白名单漏入 B3/B4…（P2 活体取证） | renderer 经 IPC 读 supervisor；pi 子树零消费 | **有害（安全级）**：任意 hook/npm 脚本可读 WS 凭证。出站应为零 |
 | `ELECTRON_RUN_AS_NODE` | main(:259)；引擎执行器探针（SDK node-executor）；plugin-host 强制('1') | B2 extras；漏入 B7/B8 | sidecar/node 语义切换 | 半有害（B8 内 node 退化 GUI）；B7 已删、B8 未删 |
@@ -124,10 +124,8 @@
 |------|---------------|-------------------|
 | `PI_CODING_AGENT_DIR`（非 TAIJI_ 前缀，产品自有契约） | B3 显式追加（`rpc-client.ts:168`） | 数据隔离根目录约定（`shared/src/paths.ts:50-52` 同源推导）＋extensions fallback 读 |
 | `TAIJI_AGENT_DEBUG` | B3 白名单放行 | extension-logger、subagent-workflow 引擎（extensions 内 4 处生产读取） |
-| `TAIJI_GLOBAL_AGENTS_DIR` | B3 白名单放行 | `extensions/taiji/system-prompt/src/index.ts:91`（全局 agents 目录 override） |
-| `TAIJI_SUBAGENT_CONTROL_SOCKET` / `TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID` | B3 经 `getControlSpawnEnv()` **显式注入**主 pi（`process-manager.ts`；键名 SSOT = SDK `control-env.ts`）；runtime spawn 引擎时由 `buildEngineLaunchEnv` 注入；嵌套 task pi 经引擎出站 env 继承同值 | transport 选择谓词（socket 非空 = 托管态）+ `engine_open` 归属；刻意不进任何 deny 清单（引擎/嵌套 extension 是合法读者） |
-| `TAIJI_ZCODE_CLI` | B3 白名单放行 | `packages/zcode-subagent-cli/src/registration.ts:40`（zcode CLI 路径 override，引擎孵化外部 CLI；[W11 终态] core 内建 engines/zcode 已删，core 侧等价通道 = d8-compat `createZcodeEngine` 的 `deps.cliPath`） |
-| `TAIJI_AGENT_NO_ASK` | 非 B3 通道（pi 子树内部传播，不经 runtime）：主会话 pi → 任务孙进程的**派发时刻快照**——宿主构造点现读 `isNoAskActive()` 上 wire（`run.params.ctx.noAsk`，additive 可选），pi 引擎 `buildChildEnv` 在 deny 终态后先剥 ambient 同名值再按快照写 `=1`（`packages/pi-subagent-cli/src/child-env.ts`；键名 SSOT = `packages/extension-protocol/src/extensions/no-ask.ts` 的 `TAIJI_AGENT_NO_ASK`；false/缺席不写） | 写侧 = pi 引擎 buildChildEnv 单点；读侧 = 仅 `isNoAskActive()`（`extension-protocol/src/extensions/no-ask.ts`），且仅当进程带 `TAIJI_AGENT_SUBAGENT=1`（goal 不在孙进程加载，slot 不跨进程，孙进程是唯一合法读者）；快照语义 = 派发时刻不回写（在途孙进程不覆盖），嵌套链合法传播不经 ambient（宿主构造点现读重上 wire）；入站走既有 `TAIJI_` 前缀白名单放行，出站 deny 名单不含本键（同身份 env 先例：deny 终态之后显式写回） |
+| `TAIJI_GLOBAL_AGENTS_DIR` | B3 白名单放行 | `extensions/taiji/host-bridge/src/system-prompt/index.ts:91`（全局 agents 目录 override） |
+| `TAIJI_AGENT_NO_ASK` | 非 B3 通道（pi 子树内部传播，不经 runtime）：主会话 pi → 任务孙进程的**派发时刻快照**——宿主构造点现读 `isNoAskActive()` 上 wire（`run.params.ctx.noAsk`，additive 可选），core pi runner 出站构建在 deny 终态后先剥 ambient 同名值再按快照写 `=1`（`packages/subagent-core/src/execution/pi/runner/child-env.ts`；键名 SSOT = `packages/extension-protocol/src/extensions/no-ask.ts` 的 `TAIJI_AGENT_NO_ASK`；false/缺席不写） | 写侧 = core pi runner child-env 单点；读侧 = 仅 `isNoAskActive()`（`extension-protocol/src/extensions/no-ask.ts`），且仅当进程带 `TAIJI_AGENT_SUBAGENT=1`（goal 不在孙进程加载，slot 不跨进程，孙进程是唯一合法读者）；快照语义 = 派发时刻不回写（在途孙进程不覆盖），嵌套链合法传播不经 ambient（宿主构造点现读重上 wire）；入站走既有 `TAIJI_` 前缀白名单放行，出站 deny 名单不含本键（同身份 env 先例：deny 终态之后显式写回） |
 
 #### C 组：plugin 子进程域
 
@@ -262,7 +260,7 @@ rg -n 'spawn\(|execFile\(|fork\(|pty\.spawn' packages/runtime/src apps/electron/
   delete process.env.TAIJI_AGENT_PACKAGED
   ```
 
-  正确形态一律是「spread 出副本后在副本上删」（既有正确范式见 `buildOutboundChildEnv` / `buildEngineChildEnv` 的副本删除实现）。探针 P1 是反向教材：子进程拿到错标志都会 fatal，本体污染是全局事故。
+  正确形态一律是「spread 出副本后在副本上删」（既有正确范式见 `buildOutboundChildEnv` 的副本删除实现）。探针 P1 是反向教材：子进程拿到错标志都会 fatal，本体污染是全局事故。
 
 - **R2 Node spawn 的 env 是整体替换语义。**
   options 提供了 `env`，子进程就得到且仅得到这份对象。构建器输出必须以「白名单过滤后的父 env」为基座（不能从空对象起拼），否则 `PATH/HOME` 静默丢失，故障形态是 hooks 里 `git: command not found` 类远距离爆炸。B8（shell-runner/git-executor 未传 env＝隐式继承）改造成显式构建时最易踩此条。
@@ -281,20 +279,13 @@ rg -n 'spawn\(|execFile\(|fork\(|pty\.spawn' packages/runtime/src apps/electron/
 
 ---
 
-### 3.7 引擎子进程 env 契约（`buildEngineChildEnv`，W12 迁移期中间态）
+### 3.7 subagent 任务子进程 env 契约（core 出站构建器）
 
-子代理引擎协议化（`subagent-engine-protocolization.impl-plan.md`（已删除，git 可追溯）§2.12，约束登记 C-proc-12）引入引擎 CLI 子进程形态后，出站契约新增引擎侧分支——与 §3.5 D2/D3 的 runtime/main 面共用治理原则（deny-by-default + 消费证据），但**SSOT 落在 `@zhushanwen/subagent-engine-sdk`**（F9：SDK 消费方（zsw 宿主/引擎 CLI）不可依赖 `@taiji/shared`，SDK 是跨宿主 SSOT）：
+subagent 执行链内建于 core 后，出站契约的单点 = `packages/subagent-core/src/execution/pi/process/env.ts` 的 `buildOutboundChildEnv`（deny 剥离终态；`ENGINE_ENV_DENY_LIST` = deny 两键 `TAIJI_AGENT_PACKAGED` / `TAIJI_RUNTIME_TOKEN`，常量单源 `packages/shared/src/constants.ts`，与入站准入正交——入站管准入、出站管外泄）：
 
-- **`buildEngineChildEnv(baseEnv, opts)` 三层**（高者覆盖低者，次序写死 = 先过滤后 L0 显式注入）：
-  - **L0 基础设施键**（core 过滤之后显式注入，不受放行/剥除约束）：`TAIJI_AGENT_DATA_DIR` / `TAIJI_AGENT_ENGINE_NODE` / `ELECTRON_RUN_AS_NODE`（执行器为 Electron 二进制时）/ `TAIJI_AGENT_SUBAGENT=1`（nesting guard）/ control 两键 `TAIJI_SUBAGENT_CONTROL_{SOCKET,ROOT_SESSION_ID}`（必经 L0——runtime 进程 env 无此键；manifest 不得声明 `TAIJI_` 族保留前缀（`RESERVED_ENV_PREFIXES`），故由 runtime 在 L0 显式注入，嵌套 task pi 经引擎出站 env 继承）/ 引擎侧身份 env（`PI_SUBAGENT_MAIN_SESSION_ID` 等）；
-  - **L1 deny + 显式剥除**（恒高于 manifest 放行）：`ENGINE_ENV_DENY_LIST` = deny 两键（`TAIJI_AGENT_PACKAGED` / `TAIJI_RUNTIME_TOKEN`；**刻意不含** `TAIJI_ENGINE_RAW_MIRROR`——引擎自身需读取，raw mirror 只在 task pi 边界由引擎 `buildChildEnv` 显式 delete）+ 凭证键 `TAIJI_AGENT_API_KEY` + 预设回落事实两键 `TAIJI_PRESET_FALLBACK_{FROM,TO}`（引擎一跳继承会造成子 agent 假披露）；
-  - **L2 manifest 放行**：manifest `envPrefixes` 声明前缀的引擎私有 env；保留前缀拒绝表 `TAIJI_` / `TAIJI_AGENT_` / `TAIJI_SUBAGENT_`；形态校验 `^[A-Za-z0-9_]+$`（大小写不敏感）；非法条目丢弃 + warn（包继续可用）。
-- **常量单源**：`ENGINE_ENV_PREFIXES` / `ENGINE_ENV_DENY_LIST` SSOT 在 `packages/shared/src/constants.ts`，SDK `src/env.ts` 内联镜像（构建期生成物），逐项相等由 `check_env_whitelist_sync.py` 断言，两处改动同批提交；检查断言 L0 键集合 ∩ L1 deny/剥除集合 = ∅（SDK vitest）。
-- **通用出站构建器 SDK 版**：SDK 同时导出 `buildOutboundChildEnv`（deny 剥离终态，供非引擎 spawn 面）。与 shared 版的刻意差异：**缺省不做白名单过滤**（prefixes 省略 = 全量继承父 env + deny 剥除）——SDK 不可 import `ENV_WHITELIST_PREFIXES`，引擎 base 已先经 core 过滤，ambient 面（worktree git 需要 GIT_*/proxy/ssh）必须保留继承面。`packages/subagent-core/src/execution/worktree/worktree-{manager,git-ops}.ts` 的两处 git `execFile` 已采纳（R3 MF-C：deny 键不进 git 子进程，git hooks 后代不再可能消费 deny 键）。
-- **检查扩展**：`check_spawn_env_boundary.py` 的 `SCAN_ROOTS` 已含 SDK（`packages/subagent-engine-sdk/src`）与两个引擎 CLI 包（`packages/zcode-subagent-cli`、`packages/pi-subagent-cli`，创建前 WARN 跳过）；`buildEngineChildEnv` 与 `buildOutboundChildEnv` / `composeChildEnvBase` 并列进 `CONTRACT_BUILDER_SYMBOLS`。
-- **引擎侧自灭**（SDK `armEngineSelfDestruct`）：主判据 stdio EOF；辅助判据未 ack 反向请求计时超时（缺省 30s，env `TAIJI_ENGINE_HOST_REQUEST_TIMEOUT_MS`）；排除侧 = 已 ack 的 host/askUser 与两阶段 ack 的长运行 `HostBridge.executeAndAwait`。配套 `spawnEngineChild`（任务子进程唯一 spawn 入口）：硬编码 `detached:false` + `windowsHide:true`，子进程 stdin 恒自有 pipe、绝不继承引擎自身 stdin fd（R9-4②，否则 EOF 主判据失效）。
-
-**【W11 收尾终态（原 W12 拖尾四项核对完毕，2026-09-09）】**：① 本文档 B3 条目与 `packages/shared/src/spawn-env-contract.ts` 的 `TAIJI_ZCODE_CLI` `piConsumerAnchors` 已回写引擎包新路径（`packages/zcode-subagent-cli/src/registration.ts:40` + core d8-compat `deps.cliPath` 等价通道）；② `check_spawn_env_boundary.py` SCAN_ROOTS 已含 SDK 与两个引擎 CLI 包（W12 主时点落地）且 `packages/subagent-core/src` 已加入（本收尾批；**迁移期临时豁免清零，现存 6 条 core 侧永久类豁免**——pid-file/reaper/pi-engine/session-runner×2/worker-host 的只读探测/kill/Worker 场景，EXEMPT_CALLSITES 逐条附理由，语义合理非泄漏面）；③ pi 侧 `buildChildEnv` deny 剥离已落 `packages/pi-subagent-cli/src/spawn-runner.ts`（`buildOutboundChildEnv` deny 清单承载，SDK `ENGINE_ENV_DENY_LIST` 含 ①`TAIJI_AGENT_PACKAGED` ②`TAIJI_RUNTIME_TOKEN` ③`TAIJI_AGENT_API_KEY` ④预设回落两键；身份 env 在 deny 终态之后按 run ctx 显式写回——次序 = 先过滤后注入）；④ 见 ②。
+- **deny 剥除**：deny 清单键按大小写不敏感剥除（`deleteEnvKeysCaseInsensitive`），恒生效、不可被放行覆盖。
+- **no-ask 快照**：`runner/child-env.ts` 按 run 参数写 `TAIJI_AGENT_NO_ASK=1`（派发时刻快照，false/缺席不写；键名 SSOT = `packages/extension-protocol/src/extensions/no-ask.ts`）。
+- **检查**：`check_spawn_env_boundary.py` 的 `SCAN_ROOTS` 含 `packages/subagent-core/src`（唯一 spawn 面 = worktree git 经 `buildOutboundChildEnv`；只读探测 / kill / Worker 同进程线程类豁免走 `EXEMPT_CALLSITES`）。
 
 ## 4. 验收（真实场景，非单测堆砌）
 
@@ -379,5 +370,5 @@ rg -n 'spawn\(|execFile\(|fork\(|pty\.spawn' packages/runtime/src apps/electron/
 - 反向清除语义：`apps/electron/main/supervisor/safe-env.ts:26-43`
 - 泄道（第二份 buildSafeEnv + spawn 整体替换）：`packages/runtime/src/infra/pi/rpc-client.ts:15-29,:162-164,:168,:255-258`
 - runtime isPackaged 消费六处：`extension-service.ts:143` · `logger.ts:174` · `process-manager.ts:240` · `find-pi-executable.ts:27` · `pi-maintenance.ts:26` · `engine-roots.ts:43`（同文件 :48/:65 另两处同源判定）
-- 嵌套剥离范式：`buildEngineChildEnv` / `buildOutboundChildEnv`（SDK env 契约）；终端净化先例：`terminal-service.ts:430-457`
+- 嵌套剥离范式：`buildOutboundChildEnv`（core `execution/pi/process/env.ts` env 契约）；终端净化先例：`terminal-service.ts:430-457`
 - guard 兼容依据：`.githooks/check_env_whitelist_sync.py:43`（`LOCAL_DEF_RE` 精确名匹配，已核）；hook 安装源：`.githooks/install-hooks.sh:43-48,:1036`

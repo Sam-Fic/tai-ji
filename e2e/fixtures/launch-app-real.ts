@@ -45,7 +45,7 @@ const ELECTRON_EXECUTABLE = requireFromElectronDir('electron') as string
  * PI_SUBAGENT_* / TAIJI_SUBAGENT_* / PI_SESSION_* 前缀整族 + 宿主会话级单点名。
  * 注意 TAIJI_AGENT_DATA_DIR 不在列——被下方显式赋值覆盖，且模板种子读取链不依赖它。
  */
-const RUNNER_SESSION_ENV_RE = /^(?:PI_SUBAGENT_|TAIJI_SUBAGENT_|PI_SESSION_|PI_MODEL$|PI_PROVIDER$|PI_REASONING_LEVEL$|PI_CODING_AGENT|TAIJI_AGENT_SUBAGENT$|TAIJI_AGENT_ENGINE_ROOTS$|TAIJI_AGENT_PI_EXECUTABLE$|TAIJI_PI_HOLDER_SOCKET$|TAIJI_AGENT_PACKAGED$)/
+const RUNNER_SESSION_ENV_RE = /^(?:PI_SUBAGENT_|TAIJI_SUBAGENT_|PI_SESSION_|PI_MODEL$|PI_PROVIDER$|PI_REASONING_LEVEL$|PI_CODING_AGENT|TAIJI_AGENT_SUBAGENT$|TAIJI_AGENT_PI_EXECUTABLE$|TAIJI_PI_HOLDER_SOCKET$|TAIJI_AGENT_PACKAGED$)/
 
 /** waitForRuntime 默认超时：pi 子进程 spawn 较慢，给 30s */
 const RUNTIME_START_TIMEOUT_MS = 30_000
@@ -113,14 +113,6 @@ export interface FauxOptions {
   responses: FauxStep[] | Record<string, FauxStep[]>
   /** 流控 tokens/s（>0 才生效；竞态窗口类用例用它拉长单响应耗时） */
   tps?: number
-  /**
-   * 是否种 subagents/config.json 的 L3 显式 pi 引擎条目（缺省 true）。
-   * L3 显式条目 capabilities = CONSERVATIVE_CAPABILITIES（conversation=unsupported），
-   * 会覆盖 L1/L2 manifest 发现结果 → runtime 投影的 chatCapable 恒 false（subagent composer
-   * 不渲染）。需要真实 chatCapable 语义的 spec 传 false 并经 TAIJI_AGENT_ENGINE_ROOTS
-   * 提供 manifest 引擎包（如 packages/pi-subagent-cli）。
-   */
-  seedEngineConfig?: boolean
 }
 
 /** faux 层 spawn 的固定模型（spawn --model 与 settings.json default 同源） */
@@ -189,20 +181,6 @@ function seedFauxDataDir(dataDir: string, faux: FauxOptions): { scriptPath: stri
     path.join(REPO_ROOT, 'packages', 'runtime', 'src', '__tests__', 'fixtures', 'faux-llm-ext.ts'),
     path.join(extDir, 'faux-llm-ext.ts'),
   )
-  // L3 引擎注册（workflow 域 agent() 走 registry）
-  if (faux.seedEngineConfig !== false) {
-    const subagentsDir = path.join(agentDir, 'subagents')
-    fs.mkdirSync(subagentsDir, { recursive: true })
-    fs.writeFileSync(path.join(subagentsDir, 'config.json'), JSON.stringify({
-      engines: {
-        pi: {
-          command: process.execPath,
-          args: [path.join(REPO_ROOT, 'packages', 'pi-subagent-cli', 'bin', 'pi-subagent-cli.mjs')],
-          enabled: true,
-        },
-      },
-    }, null, JSON_INDENT))
-  }
   return { scriptPath }
 }
 

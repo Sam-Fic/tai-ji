@@ -166,7 +166,7 @@ describe('subagent store — loadSubagents', () => {
 
   it('成功时写入该 sid 分区', async () => {
     const records = [makeRecord(), makeRecord({ subagentId: 'bg-2', agent: 'worker' })]
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: records, oversize: false })
+    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: records })
 
     const store = useSubagentStore()
     await store.loadSubagents('session-1')
@@ -213,7 +213,7 @@ describe('subagent store — loadSubagents found 会话存在性判定（待裁�
   })
 
   it('found=false（会话不在册）→ 保留分区不覆盖，不设 loadError（读不到 ≠ 数据为空）', async () => {
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: false, found: false })
+    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], found: false })
 
     const store = useSubagentStore()
     store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-keep' })])
@@ -222,17 +222,16 @@ describe('subagent store — loadSubagents found 会话存在性判定（待裁�
     // 分区保留：延迟落盘窗口的空结果不清掉已有记录
     expect(store.getRecordsBySession('session-1')).toHaveLength(1)
     expect(store.getRecordsBySession('session-1')[0].subagentId).toBe('bg-keep')
-    // 「不在册」不是错误态：不设 loadError，oversize 降级标志不置位
+    // 「不在册」不是错误态：不设 loadError
     expect(store.loadErrorOf('session-1')).toBeNull()
-    expect(store.oversizeOf('session-1')).toBe(false)
     // 窗口结束后会话在册且数据为空（found=true）→ 正常覆盖（此时才是真实删空）
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: false, found: true })
+    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], found: true })
     await store.loadSubagents('session-1')
     expect(store.getRecordsBySession('session-1')).toEqual([])
   })
 
   it('found=true 空列表 → 直接覆盖分区（真实删空语义，无需连续计数）', async () => {
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: false, found: true })
+    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], found: true })
 
     const store = useSubagentStore()
     store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-gone' })])
@@ -244,7 +243,7 @@ describe('subagent store — loadSubagents found 会话存在性判定（待裁�
   })
 
   it('found 缺省（undefined，mock / 旧 runtime）→ 按 found 处理（空列表直接覆盖，兼容语义不变）', async () => {
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: false })
+    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [] })
 
     const store = useSubagentStore()
     store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-old' })])
@@ -253,28 +252,12 @@ describe('subagent store — loadSubagents found 会话存在性判定（待裁�
     expect(store.getRecordsBySession('session-1')).toEqual([])
   })
 
-  it('[RT-4#8] oversize=true：置降级标志 + 保留旧分区（不可用 ≠ 删空）', async () => {
+  it('废弃 32MB oversize：响应即使携带超大列表也正常覆盖分区（无降级拦截分支）', async () => {
     const store = useSubagentStore()
-    store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-keep' })])
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: true })
-
-    // 连续多次 oversize（面板 retry）：始终保留分区
+    store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-old' })])
+    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [makeRecord({ subagentId: 'bg-big-file' })], found: true })
     await store.loadSubagents('session-1')
-    await store.loadSubagents('session-1')
-    expect(store.oversizeOf('session-1')).toBe(true)
-    expect(store.getRecordsBySession('session-1')).toHaveLength(1)
-
-    // 恢复正常（oversize=false）：标志清除 + 正常覆盖
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [makeRecord({ subagentId: 'bg-new' })], oversize: false })
-    await store.loadSubagents('session-1')
-    expect(store.oversizeOf('session-1')).toBe(false)
-    expect(store.getRecordsBySession('session-1')[0].subagentId).toBe('bg-new')
-
-    // clearSession 释放 oversize 分区
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: true })
-    await store.loadSubagents('session-1')
-    store.clearSession('session-1')
-    expect(store.oversizeOf('session-1')).toBe(false)
+    expect(store.getRecordsBySession('session-1')[0].subagentId).toBe('bg-big-file')
   })
 })
 
@@ -295,30 +278,23 @@ describe('subagent store — clearSubagents', () => {
     expect(store.getRecordsBySession('session-2')).toEqual([])
   })
 
-  it('RD-3#12: clearSubagents 补齐 loading/error 两 facet（+ oversize），对齐 clearSession 全清', async () => {
+  it('RD-3#12: clearSubagents 补齐 loading/error 两 facet，对齐 clearSession 全清', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const store = useSubagentStore()
-      // session-2：oversize 降级标志置位
       store.applyRecords('session-2', [makeRecord({ subagentId: 'bg-b' })])
-      vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: true })
-      await store.loadSubagents('session-2')
-      expect(store.oversizeOf('session-2')).toBe(true)
       // session-3：RPC 失败 → loadError 置位
       vi.mocked(sessionApi.getSubagents).mockRejectedValue(new Error('boom'))
       await store.loadSubagents('session-3')
       expect(store.loadErrorOf('session-3')).toBe('boom')
-      // session-4：loading 在途残留形态（fail 后 finally 清，此处验证整表替换兜底）
       store.applyRecords('session-4', [makeRecord({ subagentId: 'bg-c' })])
 
       store.clearSubagents()
 
-      // records + loading/error + oversize 全清
       expect(store.getRecordsBySession('session-2')).toEqual([])
       expect(store.getRecordsBySession('session-4')).toEqual([])
       expect(store.isLoadingOf('session-4')).toBe(false)
       expect(store.loadErrorOf('session-3')).toBeNull()
-      expect(store.oversizeOf('session-2')).toBe(false)
     } finally {
       errorSpy.mockRestore()
     }
@@ -347,26 +323,26 @@ describe('subagent store — clearSession (per-session 分区释放)', () => {
     expect(() => store.clearSession('never')).not.toThrow()
   })
 
-  it('loading/error/oversize 三 facet 随分区一并清除（重新加载从干净态起步）', async () => {
-    const store = useSubagentStore()
-    // oversize 标志置位 + loadError 残留
-    store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-keep' })])
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: true })
-    await store.loadSubagents('session-1')
-    expect(store.oversizeOf('session-1')).toBe(true)
+  it('loading/error 两 facet 随分区一并清除（重新加载从干净态起步）', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const store = useSubagentStore()
+      store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-keep' })])
+      vi.mocked(sessionApi.getSubagents).mockRejectedValue(new Error('stale-err'))
+      await store.loadSubagents('session-1')
+      expect(store.loadErrorOf('session-1')).toBe('stale-err')
 
-    store.clearSession('session-1')
+      store.clearSession('session-1')
 
-    // 三 facet 全清（残留 oversize 会让重开后面板误显降级提示）
-    expect(store.oversizeOf('session-1')).toBe(false)
-    expect(store.loadErrorOf('session-1')).toBeNull()
-    expect(store.isLoadingOf('session-1')).toBe(false)
+      expect(store.loadErrorOf('session-1')).toBeNull()
+      expect(store.isLoadingOf('session-1')).toBe(false)
 
-    // 清除后重新加载：正常覆盖路径不受残留状态影响
-    vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [makeRecord({ subagentId: 'bg-new' })], oversize: false })
-    await store.loadSubagents('session-1')
-    expect(store.getRecordsBySession('session-1')[0].subagentId).toBe('bg-new')
-    expect(store.oversizeOf('session-1')).toBe(false)
+      vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [makeRecord({ subagentId: 'bg-new' })] })
+      await store.loadSubagents('session-1')
+      expect(store.getRecordsBySession('session-1')[0].subagentId).toBe('bg-new')
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })
 
@@ -717,7 +693,7 @@ describe('subagent store — split 双 session 加载态隔离（P2-3 回归锁�
   it('pane A 失败置 loadError 不影响 pane B 的错误/加载态（per-session 分区）', async () => {
     vi.mocked(sessionApi.getSubagents)
       .mockRejectedValueOnce(new Error('pane-a rpc down')) // sid-a 失败
-      .mockResolvedValueOnce({ subagents: [makeRecord()], oversize: false }) // sid-b 成功
+      .mockResolvedValueOnce({ subagents: [makeRecord()] }) // sid-b 成功
 
     const store = useSubagentStore()
     await store.loadSubagents('sid-a')
@@ -734,8 +710,8 @@ describe('subagent store — split 双 session 加载态隔离（P2-3 回归锁�
   it('load 在途时另一 session 的读取不受影响（isIdle 分区读取）', async () => {
     let releaseB: (() => void) | undefined
     vi.mocked(sessionApi.getSubagents)
-      .mockResolvedValueOnce({ subagents: [makeRecord()], oversize: false })
-      .mockImplementationOnce(() => new Promise((resolve) => { releaseB = () => resolve({ subagents: [makeRecord()], oversize: false }) }))
+      .mockResolvedValueOnce({ subagents: [makeRecord()] })
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseB = () => resolve({ subagents: [makeRecord()] }) }))
 
     const store = useSubagentStore()
     const pA = store.loadSubagents('sid-a') // 立即完成

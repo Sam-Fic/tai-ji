@@ -8,7 +8,7 @@
   <a href="README.md">简体中文</a> ｜ <a href="README_EN.md">English</a> ｜ <a href="https://github.com/zhushanwen321/tai-ji/releases">下载安装</a>
 </p>
 
-太极是一个 AI Agent 桌面工作台（macOS / Windows / Linux）。它把多个 AI 会话放进同一个窗口，你可以同时推进多个任务，实时看到 AI 的思考、文件编辑和命令执行过程，随时分叉重试。基于 [pi](https://github.com/badlogic/pi-mono) agent 内核，内置 21 个扩展（17 个通用扩展随应用打包，4 个为 TaiJi 集成专用），支持接入各类模型服务。
+太极是一个 AI Agent 桌面工作台（macOS / Windows / Linux）。它把多个 AI 会话放进同一个窗口，你可以同时推进多个任务，实时看到 AI 的思考、文件编辑和命令执行过程，随时分叉重试。基于 [pi](https://github.com/badlogic/pi-mono) agent 内核，内置 10 个扩展（8 个通用扩展随应用打包，2 个为 TaiJi 集成专用），支持接入各类模型服务。
 
 <p align="center">
   <img src="docs/assets/screenshot/screenshot.png" alt="太极 TaiJi 主界面：侧栏多会话管理与 Agent 对话流，思考、工具调用、文件编辑实时可见" width="900" />
@@ -20,7 +20,7 @@
 
 ## 快速开始
 
-当前最新版本：**v0.13.21**（[查看全部版本](https://github.com/zhushanwen321/tai-ji/releases)）。安装后 app 内会自动检测新版本，提示一键升级。
+当前最新版本：**v0.13.22**（[查看全部版本](https://github.com/zhushanwen321/tai-ji/releases)）。安装后 app 内会自动检测新版本，提示一键升级。
 
 <!-- INSTALL:BEGIN -->
 <!-- 本区块内的版本号由 .agents/skills/merge/scripts/update-readme-install.mjs 在每次正式发布后自动替换；区块外仅上方「当前最新版本」行会同步更新，其余内容不会被打扰。 -->
@@ -33,7 +33,7 @@
 
 ```bash
 # 国内网络（GitCode 镜像）
-curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/install.sh | bash
+curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/install.sh | bash
 
 # 其他地区（GitHub）
 curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/install.sh | bash -s -- --mirror github
@@ -43,7 +43,7 @@ curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/inst
 
 ```powershell
 # 国内网络（GitCode 镜像）
-Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/install.ps1" -OutFile install.ps1 -UseBasicParsing
+Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/install.ps1" -OutFile install.ps1 -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File install.ps1
 
 # 其他地区（GitHub）
@@ -53,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Mirror github
 
 说明：
 
-- 两组命令装的都是最新正式版。脚本运行时自行查询最新版本号，地址里的 `v0.13.21` 只是脚本自身的下载位置。
+- 两组命令装的都是最新正式版。脚本运行时自行查询最新版本号，地址里的 `v0.13.22` 只是脚本自身的下载位置。
 - Windows 的命令先把脚本存成当前目录的 `install.ps1` 再运行，装完可以删除。
 - macOS 上如果 TaiJi 正在运行，安装前会先问是否退出它，因为退出会打断其中正在运行的会话。
 - 脚本支持指定版本（`--version` / `-Version`）和下载源（`--mirror` / `-Mirror`），完整参数见仓库根目录的 `install.sh`、`install.ps1`。
@@ -67,22 +67,22 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Mirror github
 
 **macOS（Apple Silicon）**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **macOS（Intel）**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **Linux**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
 ```
 
 **Windows（PowerShell）**
 ```powershell
-Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
+Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
 ```
 
 </details>
@@ -94,22 +94,22 @@ Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download
 
 **macOS（Apple Silicon）**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **macOS（Intel）**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **Linux**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
 ```
 
 **Windows（PowerShell）**
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.21/TaiJi-0.13.21-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
+Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.22/TaiJi-0.13.22-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
 ```
 
 </details>
@@ -143,8 +143,8 @@ Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/downloa
 ### 工作台集成
 侧栏文件树（大目录流畅 + git 标记）、抽屉终端（每会话独立现场）、Git/worktree 管理、内置浏览器面板。
 
-### 21 个内置扩展
-Agent 能力通过 pi 扩展机制实现，涵盖权限控制、定时任务、上下文压缩、结构化输出等。21 个扩展随应用打包（17 个通用扩展 + 4 个 TaiJi 集成专用），18 个通用扩展均可脱离 taiji 独立使用（其中 5 个包的低频工具标记 `exposure: "deferred"`，依赖 pi 内置 `tool_search` 按需激活——独立 pi 使用需在 `settings.json` 加 `"defaultTools": ["+tool_search"]`，详见各包 README），详见[扩展开发指南](docs/extensions/development-guide.md)。
+### 10 个内置扩展
+Agent 能力通过 pi 扩展机制实现，涵盖权限控制、定时任务、上下文压缩、结构化输出等。10 个扩展随应用打包（8 个通用扩展 + 2 个 TaiJi 集成专用），8 个通用扩展可脱离 taiji 独立使用（部分包的低频工具标记 `exposure: "deferred"`，依赖 pi 内置 `tool_search` 按需激活——独立 pi 使用需在 `settings.json` 加 `"defaultTools": ["+tool_search"]`，详见各包 README），详见[扩展开发指南](docs/extensions/development-guide.md)。
 
 ---
 
@@ -185,32 +185,22 @@ Agent 能力通过 pi 扩展机制实现，涵盖权限控制、定时任务、�
 
 ## 扩展生态
 
-taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](extensions/)（22 个扩展包 + `shared/` 共享库，合计 29 个 `@zhushanwen/pi-*` 包），其中 21 个随应用打包（17 个通用扩展 + 4 个 TaiJi 集成专用，以 `packages/shared/src/mandatory-extensions.json` 清单为准）。
+taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](extensions/)（10 个扩展包 + `shared/` 共享库 1 个，合计 11 个 `@zhushanwen/pi-*` 包），其中 10 个随应用打包（8 个通用扩展 + 2 个 TaiJi 集成专用，以 `packages/shared/src/mandatory-extensions.json` 清单为准）。
 
-以下 18 个扩展可脱离 taiji 独立使用（全部经 npm 发布，也可 `--extension` 直接加载）。注意：5 个包的低频工具标记 `exposure: "deferred"`（subagent-workflow / session-manager 除 create_managed_session 外的七件 / session-reader / rename-session / base-tool-enhance），需 pi 内置 `tool_search` 按需激活——独立 pi 使用在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀保留默认工具集），否则这些工具对模型不可见，激活说明见各包 README 的「工具激活」节：
+以下 8 个扩展可脱离 taiji 独立使用（全部经 npm 发布，也可 `--extension` 直接加载）。注意：部分包的低频工具标记 `exposure: "deferred"`（subagent-workflow / pi-session / pi-base-tools / pi-canvas / pi-host-bridge），需 pi 内置 `tool_search` 按需激活——独立 pi 使用在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀保留默认工具集），否则这些工具对模型不可见，激活说明见各包 README 的「工具激活」节：
 
 | 扩展 | 用途 |
 |------|------|
 | [`pi-subagent-workflow`](extensions/universal/subagent-workflow/README.md) | 统一 subagent 执行 + 多 agent workflow 编排 |
-| [`pi-goal`](extensions/universal/goal/README.md) | `/goal` 持久目标驱动自治循环 |
-| [`pi-todo`](extensions/universal/todo/README.md) | AI 驱动的 todo 列表 |
-| [`pi-ask-user`](extensions/universal/ask-user/README.md) | 结构化多问题输入 |
-| [`pi-permission`](extensions/universal/permission/README.md) | 四档权限模式 + 三层判定管道 |
-| [`pi-scheduler`](extensions/universal/scheduler/README.md) | 定时任务调度（cron / interval） |
-| [`pi-session-reader`](extensions/universal/session-reader/README.md) | 读取 / 查询 session 历史 |
-| [`pi-session-manager`](extensions/universal/session-manager/README.md) | Agent 托管子会话 |
-| [`pi-rename-session`](extensions/universal/rename-session/README.md) | 自动生成会话标题 |
+| [`pi-goal`](extensions/universal/goal/README.md) | `/goal` 持久目标驱动自治循环 + plan 模式 + todo 列表 + 定时调度（W3 合包） |
+| [`pi-permission`](extensions/universal/permission/README.md) | 四档权限模式 + 三层判定管道 + 结构化多问题输入（ask_user，W7 合包） |
+| [`pi-session`](extensions/universal/session/README.md) | 跨 harness 读取 / 查询 session 历史 + Agent 托管子会话 + 自动生成会话标题（W5 合包） |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent 自决上下文压缩 |
-| [`pi-structured-output`](extensions/universal/structured-output/README.md) | 结构化输出（JSON Schema） |
-| [`pi-pending-notifications`](extensions/universal/pending-notifications/README.md) | 跨扩展异步操作管理 |
-| [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | bash 工具增强 |
-| [`pi-plan`](extensions/universal/plan/README.md) | 轻量 plan 模式 |
-| [`pi-cache-probe`](extensions/universal/cache-probe/README.md) | 缓存前缀指纹采集 |
-| [`pi-provider-live-sync`](extensions/universal/provider-live-sync/README.md) | Provider 配置实时同步 |
-| [`pi-network-proxy`](extensions/universal/network-proxy/README.md) | LLM 网络代理（按域名分流 + 请求计数） |
-| [`pi-retry-rules`](extensions/universal/retry-rules/README.md) | LLM 可重试错误规则（provider 限流类错误自动重试） |
+| [`pi-base-tools`](extensions/universal/base-tools/README.md) | bash 工具增强（前台空闲转后台 + 后台任务管理 + 工具报错审计）+ 结构化输出（JSON Schema；daily 变体 + workflow 门禁变体）（W7 合包） |
+| [`pi-notify`](extensions/universal/notify/README.md) | 异步债权账本 + 统一投递端口（pending_notifications / collect_results + delivery-port） |
+| [`pi-provider`](extensions/universal/provider/README.md) | Provider 运行时：模型聚合路由 + 额度守望 + 配置实时同步 + LLM 网络代理 + 可重试错误规则（W6 合包） |
 
-其余 4 个（`canvas` / `host-internals` / `system-prompt` / `system-prompt-trace`，npm 包名带 `pi-` 前缀）为 taiji 集成专用，源码在 `extensions/taiji/` 下。扩展开发见 [docs/extensions/development-guide.md](docs/extensions/development-guide.md)。
+其余 2 个（`canvas` / `host-bridge`；均为 taiji 集成专用，源码在 `extensions/taiji/` 下）。扩展开发见 [docs/extensions/development-guide.md](docs/extensions/development-guide.md)。
 
 ---
 

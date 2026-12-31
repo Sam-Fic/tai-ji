@@ -96,6 +96,7 @@ const mockMainWindow = {
 }
 
 import { registerUpdateHandlers } from '../gateway/update-handlers.js'
+import { PiPrefetchError } from '../update/pi-prefetch.js'
 import type { IReleaseChecker } from '../interfaces.js'
 
 /**
@@ -303,144 +304,6 @@ describe('S#9 update-handlers: settings & pending IPC', () => {
   })
 })
 
-// ── S#7：preloadUpdateSilently + update:check 编排 ──────────────────
-describe('S#7 update-handlers: preload orchestration in update:check', () => {
-  /**
-   * 注册 handler：注入 mockChecker（返回 FIXTURE）+ orchestrator。
-   * preDownload 默认 false，由调用方经 settingsMocks 控制开关。
-   */
-  function register(orch: MockOrchestrator): void {
-    const checkForLatestRelease = vi.fn(async (): Promise<LatestReleaseInfo | null> => FIXTURE)
-    // fetchReleaseByTag 为 u-foundation 补的接口必需方法：handler 编排（本文件覆盖范围）不
-    // 消费它（消费方是 orchestrator 下载降级，u-download-failover），桩空实现满足接口形状
-    const mockChecker: IReleaseChecker = {
-      checkForLatestRelease,
-      fetchReleaseByTag: vi.fn(async () => null),
-    }
-    registerUpdateHandlers({
-      releaseChecker: mockChecker,
-      updateOrchestrator: orch,
-      getMainWindow: () => mockMainWindow as never,
-    } as never)
-  }
-
-  it('preDownload=true → check 后：pending 标志已写 + downloadUpdate 异步触发 + 写 preloaded 元信息', async () => {
-    const orch = mockOrchestrator()
-    settingsMocks.getUpdateSettings.mockReturnValue({ preDownload: true })
-    register(orch)
-
-    const handler = handlers.get('update:check')!
-    const result = await handler({}, { force: true })
-
-    // 返回 fixture
-    expect(result).toEqual({ info: FIXTURE, rateLimited: false })
-    // 功能 1：pending 标志已写
-    expect(pendingMocks.writePendingUpdate).toHaveBeenCalledTimes(1)
-    expect(pendingMocks.writePendingUpdate).toHaveBeenCalledWith(FIXTURE)
-
-    // 预下载开关开 → 后台 downloadUpdate 异步触发（不阻塞 check 响应）。
-    // 预下载是 fire-and-forget promise，需 await 一轮微任务让 preloadUpdateSilently 跑完。
-    await vi.waitFor(() => {
-      expect(orch.downloadUpdate).toHaveBeenCalledTimes(1)
-    }, { interval: 1 })
-    expect(orch.downloadUpdate).toHaveBeenCalledWith(FIXTURE)
-    // 下载成功 → 写 preloaded-update.json（供 update:download 快路径命中）
-    expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalledTimes(1)
-    const [releaseArg, filePathArg] = preloadedMocks.writePreloadedUpdate.mock.calls[0]
-    expect(releaseArg).toBe(FIXTURE)
-    expect(filePathArg).toBe('/tmp/preloaded.zip')
-    // 快路径不调 installUpdate（预下载只下载不替换）
-    expect(orch.installUpdate).not.toHaveBeenCalled()
-  })
-
-  it('preDownload=false → check 后写 pending 标志，但 downloadUpdate 不被触发', async () => {
-    const orch = mockOrchestrator()
-    settingsMocks.getUpdateSettings.mockReturnValue({ preDownload: false })
-    register(orch)
-
-    const handler = handlers.get('update:check')!
-    await handler({}, {})
-
-    // 功能 1 的 pending 标志照写（与预下载开关无关）
-    expect(pendingMocks.writePendingUpdate).toHaveBeenCalledTimes(1)
-    // 预下载开关关 → 不触发后台下载
-    expect(orch.downloadUpdate).not.toHaveBeenCalled()
-    expect(preloadedMocks.writePreloadedUpdate).not.toHaveBeenCalled()
-  })
-
-  it('updateOrchestrator 未注入（dev/check-only）→ 跳过预下载，不抛错', async () => {
-    // S#11：preDownload 编排引用 deps.updateOrchestrator，未注入时安全跳过（perform 会另行报错）
-    settingsMocks.getUpdateSettings.mockReturnValue({ preDownload: true })
-    const checkForLatestRelease = vi.fn(async (): Promise<LatestReleaseInfo | null> => FIXTURE)
-    registerUpdateHandlers({
-      releaseChecker: { checkForLatestRelease } as never,
-    } as never)
-
-    const handler = handlers.get('update:check')!
-    const result = await handler({}, {})
-
-    expect(result).toEqual({ info: FIXTURE, rateLimited: false })
-    expect(pendingMocks.writePendingUpdate).toHaveBeenCalledTimes(1)
-    // 无 orchestrator → 不触发预下载（不抛 TypeError）
-    await Promise.resolve() // 让微任务跑一轮
-    expect(preloadedMocks.writePreloadedUpdate).not.toHaveBeenCalled()
-  })
-
-  it('preDownloading=true（已在预下载）→ 不重复触发 downloadUpdate（互斥）', async () => {
-    // 用 gate 让首次 downloadUpdate 挂起（preDownloading 标志持续为 true）
-    let releaseGate: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      releaseGate = resolve
-    })
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => {
-        await gate // 阻塞直到 releaseGate
-        return { filePath: '/tmp/preloaded.zip' }
-      }),
-    })
-    settingsMocks.getUpdateSettings.mockReturnValue({ preDownload: true })
-    register(orch)
-
-    const handler = handlers.get('update:check')!
-
-    // 第一次 check：触发预下载，downloadUpdate 挂起在 gate 上（preDownloading=true）
-    await handler({}, {})
-    await vi.waitFor(() => expect(orch.downloadUpdate).toHaveBeenCalledTimes(1), { interval: 1 })
-
-    // 第二次 check：preDownloading 仍为 true（首次未完成）→ 不重复触发 downloadUpdate
-    await handler({}, {})
-    // 仍是 1 次（互斥生效）
-    expect(orch.downloadUpdate).toHaveBeenCalledTimes(1)
-
-    // 释放首次预下载，让其正常结束（finally 重置 preDownloading），避免污染后续用例
-    releaseGate()
-    await vi.waitFor(() => expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalled(), { interval: 1 })
-  })
-
-  it('preDownload=true 但 downloadUpdate 抛错 → 静默 warn，不 reject check 响应', async () => {
-    // 预下载失败应静默放弃（功能 2 决策），不抛给 check 调用方
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => {
-        throw new Error('network down')
-      }),
-    })
-    settingsMocks.getUpdateSettings.mockReturnValue({ preDownload: true })
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    register(orch)
-
-    const handler = handlers.get('update:check')!
-    // check 响应正常返回 fixture（预下载失败不影响 check 结果）
-    const result = await handler({}, {})
-    expect(result).toEqual({ info: FIXTURE, rateLimited: false })
-
-    // 预下载失败 → warn + 不写 preloaded 元信息
-    await vi.waitFor(() => expect(orch.downloadUpdate).toHaveBeenCalledTimes(1), { interval: 1 })
-    expect(preloadedMocks.writePreloadedUpdate).not.toHaveBeenCalled()
-    expect(warnSpy).toHaveBeenCalled()
-    warnSpy.mockRestore()
-  })
-})
-
 // ── T4：拆分后的 update:download / update:install / update:getPreloaded ─────
 describe('T4 update-handlers: update:download / update:install / update:getPreloaded', () => {
   beforeEach(() => {
@@ -457,197 +320,6 @@ describe('T4 update-handlers: update:download / update:install / update:getPrelo
       getMainWindow: () => mockMainWindow as never,
     } as never)
   }
-
-  // ── update:download 成功路径 ───────────────────────────────
-  it('update:download：无预下载产物 → resolveByVersion 权威解析 + downloadUpdate + 写 preloaded', async () => {
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => ({ filePath: '/tmp/dl.zip' })),
-    })
-    register(orch)
-
-    const handler = handlers.get('update:download')!
-    // u3a 新契约：renderer 只传意图（version），不传 release 数据
-    const result = await handler({}, { version: '0.9.0' })
-
-    expect(result).toEqual({ downloaded: true })
-    // resolveByVersion 被调：version + currentVersion（app.getVersion = 0.8.14）
-    expect(orch.resolveByVersion).toHaveBeenCalledTimes(1)
-    expect(orch.resolveByVersion.mock.calls[0][0]).toBe('0.9.0')
-    expect(orch.resolveByVersion.mock.calls[0][1]).toMatchObject({ currentVersion: '0.8.14' })
-    // downloadUpdate 用的是 main 权威解析出的 release（非 renderer 传入）
-    expect(orch.downloadUpdate).toHaveBeenCalledTimes(1)
-    expect(orch.downloadUpdate.mock.calls[0][0]).toBe(FIXTURE)
-    // 写 preloaded 元信息（供 update:install 读）
-    expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalledTimes(1)
-    expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalledWith(FIXTURE, '/tmp/dl.zip')
-  })
-
-  // ── update:download 快路径（已有预下载产物）─────────────────
-  it('update:download：已有有效预下载产物 → resolveByVersion 后跳过 downloadUpdate', async () => {
-    preloadedMocks.readPreloadedUpdate.mockResolvedValue('/tmp/preloaded.zip')
-    const orch = mockOrchestrator()
-    register(orch)
-
-    const handler = handlers.get('update:download')!
-    const result = await handler({}, { version: '0.9.0' })
-
-    expect(result).toEqual({ downloaded: true })
-    // 解析照走（权威 latest 判定），但快路径不调 downloadUpdate（已有产物）
-    expect(orch.resolveByVersion).toHaveBeenCalledTimes(1)
-    expect(orch.downloadUpdate).not.toHaveBeenCalled()
-    // 也不重复写 preloaded（已有产物）
-    expect(preloadedMocks.writePreloadedUpdate).not.toHaveBeenCalled()
-  })
-
-  // ── update:download inFlight-await（后台预下载进行中）─────────
-  it('update:download：后台预下载进行中 → await preDownloadPromise 后再判断', async () => {
-    // 用 gate 模拟后台预下载挂起
-    let releaseGate: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      releaseGate = resolve
-    })
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => {
-        await gate
-        return { filePath: '/tmp/bg.zip' }
-      }),
-    })
-    settingsMocks.getUpdateSettings.mockReturnValue({ preDownload: true })
-    const checkForLatestRelease = vi.fn(async (): Promise<LatestReleaseInfo | null> => FIXTURE)
-    registerUpdateHandlers({
-      releaseChecker: { checkForLatestRelease } as never,
-      updateOrchestrator: orch,
-      getMainWindow: () => mockMainWindow as never,
-    } as never)
-
-    // 触发 update:check 启动后台预下载（挂起在 gate）
-    const checkHandler = handlers.get('update:check')!
-    await checkHandler({}, { force: true })
-    await vi.waitFor(() => expect(orch.downloadUpdate).toHaveBeenCalledTimes(1), { interval: 1 })
-
-    // 此时后台预下载挂起中，preDownloadPromise 非 null
-    // readPreloadedUpdate 返回 null（产物未写）
-    preloadedMocks.readPreloadedUpdate.mockResolvedValue(null)
-
-    // update:download 会先 await preDownloadPromise（后台预下载）
-    const downloadHandler = handlers.get('update:download')!
-    const downloadPromise = downloadHandler({}, { version: '0.9.0' })
-    await Promise.resolve() // 让事件循环跑一轮
-
-    // 释放后台预下载 → downloadPromise 继续
-    releaseGate()
-    await vi.waitFor(() => expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalled(), { interval: 1 })
-
-    // 后台预下载完成后 readPreloadedUpdate 应命中（模拟后台写入了产物）
-    preloadedMocks.readPreloadedUpdate.mockResolvedValue('/tmp/bg.zip')
-    const result = await downloadPromise
-    expect(result).toEqual({ downloaded: true })
-  })
-
-  // ── update:download 推进度事件 ──────────────────────────────
-  it('update:download：downloadUpdate onProgress → 推 update:progress 事件（stage=downloading）', async () => {
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async (_release, onProgress) => {
-        onProgress?.(50)
-        return { filePath: '/tmp/dl.zip' }
-      }),
-    })
-    register(orch)
-
-    const handler = handlers.get('update:download')!
-    await handler({}, { version: '0.9.0' })
-
-    // downloadUpdate 的 onProgress 被传入了
-    expect(orch.downloadUpdate.mock.calls[0][1]).toBeTypeOf('function')
- // 进度被转发为 update:progress 事件（stage=downloading）
-    expect(sendSpy).toHaveBeenCalledWith('update:progress', { stage: 'downloading', percent: 50 })
-  })
-
-  // ── update:download 失败 → 推 update:error ──────────────────
-  it('update:download：downloadUpdate 抛 UpdateError → 推 update:error + throw 可序列化对象', async () => {
-    const { UpdateError } = await import('../update/types.js')
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => {
-        throw new UpdateError('network timeout', 'downloading', 'UPDATE_NETWORK_TIMEOUT')
-      }),
-    })
-    register(orch)
-
-    const handler = handlers.get('update:download')!
-    // reject 抛出可序列化对象（非 Error，避免结构化克隆失败）
-    await expect(handler({}, { version: '0.9.0' })).rejects.toMatchObject({
-      stage: 'downloading',
-    })
-    // 推 update:error 事件
-    expect(sendSpy).toHaveBeenCalledWith('update:error', expect.objectContaining({
-      stage: 'downloading',
-    }))
-    // download 失败不清 preloaded
-    expect(preloadedMocks.clearPreloadedUpdate).not.toHaveBeenCalled()
-  })
-
-  // ── UPDATE_NETWORK_TIMEOUT 用户文案成因分流（design-code-sync F1）──────────
-  it('update:download：curl connect-timeout 形态 → 用户文案分流为连接超时（不误标停滞）', async () => {
-    const { UpdateError } = await import('../update/types.js')
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => {
-        // mapCurlExitToError connect 档产出的英文诊断串形态
-        throw new UpdateError('curl connection timeout (no connection within 10s, exit 28)', 'downloading', 'UPDATE_NETWORK_TIMEOUT')
-      }),
-    })
-    register(orch)
-
-    const handler = handlers.get('update:download')!
-    await expect(handler({}, { version: '0.9.0' })).rejects.toMatchObject({
-      stage: 'downloading',
-      message: '连接超时（10 秒未建立连接）',
-      suggestion: '请检查网络连接或代理设置后重试',
-    })
-    expect(sendSpy).toHaveBeenCalledWith('update:error', expect.objectContaining({
-      errorCode: 'UPDATE_NETWORK_TIMEOUT',
-      message: '连接超时（10 秒未建立连接）',
-    }))
-  })
-
-  it('update:download：stalled 诊断形态（curl --speed-time 档）→ 用户文案落映射表超时 + 断点续传指引（不被 connect 话术覆盖）', async () => {
-    const { UpdateError } = await import('../update/types.js')
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => {
-        // curl --speed-time 档的英文诊断串形态（curl 引擎停滞检测保留——进程参数不在删除范围）
-        throw new UpdateError('curl download stalled (no data for 30s, exit 28)', 'downloading', 'UPDATE_NETWORK_TIMEOUT')
-      }),
-    })
-    register(orch)
-
-    const handler = handlers.get('update:download')!
-    await expect(handler({}, { version: '0.9.0' })).rejects.toMatchObject({
-      stage: 'downloading',
-      message: '下载超时已中断',
-      suggestion: expect.stringContaining('断点续传'),
-    })
-    expect(sendSpy).toHaveBeenCalledWith('update:error', expect.objectContaining({
-      errorCode: 'UPDATE_NETWORK_TIMEOUT',
-      message: '下载超时已中断',
-    }))
-  })
-
-  it('update:download：泛化 timeout 形态（testProxy 探测类）→ 中性超时话术（无下载语境不给续传指引）', async () => {
-    const { UpdateError } = await import('../update/types.js')
-    const orch = mockOrchestrator({
-      downloadUpdate: vi.fn(async () => {
-        // classifyNetError 对 AbortError 的泛化形态（无 stalled/connection timeout 特征）
-        throw new UpdateError('timeout (aborted)', 'downloading', 'UPDATE_NETWORK_TIMEOUT')
-      }),
-    })
-    register(orch)
-
-    const handler = handlers.get('update:download')!
-    await expect(handler({}, { version: '0.9.0' })).rejects.toMatchObject({
-      stage: 'downloading',
-      message: '连接或响应超时',
-      suggestion: '请检查网络连接是否稳定，或尝试配置代理服务器',
-    })
-  })
 
   // ── update:install 成功路径（从 preloaded 读）─────────────────
   it('update:install：从 readPreloadedUpdateRaw 读 release+filePath → installUpdate 用 preloaded release', async () => {
@@ -697,6 +369,21 @@ describe('T4 update-handlers: update:download / update:install / update:getPrelo
     await expect(handler({}, {})).rejects.toThrow(/spawn failed/)
     // install 失败 → 清 preloaded 标志
     expect(preloadedMocks.clearPreloadedUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('update:install：PiPrefetchError → 保留 preloaded（零下载恢复路径在位）', async () => {
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({ release: FIXTURE, filePath: '/tmp/pre.zip' })
+    register(
+      mockOrchestrator({
+        installUpdate: vi.fn(async () => {
+          throw new PiPrefetchError('9.9.9', 'pi download failed')
+        }),
+      }),
+    )
+
+    const handler = handlers.get('update:install')!
+    await expect(handler({}, {})).rejects.toMatchObject({ message: expect.stringContaining('pi download failed') })
+    expect(preloadedMocks.clearPreloadedUpdate).not.toHaveBeenCalled()
   })
 
   // ── update:install 推进度事件 ──────────────────────────────

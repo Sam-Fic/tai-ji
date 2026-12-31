@@ -9,114 +9,21 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentOutcome } from "@zhushanwen/subagent-engine-sdk";
-
 import { ModelConfigService } from "../assembly/model-config-service.ts";
-import type { EnginePort, EngineRunContext, EngineRunResult } from "../engine/port.ts";
-import {
-  resolveWorkflowWindowEnginePort,
-  resetWorkflowWindowEngineStatesForTest,
-  setWorkflowWindowEngineGateway,
-  workflowWindowEngineState,
-} from "../engine/routing.ts";
-import type { EngineCapabilities, ProbeReport, SessionView } from "../engine/types.ts";
 import { SubagentService } from "../subagent-service.ts";
+import type { PiRunnerPort } from "../pi/port.ts";
+import type { SpawnRunParams, SpawnRunResult } from "../pi/runner/spawn-runner.ts";
+import {
+  _resetCoreSpawnedChildrenMirrorForTest,
+  hasLiveProcessHandleCore,
+  registerSpawnedChildForRecord,
+} from "../pi/process/spawned-children.ts";
+import { makeDispatchPendingHarness } from "./helpers/workflow-dispatch-pending-harness.ts";
+import type { ChildProcess } from "node:child_process";
 
-function fakeCapabilities(): EngineCapabilities {
-  return {
-    schemaEnforcement: "native",
-    steer: "unsupported",
-    conversation: "native",
-    personaInjection: "flag",
-    eventGranularity: "stream",
-    sandbox: "emulated",
-    sessionRead: "full",
-    resume: "native",
-    interrupt: "kill-only",
-    permissionMode: "native",
-    maxTurns: true,
-  };
-}
-
-class FakeWindowPort implements EnginePort {
-  readonly id: string;
-  disposed = 0;
-  constructor(id: string) {
-    this.id = id;
-  }
-  capabilities(): EngineCapabilities {
-    return fakeCapabilities();
-  }
-  async probe(): Promise<ProbeReport> {
-    return { ok: true, engineVersion: "fake-1", checks: [{ name: "invocation", ok: true }] };
-  }
-  run(_task: Parameters<EnginePort["run"]>[0], _ctx: EngineRunContext): Promise<EngineRunResult> {
-    const outcome: AgentOutcome = { content: "", engineId: this.id };
-    return Promise.resolve({
-      handle: { data: { v: 1, engineId: this.id, sessionRef: {}, adapterVersion: "fake" } },
-      outcome,
-    });
-  }
-  async read(_handle: Parameters<EnginePort["read"]>[0]): Promise<SessionView> {
-    return { engineId: this.id, turns: [], source: "outcome-only" };
-  }
-  async dispose(): Promise<void> {
-    this.disposed += 1;
-  }
-}
-
-afterEach(() => {
-  resetWorkflowWindowEngineStatesForTest();
-});
-
-describe("releaseWorkflowRunEngines：run 级窗口释放与 resume 重建", () => {
-  it("建过窗口 port 后释放 → 窗口条目删除且 port.dispose 被调；再次解析重建新窗口与新 port", () => {
-    // 仅作构造参数路径传入，不创建目录不落盘（构造器全晚绑定闭包零 IO）
-    const agentDir = join(tmpdir(), "wf-win-release-virtual");
-    const service = new SubagentService({
-      cwd: agentDir,
-      modelService: new ModelConfigService({ agentDir, cwd: agentDir }),
-    });
-
-    const created: FakeWindowPort[] = [];
-    setWorkflowWindowEngineGateway({
-      processModelOf: () => "per-window",
-      createPort: (engineId) => {
-        const port = new FakeWindowPort(engineId);
-        created.push(port);
-        return port;
-      },
-    });
-
-    const runId = "wf-window-release-1";
-    const engineId = "pw";
-    resolveWorkflowWindowEnginePort(runId, engineId);
-    const firstState = workflowWindowEngineState(runId);
-    expect(created).toHaveLength(1);
-    const first = created[0];
-    expect(firstState.ports.get(engineId)).toBe(first);
-    expect(firstState.instances.get(engineId)).toBeDefined();
-
-    service.releaseWorkflowRunEngines(runId, "interrupted");
-
-    // disposeWorkflowWindowEngineState 先同步 states.delete + ports.clear，再进入 disposeAll 首实例调用
-    expect(first.disposed).toBe(1);
-    expect(firstState.ports.size).toBe(0);
-    expect(firstState.instances.get(engineId)).toBeUndefined();
-    const rebuiltState = workflowWindowEngineState(runId);
-    expect(rebuiltState).not.toBe(firstState);
-    expect(rebuiltState.ports.size).toBe(0);
-
-    // resume 重新解析窗口引擎：经网关 createPort 重建新实例并登记进新窗口 state
-    const second = resolveWorkflowWindowEnginePort(runId, engineId);
-    expect(second).not.toBe(first);
-    expect(created).toHaveLength(2);
-    expect(second).toBe(created[1]);
-    expect(workflowWindowEngineState(runId).ports.get(engineId)).toBe(second);
-    expect(resolveWorkflowWindowEnginePort(runId, engineId)).toBe(second);
-    expect(created).toHaveLength(2);
-  });
-});
+vi.mock("../../workflow/persistence/run-repository.ts", () => ({
+  RunRepository: { writeStepBound: vi.fn(async () => true) },
+}));
 
 describe("clearWorkflowMemberReusePool：run 清理边沿委托 dispatch", () => {
   it("按 runId 调用 workflowDispatch.clearMemberReusePoolForRun", () => {
@@ -129,5 +36,83 @@ describe("clearWorkflowMemberReusePool：run 清理边沿委托 dispatch", () =>
     const spy = vi.spyOn(dispatch, "clearMemberReusePoolForRun").mockImplementation(() => {});
     service.clearWorkflowMemberReusePool("wf-clear-1");
     expect(spy).toHaveBeenCalledWith("wf-clear-1");
+  });
+});
+
+describe("MF-1-11 runnerPort.dispose / run 级收割 / signal 合流", () => {
+  afterEach(() => {
+    _resetCoreSpawnedChildrenMirrorForTest();
+  });
+
+  it("releaseWorkflowRunEngines 调 runnerPort.cancelRun(runId) 收割本 run 残留子进程，不 dispose 整 port", () => {
+    const agentDir = join(tmpdir(), "wf-win-release-cancel-run");
+    const cancelRun = vi.fn(async () => {});
+    const dispose = vi.fn(async () => {});
+    const fakePort = { cancelRun, dispose } as unknown as PiRunnerPort;
+    const service = new SubagentService({
+      cwd: agentDir,
+      modelService: new ModelConfigService({ agentDir, cwd: agentDir }),
+      runnerPort: fakePort,
+    });
+    service.releaseWorkflowRunEngines("wf-run-77", "pending-unregister:interrupted");
+    expect(cancelRun).toHaveBeenCalledWith("wf-run-77");
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it("SubagentService.dispose 调本实例 runnerPort.dispose 且幂等、不提前清子进程镜像、drain 后清 rawStdoutSenders", async () => {
+    const agentDir = join(tmpdir(), "wf-dispose-runner-port");
+    const dispose = vi.fn(async () => {});
+    const fakePort = { dispose } as unknown as PiRunnerPort;
+    const service = new SubagentService({
+      cwd: agentDir,
+      modelService: new ModelConfigService({ agentDir, cwd: agentDir }),
+      runnerPort: fakePort,
+    });
+    service.initSession({
+      pi: { events: { on: () => () => {} }, on: () => () => {} } as never,
+      sessionId: "sess-dispose-test",
+    });
+
+    // 镜像中仍存活的子进程句柄（不经 service 账本）
+    registerSpawnedChildForRecord("sa-mirror-live", { pid: 991234, killed: false } as unknown as ChildProcess);
+    const drain = vi.fn(async () => {});
+    const senders = (service as unknown as { rawStdoutSenders: Map<string, { drain: () => Promise<void> }> }).rawStdoutSenders;
+    senders.set("sa-1", { drain });
+
+    service.dispose();
+    service.dispose();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    // 不提前 markAllSpawnedChildrenDead 清镜像：镜像条目仍在，等真实 close unregister
+    expect(hasLiveProcessHandleCore("sa-mirror-live")).toBe(true);
+    expect(drain).toHaveBeenCalledTimes(1);
+    // drain 落定后缓存表清空
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(senders.size).toBe(0);
+  });
+
+  it("workflow-dispatch：外部 signal 与 record.controller 任一 abort 都终止子进程 run（外部 signal 不旁路 controller）", async () => {
+    for (const abortWhich of ["controller", "external"] as const) {
+      const h = makeDispatchPendingHarness();
+      h.record.controller = new AbortController();
+      const external = new AbortController();
+      const runSpy = vi.spyOn(h.deps.getRunnerPort(), "run").mockImplementation((params: SpawnRunParams) => {
+        return new Promise<SpawnRunResult>((resolve) => {
+          params.signal?.addEventListener("abort", () => {
+            resolve({ content: "done", durationMs: 1, toolCalls: [] } as unknown as SpawnRunResult);
+          }, { once: true });
+        });
+      });
+
+      const pending = h.dispatch.executeWorkflowAgent({ prompt: "research task" }, "wf-sig-run", external.signal);
+      await vi.waitFor(() => expect(runSpy).toHaveBeenCalledTimes(1), { interval: 1 });
+      const passedSignal = runSpy.mock.calls[0]![0].signal;
+      expect(passedSignal?.aborted).toBe(false);
+
+      if (abortWhich === "controller") h.record.controller.abort();
+      else external.abort();
+      expect(passedSignal?.aborted).toBe(true);
+      await expect(pending).resolves.toMatchObject({ subagentId: h.record.id });
+    }
   });
 });

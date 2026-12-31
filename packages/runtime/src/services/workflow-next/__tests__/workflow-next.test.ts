@@ -4,6 +4,28 @@ import { CLIENT_MESSAGE_TYPES, type ClientMessage, type ServerMessage } from '@t
 import type { ModelSelection, WorkflowRunView } from '@taiji/shared/workflow-next'
 import type { WorkflowRun } from '@zhushanwen/subagent-core/workflow'
 import { workflowRunLogPath, workflowRunSpillDir, type WorkflowRunEvent } from '@zhushanwen/subagent-core/workflow'
+// ── workflow 事件契约闭包锁（自 event-contract-closure.test.ts 并簇）──
+type AssertMutuallyAssignable<A, B> = [A] extends [B]
+  ? [B] extends [A]
+    ? true
+    : never
+  : never;
+
+import {
+  type WorkflowEvent as ProtocolWorkflowEvent,
+  type WorkflowEventEnvelope as ProtocolWorkflowEventEnvelope,
+  type WorkflowEventType as ProtocolWorkflowEventType,
+} from '@zhushanwen/extension-protocol/workflow-contract'
+import {
+  type WorkflowEventEnvelope as CoreWorkflowEventEnvelope,
+  type WorkflowRunEvent as CoreWorkflowRunEvent,
+} from '@zhushanwen/subagent-core/workflow'
+import {
+  type WorkflowEvent as SharedWorkflowEvent,
+  type WorkflowEventEnvelope as SharedWorkflowEventEnvelope,
+  type WorkflowEventType as SharedWorkflowEventType,
+} from '@taiji/shared/workflow-next'
+
 import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
 import type { WebSocket as WsType } from 'ws'
 import * as sessionApi from '@taiji/core/transport/api/domains/session'
@@ -910,3 +932,98 @@ describe('共享协议面对齐（protocol / core api / core mock 三方一致�
     await expect(mockSessionApi.workflowAction(SESSION, 'setModel', RUN_ID_A, { provider: 'p1', modelId: 'm1' })).resolves.toBeUndefined()
   })
 })
+
+// ======================================================================
+// ← C1 Host Bridge 直发路径（bridge READY 直调，未 READY 回退旧链）
+// ======================================================================
+
+describe('workflow.control bridge 直发路径', () => {
+  const RUN_OK = 'wf-11111111-1111-4111-8111-111111111111'
+
+  function bridgedClient(): { getCommands: () => Promise<Array<{ name: string }>>; prompt: (text: string) => Promise<unknown> } {
+    const prompt = vi.fn(() => Promise.resolve('handled'))
+    return { getCommands: async () => [{ name: 'workflows' }], prompt: prompt as (text: string) => Promise<unknown> }
+  }
+
+  it('bridge READY → 直发 workflow.control 且不走 prompt / 回执文件', async () => {
+    const callPiBridge = vi.fn(async () => ({ ok: true as const, value: { runs: [] } }))
+    const client = bridgedClient()
+    const control = makeControl({ getClient: () => client, callPiBridge })
+    await expect(control.action(SESSION, 'stop', RUN_OK)).resolves.toEqual({ ok: true })
+    expect(callPiBridge).toHaveBeenCalledWith(SESSION, 'workflow.control', { action: 'stop', runId: RUN_OK })
+    expect(client.prompt).not.toHaveBeenCalled()
+  })
+
+  it('setModel 经 bridge 携带 provider/modelId 归一串', async () => {
+    const callPiBridge = vi.fn(async () => ({ ok: true as const, value: null }))
+    const control = makeControl({
+      getClient: () => bridgedClient(),
+      callPiBridge,
+    })
+    await expect(
+      control.action(SESSION, 'setModel', RUN_OK, { provider: 'p1', modelId: 'm1', thinkingLevel: 'high' }),
+    ).resolves.toEqual({ ok: true })
+    expect(callPiBridge).toHaveBeenCalledWith(SESSION, 'workflow.control', {
+      action: 'setModel',
+      runId: RUN_OK,
+      model: 'p1/m1',
+      thinkingLevel: 'high',
+    })
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧 prompt+回执链（仅未发帧前）', async () => {
+    const replyIo: WorkflowNextActionReplyIo = {
+      ensureRepliesDir: vi.fn(),
+      readReplyText: () => JSON.stringify({ ok: true }),
+      unlinkReply: () => {},
+    }
+    const callPiBridge = vi.fn(async () => ({ ok: false as const }))
+    const client = bridgedClient()
+    const control = new WorkflowNextControl({ getClient: () => client, replyIo, callPiBridge, createRequestId: () => 'req-bridge-fallback-1234' })
+    await expect(control.action(SESSION, 'stop', RUN_OK)).resolves.toEqual({ ok: true })
+    expect(callPiBridge).toHaveBeenCalledTimes(1)
+    expect(client.prompt).toHaveBeenCalledWith(`/workflows stop ${RUN_OK} --__req req-bridge-fallback-1234`)
+  })
+
+  it('bridge 已发帧后的明确失败原样上抛（不回退双发）', async () => {
+    const callPiBridge = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: workflow.control'), { code: 'method_unavailable' })
+    })
+    const client = bridgedClient()
+    const control = makeControl({ getClient: () => client, callPiBridge })
+    await expect(control.action(SESSION, 'stop', RUN_OK)).rejects.toMatchObject({ code: 'method_unavailable' })
+    expect(client.prompt).not.toHaveBeenCalled()
+  })
+})
+
+// workflow 事件契约闭包锁（runtime 消费面）。
+//
+// 为什么在 runtime 再锁一次：run-projection 同一文件同时从 `@taiji/shared/workflow-next`
+// （契约转发桶）与 `@zhushanwen/subagent-core/workflow`（core barrel）取 workflow 类型——
+// 两条路径必须解析到同一个判别联合；任一条路径的类型分叉（转发桶重写一份 / core barrel
+// 另导一份）会让投影按一份形状读、按另一份写，运行时无信号。契约形状权威 =
+// `@zhushanwen/extension-protocol/workflow-contract`，core 侧别名 + 转发桶均指向它。
+//
+// 断言必须被 const 锚点消费：type alias 结果为 never 时 tsc 不报错（engine-manifest.test.ts
+
+type _CoreProtocolEvent = AssertMutuallyAssignable<CoreWorkflowRunEvent, ProtocolWorkflowEvent>;
+type _SharedProtocolEvent = AssertMutuallyAssignable<SharedWorkflowEvent, ProtocolWorkflowEvent>;
+type _CoreSharedEvent = AssertMutuallyAssignable<CoreWorkflowRunEvent, SharedWorkflowEvent>;
+type _EnvelopePair = AssertMutuallyAssignable<CoreWorkflowEventEnvelope, ProtocolWorkflowEventEnvelope>;
+type _SharedEnvelope = AssertMutuallyAssignable<SharedWorkflowEventEnvelope, ProtocolWorkflowEventEnvelope>;
+type _EventTypePair = AssertMutuallyAssignable<SharedWorkflowEventType, ProtocolWorkflowEventType>;
+
+const _contractLock: [
+  _CoreProtocolEvent,
+  _SharedProtocolEvent,
+  _CoreSharedEvent,
+  _EnvelopePair,
+  _SharedEnvelope,
+  _EventTypePair,
+] = [true, true, true, true, true, true];
+
+describe('workflow 事件契约闭包（runtime 两条消费路径）', () => {
+  it('编译期互指派锁已消费（never 即编译失败）', () => {
+    expect(_contractLock).toHaveLength(6);
+  });
+});

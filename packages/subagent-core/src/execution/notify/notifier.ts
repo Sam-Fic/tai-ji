@@ -33,7 +33,7 @@ import { getLogger } from "../../core/logger.ts";
 import { assertDetails, SUBAGENT_BG_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 import type { SubagentBgNotifyProducer } from "@zhushanwen/extension-protocol/contracts";
-import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
+import type { FailureCause } from "../pi/types.ts";
 import {
   getNotifyDomainPorts,
   type DeliveryHandle,

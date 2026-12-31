@@ -26,7 +26,7 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import {
 	assessCorruptLines,
 	countUnsettledRecords,

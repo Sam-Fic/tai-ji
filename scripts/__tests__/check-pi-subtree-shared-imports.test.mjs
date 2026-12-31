@@ -72,11 +72,11 @@ describe("check-pi-subtree-shared-imports", () => {
   it("裸根 import '@taiji/shared' → 拦（包边界 + barrel 不导出 paths）", () => {
     const r = run(
       makeTree({
-        "extensions/universal/plan/src/index.ts": 'import { MSG_ID_TAG_BARE_RE } from "@taiji/shared";\n',
+        "extensions/universal/goal/src/plan/index.ts": 'import { MSG_ID_TAG_BARE_RE } from "@taiji/shared";\n',
       }),
     );
     expect(r.code).toBe(1);
-    expect(r.out).toContain("extensions/universal/plan/src/index.ts:1");
+    expect(r.out).toContain("extensions/universal/goal/src/plan/index.ts:1");
     expect(r.out).toContain("@taiji/shared");
   });
 

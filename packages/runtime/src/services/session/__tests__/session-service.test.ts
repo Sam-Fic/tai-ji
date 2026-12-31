@@ -832,3 +832,286 @@ describe('lastViewedAt 查看时间戳：session.switch 处理器记录（入口
   })
 })
 });
+
+// ======================================================================
+// Host Bridge `background.reconcile` 直发路径（C2 命令式控制：maybeTriggerBgReconcile
+// —— getCommands 必经的切回补投触发）。四形态对齐 workflow.control bridge 直发路径
+// describe：直发成功 / 未 READY 回退旧链 / 端口未实装回退旧链 / 已发帧失败不回退。
+// ======================================================================
+
+describe('bg reconcile bridge 直发路径（getCommands 必经的切回补投触发）', () => {
+  const SESSION = 's-bg-bridge'
+  const COMMANDS = [{ name: '__taiji_bg_reconcile__' }]
+
+  function makeBridgeHarness(callPiBridgeMock?: ReturnType<typeof vi.fn>) {
+    const prompt = vi.fn(async () => 'handled')
+    const client = {
+      getCommands: vi.fn(async () => COMMANDS),
+      prompt,
+    }
+    const pm = {
+      onSessionExit: vi.fn(),
+      getClient: vi.fn(() => client as unknown as IPiEngine),
+      ...(callPiBridgeMock ? { callPiBridge: callPiBridgeMock } : {}),
+    } as unknown as ConstructorParameters<typeof SessionService>[0] as IProcessManager
+    const broker = { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() } as unknown as IMessageBroker
+    const svc = new SessionService(
+      pm,
+      broker,
+      vi.fn(),
+      '/project-root',
+      {} as unknown as IExtensionService,
+      {} as unknown as IConfigStore,
+      {} as unknown as ISessionStore,
+      {} as unknown as ConstructorParameters<typeof SessionService>[7],
+      {} as unknown as WorkspaceService,
+    )
+    return { svc, prompt }
+  }
+
+  it('bridge READY → 直发 background.reconcile 且不走 prompt（fire-and-forget 语义保持）', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: true as const, value: { accepted: true } }))
+    const { svc, prompt } = makeBridgeHarness(callPiBridgeMock)
+    await expect(svc.getCommands(SESSION)).resolves.toEqual(COMMANDS)
+    // fire-and-forget 桥接链落定的确定性信号 = mock 调用（非时间窗）
+    await vi.waitFor(() => expect(callPiBridgeMock).toHaveBeenCalledWith(SESSION, 'background.reconcile', {}), { interval: 1 })
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧 prompt 链（仅未发帧前回退）', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: false as const }))
+    const { svc, prompt } = makeBridgeHarness(callPiBridgeMock)
+    await expect(svc.getCommands(SESSION)).resolves.toEqual(COMMANDS)
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith('/__taiji_bg_reconcile__'), { interval: 1 })
+    expect(callPiBridgeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('端口未实装（callPiBridge 缺席）→ 旧 prompt 链（端口缺席 = 旧链，非错误）', async () => {
+    const { svc, prompt } = makeBridgeHarness()
+    await expect(svc.getCommands(SESSION)).resolves.toEqual(COMMANDS)
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith('/__taiji_bg_reconcile__'), { interval: 1 })
+  })
+
+  it('bridge 已发帧后的失败 warn 留痕不回退（fire-and-forget 不炸 getCommands 调用方，禁止双发）', async () => {
+    const callPiBridgeMock = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: background.reconcile'), { code: 'method_unavailable' })
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { svc, prompt } = makeBridgeHarness(callPiBridgeMock)
+      await expect(svc.getCommands(SESSION)).resolves.toEqual(COMMANDS)
+      await vi.waitFor(
+        () =>
+          expect(warnSpy).toHaveBeenCalledWith(
+            expect.stringContaining('bg reconcile bridge call failed (post-send failure, no fallback'),
+            expect.any(Error),
+          ),
+        { interval: 1 },
+      )
+      expect(prompt).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})
+
+// ======================================================================
+// Host Bridge `context.compact` 直发路径（C2 命令式控制：compactBackground 手动压缩入口）。
+// 四形态对齐 workflow.control bridge 直发路径 describe：直发受理 / 未 READY 回退旧链
+// （percent 编码 args 形态逐字保留）/ 已发帧失败不回退。pi 侧 handler 与
+// `__taiji_compact__` 命令共用同一执行体（smart-context 扩展侧对拍测试）。
+// ======================================================================
+
+describe('compact bridge 直发路径（手动压缩入口）', () => {
+  const SESSION = 's-compact-bridge'
+
+  function makeCompactHarness(callPiBridgeMock?: ReturnType<typeof vi.fn>) {
+    const prompt = vi.fn(async () => 'handled')
+    const client = {
+      getCommands: vi.fn(async () => [{ name: '__taiji_compact__' }]),
+      prompt,
+      exited: false,
+    }
+    const pm = {
+      onSessionExit: vi.fn(),
+      getClient: vi.fn(() => client as unknown as IPiEngine),
+      ...(callPiBridgeMock ? { callPiBridge: callPiBridgeMock } : {}),
+    } as unknown as ConstructorParameters<typeof SessionService>[0] as IProcessManager
+    const broker = { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() } as unknown as IMessageBroker
+    const svc = new SessionService(
+      pm,
+      broker,
+      () => ({ attach: vi.fn(), detach: vi.fn() }),
+      '/project-root',
+      {} as unknown as IExtensionService,
+      { getDefaultModel: () => ({ provider: 'test-provider', modelId: 'test-model' }) } as unknown as IConfigStore,
+      {} as unknown as ISessionStore,
+      {} as unknown as ConstructorParameters<typeof SessionService>[7],
+      {} as unknown as WorkspaceService,
+    )
+    return { svc, prompt, registerSession: () => svc.initializeManagedSession(SESSION, client as unknown as IPiEngine, '/tmp', 'test') }
+  }
+
+  it('bridge READY → 直发 context.compact 且不走旧命令链；params 直传解码后原文', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: true as const, value: { started: true } }))
+    const { svc, prompt } = makeCompactHarness(callPiBridgeMock)
+    const instructions = '保留 关键决策 与 "引号" 内容'
+    await expect(svc.compactBackground(SESSION, instructions)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledWith(SESSION, 'context.compact', { customInstructions: instructions })
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('bridge READY 且无指引 → params = {}（无 percent 编码环节）', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: true as const, value: { started: false } }))
+    const { svc, prompt } = makeCompactHarness(callPiBridgeMock)
+    await expect(svc.compactBackground(SESSION)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledWith(SESSION, 'context.compact', {})
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧 sendSystemCommand 链（percent 编码 args 形态保留）', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: false as const }))
+    const { svc, prompt, registerSession } = makeCompactHarness(callPiBridgeMock)
+    await registerSession()
+    const instructions = '重点压缩末段'
+    await expect(svc.compactBackground(SESSION, instructions)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledTimes(1)
+    expect(prompt).toHaveBeenCalledWith(`/__taiji_compact__ ${encodeURIComponent(instructions)}`)
+  })
+
+  it('bridge 已发帧后的失败明确上抛不回退（禁止双发；调用方 toast compactStartFailed）', async () => {
+    const callPiBridgeMock = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: context.compact'), { code: 'method_unavailable' })
+    })
+    const { svc, prompt } = makeCompactHarness(callPiBridgeMock)
+    await expect(svc.compactBackground(SESSION, 'abc')).rejects.toThrow('后台压缩未启动')
+    expect(prompt).not.toHaveBeenCalled()
+  })
+})
+
+// ======================================================================
+// Host Bridge `plan.abort` 直发路径（C2 命令式控制：abortPlan PlanModeBar 退出入口）。
+// 四形态对齐 compact bridge 直发路径 describe：直发成功 / 未 READY 回退旧链 /
+// 端口未实装回退旧链 / 已发帧失败不回退。pi 侧 handler 与 /plan abort 命令共用
+// 同一执行体（goal 扩展 plan-abort-bridge.test.ts 对拍测试）。
+// ======================================================================
+
+describe('plan abort bridge 直发路径（PlanModeBar 退出入口）', () => {
+  const SESSION = 's-plan-abort-bridge'
+
+  function makeAbortHarness(callPiBridgeMock?: ReturnType<typeof vi.fn>) {
+    const prompt = vi.fn(async () => 'handled')
+    const client = {
+      prompt,
+      exited: false,
+    }
+    const pm = {
+      onSessionExit: vi.fn(),
+      getClient: vi.fn(() => client as unknown as IPiEngine),
+      ...(callPiBridgeMock ? { callPiBridge: callPiBridgeMock } : {}),
+    } as unknown as ConstructorParameters<typeof SessionService>[0] as IProcessManager
+    const broker = { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() } as unknown as IMessageBroker
+    const svc = new SessionService(
+      pm,
+      broker,
+      () => ({ attach: vi.fn(), detach: vi.fn() }),
+      '/project-root',
+      {} as unknown as IExtensionService,
+      { getDefaultModel: () => ({ provider: 'test-provider', modelId: 'test-model' }) } as unknown as IConfigStore,
+      {} as unknown as ISessionStore,
+      {} as unknown as ConstructorParameters<typeof SessionService>[7],
+      {} as unknown as WorkspaceService,
+    )
+    const planAborted = vi.fn()
+    svc.setOnPlanAborted(planAborted)
+    return { svc, prompt, planAborted, registerSession: () => svc.initializeManagedSession(SESSION, client as unknown as IPiEngine, '/tmp', 'test') }
+  }
+
+  it('bridge READY → 直发 plan.abort 且不走旧 prompt 链；失效链回调照常上抛', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: true as const, value: { aborted: true } }))
+    const { svc, prompt, planAborted, registerSession } = makeAbortHarness(callPiBridgeMock)
+    await registerSession()
+    await expect(svc.abortPlan(SESSION)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledWith(SESSION, 'plan.abort', {})
+    expect(planAborted).toHaveBeenCalledWith(SESSION)
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('bridge 未 READY（{ok:false}）→ 回退旧链：ensureActive + prompt(\'/plan abort\') + 失效链回调', async () => {
+    const callPiBridgeMock = vi.fn(async () => ({ ok: false as const }))
+    const { svc, prompt, planAborted, registerSession } = makeAbortHarness(callPiBridgeMock)
+    await registerSession()
+    await expect(svc.abortPlan(SESSION)).resolves.toBeUndefined()
+    expect(callPiBridgeMock).toHaveBeenCalledTimes(1)
+    expect(prompt).toHaveBeenCalledWith('/plan abort')
+    expect(planAborted).toHaveBeenCalledWith(SESSION)
+  })
+
+  it('端口未实装（callPiBridge 缺席）→ 旧 prompt 链（端口缺席 = 旧链，非错误）', async () => {
+    const { svc, prompt, planAborted, registerSession } = makeAbortHarness()
+    await registerSession()
+    await expect(svc.abortPlan(SESSION)).resolves.toBeUndefined()
+    expect(prompt).toHaveBeenCalledWith('/plan abort')
+    expect(planAborted).toHaveBeenCalledWith(SESSION)
+  })
+
+  it('bridge 已发帧后的失败明确上抛不回退（禁止双发；transport catch 转 abort_plan_failed）', async () => {
+    const callPiBridgeMock = vi.fn(async () => {
+      throw Object.assign(new Error('pi method not registered: plan.abort'), { code: 'method_unavailable' })
+    })
+    const { svc, prompt, planAborted } = makeAbortHarness(callPiBridgeMock)
+    await expect(svc.abortPlan(SESSION)).rejects.toThrow('plan 退出未确认')
+    await expect(svc.abortPlan(SESSION)).rejects.toThrow('pi method not registered: plan.abort')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(planAborted).not.toHaveBeenCalled()
+  })
+})
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：getSubagentModel 内存投影透传 / bg reconcile 旧链失败留痕
+// ======================================================================
+
+describe('getSubagentModel 投影透传（subagent-model-switch U6 查询面）', () => {
+  it('空投影 → undefined 缺省形态（无覆盖 = 合法回执非错误）', () => {
+    const svc = makeRealService()
+    expect(svc.getSubagentModel('s-any', 'sa-1')).toBeUndefined()
+  })
+})
+
+describe('bg reconcile 旧链失败留痕（端口未实装 + prompt 拒绝）', () => {
+  it('callPiBridge 缺席 + prompt reject → 单行 warn 不炸 getCommands（fire-and-forget 语义）', async () => {
+    const prompt = vi.fn(async () => {
+      throw new Error('stdin pipe closed')
+    })
+    const client = {
+      getCommands: vi.fn(async () => [{ name: 'x' }]),
+      prompt,
+    }
+    const pm = {
+      onSessionExit: vi.fn(),
+      getClient: vi.fn(() => client as unknown as IPiEngine),
+    } as unknown as IProcessManager
+    const broker = { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() } as unknown as IMessageBroker
+    const svc = new SessionService(
+      pm,
+      broker,
+      vi.fn(),
+      '/project-root',
+      {} as unknown as IExtensionService,
+      {} as unknown as IConfigStore,
+      {} as unknown as ISessionStore,
+      {} as unknown as ConstructorParameters<typeof SessionService>[7],
+      {} as unknown as WorkspaceService,
+    )
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(svc.getCommands('s-bg-legacy-fail')).resolves.toEqual([{ name: 'x' }])
+      await vi.waitFor(
+        () => expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('bg reconcile trigger failed'), expect.any(Error)),
+        { interval: 1 },
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

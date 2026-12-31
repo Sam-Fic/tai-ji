@@ -53,9 +53,12 @@ log "前置检查通过: ${BRANCH} 分支, 工作区干净, gh 已认证"
 log "=== 阶段 2/6: 计算 beta 版本号 ==="
 
 # 2a. 获取最新正式 release
+# 只认 tai-ji 正式 release 命名空间 v<semver>：同仓库另有 pi-bolt-v<piVersion> 等
+# 其它产品线的 GitHub Release（pi-bolt-base/bundled workflow 发布），它们同样是非
+# draft/非 prerelease，不过滤会把 pi-bolt-v1.12.0 当成最新版本基线。
 LATEST=$(gh release list --repo "$REPO" --limit 100 \
   --json tagName,isDraft,isPrerelease \
-  | jq -r '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName' \
+  | jq -r '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
   | head -1)
 
 if [ -z "$LATEST" ]; then

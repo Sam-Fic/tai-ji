@@ -19,5 +19,5 @@
 ## 关联
 
 - 身份机制权威文档：[docs/architecture/subagent-identity-and-recursive-visibility.md](../architecture/subagent-identity-and-recursive-visibility.md)。
-- 引擎义务：[docs/extensions/subagents/engine-development-guide.md](../extensions/subagents/engine-development-guide.md) §9「子代理身份 env」。
+- 引擎义务：[docs/architecture/subagent-identity-and-recursive-visibility.md](../architecture/subagent-identity-and-recursive-visibility.md) §2「身份键表」。
 - 终态演进纲领（含 D5 行）：原 subagent-workflow-issues.md §2.0，已随该导航页删除收编，git 可追溯。

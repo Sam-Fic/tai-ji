@@ -795,9 +795,9 @@ describe("tool-prompt-contract", () => {
       expect(JSON.stringify(message)).not.toContain("collect");
     });
 
-    it("sits flattened at top level beside task/slug/engine (拍平契约不变，D3 必填性真实化)", () => {
+    it("sits flattened at top level beside task/slug (拍平契约不变，D3 必填性真实化)", () => {
       const props = Object.keys(startProperties());
-      for (const sibling of ["task", "slug", "engine"]) {
+      for (const sibling of ["task", "slug"]) {
         expect(props).toContain(sibling);
       }
       // 拆分结构负锚：start schema 无 action 字段（action 只在 manage/message）

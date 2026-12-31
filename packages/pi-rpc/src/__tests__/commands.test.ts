@@ -13,6 +13,7 @@ import {
   buildSwitchSessionParams,
   buildPromptCommandFrame,
   buildGetStateCommandFrame,
+  buildGetCommandsCommandFrame,
   buildSetModelCommandFrame,
   buildUiResponseFrame,
   buildExtensionUiResponsePayload,
@@ -117,6 +118,13 @@ describe('完整命令帧（fire-and-forget 形态，pi-subagent-cli 消费）',
     const frame = buildGetStateCommandFrame('gs-1')
     expect(JSON.parse(frame)).toEqual({ id: 'gs-1', type: 'get_state' })
     expect(Object.keys(JSON.parse(frame)).sort()).toEqual(['id', 'type'])
+  })
+
+  it('buildGetCommandsCommandFrame：仅 id + type 两键（孙 pi bootstrap 前置校验同族）', () => {
+    const frame = buildGetCommandsCommandFrame('gc-1')
+    expect(JSON.parse(frame)).toEqual({ id: 'gc-1', type: 'get_commands' })
+    expect(Object.keys(JSON.parse(frame)).sort()).toEqual(['id', 'type'])
+    expect(frame.endsWith('\n')).toBe(false)
   })
 
   it('buildSetModelCommandFrame：{id,type:"set_model",provider,modelId}（[subagent-model-switch §7.3] 与既有命令帧同型：单行 JSON、LF 分界、无换行；载荷对齐 pi rpc-types.d.ts RpcCommand 联合的 set_model 成员）', () => {

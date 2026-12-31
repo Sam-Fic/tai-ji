@@ -27,7 +27,7 @@
  * - FormQuestion / AskUserQuestion（@zhushanwen/extension-protocol）：header/question/
  *   context/options/multiSelect/allowOther —— 无 allowComment（commit 74a0b1001 删除
  *   字段 + UI + __comment key）。faux 层 dev 装配下 mandatory 扩展经源码目录加载
- *   （extensions/universal/ask-user = 统一表单协议版），不再 symlink npm 目录绕开
+ *   （extensions/universal/permission/src/ask-user = 统一表单协议版），不再 symlink npm 目录绕开
  *   registry 旧版；FormAnswers key = header ?? question，与旧 AskUserAnswers 一致
  *   （回写 result 序列化格式不变）。
  * - FormOverlay.vue onSubmit：Other 文本写独立 `${key}__other` 键，主 key 值过滤
@@ -104,7 +104,7 @@ function writeDiag(name: string, data: Record<string, unknown>): void {
 }
 
 /**
- * 通过 WS 创建 session。faux 层 dev 装配下 mandatory 扩展（含 pi-ask-user）经源码目录
+ * 通过 WS 创建 session。faux 层 dev 装配下 mandatory 扩展（含 pi-permission 的 ask-user 子上下文）经源码目录
  * 加载（无 npm 安装等待），仍以 resolver 日志信号确认就绪（防 session.create 过早）。
  * OS 原生目录选择 dialog 不可自动化，TEST-STRATEGY 约定用 WS 直连触发等效业务动作。
  */

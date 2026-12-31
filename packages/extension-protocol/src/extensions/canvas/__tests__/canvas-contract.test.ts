@@ -192,6 +192,7 @@ describe('U1 schema 往返：CanvasState 全量快照', () => {
       converged: false,
       openMustFix: 2,
       reviewStatus: 'in-progress',
+      openComments: 0,
     }
     const reply: CanvasListReply = { canvases: [entry] }
     expect(JSON.parse(JSON.stringify(reply))).toEqual(reply)

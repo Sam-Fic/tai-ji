@@ -88,6 +88,8 @@ export const fixtureAgents: AgentInfo[] = [
 /* ── Extension (MCP) ── */
 
 export interface FixtureExtension {
+  /** 子开关派生视图（W0；fixture 可选） */
+  features?: Array<{ id: string; label: string; enabled: boolean }>
   name: string
   version: string
   description: string
@@ -113,6 +115,7 @@ export function toCandidate(c: FixtureExtension) {
     enabled: c.enabled,
     source: 'user-installed' as const,
     tools: c.tools,
+    ...(c.features ? { features: c.features } : {}),
   }
 }
 

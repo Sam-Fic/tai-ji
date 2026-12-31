@@ -1,0 +1,28 @@
+{
+  "name": "base-tools",
+  "summary": "bash 工具增强（前台空闲转后台 / 后台任务域写侧 / 通知投递）+ structured-output（daily 变体 + workflow 门禁变体）整包（W7 合包）；runtime 收殓读侧 reaper/service 与 extension-protocol 契约、core transport api 测试仍留 uncategorized 池，renderer 详情面板按 W2-B 冻结在 tray 域",
+  "layers": [
+    "extension"
+  ],
+  "scope": {
+    "extension": [
+      "extensions/universal/base-tools/**",
+      "packages/extension-protocol/src/background-idle-config.ts",
+      "packages/extension-protocol/src/background-task-query-slot.ts",
+      "extensions/universal/base-tools/src/structured-output/**",
+      "extensions/universal/base-tools/src/__tests__/**"
+    ]
+  },
+  "tests": [
+    "extensions/universal/base-tools/src/enhance/**",
+    "packages/extension-protocol/src/background-idle-config.test.ts",
+    "packages/extension-protocol/src/background-task-query-slot.test.ts",
+    "extensions/universal/base-tools/src/__tests__/**"
+  ],
+  "sharedBy": {},
+  "contracts": [],
+  "e2eRules": [
+    "E2E-BTW-01",
+    "E2E-BATCH-12"
+  ]
+}

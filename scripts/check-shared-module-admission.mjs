@@ -73,7 +73,6 @@ try {
  */
 export const ALLOWED_WORKSPACE_DEPS = new Set([
   "@zhushanwen/extension-protocol",
-  "@zhushanwen/subagent-engine-sdk",
 ]);
 
 /** node 内置模块名单（去掉 node: 前缀的规范名，C-state-05 数据，与 hook 同源）。 */

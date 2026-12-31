@@ -238,7 +238,7 @@ export function prunePiRuntimeCache(dataDir: string | undefined): void {
   const root = getPiRuntimeCacheDir(dataDir)
   if (!existsSync(root)) return
   const versions = readdirSync(root)
-    .filter((name) => /^pi-\d+\.\d+\.\d+$/.test(name))
+    .filter((name) => /^pi-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(name))
     .map((name) => name.slice(PI_DIR_PREFIX_LENGTH))
     .sort((a, b) => {
       const left = a.split('.').map(Number)
@@ -287,7 +287,7 @@ export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<Ins
 /** 版本 / 平台 / 包名 / 缓存目标解析（含版本与 arch 值域 fail-fast）。 */
 function resolvePiTarget(options: PiCacheOptions): { version: string; platform: PiPlatform; arch: PiArch; pkg: string; target: string } {
   const version = options.version ?? PI_VERSION
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('pi-version-invalid')
   const host = resolvePiHostTarget()
   const platform = options.platform ?? host.platform
   const arch = options.arch ?? host.arch
@@ -329,7 +329,11 @@ async function installPiRuntime({ options, version, target, metadata, fetchImpl,
     renameSync(tarball, join(extracted, PACKAGE))
     chmodSync(binary, EXECUTABLE_MODE)
     if (existsSync(target)) rmSync(target, { recursive: true, force: true })
-    renameSync(extracted, target)
+    try {
+      renameSync(extracted, target)
+    } catch {
+      if (!isPiCacheValid(target, metadata.integrity)) throw new Error('pi-cache-install-race')
+    }
     prunePiRuntimeCache(options.dataDir)
     return { path: target, executable: join(target, executableName(options)), version, downloaded: true }
   } finally {

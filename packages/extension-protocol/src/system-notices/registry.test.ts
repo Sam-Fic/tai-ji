@@ -104,17 +104,6 @@ describe('SYSTEM_NOTICES 表结构', () => {
 // ── 可见性回归锁（写侧 display:true 却被误登记成 agent/false → 通知从对话流消失）────────
 
 describe('user 可见行回归锁（resolveNoticeDisplay 命中登记项即返回 entry.display）', () => {
-  it('MF-1：subagent-engine-changed 是 user 行（写侧 engine-awareness 落 display:true）', () => {
-    const entry = systemNoticeOf('subagent-engine-changed', 'engine-change')
-    expect(entry).toBeDefined()
-    expect(entry?.audience).toBe('user')
-    expect(entry?.channel).toBe('immediate')
-    expect(entry?.display).toBe(true)
-    expect(entry?.body).toBe('phrase')
-    // 无 entry marker、无端口账本——去重只能靠「事件本身一次性」
-    expect(entry?.dedupe).toBe('none')
-  })
-
   it('MF-2：pi-scheduler:dispatched 是 user 行（SKILL.md 成文契约 display:true + steer）', () => {
     const entry = systemNoticeOf('pi-scheduler:dispatched')
     expect(entry).toBeDefined()

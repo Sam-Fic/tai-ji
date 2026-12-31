@@ -31,6 +31,16 @@
 import { randomUUID } from "node:crypto";
 import { openSync, readSync, closeSync, fstatSync } from "node:fs";
 
+import {
+  attemptedFacts,
+  deferralFacts,
+  factsFromDeliveryRecord,
+  initialDeliveryFacts,
+  projectDeliveryState,
+  type DeliveryFacts,
+  type DeliveryProjectionState,
+} from "@zhushanwen/session-core";
+
 import { getLogger } from "../../core/logger.ts";
 
 const logger = getLogger("subagents");
@@ -201,6 +211,13 @@ export interface ChatDeliveryQueueDeps {  // oe-exempt:20261212:framework:注入
 export class ChatDeliveryQueue {
   /** steer 已写入的承诺 id → transcript 锚点偏移量（verdict 裁据；内存态，见类注）。 */
   private readonly steeredOffsets = new Map<string, number>();
+  /**
+   * 投递事实内存态（唯一的四态投影状态机 = session-core facet 的 projectDeliveryState + facts 转移；
+   * 与主会话 outbox 共用同一台机）。持久形状不变（记录仍无 attempted/lastError 落盘）：
+   * 新实例无内存事实 = 回落到存储事实（终局集 hasTerminal）→ queued（at-least-once 重投）。
+   * 终局兑现即驱逐（markDelivered）——终态事实由 store.hasTerminal 兜底，facts 不无界增长。
+   */
+  private readonly facts = new Map<string, DeliveryFacts>();
   private readonly fs: ChatDeliveryTailFs;
   private readonly log: (message: string, err?: unknown) => void;
 
@@ -241,7 +258,25 @@ export class ChatDeliveryQueue {
       recordedAt: Date.now(),
       ...(clientUuid !== undefined && clientUuid !== "" ? { meta: { clientUuid } } : {}),
     });
+    // 起点 facts（persist 成功后 present；无 attempted / 无终局 → queued）
+    this.facts.set(id, { ...initialDeliveryFacts(), present: true });
     return { id, deduped: false };
+  }
+
+  /**
+   * 承诺的投递投影态（唯一状态机 projectDeliveryState 输出）：
+   * 内存事实优先；无内存事实（宿主重启后新实例）= 存储事实（终局集 hasTerminal）→ 非终局 queued。
+   */
+  stateOf(id: string): DeliveryProjectionState {
+    return projectDeliveryState(this.factsOf(id));
+  }
+
+  private factsOf(id: string): DeliveryFacts {
+    const mem = this.facts.get(id);
+    if (mem !== undefined) return mem;
+    const record = this.store.loadAll().records.find((r) => r.id === id);
+    if (record === undefined) return initialDeliveryFacts();
+    return factsFromDeliveryRecord(record, { terminal: this.store.hasTerminal(id) });
   }
 
   /** 未终局承诺（FIFO——loadUndelivered 按文件行序 = 受理序；custom 分支非本通道
@@ -258,9 +293,10 @@ export class ChatDeliveryQueue {
     return this.store.loadUndelivered().length;
   }
 
-  /** steer 写入点登记（偏移量 = transcript 当前字节数；消费增量只在其后）。 */
+  /** steer 写入点登记（偏移量 = transcript 当前字节数；消费增量只在其后）；attempted 置真。 */
   markSteered(id: string, steerOffset: number): void {
     this.steeredOffsets.set(id, steerOffset);
+    this.facts.set(id, attemptedFacts(this.factsOf(id)));
   }
 
   /**
@@ -273,16 +309,23 @@ export class ChatDeliveryQueue {
 
   /**
    * steer 落空降级（协议应答 delivered:false / 引擎错误 / 无锚不尝试后的补偿路径
-   * 之外——本方法只清内存裁据标记，承诺本身留守 queued 形态）。
+   * 之外——本方法只清内存裁据标记 + 登记 deferral 事实（恒等：已登记的 attempted
+   * 不回退，投影不回 queued）；承诺本身留守，下一回合边界或启动重放补投）。
    */
   demoteSteered(id: string): void {
     this.steeredOffsets.delete(id);
+    this.facts.set(id, deferralFacts(this.factsOf(id)));
   }
 
-  /** 承诺兑现（dispatch / verdict 命中后的终局）。ack 抛错留痕不抛——承诺留守，at-least-once。 */
+  /** 承诺兑现（dispatch / verdict 命中后的终局）。ack 抛错留痕不抛——承诺留守，at-least-once；
+   *  ack 失败不登记 delivered（保留原 facts，不伪 delivered）。 */
   markDelivered(id: string): void {
     try {
       this.store.ack(id);
+      // 终态驱逐：兑现后内存 facts 释放（终局事实由存储终局集 store.hasTerminal 兜底，
+      // factsOf 回退读存储仍是 delivered）——facts 只持未终局承诺的尝试/失败事实，
+      // 不驱逐会随承诺总数无界增长。
+      this.facts.delete(id);
     } catch (err) {
       this.log(`delivery ack persist failed — promise stays queued (at-least-once redelivery)`, err);
     }

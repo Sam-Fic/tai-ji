@@ -234,6 +234,16 @@ export default {
     aggProcessLabelMobile: 'Process this round',
     aggGroupRunning: 'running',
     aggRowFailed: 'failed',
+    // [auto-retry-aggregate plan A] auto-retry row family: head neutral badge (N retries) /
+    // live retrying warn chip (palette same as panel.retryIndicator.retrying; separate keys
+    // because the groups differ) / expanded retry-row phrase and status word / hover detail
+    // title. retryOmitted mid-failures no longer render as red text blocks; the full error
+    // text lives in the retry-row hover card.
+    aggRetryBadge: '{count} retries',
+    aggRetryOngoing: 'Retrying',
+    aggRetryRowLabel: 'Auto retry',
+    aggRetryRowRecovered: 'Recovered',
+    aggRetryDetailTitle: 'Failed retry attempt details',
     // [chat-log perf-batch P4] char-count suffix for the streaming thinking progress chip
     thinkingProgressChars: 'chars',
     streamingFenceTruncated: '{n} earlier lines arrived; full block shows when complete',
@@ -516,9 +526,6 @@ export default {
     tabSubagent: 'Subagent',
     noSubagent: 'No subagent selected',
     subagentHint: 'Click a subagent block in chat to view details',
-    subagentReadonly: 'Read-only · subagent is a background task, no input area',
-    subagentCoarseHint: '{engine} engine: running (this engine does not support live streaming; the full conversation will be available after completion)',
-    subagentNoOutcome: '(no outcome recorded)',
     subagentStopReason: 'Why the last round stopped (display only)',
     subagentLoadFailed: 'Load failed',
     subagentRetry: 'Retry',

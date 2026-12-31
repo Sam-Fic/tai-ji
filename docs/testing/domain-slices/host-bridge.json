@@ -1,0 +1,37 @@
+{
+  "name": "host-bridge",
+  "summary": "Host Bridge 传输适配带（runtime infra/host-bridge：IPC server / principal 票据 / method router；HostDialogQueue 居 services/host-dialog-queue.ts；pi 侧 PiBridgeClient 与 bootstrap；协议契约在 extension-protocol/src/core/host-bridge，测试归 foundation）",
+  "layers": [
+    "runtime",
+    "protocol",
+    "extension"
+  ],
+  "scope": {
+    "runtime": [
+      "packages/runtime/src/infra/host-bridge/**",
+      "packages/runtime/src/services/host-dialog-queue.ts",
+      "packages/runtime/src/transport/host-bridge-methods.ts",
+      "packages/runtime/src/transport/rich-interaction-frame.ts"
+    ],
+    "protocol": [
+      "packages/extension-protocol/src/core/host-bridge/**"
+    ],
+    "extension": [
+      "extensions/taiji/host-bridge/src/bridge/**"
+    ]
+  },
+  "tests": [
+    "extensions/taiji/host-bridge/src/__tests__/reverse-method-surface.test.ts",
+    "extensions/taiji/host-bridge/src/bridge/__tests__/client-state-machine.test.ts",
+    "extensions/taiji/host-bridge/src/bridge/__tests__/index-wiring.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/host-bridge-server.real.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/method-contract.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/router-registry-dialog.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/transport-methods.test.ts",
+    "packages/runtime/src/infra/host-bridge/__tests__/wiring-child-bootstrap.real.test.ts",
+    "packages/runtime/src/transport/__tests__/bridge-dialog-fullchain.test.ts"
+  ],
+  "sharedBy": {},
+  "contracts": [],
+  "e2eRules": []
+}

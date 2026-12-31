@@ -5,9 +5,10 @@
  */
 
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
-import { isRecord } from "@zhushanwen/pi-ext-guards";
-import type { ModelSelector } from "@zhushanwen/pi-llm-shared";
-import { loadConfig, normalizeModelSelector } from "@zhushanwen/pi-llm-shared";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
+import type { ModelSelector } from "@zhushanwen/pi-ext-kit/llm";
+import { loadConfig } from "@zhushanwen/pi-ext-kit/config";
+import { normalizeModelSelector } from "@zhushanwen/pi-ext-kit/llm";
 
 // ──────────────────────── 配置 schema（D8） ────────────────────────
 
@@ -108,7 +109,7 @@ export function loadSmartContextConfig(): SmartContextConfig {
 // ──────────────────────── 门控判定（D5 矩阵） ────────────────────────
 
 // 当前模型 ID 拼接口径单点在 llm-shared
-export { getCurrentModelId } from "@zhushanwen/pi-llm-shared";
+export { getCurrentModelId } from "@zhushanwen/pi-ext-kit/llm";
 
 /**
  * 门控是否放行（D5 矩阵第一列）：enabled 且当前模型未精准命中排除列表。
@@ -318,7 +319,7 @@ export interface FiredMarkerData {
  * 其上方的 fired marker 累加 tiers。marker 载荷畸形（非对象 / tiers 非数组 / 元素非数）
  * 逐条降级跳过——session JSONL 被截断或手改过时不抛错。
  *
- * 调用点：session_start（本代状态装配）+ agent_settled 首次使用前的兜底 seed
+ * 调用点：session_start（本代状态装配）+ agent_settled 越档检查首次使用前的兜底 seed
  * （reload 后新模块实例可能先收到 settle 再收到 session_start）。
  */
 export function deriveFiredThresholds(entries: ReadonlyArray<EntryLike>): Set<number> {

@@ -25,6 +25,11 @@
   <div class="flex min-h-[44px] items-center justify-between gap-4 border-t border-hairline px-[6px] py-2.5">
       <!-- 状态文案（左） -->
       <div class="flex min-w-0 items-center gap-1.5">
+        <span
+          v-if="target === 'server'"
+          class="shrink-0 text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]"
+          data-testid="server-update-label"
+        >{{ t('updatePage.serverLabel') }}</span>
         <!-- idle / checking：无左侧状态文案（当前版本已由自动更新卡内版本行展示），仅保留右侧按钮 -->
         <!-- available：发现新版本 -->
         <span
@@ -93,7 +98,7 @@
           @click="onCheck"
         >
           <RefreshCw class="size-3.5" />
-          {{ t('settings.system.checkUpdate') }}
+          {{ target === 'server' ? t('updatePage.serverCheckLabel') : t('settings.system.checkUpdate') }}
         </Button>
         <!-- checking：loading disabled -->
         <Button
@@ -259,8 +264,12 @@ import { useToast } from '@/composables/useToast'
 import { getDataDir, openUpdateManualDir } from '@/api/domains/settings'
 import { getCompatibleRestartCapability } from '@/lib/ipc'
 
+withDefaults(defineProps<{ target?: 'default' | 'server' }>(), { target: 'default' })
+
 const { t } = useI18n()
-const { state, checkForUpdate, performDownload, performInstall, openFallbackUrl } = useAppUpdate()
+const { state, checkForUpdate, performDownload, performInstall, openFallbackUrl, initAutoCheck } = useAppUpdate()
+
+initAutoCheck()
 const { error: toastError } = useToast()
 
 /** 确认重启安装 Dialog 三路编排（showConfirmDialog/onInstallClick/onConfirmInstall/onLater） */

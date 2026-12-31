@@ -11,8 +11,13 @@
  *   抢先落盘）
  * - session_shutdown：后台任务取消（D3 第一层）
  * - session_tree：仅观测告警（不取消在途任务；回退分叉切走快照末端时由落盘前 branch-diverged 校验拒绝）
- * - agent_settled：后台压缩自动触发（D4：触发线/互斥/门控/独立熔断判定内聚 manager）
- *   + 越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 / agent 记 pending）
+ * - turn_end：后台压缩自动触发（D4：触发线/互斥/门控/独立熔断判定内聚 manager）——
+ *   挂在每个模型回合边界而非 agent_settled：pi 1.8 主循环先排空 followUp 队列再
+ *   `_emitAgentSettled()`（agent-session.js `_handlePostAgentRun` → `agent.continue()`），
+ *   goal 连续 followUp 自跑期间 agent_settled 不发生，挂那里会被饿死；turn_end 每个
+ *   模型回合都触发（含连续自跑）
+ * - turn_end（同一边界）：越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 /
+ *   agent 记 pending）
  * - before_agent_start：agent 通道投递点（checklist / 模型切换 / downshift 三类都在投递
  *   那一刻用实时事实复核，不成立即丢弃——见该 handler 注释）
  * - registerCompactContextTool：注入 background 契约（U5——工具路径与自动触发共享
@@ -47,8 +52,10 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { guardStaleCtx, isSubagentProcess, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { registerDeferredMethod } from "@zhushanwen/extension-protocol/host-bridge";
+import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
+import { guardStaleCtx, isSubagentProcess, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
 import {
 	createBackgroundCompactionManager,
@@ -101,7 +108,7 @@ interface SessionState {
 	/** fired 是否已从 session entries seed 过（D15：每次状态重建恰好 seed 一次）。 */
 	firedSeeded: boolean;
 	/**
-	 * 待投给 **agent 通道** 的档位（agent_settled 记下，下一次 prompt 开头复核后注入）。
+	 * 待投给 **agent 通道** 的档位（越档检查时记下，下一次 prompt 开头复核后注入）。
 	 *
 	 * 为什么不在 settle 当场投：agent 通道的内容只有在下一次 prompt 才被模型读到，
 	 * 中间可能隔着一次压缩——那时「已越阈值」可能已经不成立。记下意图、在投递那一刻
@@ -332,6 +339,11 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	// session，恒 false 为安全默认。
 	let isCtxStale: () => boolean = () => false;
 
+	// Host Bridge context.compact 延迟方法的 ctx 源：延迟 handler 无 ctx 入参，读最近一次
+	// session_start 的 ctx（同 host-bridge currentSession 范式，session 替换即覆盖）；首个
+	// session_start 前为 undefined，handler 以 method_unavailable 明确失败（不静默吞）。
+	let latestCompactCtx: ExtensionContext | undefined;
+
 	/**
 	 * fired 档位 seed（D15）：从 session entries 重建已提醒档位。
 	 *
@@ -345,7 +357,8 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		if (state.firedSeeded) return;
 		state.firedSeeded = true;
 		try {
-			const entries = ctx.sessionManager.getEntries() as ReadonlyArray<EntryLike>;
+			// 重建输入先经活跃路径过滤（被撤子树的提醒标记不参与重建——领域对齐 S8）
+			const entries = filterActivePath(ctx.sessionManager) as ReadonlyArray<EntryLike>;
 			state.firedThresholds = deriveFiredThresholds(entries);
 			if (state.firedThresholds.size > 0) {
 				debugLog(`fired thresholds restored from session entries: ${[...state.firedThresholds].join(",")}`);
@@ -363,7 +376,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	 */
 	const readCompactionCount = (ctx: ExtensionContext): number => {
 		try {
-			return countCompactions(ctx.sessionManager.getEntries() as ReadonlyArray<EntryLike>);
+			return countCompactions(filterActivePath(ctx.sessionManager) as ReadonlyArray<EntryLike>);
 		} catch (error) {
 			debugLog(`compaction count read failed: ${toErrorMessage(error)}`);
 			return 0;
@@ -482,7 +495,32 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		isCurrentCtxStale,
 	);
 
+	// 手动压缩唯一执行体（`__taiji_compact__` 内部命令与 Host Bridge `context.compact` 延迟
+	// 方法共用——禁止第二套逻辑）：startForTool(manual) 启动 + 失败/busy 即时通知回执链。
+	// 三分回执与命令 handler 逐字一致：启动成功不投通知（GUI 提示由 runtime reply → renderer
+	// toast 承载，不双投）；false = 任务进行中（幂等 busy 回执）；抛错 = 非互斥失败（门控
+	// 拒绝/探测失败/无可压内容），失败文案经即时通知通道投递后不再重抛。
+	const runManualCompact = (ctx: ExtensionContext, customInstructions: string | undefined): { started: boolean } => {
+		let started = false;
+		try {
+			started = background.startForTool(ctx, customInstructions, "manual");
+		} catch (error) {
+			debugLog(`__taiji_compact__ start failed: ${toErrorMessage(error)}`);
+			sendSmartContextUserText(pi, buildCompactStartFailureNotice(), "compact-start-failed", {
+				reason: toErrorMessage(error),
+			});
+			return { started: false };
+		}
+		if (!started) {
+			debugLog("__taiji_compact__ busy: background compaction already running (idempotent receipt)");
+			sendSmartContextUserText(pi, buildCompactBusyNotice(), "compact-busy", buildCompactBusyDetails());
+		}
+		return { started };
+	};
+
 	pi.on("session_start", (event, ctx) => {
+		// Host Bridge context.compact 延迟方法的 ctx 源（见 latestCompactCtx 注释）
+		latestCompactCtx = ctx;
 		// D3 第一层（SI4）：new/resume/fork = 会话替换，进行中后台任务立即取消放弃结果
 		// （必须在重建 state 前 abort——否则旧任务失控跑完白花生成费用）；startup/reload
 		// 不取消（startup 时任务不存在；reload 使扩展工厂重跑、内存态自清）
@@ -528,7 +566,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	});
 
 	// ── 工具注册（常驻，不可用态由 execute 运行时校验拒绝，D5）──
-	// background 注入（U5 接线残项落地）：isActive/startForTool 与 agent_settled 自动触发
+	// background 注入（U5 接线残项落地）：isActive/startForTool 与 turn_end 自动触发
 	// 共享同一 session 级互斥容器（RL1），工具路径跳过触发线与独立熔断（SI5）。
 	// 工具已无异步回调（U4 纯触发化），旧 isCtxStale 过渡字段随注入一并退役——代际
 	// 分诊仅剩事件回调内的 guardStaleCtx 消费（闭包内读变量绑定，天然 live）。
@@ -572,30 +610,55 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 					return;
 				}
 			}
-			let started = false;
-			try {
-				started = background.startForTool(_ctx, customInstructions, "manual");
-			} catch (error) {
-				debugLog(`__taiji_compact__ start failed: ${toErrorMessage(error)}`);
-				sendSmartContextUserText(pi, buildCompactStartFailureNotice(), "compact-start-failed", {
-					reason: toErrorMessage(error),
-				});
-				return;
-			}
-			if (!started) {
-				debugLog("__taiji_compact__ busy: background compaction already running (idempotent receipt)");
-				sendSmartContextUserText(pi, buildCompactBusyNotice(), "compact-busy", buildCompactBusyDetails());
-			}
+			runManualCompact(_ctx, customInstructions);
 		},
 	});
 
-	// ── 阈值提醒（D3/D4）：agent_settled 越档检查 + marker 持久化 + 双通道投放（user 即时行 /
-	//    agent 记 pending 待 before_agent_start 复核投递）──
-	pi.on("agent_settled", (_event, ctx) => {
-		// 后台压缩自动触发（D4）：门控/互斥/独立熔断/触发线/准备数据组装判定全部内聚
-		// maybeStart，与下方提醒链路相互独立（触发即后台执行，不阻塞本回调）
-		background.maybeStart(ctx);
+	// Host Bridge `context.compact` 方法提供者（延迟登记）：与上方内部命令同一执行体
+	// （runManualCompact——回执链逐字一致，禁止第二套逻辑），host-bridge 扩展在通道 READY
+	// 后经 installDeferredMethods 消费本登记。桥接 params 直传解码后原文（percent 编码是
+	// 命令 args 通道的传输形态，桥接 params 无此环节——handler 不再 decode）。handler 无
+	// ctx 入参，读最近一次 session_start 的 ctx（latestCompactCtx）；首个 session_start
+	// 前到达 = method_unavailable 明确失败（不静默吞，runtime 侧作为明确失败上抛）。
+	registerDeferredMethod("smart-context", "context.compact", (params) => {
+		const record =
+			typeof params === "object" && params !== null && !Array.isArray(params)
+				? (params as Record<string, unknown>)
+				: {};
+		if (record.customInstructions !== undefined && typeof record.customInstructions !== "string") {
+			throw Object.assign(new Error("context.compact: customInstructions must be a string"), {
+				code: "invalid_params",
+			});
+		}
+		const ctx = latestCompactCtx;
+		if (ctx === undefined) {
+			throw Object.assign(
+				new Error("context.compact: no session context yet (session_start has not fired)"),
+				{ code: "method_unavailable" },
+			);
+		}
+		return runManualCompact(ctx, record.customInstructions as string | undefined);
+	});
 
+	// ── 回合边界（领域对齐 S2/S3/S12）：越档提醒 + 后台压缩自动触发同挂 turn_end ──
+	// pi 1.8 主循环（agent-session.js `_handlePostAgentRun` 的 while 循环）在排空 followUp
+	// 队列后才在 finally 里 `_emitAgentSettled()`——goal 连续 followUp 自跑时 agent_settled
+	// 永不发生（85%→98% 提示真空段实证）。turn_end 是每个 assistant 回合结束都会 emit 的
+	// 边界事件（_dispatchTurnEndBoundary → finishTurn），连续自跑下同样逐轮触发；此时本轮
+	// assistant 消息已落盘，getContextUsage 读到的是最新上下文用量。
+	// 守卫（S3）：仅 outcome==='completed' 回合检查（aborted/error 不发早提醒不早压——
+	// pi 原生阈值压缩对这些回合仍兜底硬底线）。门控/互斥/独立熔断/触发线/准备数据组装
+	// 判定全部内聚 maybeStart；触发即后台执行、不阻塞本回调；互斥容器保证多轮重复触发
+	// 只启一个任务。
+	pi.on("turn_end", (event, ctx) => {
+		if (event.outcome !== "completed") return;
+		checkThresholdCrossings(ctx);
+		background.maybeStart(ctx);
+	});
+
+	// ── 阈值越档检查（原 agent_settled 主体，随触发点一并迁 turn_end）：
+	//    marker 持久化 + 双通道投放（user 即时行 / agent 记 pending 待 before_agent_start 复核投递）──
+	const checkThresholdCrossings = (ctx: ExtensionContext): void => {
 		const config = loadSmartContextConfig();
 		const modelId = getCurrentModelId(ctx.model);
 		if (!isGatingActive(config, modelId)) return;
@@ -657,7 +720,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		//    中间若发生压缩，「已越阈值」就变成假话——入队等于把判断钉死在触发时点。
 		for (const t of crossed) state.agentPendingTiers.add(t);
 		debugLog(`agent reminder pending: tiers=${[...state.agentPendingTiers].join(",")}`);
-	});
+	};
 
 	// ── agent 通道投递点：下一次 prompt 开头，实时复核后注入（display:false，不进对话流）──
 	// 复核规则（全部读投递时刻的事实，不读触发时刻的快照）：

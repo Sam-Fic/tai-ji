@@ -21,8 +21,8 @@
 
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { Api, Message, Model } from "@earendil-works/pi-ai";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import type { CallLLMOptions, CallLLMResult } from "@zhushanwen/pi-llm-shared";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import type { CallLLMOptions, CallLLMResult } from "@zhushanwen/pi-ext-kit/llm";
 
 import type {
 	ClassifierConfig,

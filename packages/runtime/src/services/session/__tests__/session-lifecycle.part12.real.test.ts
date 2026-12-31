@@ -314,8 +314,8 @@ describe('画布解绑集成（F1-11 · D4 归属模型：owner = 创建会话�
     }
   }
 
-  function createCanvas(svc: CanvasService, ownerSid: string): string {
-    const created = svc.mutate(
+  async function createCanvas(svc: CanvasService, ownerSid: string): Promise<string> {
+    const created = await svc.mutate(
       { action: 'create', params: { statement: '画布绑定解绑探针', criterias: ['c1'], scopeExclusions: [] } },
       'agent',
       ownerSid,
@@ -328,7 +328,7 @@ describe('画布解绑集成（F1-11 · D4 归属模型：owner = 创建会话�
     await service.initializeManagedSession(MAIN_SID, {} as IPiEngine, CWD, 'main')
     const canvas = makeCanvasService()
     try {
-      const canvasId = createCanvas(canvas.svc, MAIN_SID)
+      const canvasId = await createCanvas(canvas.svc, MAIN_SID)
       expect(canvas.svc.getBoundSessions(canvasId)).toEqual([MAIN_SID]) // owner 即绑定
 
       await service.delete(MAIN_SID)
@@ -348,14 +348,14 @@ describe('画布解绑集成（F1-11 · D4 归属模型：owner = 创建会话�
       // W4a 键统一：线 id = pi 真实会话 id，过 isPiSessionId 归属校验（旧 `btw:` 含冒号
       // 形态必拒——该拒绝面随 vid 退役失去服务对象；线内画布的展示抑制在 renderer 托盘
       // 读侧 derivedSuppressed，线内画布经线 owner 会话托盘承载）。
-      const lineCreated = canvas.svc.mutate(
+      const lineCreated = await canvas.svc.mutate(
         { action: 'create', params: { statement: '线归属探针', criterias: ['c1'], scopeExclusions: [] } },
         'agent',
         sessionId,
       )
       expect(lineCreated.ok).toBe(true)
 
-      const mainCanvasId = createCanvas(canvas.svc, MAIN_SID)
+      const mainCanvasId = await createCanvas(canvas.svc, MAIN_SID)
 
       await service.delete(sessionId) // btw 线直删分支（解绑分发按线 session id 调用）
 

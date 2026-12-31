@@ -23,7 +23,6 @@ export interface SubagentHeaderMeta { // oe-exempt:20261127:framework:展示派�
   agentRef: string
   slug?: string
   meta?: string
-  engine?: string
   stopReason?: string
 }
 
@@ -58,7 +57,6 @@ export function useSubagentHeaderMeta(deps: SubagentHeaderMetaDeps): {
       agentRef: record.agent,
       slug: record.slug || undefined,
       meta: thinkingLevel ? `thinking ${thinkingLevel}` : undefined,
-      engine: record.engine || undefined,
       // 停因词（U8b §3.2.8）：有值即派生——idle 与 A-lite 轮终 running-resumable 均携带
       // 合法停因；「为什么停」一句话解释，不参与资格判定
       stopReason: record.stopReason,

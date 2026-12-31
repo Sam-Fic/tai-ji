@@ -363,9 +363,8 @@ function handleExtensionErrorFrame(
 /**
  * [投递所有权内核 u3b / D7] session.delivery 帧消费（state topic 全量快照，last-value）：
  * 形态检查 + 派生视图整体替换（effects/user-delivery 模块级 ref，队列区的单一数据源）。
- * [消息域重构退役] 乐观气泡 morph 编排已删除：队列条目按 delivery 帧派生展示，不再把
- * 对话流气泡移出/回建（steer/queued 气泡由受理回执后的 message_end 确认链收口，随
- * l4-core-fold 的 user-delivery/registry 收缩）。
+ * 非 direct 条目在对话流侧由「提交侧不建乐观气泡（applyAcceptedSubmit）+ 渲染层排除队列
+ * 成员（excludeDeliveryQueueMessages）」双层保证互斥，不依赖消息移出/回建。
  */
 function handleSessionDelivery(
   sid: string,
@@ -515,8 +514,9 @@ async function handleCancelPendingDelivery(sid: string, messageId: string, chat:
  * 原样上提为模块级单源；[消息域重构] 提交链 = submitDelivery → 回执 messageId →
  * appendUser(messageId)：气泡 id = runtime 签发 messageId，后续撤回/编辑 target 同源）：
  * 受理确认到达 → 气泡上屏 + dispatching 占位（message_start 到达自动清）。
- * [消息域退役面] inflight 手工计数与命令条目登记已删：队列区状态按 session.delivery 帧
+   * [消息域退役面] inflight 手工计数与命令条目登记已删：队列区状态按 session.delivery 帧
  * 派生；命令短路终局 = prompt 响应（pi 回合事件正常入流），无独立收尾凭据。
+ * 非 direct lane 不预建乐观气泡（队列区 / 对话流互斥）。
  */
 function applyAcceptedSubmit(
   chat: ChatStoreInstance,
@@ -525,7 +525,14 @@ function applyAcceptedSubmit(
   messageId: string,
   reply: DeliverySubmitReply,
 ): void {
-  chat.appendUser(sid, segments, messageId)
+  // 队列区 / 对话流互斥：非 direct 且未 delivered 的条目在队列区承载展示，不预建对话流乐观气泡
+  //（也不挂 pendingSend——会话已在生成或压缩中，队列行本身即等待反馈）。送达（message_end user）
+  // 由 filelog 确认路径（applyFileLogPendingEnd）/ plain 确认链（confirmDeliveryOnMessageEnd
+  // 「无气泡则 append」臂）正式入流。已 delivered 回执同样不插，避免与已到达回执重复双插。
+  const holdInQueue = reply.lane !== 'direct' && reply.state !== 'delivered'
+  if (!holdInQueue) {
+    chat.appendUser(sid, segments, messageId)
+  }
   // [chat-flow-consistency F1] 提交序号 +1（提交事实在产生处标记）：submitNewMessage 是
   // send / editAndResend 通路的共同上提点（F-D 提交编排单点），此处递增即覆盖全部
   // 用户提交路径。对话流滚动跟随的 force 回底 watch 消费本序号（不再从「尾部新增 user
@@ -535,7 +542,7 @@ function applyAcceptedSubmit(
   // dispatching 空窗占位（填 isGenerating 空窗，让停止按钮/输入可用性立即翻转）：
   // message_start 到达自动清；无 turn 回流的通路（pi 扩展命令同步执行等）由 session.occupancy
   // 全 idle 帧兜底清（事件驱动收尾，无墙钟兜底——ADR-0122）。
-  chat.addPendingSend(sid)
+  if (!holdInQueue) chat.addPendingSend(sid)
   // [消息域重构] reply.isCommand 只作受理事实留痕（命令短路不建 outbox 不写 marker，
   // 终局 = prompt 响应），不再登记命令条目终局操作域。
   if (reply.isCommand === true) {
@@ -988,8 +995,8 @@ export function ensureStreamSubscription(
   )
   const unsub = deps.chatApi.streamSubscribe(sid, (msg) => {
     // [HISTORICAL → u3b 退役] send.rejected handler 已删除：内核排队取代拒绝（D5——内核
-    // FIFO 无界接受，拒绝语义失去存在场景），乐观气泡经 session.delivery 帧 morph/回执
-    // 闭环，renderer 不再需要拒绝回滚/兜底入队。
+    // FIFO 无界接受，拒绝语义失去存在场景），非 direct 条目在队列区展示至 delivered 入流，
+    // renderer 不再需要拒绝回滚/兜底入队。
     if (msg.type === 'subagent.directive') {
       handleSubagentDirective(sid, chat, msg)
       return
@@ -1200,9 +1207,9 @@ export function createUseChat(deps: UseChatDeps) {
    * 流式状态由会话级订阅的事件驱动（message_start→true，complete/error→false），
    * 不依赖 submit 的 resolve 时机——避免 ack 早于首个 chunk 导致订阅被提前拆除。
    *
-   * [u3b/D1] B 策略（busy→steer 本地判定）退役：busy 期发送不再本地转投递路径，统一乐观气泡
-   * + delivery.submit——lane 判定移交 runtime 内核（queued/steer 投递路径气泡经 session.delivery
-   * 帧 morph 为队列条目，D7）。
+   * [u3b/D1] B 策略（busy→steer 本地判定）退役：busy 期发送不再本地转投递路径，统一 delivery.submit——
+   * lane 判定移交 runtime 内核；非 direct lane 由队列区展示至 delivered（不预建对话流气泡），
+   * direct lane 才在受理回执后插乐观气泡。
    *
    * 显式接收 sessionId：双 panel 下 Composer 各自有独立 sessionId（panel leaf 绑定），
    * send 目标由调用方传入，不读全局 session.activeId（否则 standby panel 发消息会串到 active panel）。

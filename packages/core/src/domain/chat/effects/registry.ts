@@ -354,6 +354,40 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
 
   'message.stream_error': terminalErrorEffect('message.stream_error', 'Stream error'),
 
+  // [auto-retry-aggregate] legacy 投影分区的 context_edit 省略回填：帧 = event-adapter 对
+  // pi entry_appended（pi 1.8.0 auto-retry 对 context_edit entry 发射）的 entry 直通转发
+  //（无 ordinal——core store applyRecord 据此分流到本表，不切 filelog 模式）。只处理
+  // replacement:null 省略形态；定位 = piEntryId 锚定优先（filelog 重建形态消息带
+  // piEntryId），miss 回退「末条未标记 error assistant」（pi 串行协议下 context_edit 紧随
+  // 目标落盘，legacy live 气泡 id 是 runtime live key 与 pi entry id 不同空间，位置回退
+  // 即属主——与 locateToolCallHost 的位置回退同思路）。filelog 分区不经本表（确认帧走
+  // applyConfirmedEntry 喂 reducer，同一回填语义在 dispatchContextEditEntry）。
+  'message.entry_appended': (ctx, sid, payload) => {
+    const entry = payload['entry']
+    if (typeof entry !== 'object' || entry === null) return
+    const rec = entry as { type?: unknown; replacement?: unknown; targetId?: unknown }
+    if (rec.type !== 'context_edit' || rec.replacement !== null) return
+    const targetId = rec.targetId
+    if (typeof targetId !== 'string' || targetId === '') return
+    const prev = ctx.messages.value.get(sid)?.value ?? []
+    const omissible = (m: Message): boolean =>
+      m.role === 'assistant' && m.status === 'error' && m.retryOmitted !== true
+    let idx = prev.findIndex((m) => m.piEntryId === targetId && omissible(m))
+    if (idx < 0) {
+      for (let i = prev.length - 1; i >= 0; i--) {
+        const m = prev[i]
+        if (m !== undefined && omissible(m)) {
+          idx = i
+          break
+        }
+      }
+    }
+    if (idx < 0) return
+    const next = [...prev]
+    next[idx] = { ...prev[idx]!, retryOmitted: true }
+    commitMessages(ctx.messages, sid, next)
+  },
+
   // B1（PR#86 review）：非终结性提示通道，与 stream_error 物理隔离——只追加 system
   // 提示消息，不调 finalizeSession，session 保持 streaming 态。两个生产者：ping 探测
   // 的 pi 静默卡死 WARN（120s 无活动，pi 可能只是慢，130s 后恢复产出）与 EventAdapter

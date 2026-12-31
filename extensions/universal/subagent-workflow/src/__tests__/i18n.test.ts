@@ -10,7 +10,7 @@
 //     回落 en-US 且不出声（降级 ≠ 吞错由 llm-shared 单测覆盖，本文件锁消费端接线）。
 //
 // 判据单点：locale 读取器（readUiLocale + mtime/size 缓存 + 降级）在
-// `@zhushanwen/pi-llm-shared/ui-locale` 单一实现（先例 = scheduler / plan 的 i18n 层），
+// `@zhushanwen/pi-ext-kit/llm/ui-locale` 单一实现（先例 = scheduler / plan 的 i18n 层），
 // 本文件经 import 消费同一实现，不复制第二份读取逻辑。
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

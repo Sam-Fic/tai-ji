@@ -259,12 +259,6 @@
      彩色亮色 preset（青墨/朱印）掺入 accent 色相，见下方 preset 块覆盖。
      明度方向自动反转（暗：墨越亮越浓；亮：墨越深越浓）。 */
   --chart-ink: var(--neutral-fg);
-  /* provider 序列（堆叠柱/图例/排名条，p1 = 占比最高档） */
-  --chart-p1: color-mix(in oklch, var(--chart-ink) 92%, var(--bg));
-  --chart-p2: color-mix(in oklch, var(--chart-ink) 70%, var(--bg));
-  --chart-p3: color-mix(in oklch, var(--chart-ink) 48%, var(--bg));
-  --chart-p4: color-mix(in oklch, var(--chart-ink) 30%, var(--bg));
-  --chart-p5: color-mix(in oklch, var(--chart-ink) 17%, var(--bg));
   /* 热力日历墨阶（0 = 无消耗底色，5 = 当日最浓） */
   --heat-0: color-mix(in oklch, var(--chart-ink) 5%, var(--bg));
   --heat-1: color-mix(in oklch, var(--chart-ink) 12%, var(--bg));
@@ -281,6 +275,20 @@
   --row-hover: color-mix(in oklch, var(--neutral-fg) 3%, transparent);
   --track: color-mix(in oklch, var(--neutral-fg) 8%, transparent);
   --heat-outline: color-mix(in oklch, var(--neutral-fg) 45%, transparent);
+  /* 分类色板（模型/序列对比专用，独立于灰阶墨色系）：按色相最大间隔错序排列，
+     前 6 色两两色相差异明显；preset 不重声明（暗色 preset 继承本组，亮色 preset 继承下方亮块）。 */
+  --chart-c1: #4c9aff;
+  --chart-c2: #f59e42;
+  --chart-c3: #2ecc9a;
+  --chart-c4: #b57edc;
+  --chart-c5: #f25f5c;
+  --chart-c6: #e5d549;
+  --chart-c7: #43c6db;
+  --chart-c8: #ec6cb9;
+  --chart-c9: #a3d948;
+  --chart-c10: #7b8ff7;
+  --chart-c11: #c08a5e;
+  --chart-c12: #8e9aaf;
 }
 
 /* ============================================================
@@ -352,11 +360,6 @@
 
   /* ── 图表派生 tokens（皓 · 亮色，默认亮色）── 同玄，auto 跟随 neutral-fg + bg */
   --chart-ink: var(--neutral-fg);
-  --chart-p1: color-mix(in oklch, var(--chart-ink) 92%, var(--bg));
-  --chart-p2: color-mix(in oklch, var(--chart-ink) 70%, var(--bg));
-  --chart-p3: color-mix(in oklch, var(--chart-ink) 48%, var(--bg));
-  --chart-p4: color-mix(in oklch, var(--chart-ink) 30%, var(--bg));
-  --chart-p5: color-mix(in oklch, var(--chart-ink) 17%, var(--bg));
   --heat-0: color-mix(in oklch, var(--chart-ink) 5%, var(--bg));
   --heat-1: color-mix(in oklch, var(--chart-ink) 12%, var(--bg));
   --heat-2: color-mix(in oklch, var(--chart-ink) 24%, var(--bg));
@@ -370,6 +373,19 @@
   --row-hover: color-mix(in oklch, var(--neutral-fg) 3%, transparent);
   --track: color-mix(in oklch, var(--neutral-fg) 8%, transparent);
   --heat-outline: color-mix(in oklch, var(--neutral-fg) 45%, transparent);
+  /* 分类色板亮色族（深字色相值保证浅底辨识与 ≥3:1 图形对比度） */
+  --chart-c1: #1d64d8;
+  --chart-c2: #d96c0f;
+  --chart-c3: #0f9d58;
+  --chart-c4: #8b3fd9;
+  --chart-c5: #dc2626;
+  --chart-c6: #a88400;
+  --chart-c7: #0e8ea3;
+  --chart-c8: #db2777;
+  --chart-c9: #65a30d;
+  --chart-c10: #4f46e5;
+  --chart-c11: #92400e;
+  --chart-c12: #475569;
 }
 
 /* ============================================================
@@ -410,11 +426,6 @@
   --link-c: #6196f0;
   --code-c: #c99e80;
   --chart-ink: var(--neutral-fg);
-  --chart-p1: color-mix(in oklch, var(--chart-ink) 92%, var(--bg));
-  --chart-p2: color-mix(in oklch, var(--chart-ink) 70%, var(--bg));
-  --chart-p3: color-mix(in oklch, var(--chart-ink) 48%, var(--bg));
-  --chart-p4: color-mix(in oklch, var(--chart-ink) 30%, var(--bg));
-  --chart-p5: color-mix(in oklch, var(--chart-ink) 17%, var(--bg));
   --heat-0: color-mix(in oklch, var(--chart-ink) 5%, var(--bg));
   --heat-1: color-mix(in oklch, var(--chart-ink) 12%, var(--bg));
   --heat-2: color-mix(in oklch, var(--chart-ink) 24%, var(--bg));
@@ -457,11 +468,6 @@
   --link-c: #5b8fdd;
   --code-c: #d4a684;
   --chart-ink: var(--neutral-fg);
-  --chart-p1: color-mix(in oklch, var(--chart-ink) 92%, var(--bg));
-  --chart-p2: color-mix(in oklch, var(--chart-ink) 70%, var(--bg));
-  --chart-p3: color-mix(in oklch, var(--chart-ink) 48%, var(--bg));
-  --chart-p4: color-mix(in oklch, var(--chart-ink) 30%, var(--bg));
-  --chart-p5: color-mix(in oklch, var(--chart-ink) 17%, var(--bg));
   --heat-0: color-mix(in oklch, var(--chart-ink) 5%, var(--bg));
   --heat-1: color-mix(in oklch, var(--chart-ink) 12%, var(--bg));
   --heat-2: color-mix(in oklch, var(--chart-ink) 24%, var(--bg));
@@ -486,11 +492,6 @@
   --link-c: #2d6cd4;
   --code-c: #92663a;
   --chart-ink: color-mix(in oklch, var(--accent) 45%, var(--neutral-fg));
-  --chart-p1: color-mix(in oklch, var(--chart-ink) 92%, var(--bg));
-  --chart-p2: color-mix(in oklch, var(--chart-ink) 70%, var(--bg));
-  --chart-p3: color-mix(in oklch, var(--chart-ink) 48%, var(--bg));
-  --chart-p4: color-mix(in oklch, var(--chart-ink) 30%, var(--bg));
-  --chart-p5: color-mix(in oklch, var(--chart-ink) 17%, var(--bg));
   --heat-0: color-mix(in oklch, var(--chart-ink) 5%, var(--bg));
   --heat-1: color-mix(in oklch, var(--chart-ink) 12%, var(--bg));
   --heat-2: color-mix(in oklch, var(--chart-ink) 24%, var(--bg));
@@ -518,11 +519,6 @@
   --link-c: #3163c8;
   --code-c: #9a6b40;
   --chart-ink: color-mix(in oklch, var(--accent) 45%, var(--neutral-fg));
-  --chart-p1: color-mix(in oklch, var(--chart-ink) 92%, var(--bg));
-  --chart-p2: color-mix(in oklch, var(--chart-ink) 70%, var(--bg));
-  --chart-p3: color-mix(in oklch, var(--chart-ink) 48%, var(--bg));
-  --chart-p4: color-mix(in oklch, var(--chart-ink) 30%, var(--bg));
-  --chart-p5: color-mix(in oklch, var(--chart-ink) 17%, var(--bg));
   --heat-0: color-mix(in oklch, var(--chart-ink) 5%, var(--bg));
   --heat-1: color-mix(in oklch, var(--chart-ink) 12%, var(--bg));
   --heat-2: color-mix(in oklch, var(--chart-ink) 24%, var(--bg));
@@ -770,15 +766,14 @@ textarea {
 
 /* 对话内容的一次性入场动画从 opacity:0 起播，失焦时暂停会把新内容永久留在透明帧。
    这些动画均有终点，后台播完即静止；让它们继续完成不恢复持续动画的 GPU 空转。
-   新增内容入场动画必须同步登记此处，真实 Chromium 回归见
+   登记点 = chat-enter 标记类（单一登记处，2026-12-30 起替代手工类名清单）：
+   标记本身零视觉语义，入场动画消费处与动画类同一字符串挂 chat-enter 即完成登记。
+   机器检查 .githooks/check_chat_entrance_registry.mjs 强制「from 帧 opacity:0 的
+   一次性入场动画 ↔ 消费处挂标记」对账；回合级暂停源的对侧登记在
+   packages/ui/src/features/chat/process-aggregate/aggregate-motion.css
+   （.turn-offscreen .chat-enter）。真实 Chromium 回归见
    e2e/visual/hidden-animation-pause.spec.ts。 */
-.app-hidden .agg-text-enter,
-.app-hidden .agg-enter,
-.app-hidden .agg-body-in,
-.app-hidden .agg-row-in,
-.app-hidden .agg-think-tx,
-.app-hidden .animate-notice-in,
-.app-hidden .trace--just-done .trace-blk {
+.app-hidden .chat-enter {
   animation-play-state: running !important;
 }
 

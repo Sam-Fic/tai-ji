@@ -20,16 +20,14 @@ import { parseResourceMeta } from "../../shared/meta-parser.ts";
 import { lintAgentMeta } from "../../shared/script-lint.ts";
 import type { AgentMeta, RoutingExample } from "../../shared/resource-meta.ts";
 import type { AgentConfig } from "./model-resolver.ts";
-import { EngineNotFoundError, listEngines } from "../engine/registry.ts";
-// [W8] 存在性校验经补扫通道（快照未命中触发一次三级补扫，W4 ensureEngineDiscovered
-// 语义——宿主未接线补扫参数时与裸 hasEngine 等价）。
-import { hasEngineWithRescan } from "../engine/routing.ts";
 
 const logger = getLogger("subagents");
 
 /** mtime 缓存条目（跨 loadByPath 保留，靠 mtime 判失效）。 */
 interface FileCacheEntry {
-  mtimeMs: number;
+  // bigint 纳秒 mtime 作缓存键（为什么不用 mtimeMs：Bun 1.3.x 毫秒截断，同毫秒内
+  // 文件重写后缓存漏变更返回旧 config——单源登记见 resource-discovery.ts MtimeCacheEntry）
+  mtimeNs: bigint;
   config: AgentConfig;
   /** AgentMeta（W4 lint 用——cache-miss 时 lint 一次，warn 随 mtime 变化刷）。 */
   meta: AgentMeta | null;
@@ -81,8 +79,7 @@ export function parseAgentWithMeta(
   return parseClosedFrontmatterAgent(filePath, name, content, fm.yamlBlock, fm.body);
 }
 
-/** closed frontmatter 的主路径：IF1 严格层 + legacy fallback 字段解析 + config 派生视图。
- *  字段解析/warn/throw 时序与提取前一致（parseResourceMeta → fallback+warn → engine+校验 → 派生视图）。 */
+/** closed frontmatter 的主路径：IF1 严格层 + legacy fallback 字段解析 + config 派生视图。 */
 function parseClosedFrontmatterAgent(
   filePath: string,
   name: string,
@@ -96,12 +93,9 @@ function parseClosedFrontmatterAgent(
   const meta = parseResourceMeta(content, "agent");
   const agentMeta = meta?.kind === "agent" ? meta : null;
   const legacyFallbacks = resolveLegacyRoutingFallbacks(agentMeta, yamlBlock, filePath);
-  // engine 字段（D9）：结构化优先（IF1），legacy fallback 与 model/tools 同判——
-  // agentMeta 未通过 IF1 时配置不丢
-  const engine = resolveAgentEngine(agentMeta, yamlBlock, filePath);
 
   return {
-    config: projectAgentConfig(name, body, agentMeta, legacyFallbacks, engine, yamlBlock),
+    config: projectAgentConfig(name, body, agentMeta, legacyFallbacks, yamlBlock),
     meta: agentMeta,
   };
 }
@@ -129,28 +123,12 @@ function resolveLegacyRoutingFallbacks(
   return { modelFallback, toolsFallback };
 }
 
-/** engine 字段解析 + 解析期注册校验（D9：未注册 id 前置暴露，不留到运行时神秘失败）。
- *  为什么在解析期而非路由期：配置错误的根源在 .md 文件，越早报错定位越准（错误含文件路径 + 注册清单）。 */
-function resolveAgentEngine(
-  agentMeta: AgentMeta | null,
-  yamlBlock: string,
-  filePath: string,
-): string | undefined {
-  const engine = agentMeta?.engine ?? extractYamlField(yamlBlock, "engine");
-  // [W8] 补扫通道：快照未命中先一次三级补扫再判（装了引擎包 → 下次解析即可用）。
-  if (engine !== undefined && !hasEngineWithRescan(engine)) {
-    throw new EngineNotFoundError(engine, listEngines(), filePath);
-  }
-  return engine;
-}
-
 /** closed frontmatter 的 AgentConfig 派生视图（IF1 严格层优先，逐字段 legacy fallback）。 */
 function projectAgentConfig(
   name: string,
   body: string,
   agentMeta: AgentMeta | null,
   fallbacks: { modelFallback: string | undefined; toolsFallback: string[] | undefined },
-  engine: string | undefined,
   yamlBlock: string,
 ): AgentConfig {
   return {
@@ -158,7 +136,6 @@ function projectAgentConfig(
     systemPrompt: body,
     model: agentMeta?.model ?? fallbacks.modelFallback ?? undefined,
     thinkingLevel: extractYamlField(yamlBlock, "thinkingLevel") ?? undefined,
-    ...(engine !== undefined ? { engine } : {}),
     tools: resolveAgentTools(agentMeta, fallbacks.toolsFallback),
     defaultBackground: extractYamlField(yamlBlock, "defaultBackground") === "true" ? true : undefined,
   };
@@ -211,8 +188,6 @@ export interface AgentProfile {
   // ── 执行字段全量（与 AgentConfig / AgentMeta 同名同语义）──
   model?: string;
   tools?: string[];
-  /** 执行引擎 id（D9 per-agent）。 */
-  engine?: string;
   thinkingLevel?: string;
   defaultBackground?: boolean;
   /** turn 预算上限（D3 可选执行字段；消费优先级：显式参数 > 本字段 > 缺省）。 */
@@ -248,8 +223,8 @@ export interface AgentProfile {
  *   fallback）。fallback 触达时写入 warnings（warn 可见，调用方决定呈现）。
  *
  * 与 parseAgentWithMeta 的关系：本函数是新增导出范围（执行消费方），既有
- * parseAgentWithMeta/loadByPath 语义零改动（含 engine 未注册 throw 的解析期校验）。
- * 本函数宽容语义不抛，故不做 engine 注册校验（执行校验归执行路径）。
+ * parseAgentWithMeta/loadByPath 语义零改动。
+ * 本函数宽容语义不抛。
  */
 export function parseAgentProfile(text: string, filePath: string): AgentProfile {
   const stem = path.basename(filePath, ".md");
@@ -336,7 +311,6 @@ function profileFromStrictMeta(
     ...(agentMeta.examples !== undefined ? { examples: agentMeta.examples } : {}),
     ...(agentMeta.model !== undefined ? { model: agentMeta.model } : {}),
     ...nonEmptyArraySpread("tools", agentMeta.tools),
-    ...(agentMeta.engine !== undefined ? { engine: agentMeta.engine } : {}),
     ...(thinkingLevelRaw !== undefined ? { thinkingLevel: thinkingLevelRaw } : {}),
     ...(defaultBackgroundRaw === "true" ? { defaultBackground: true } : {}),
     ...(agentMeta.maxTurns !== undefined ? { maxTurns: agentMeta.maxTurns } : {}),
@@ -363,7 +337,6 @@ function profileFromLegacyFallback(
   const skillsFallback = parseCommaListFallback(extractYamlField(yamlBlock, "skills"));
   const thinkingLevelFallback = extractYamlField(yamlBlock, "thinkingLevel");
   const defaultBackgroundRaw = extractYamlField(yamlBlock, "defaultBackground");
-  const engineValue = extractYamlField(yamlBlock, "engine");
 
   return {
     name: nameFallback,
@@ -371,7 +344,6 @@ function profileFromLegacyFallback(
     body,
     ...(modelFallback !== undefined ? { model: modelFallback } : {}),
     ...nonEmptyArraySpread("tools", toolsFallback),
-    ...(engineValue !== undefined ? { engine: engineValue } : {}),
     ...(thinkingLevelFallback !== undefined ? { thinkingLevel: thinkingLevelFallback } : {}),
     ...(defaultBackgroundRaw === "true" ? { defaultBackground: true } : {}),
     ...(maxTurnsFallback !== undefined ? { maxTurns: maxTurnsFallback } : {}),
@@ -455,7 +427,7 @@ export class AgentRegistry {
     }
 
     const cached = this.fileCache.get(filePath);
-    if (cached && cached.mtimeMs === file.mtimeMs) {
+    if (cached && cached.mtimeNs === file.mtimeNs) {
       return cached.config;
     }
 
@@ -465,7 +437,7 @@ export class AgentRegistry {
     for (const finding of lintFindings) {
       logger.warn(`[agent-registry] ${filePath}: ${finding.message}`);
     }
-    this.fileCache.set(filePath, { mtimeMs: file.mtimeMs, config, meta });
+    this.fileCache.set(filePath, { mtimeNs: file.mtimeNs, config, meta });
     return config;
   }
 }

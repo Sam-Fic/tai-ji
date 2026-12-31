@@ -12,7 +12,7 @@
       ]
     },
     {
-      "file": "extensions/shared/file-lock/src/file-lock.ts",
+      "file": "extensions/shared/ext-kit/src/file-lock/file-lock.ts",
       "exports": [
         "DEFAULT_RETRY_BUDGET_MS",
         "DEFAULT_RETRY_DELAY_MS",
@@ -109,6 +109,11 @@
     "./helpers/rpc-client-mock",
     "./helpers/companion-bridge-test-env",
     "../packages/runtime/src/infra/fs/ignore-parser.ts",
-    "/@compat-dialog-probe"
+    "/@compat-dialog-probe",
+    "@zhushanwen/subagent-core/execution/persistence/manifest-store.ts",
+    "@zhushanwen/subagent-core/execution/assembly/model-resolver.ts",
+    "@zhushanwen/subagent-core/execution/assembly/path-encoding.ts",
+    "@zhushanwen/subagent-core/execution/persistence/subagent-execution.ts",
+    "@zhushanwen/subagent-core/execution/engine/engines/pi/session-runner.ts"
   ]
 }

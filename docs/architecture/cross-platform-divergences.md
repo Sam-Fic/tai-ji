@@ -307,7 +307,7 @@
 
 ### 7.11 bash 前台 idle 转后台包装层 win 不可用（os-capability）
 
-- **差异**：`extensions/universal/base-tool-enhance` 的前台空闲转后台包装脚本（`bin/taiji-fg-wrap`，
+- **差异**：`extensions/universal/base-tools/src/enhance` 的前台空闲转后台包装脚本（`bin/taiji-fg-wrap`，
   POSIX shell 实装）不支持 Windows——win32 前台命令直接回落官方原生无超时执行，无 idle 兜底。
   显式 `background:true` 与白名单强转不经包装脚本，三平台同语义（spawn 链 `shellForPlatform` 跨平台）。
 - **根因**：包装脚本依赖 POSIX 进程组 / 管道抄送语义，Windows 无等价原语；wrapping 层前置例外
@@ -389,12 +389,48 @@
 - **判定**：接受。轮询的 stat 扫描只可能迟到、不可能丢失：watch 范围 = scan 范围（少量 skill 小目录），单轮 readdir+stat 开销可忽略；检测延迟上界 = interval + DEBOUNCE_MS ≈ 1.8s，远小于真实 skill 变更的感知粒度；stat 不占 fd，不重蹈 2026-07-22 EMFILE 事故。平台判定收敛在 `WATCH_OPTIONS` 单点（全局 + 项目级 watcher 的唯一配置出口），挂载方不判断平台。契约回归检查 = `packages/runtime/test/skill-registry-watcher-real.test.ts`（W5a/W5b「新建子目录必触发 rescan」）。
 - **退役条件**：chokidar 恢复 native fsevents 绑定或 libuv fs.watch 修复负载下「新建子目录」事件丢失，届时 darwin 恢复原生事件，删除本条与对应白名单条目。
 
+
+### 8.7 Pi-Bolt 构建/打包管线平台分支（build-tool）
+
+- **差异**：`scripts/pi-bolt/build.mjs` 与 `package.mjs` 读取宿主 `process.platform`/平台字面量（darwin/linux/win32）选择 Pi-Bolt toolchain 目标与 npm 平台包布局；Pi-Bolt 只支持宿主原生构建，不具备交叉编译。
+- **根因**：构建期工具链约束（`build-pi.sh` 使用宿主 Bun runtime 编译、`package.mjs` 按 `@zhushanwen/pi-binary-<platform>-<arch>` 既有命名落盘），与运行时平台能力位无关。
+- **判定**：接受；豁免仅限 `scripts/pi-bolt/*` 的 `process-platform` / `platform-literal` 两种模式（`.githooks/check_platform_divergences.py` 登记），不进入任何应用运行时模块。Windows 宿主 Bolt 编译待 PowerShell 构建路径补丁验证前不走此管线（fallback 由官方 Pi 承载）。
+- **退役条件**：Pi-Bolt 支持交叉编译或统一为平台无关构建描述时删除本条与白名单条目。
+
 ### 8.6 fs.watch filename 分隔符约定（os-convention）
 
 - **差异**：Windows 的 `fs.watch` 回调 `filename` 用反斜杠（`src\lib\a.ts`）分隔；POSIX（darwin / linux）用斜杠，且 `\` 是合法文件名字符——`a\b.txt` 是真实存在的单层文件名。
 - **根因**：OS 路径分隔符约定不同（Windows `\`；POSIX `/`）。
 - **判定**：`CwdWatcher` 的 `normalizeWatchRelPath(filename, platform = process.platform)` 仅在 win32 把反斜杠归一为 `/`；POSIX 保持原字符不进改写（否则 `a\b.txt` 被压平成不存在的 `a/b.txt`，树父目录计算与预览 tab 路径比对失配——prune-attacks card04 P4-1）。平台分支收敛在该单一纯函数入口（可注入 platform 单测三平台）。
 - **退役条件**：`fs.watch` 跨平台 filename 语义统一（上游变更）或不再以 `filename` 字符串作路径（改由消费方各自解析）时删除本条与白名单条目。
+
+### 8.7 pi 分发宿主目标解析（platform-kind）
+
+- **差异**：pi 二进制按 OS × 架构分包（darwin/win32/linux × arm64/x64），宿主解析必须读 `process.platform` 与 `process.arch` 三分支映射到 `PiPlatform`/`PiArch` 词表。
+- **根因**：pi 上游按平台分发预编译二进制，包名矩阵（`piBinaryName`/`piPackageName`）是分发特性的领域事实；宿主侧安装器（runtime update/pi 域）必须解析自身运行平台才能选对包。
+- **判定**：`packages/runtime/src/services/update/pi/pi-runtime-cache.ts` 的 `resolvePiHostTarget()` 平台分支收敛在该单一纯函数入口；词表与矩阵本体单源在 `packages/shared/src/pi-distribution.ts`（本函数是其运行时消费端，与该文件的既有白名单条目同族）。
+- **退役条件**：pi 上游改用单包多平台形态（如 universal binary 或安装器自带平台探测）时删除本条与白名单条目。
+
+### 8.8 curl 可执行文件路径解析（platform-kind）
+
+- **差异**：升级下载双引擎的 curl 路径 macOS 固定 `/usr/bin/curl`，win/linux 走 PATH 解析（`curl`）。
+- **根因**：macOS 系统 curl 由 Apple 签名——ad-hoc 授权失效场景的绕行依据（不依赖 PATH 防用户环境注入）；win/linux 无同款系统 curl 保证。
+- **判定**：`upgrade-fetch.ts` 的 `curlExecutable()` 与 `curl-download.ts` 的 `getCurlPath()` 按同款 D6 规格解析（update download 域内聚，自 main update/ 整迁）。
+- **退役条件**：双引擎退役或 macOS 系统 curl 路径策略变更（Apple 变更签名/路径）时删除本条与白名单条目。
+
+### 8.9 macOS 本地网络权限的代理不可达分类（os-capability）
+
+- **差异**：`EHOSTUNREACH` 在 macOS 上常见于「本地网络」权限未授予（代理在局域网时），win/linux 无同款权限模型。
+- **根因**：macOS 的本地网络权限是系统级门控，代理不可达的用户指引完全不同（系统设置路径）。
+- **判定**：`net-errors.ts` 的 `classifyProxyUnreachable()` 仅在 darwin 且私网代理（RFC1918 + ULA + loopback）时归 `UPDATE_PROXY_UNREACHABLE`（精确恢复指引），其余平台/公网代理落通用网络失败分类。
+- **退役条件**：macOS 移除本地网络权限门控或代理配置不再走局域网场景时删除本条与白名单条目。
+
+### 8.10 平台资产槽位选择（platform-kind）
+
+- **差异**：release 安装包按 OS × 架构分发四个 asset 槽位（macArm64Dmg/macX64Dmg/winX64Exe/linuxX64AppImage），宿主侧必须按 `process.platform` + `process.arch` 选槽。
+- **根因**：升级安装包本身就是按平台分发的领域事实（electron-builder artifactName 矩阵），与 pi 二进制分发同族。
+- **判定**：`pick-platform-asset.ts` 的 `resolvePlatformAssetKey()` 平台分支收敛在该单一纯函数入口（platform/arch 均可注入供三平台单测）。
+- **退役条件**：升级产物改用单包多平台形态（如 app-installer 自选包）时删除本条与白名单条目。
 
 ---
 
@@ -413,6 +449,28 @@
 ---
 
 ## 附：机器对账
+
+
+### pi 子进程回收平台分支（execution/pi/process/*，自 SDK 并入 core）
+
+- **差异**：reaper / kill-chain / spawn 在 win32 走 taskkill 进程树终止与 `.cmd` 包装解析，POSIX 走负 pid 进程组信号。
+- **根因**：OS 进程树终止语义不同（os-capability）。
+- **判定**：接受。代码自原 `subagent-engine-sdk` 原样迁入 `packages/subagent-core/src/execution/pi/process/`，分支构造零新增。
+- **退役条件**：OS 提供跨平台统一进程组终止 API 时收敛。
+
+### ext-kit node-executor win32 `.cmd` 入口识别
+
+- **差异**：`extensions/shared/ext-kit/src/node-executor.ts` 在 `platform === "win32"` 且入口以 `.cmd` 结尾时按 cmd 包装处理。
+- **根因**：Windows `.cmd` 脚本不能直接 execFile 执行（os-capability）。
+- **判定**：接受。原 `pi-subagent-cli` node-executor 并入 ext-kit 的既有分支，非新增。
+- **退役条件**：Node 跨平台子进程启动统一支持 `.cmd` 直启时收敛。
+
+### runner pi-invocation PATH 分隔符拆分
+
+- **差异**：`packages/subagent-core/src/execution/pi/runner/pi-invocation.ts` 的 `pathDirs()` 按 `process.platform === "win32"` 用 `;` / `:` 拆 PATH 环境值目录。
+- **根因**：PATH 环境值的目录分隔符是 OS 约定事实（win32 分号 / POSIX 冒号）（os-convention）。
+- **判定**：接受。runner 在打包 pi（Bun 编译二进制）宿主进程内运行，目标是为 pi 可执行文件做 PATH 探测；ChromeCapabilities 只覆盖窗口外壳（ADR-0200），子进程 env 解析无能力位通道。与 ext-kit node-executor / spawn-args 同族（进程/环境层）。
+- **退役条件**：Node/Bun 提供跨平台 PATH 拆分原语（如 `path.delimiter` 的统一封装被禁止的例外消失）或 pi 宿主自带探测时收敛。
 
 - 门禁脚本 = `.githooks/check_platform_divergences.py`（staged 新增行扫描 + `PLATFORM_SITE_ALLOWLIST` 文件×模式豁免表）
 - 能力契约 = `packages/shared/src/platform-capabilities.ts`（`ChromeCapabilities` + `deriveChromeCapabilities`）

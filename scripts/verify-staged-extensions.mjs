@@ -22,7 +22,6 @@
  * Usage:
  *   node scripts/verify-staged-extensions.mjs                      # 默认 dev staged
  *   node scripts/verify-staged-extensions.mjs --staged-dir <path>  # 自定义（如 postbuild Resources/extensions/@zhushanwen）
- *   node scripts/verify-staged-extensions.mjs --engines-dir <path> # C-ext-31 门禁追加引擎 staged 根（postbuild Resources/engines）
  */
 import { readdir } from "node:fs/promises";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -39,19 +38,15 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// 解析 --staged-dir / --engines-dir 参数（默认 dev staged 目录）
+// 解析 --staged-dir 参数（默认 dev staged 目录）
 let STAGED_DIR = null;
-let ENGINES_DIR = null;
 const args = process.argv.slice(2);
 for (let i = 0; i < args.length; i++) {
 	if (args[i] === "--staged-dir" && args[i + 1]) {
 		STAGED_DIR = resolve(args[i + 1]);
 		i++;
-	} else if (args[i] === "--engines-dir" && args[i + 1]) {
-		ENGINES_DIR = resolve(args[i + 1]);
-		i++;
 	} else if (args[i] === "--help" || args[i] === "-h") {
-		console.log("Usage: verify-staged-extensions.mjs [--staged-dir <path>] [--engines-dir <path>]");
+		console.log("Usage: verify-staged-extensions.mjs [--staged-dir <path>]");
 		process.exit(0);
 	}
 }
@@ -113,14 +108,14 @@ function checkManifest(pkgDir) {
 	return failures;
 }
 
-/** 扩展自带 CLI 产物（provider-aggregation 守望 CLI）——目录资产登记表之外的文件级
+/** 扩展自带 CLI 产物（pi-provider 守望 CLI）——目录资产登记表之外的文件级
  * 资产，专项校验缺失/空文件。产物文件名字面量三处登记（TS 常量 QUOTA_WATCH_CLI_FILENAME
  * 与 bundle-extensions.mjs QUOTA_WATCH_CLI_OUTFILE 同值）；本表只拦「staged 产物按登记
  * 文件名存在」，TS 侧改值在此不红——三处一致性由 quota-watch-protocol-parity.test.ts ④
  * 源文本对拍拦截。缺失后果：打包版 /quota-wait 恒回执「守望 CLI 未构建」，守望通道整体
  * 不可用（api.md 回执表的预期降级，但 builtin 形态必须是可用的）。 */
 const EXTENSION_CLI_PRODUCTS = {
-	"pi-provider-aggregation": "quota-watch-cli.js",
+	"pi-provider": "quota-watch-cli.js",
 };
 
 /**
@@ -268,7 +263,7 @@ async function verifyPackage(pkgDirName, pkgDir) {
 		return { status: "failed", reason: assetFailures.join("; ") };
 	}
 
-	// 扩展自带 CLI 产物（provider-aggregation 守望 CLI）：文件级资产专项校验（缺 index.js
+	// 扩展自带 CLI 产物（pi-provider 守望 CLI）：文件级资产专项校验（缺 index.js
 	// 的同罪——运行时 /quota-wait 回执「守望 CLI 未构建」，builtin 形态不可用）
 	const cliProduct = EXTENSION_CLI_PRODUCTS[pkgDirName];
 	if (cliProduct !== undefined) {
@@ -357,12 +352,12 @@ async function main() {
 	// C-ext-31 门禁：pi 子树 bundle 禁含 @taiji/shared 的 C-proc-26 准入检查代码
 	// （打包态 pi 进程没有 TAIJI_AGENT_PACKAGED，进入 bundle 即 session_start 装配
 	// 失败、subagent 全灭）。bundle 时已拦一道，postbuild 逐平台产物再拦一道——
-	// 扩展 staged 根恒扫；--engines-dir 传入时引擎 staged 根同扫（与构建期
-	// bundle-extensions.mjs 的 [STAGED_ROOT, ENGINES_STAGED_ROOT] 覆盖对齐）。
+	// 扩展 staged 根恒扫（与构建期 bundle-extensions.mjs 的 STAGED_ROOT 覆盖对齐；
+	// 引擎 staged 根随多引擎退役删除）。
 	// 目录不存在时 collect 侧静默跳过（readdir catch），沿用现有宽容形态。
 	assertNoPiEnvAdmissionGuard(
 		await collectPiEnvAdmissionGuardViolations(
-			ENGINES_DIR ? [STAGED, ENGINES_DIR] : [STAGED],
+			[STAGED],
 		),
 		"[verify-staged] staged bundle 门禁红灯：",
 	);

@@ -102,6 +102,8 @@ import * as wsClient from '../ws-client'
 //    须逐方法比较 Parameters 元组全等（identity）。断言别名 export：未导出的 unused 类型
 //    别名会被 lint no-unused-vars 拦截（tsc 侧本包未开 noUnusedLocals，不设防）。
 // 已锚定：session/chat/config/model/plugin/composer/workspace/quota/project/preset/btw/usage（12 域）。
+// update 域同为已锚定（13 域）：锚定与断言随独立 mock 文件在 mock/update.ts（UpdateDomain +
+// AssertExact<DomainParamsExact<...>> 同款双防线），此处只做门面 re-export。
 // 未锚定（mock 保真度登记见 docs/TEST-STRATEGY.md §5）：settings（[C3] 字段读写已补齐为
 // 内存态 fixture 全域，但 onExtensions 转发沿用 extension 的宽类型偏差——锚定受其阻塞，
 // W08 收尾时一并锚定）/ extension（onExtensions 宽类型为登记过的有意偏差，W08 收尾）/
@@ -851,9 +853,9 @@ const sessionImpl = {
    * Mock subagent 列表。
    * s3（E2E 默认激活 session）返回 fixture，其他 session 返回空——
    * 让 E2E 能验证「切 session 后列表刷新」（切到无数据 session 看空态，切回 s3 看列表）。
-   * [RT-4#8] 形态对齐 real（getSubagents 结构化返回；mock 恒非 oversize）。
+   * 形态对齐 real（getSubagents 结构化返回；mock 恒非 oversize）。
    */
-  async getSubagents(sessionId: string): Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }> {
+  async getSubagents(sessionId: string): Promise<{ subagents: Subagent[]; found?: boolean; batchInProgress?: boolean }> {
     await sleep(TIMING.ack)
     // found: true = mock 的 session 恒在册（fixture session 无「不在册」形态）
     return { subagents: sessionId === 's3' ? fixtureSubagents.map((s) => ({ ...s })) : [], found: true }
@@ -874,36 +876,6 @@ const sessionImpl = {
   async getSubagentStreamState(_sessionId: string, _subagentId: string): Promise<ServerMessageMap['session.getSubagentStreamState']> {
     await sleep(TIMING.ack)
     return { found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }
-  },
-
-  /**
-   * Mock 子代理引擎配置视图（[G4 锚定补齐]：锚定前 mock 缺此成员）。mock 无 engines.json
-   * 基建，返回空清单 + 空 default（Settings「子代理」页 mock 层展示空态）。
-   * engine-provider-unification D5：engineModels/engineDefaults 显式空表/空偏好——与协议
-   * 缺省语义等价（optional 键缺失 = 空），mock 层不带可用模型数据。
-   */
-  async getSubagentEngineConfig(): Promise<ServerMessageMap['session.subagentEngineConfig']> {
-    await sleep(TIMING.ack)
-    return { engines: [], defaultEngine: '', engineModels: {}, engineDefaults: {} }
-  },
-
-  /** Mock 设置默认子代理引擎（回执 = 请求值回显，对齐 model.switchModel mock 同模式；无持久化） */
-  async setSubagentDefaultEngine(engineId: string): Promise<{ engineId: string }> {
-    await sleep(TIMING.ack)
-    return { engineId }
-  },
-
-  /**
-   * Mock per-engine 默认模型偏好写入（engine-provider-unification D5）：回执 = 请求值回显
-   * （setSubagentDefaultEngine mock 同模式）；无持久化/无清单校验（mock 层 engineModels 恒空，
-   * 无校验数据源）。
-   */
-  async setSubagentEngineDefaultModel(
-    engineId: string,
-    modelRef: string,
-  ): Promise<ServerMessageMap['session.subagentEngineDefaultModelSet']> {
-    await sleep(TIMING.ack)
-    return { engineId, modelRef }
   },
 
   /** Mock workflow 操作（next 域四动词 stop/discard/resume/setModel；stub resolve 即可） */
@@ -2190,6 +2162,23 @@ export const extension = {
     return { extensions: snapshot }
   },
   /**
+   * 切换子开关（W0）：mock 写 fixture features[].enabled 并广播 + 返回权威快照
+   * （同 toggle 形态；reply 供前端刷新 store）。
+   */
+  async toggleFeature(
+    name: string,
+    featureId: string,
+    enabled: boolean,
+  ): Promise<{ extensions: ReturnType<typeof toCandidate>[] }> {
+    await sleep(TIMING.ack)
+    const target = fixtureExtensions.find((e) => e.name === name)
+    const feature = target?.features?.find((f) => f.id === featureId)
+    if (feature) feature.enabled = enabled
+    const snapshot = fixtureExtensions.map(toCandidate)
+    broadcastExtensions()
+    return { extensions: snapshot }
+  },
+  /**
    * npm 直装（mock：剥 npm: 前缀后以真实包名加入 fixture 并广播刷新）。
    * 对齐 runtime installExtension 语义：source 形如 "npm:@scope/pkg"，runtime 用
    * pkgName（剥前缀）install，scanExtensions 读出的 name 是 package.json 的真实包名。
@@ -2620,18 +2609,27 @@ const MOCK_STATS_ROWS: UsageStatsRow[] = [
   {
     date: '2026-09-23', provider: 'anthropic', model: 'claude-sonnet-4.5', src: 'main',
     calls: 6, durationMs: 21_000, thinkingChars: 4_000, thinkingCount: 2, toolCalls: 0,
+    thinkTurns: 2, thinkingCharsSq: 8_500_000, toolCallTurns: 0, toolErrors: 0,
+    textCalls: 6, textChars: 2_400, textThinkChars: 4_000, textTokens: 900,
+    replyTextOnly: 4, replyThinkOnly: 2, replyToolOnly: 0, replyThinkTool: 0,
     tools: [],
     input: 2_400, output: 900, cacheRead: 1_600, cacheWrite: 100, costUSD: 0.09,
   },
   {
     date: '2026-09-24', provider: 'anthropic', model: 'claude-sonnet-4.5', src: 'main',
     calls: 18, durationMs: 55_800, thinkingChars: 18_000, thinkingCount: 9, toolCalls: 22,
+    thinkTurns: 9, thinkingCharsSq: 46_000_000, toolCallTurns: 12, toolErrors: 1,
+    textCalls: 18, textChars: 5_400, textThinkChars: 18_000, textTokens: 2_200,
+    replyTextOnly: 3, replyThinkOnly: 3, replyToolOnly: 6, replyThinkTool: 6,
     tools: [{ name: 'read', count: 14 }, { name: 'bash', count: 6 }, { name: 'edit', count: 2 }],
     input: 8_000, output: 2_200, cacheRead: 5_200, cacheWrite: 320, costUSD: 0.28,
   },
   {
     date: '2026-09-24', provider: 'openai', model: 'gpt-5', src: 'subagent',
     calls: 8, durationMs: 30_600, thinkingChars: 12_400, thinkingCount: 8, toolCalls: 5,
+    thinkTurns: 8, thinkingCharsSq: 22_000_000, toolCallTurns: 5, toolErrors: 0,
+    textCalls: 8, textChars: 3_200, textThinkChars: 12_400, textTokens: 1_200,
+    replyTextOnly: 0, replyThinkOnly: 3, replyToolOnly: 0, replyThinkTool: 5,
     tools: [{ name: 'grep', count: 3 }, { name: 'read', count: 2 }],
     input: 4_000, output: 1_200, cacheRead: 2_800, cacheWrite: 180, costUSD: 0.14,
   },
@@ -2655,7 +2653,6 @@ const usageImpl = {
         main: { calls, tokens, costUSD: MOCK_USAGE_COST_USD },
         subagent: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
         workflow: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
-        zcode: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
       },
       perModel: {
         [`${provider}/${model}`]: {
@@ -2975,3 +2972,6 @@ const subagentImpl = {
 // [G4] 参数全等断言：mock subagent 任一方法少参/多参/错型在此行编译失败
 export type SubagentDomainParamsExact = AssertExact<DomainParamsExact<SubagentDomain, typeof subagentImpl>>
 export const subagent: SubagentDomain = subagentImpl
+
+export { update, createMockUpdateDomain } from './update'
+export type { UpdateDomain, UpdateDomainParamsExact } from './update'

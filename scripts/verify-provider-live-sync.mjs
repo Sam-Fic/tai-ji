@@ -1,7 +1,7 @@
 /**
  * provider-live-sync 真机验收（e2e 资产 E2E-MODELS-02，L2.5 faux 层）。
  *
- * 触发范围（docs/testing/e2e-map.json）：`extensions/universal/provider-live-sync/**` +
+ * 触发范围（docs/testing/e2e-map.json）：`extensions/universal/provider/**` +
  * 模型切换链（session-model-control / model-message-handler / composer 提示链）+
  * `packages/runtime/src/services/provider-config-helper.ts`（写侧）+ pi 版本 bump。
  * 运行：`node scripts/verify-provider-live-sync.mjs`（仓库根为 cwd，约 20s，零外网零 token）。
@@ -40,7 +40,7 @@ const ROOT = existsSync(join(process.cwd(), 'node_modules/.bin/pi'))
   ? process.cwd()
   : resolve(import.meta.dirname, '..')
 const PI_BIN = join(ROOT, 'node_modules/.bin/pi')
-const EXT = join(ROOT, 'extensions/universal/provider-live-sync')
+const EXT = join(ROOT, 'extensions/universal/provider')
 const CUSTOM_PROVIDER = 'livetest'
 const CUSTOM_MODEL = 'lt-1'
 /** 流式轮的 mock 输出全文（用于断言「刷新没截断内容」）。 */

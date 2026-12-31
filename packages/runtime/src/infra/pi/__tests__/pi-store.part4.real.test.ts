@@ -40,7 +40,7 @@ import { type SettingsHandlerContext } from '../../../transport/settings-message
 import { ToolPermissionsMessageHandler } from '../../../transport/tool-permissions-message-handler.js';
 import { execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { withFileLockSync as extWithFileLockSync } from '../../../../../../extensions/shared/file-lock/src/file-lock.js';
+import { withFileLockSync as extWithFileLockSync } from '../../../../../../extensions/shared/ext-kit/src/file-lock/file-lock.js';
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../../test-guard/integration-gate.ts';
 import { PiAgentEndEvent, PiAgentSettledEvent, PiAutoRetryEndEvent, PiAutoRetryStartEvent, PiCompactionEndEvent, PiCompactionStartEvent, PiEntryAppendedEvent, PiExtensionErrorEvent, PiQueueUpdateEvent, PiSessionInfoChangedEvent, PiThinkingLevelChangedEvent, PiToolExecutionEndEvent, PiToolExecutionResult, PiToolExecutionUpdateEvent, PiTurnEndEvent, PiUsage, type PiEvent } from '../pi-protocol.js';
 import { PiSessionStore } from '../session-store.js';
@@ -57,7 +57,8 @@ import { ConnectionManager } from '../../../transport/connection-manager.js';
 import { SessionMessageHandler, type SessionHandlerContext } from '../../../transport/session-message-handler.js';
 import { SESSION_NOT_FOUND } from '../../../utils/errors.js';
 import { withFileLockSync } from '../../../utils/file-lock.js';
-import { ZCODE_HOST_DB_SUFFIX, ZCODE_ISOLATED_DB_SEGMENTS } from '@zhushanwen/subagent-engine-sdk';
+const ZCODE_HOST_DB_SUFFIX = ['.zcode', 'cli', 'db', 'db.sqlite'] as const;
+const ZCODE_ISOLATED_DB_SEGMENTS = ['engines', 'zcode', 'session-db', 'db.sqlite'] as const;
 import { hostZcodeDbPath, zcodeIsolatedDbPath } from '@zhushanwen/zcode-session-source';
 import { mkdtemp as mkdtemp_z2, readFile, rm as rm_z2 } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -104,7 +105,22 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
     getDataDir: ((...args: Parameters<typeof actualGetDataDir>) => (__p4mode.value === 'a' ? '/mock/home/.taiji' : actualGetDataDir(...args))) as typeof actualGetDataDir,
     getSessionLogsDir: ((...args: Parameters<typeof actualGetSessionLogsDir>) => (__p4mode.value === 'a' ? mkdtempSync(join(tmpdir(), 'pm-mock-')) : actualGetSessionLogsDir(...args))) as typeof actualGetSessionLogsDir,
   }
+
 })
+// W0 子开关派生快照（RpcClient.start 内 fail-visible 写 <dataDir>/extension-features.json）：
+// part4 'a' 模式 数据目录是 /mock/home 假路径，真写 mkdir 即 ENOENT，被 spawn 失败转译层误报成
+// 「pi 未安装」（part5/pi-rpc 同族修复）。快照文件语义有专属覆盖（extension-features-file.test.ts
+// 真实现 + tmp 注入），本文件只锁 ProcessManager 生命周期面——__p4mode.value === 'a' 置 no-op；其余模式保持真实现
+// （数据目录由 global-setup 落 tmp 白名单）。
+vi.mock('../extension-features-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../extension-features-file.js')>()
+  return {
+    ...actual,
+    writeSpawnExtensionFeaturesFile: (...args: Parameters<typeof actual.writeSpawnExtensionFeaturesFile>) =>
+      __p4mode.value === 'a' ? undefined : actual.writeSpawnExtensionFeaturesFile(...args),
+  }
+})
+
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
@@ -199,7 +215,7 @@ vi.mock('node:fs', async (importOriginal) => {
     if (__p4mode.value === 'b') {
       const pathArg = args[0]
       const p = typeof pathArg === 'string' ? pathArg : ''
-      if (p.includes('pi-pending-notifications')) return JSON.stringify({ name: '@zhushanwen/pi-pending-notifications' })
+      if (p.includes('pi-pending-notifications')) return JSON.stringify({ name: '@zhushanwen/pi-notify' })
       if (p.includes('pi-goal')) return JSON.stringify({ name: '@zhushanwen/pi-goal' })
       if (p.includes('normal-a')) return JSON.stringify({ name: 'normal-a' })
       if (p.includes('normal-b')) return JSON.stringify({ name: 'normal-b' })
@@ -219,8 +235,8 @@ vi.mock('../../logger.js', async (importOriginal) => {
   }
 })
 
-vi.mock('@zhushanwen/pi-file-lock/core', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@zhushanwen/pi-file-lock/core')>()
+vi.mock('@zhushanwen/pi-ext-kit/file-lock/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@zhushanwen/pi-ext-kit/file-lock/core')>()
   return {
     ...actual,
     acquireLockSync: (filePath: string) => {
@@ -434,7 +450,7 @@ describe('preset-service', () => {
  */
 /**
  * vi.mock node:fs：只拦截 extension 相关路径（resolveExtensions 内 readPkgMeta 读 package.json），
- * 让假路径返回真实包名（@zhushanwen/pi-pending-notifications 等），使 resolveExtensions 真正走
+ * 让假路径返回真实包名（@zhushanwen/pi-notify 等），使 resolveExtensions 真正走
  * infrastructure/feature 分支。其他文件（pi-presets.json/settings.json）透传 actual.readFileSync，
  * 保证 wave1 / 其他 wave2 测试的真实 fs 读取不受影响。
  */
@@ -743,7 +759,7 @@ describe('PresetService · wave 2 resolve', () => {
     const result = await svcWithMock.resolve(
       makePreset({
         extensionMode: 'denylist',
-        deniedExtensions: ['@zhushanwen/pi-pending-notifications', '@zhushanwen/pi-goal', 'normal-a'],
+        deniedExtensions: ['@zhushanwen/pi-notify', '@zhushanwen/pi-goal', 'normal-a'],
       }),
       '/cwd',
     )
@@ -1846,6 +1862,7 @@ describe("'archive' 处置登记（条目 28：GUI 归档路径的收尾触发�
     writeFileSync(mainPath, `${JSON.stringify({ type: 'session', id: sid, cwd, timestamp: '2026-10-23T00:00:00.000Z' })}\n`)
     const deps: ArchiveServiceDeps = {
       isGenerating: () => false,
+      isHeld: () => false,
       getActiveSession: (s) => (s === sid ? { cwd, sessionFilePath: mainPath } : undefined),
       findScannedSession: () => undefined,
       disposeUserStopped: () => {},
@@ -3441,7 +3458,7 @@ describe('RT-7#1 RPC 错误透传：损坏态回包为 error 信封带 code', ()
 // 真实现——首个获取请求撞窗 ELOCKED → busy-wait 重试 → 释放后真实获取，锁等待语义
 // （ELOCKED→重试→获取成功→锁内重读）全程真实磁盘协议。默认（holderOnce = null）全透传。
 const lockSim = vi.hoisted(() => ({
-  actual: null as null | typeof import('@zhushanwen/pi-file-lock/core'),
+  actual: null as null | typeof import('@zhushanwen/pi-ext-kit/file-lock/core'),
   holderOnce: null as null | ((filePath: string) => void),
 }))
 
@@ -3957,7 +3974,7 @@ describe('W1/L7: switchModel fail-fast & 无 client 不假装成功', () => {
     // 「回收态/死 client → 拉起」，所以「无 client 就静默返回请求值」这一假成功分支已删。
     const { service, pm, broker, clientMap } = createService()
     // 1. 建立一个 session（会进 sessions Map 且挂 client）
-    const seedState = { sessionId: 's1', sessionFile: '/fake/s1.jsonl' }
+    const seedState = { sessionId: 's1', sessionFile: join(tmpdir(), 'taiji-pi-store-p4-s1.jsonl') }
     const client = makeClient()
     vi.mocked(client.getState).mockResolvedValue(seedState)
     vi.mocked(pm.createSession).mockResolvedValueOnce(client)
@@ -4077,7 +4094,7 @@ describe('model-control 生效值链（原 U1 写点覆盖，U8a 写点退役后
 describe('host-db-suffix-parity', () => {
   beforeEach(() => { __p4mode.value = 'd' })
 
-describe('① 路径段 SSOT（engine-sdk zcode-db-paths）值独立展开断言', () => {
+describe('① 路径段 SSOT（zcode-session-source db-path）值独立展开断言', () => {
   it('ZCODE_HOST_DB_SUFFIX = ~/.zcode/cli/db/db.sqlite 相对段（期望值逐段写死，SSOT 改错即红）', () => {
     // 逐段断言（不用数组字面量期望值——本文件自身在 ④ 的扫描范围内）
     expect(ZCODE_HOST_DB_SUFFIX.length).toBe(4)

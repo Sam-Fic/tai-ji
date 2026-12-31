@@ -4,23 +4,25 @@
 注册表注入白名单，保留的语义 = 「谁允许写 pi 注册表」。
 
 规则：全仓 `extensions/` 下 `registerProvider` / `registerNativeProvider` /
-`registerVirtualModel` 的**调用点**只允许出现在两个白名单包内；白名单外出现即红。
+`registerVirtualModel` 的**调用点**只允许出现在白名单包内；白名单外出现即红。
 
-  - extensions/universal/provider-live-sync/ —— 实例注册桥。
-    src/instances-bridge.ts 在扩展工厂期与 session_start 对账期经 pi.registerProvider
-    注册 taiji 的 provider 实例（同 id 首实例只覆写凭据、后缀实例显式携带模型清单）；
-    同包 refresh 链（models.json 存在性护栏 + modelRegistry.refresh）不写注册表。
+  - extensions/universal/provider/ —— 合并包 @zhushanwen/pi-provider（W6：
+    provider-aggregation + provider-live-sync + network-proxy + retry-rules），
+    两类合法注入点都在包内：
+    · 实例注册桥（src/live-sync/instances-bridge.ts）——扩展工厂期与 session_start
+      对账期经 pi.registerProvider 注册 taiji 的 provider 实例（同 id 首实例只覆写
+      凭据、后缀实例显式携带模型清单）；同包 refresh 链（models.json 存在性护栏 +
+      modelRegistry.refresh）不写注册表。
     [HISTORICAL] 本白名单原承载「模型可见性投喂单点」（src/catalog-bridge.ts 把
     taiji 目录缓存注入 pi 注册表）；该通道 2026-12-13 删除——pi 自身 `withRemoteCatalog`
     已合并 pi.dev 目录，注入反而以映射替换语义挤掉 models.json 自定义模型。
 
-  - extensions/universal/provider-aggregation/ —— 模型路由（aggregation）
-    路由执行入口，**非可见性投喂**。经 pi.registerVirtualModel 注册的是
-    AGGREGATION_PROVIDER_ID（'aggregation'，packages/extension-protocol/src/aggregation.ts
-    专有命名空间）的路由虚拟模型；route 回调在请求期经 ctx.modelRegistry.find
-    解析物理端点（src/index.ts），物理模型可见性由 pi 自身（内置目录 + models.json）
-    提供，本包不写 taiji 目录缓存。数据源 = providers.json routes 域（用户路由配置，
-    AggregationRoutesFile 唯一权威）。
+    · 模型路由（aggregation，src/aggregation/index.ts）——路由执行入口，
+      **非可见性投喂**。经 pi.registerVirtualModel 注册的是 AGGREGATION_PROVIDER_ID
+      ('aggregation'，packages/extension-protocol/src/aggregation.ts 专有命名空间) 的路由
+      虚拟模型；route 回调在请求期经 ctx.modelRegistry.find 解析物理端点，物理模型
+      可见性由 pi 自身（内置目录 + models.json）提供，本包不写 taiji 目录缓存。数据源 =
+      providers.json routes 域（用户路由配置，AggregationRoutesFile 唯一权威）。
 
 为什么禁「白名单外新开注入点」：pi 进程注册表是模型可见性的唯一执行侧事实源，
 它的全部消费方（--model 解析 / rpc set_model / rename / smart-context /
@@ -68,8 +70,7 @@ SCAN_ROOT = PROJECT_ROOT / "extensions"
 
 # 白名单（包/路径粒度，前缀按仓库根相对 posix 路径判定）
 WHITELIST_PREFIXES = (
-    "extensions/universal/provider-live-sync/",
-    "extensions/universal/provider-aggregation/",
+    "extensions/universal/provider/",
 )
 
 # 测试目录排除（路径片段判定，任意层级命中即排除）
@@ -168,7 +169,7 @@ def main() -> int:
                 continue
             violations.append(
                 f"{rel}:{line_of(stripped, m.start())}: `{m.group(1)}` 调用点"
-                f"（注册表注入白名单 = provider-live-sync / provider-aggregation，C-ext-32）"
+                f"（注册表注入白名单 = @zhushanwen/pi-provider，C-ext-32）"
             )
 
     elapsed = time.perf_counter() - started
@@ -180,7 +181,7 @@ def main() -> int:
     if violations:
         print(
             "[check_register_allowlist] 发现白名单外的注册表注入调用点"
-            "（docs/constraints.json C-ext-32：白名单 = provider-live-sync / provider-aggregation）："
+            "（docs/constraints.json C-ext-32：白名单 = @zhushanwen/pi-provider）："
         )
         for v in violations:
             print(f"  ✗ {v}")

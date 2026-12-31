@@ -1,21 +1,28 @@
 [
   {
-    "name": "@zhushanwen/pi-ask-user",
-    "description": "Inline adaptive ask_user tool",
-    "tier": "feature"
-  },
-  {
     "name": "@zhushanwen/pi-goal",
-    "description": "Codex-style /goal command, persistent goal-driven autonomous loop",
-    "tier": "feature"
+    "description": "Goal-driven autonomous loop with plan mode, todo list and scheduled tasks",
+    "tier": "feature",
+    "features": [
+      {
+        "id": "plan",
+        "label": "Plan mode",
+        "default": true
+      },
+      {
+        "id": "todo",
+        "label": "Todo list",
+        "default": true
+      },
+      {
+        "id": "scheduler",
+        "label": "Scheduled tasks",
+        "default": true
+      }
+    ]
   },
   {
-    "name": "@zhushanwen/pi-todo",
-    "description": "AI-driven todo list with session persistence and /todos",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-pending-notifications",
+    "name": "@zhushanwen/pi-notify",
     "description": "Cross-extension async operation registration/query",
     "tier": "infrastructure"
   },
@@ -25,73 +32,59 @@
     "tier": "feature"
   },
   {
-    "name": "@zhushanwen/pi-session-reader",
-    "description": "Read pi session JSONL for subagent/workflow discovery (session tree, family, execution tree)",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-structured-output",
-    "description": "Structured output tool with JSON Schema / Ajv validation",
-    "tier": "infrastructure"
+    "name": "@zhushanwen/pi-session",
+    "description": "Session reading across harnesses (session_read 11 actions: pi JSONL + zcode sqlite), nine host-orchestrated managed-session tools, and session rename / auto-title",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "manage",
+        "label": "Managed sessions",
+        "default": true
+      },
+      {
+        "id": "rename",
+        "label": "Manual rename",
+        "default": true
+      },
+      {
+        "id": "autoTitle",
+        "label": "Auto session title",
+        "default": true
+      }
+    ]
   },
   {
     "name": "@zhushanwen/pi-permission",
-    "description": "Permission tool for tool execution approval/denial",
-    "tier": "feature"
+    "description": "Permission tool for tool execution approval/denial plus the inline adaptive ask_user tool",
+    "tier": "feature",
+    "features": [
+      {
+        "id": "askUser",
+        "label": "Ask user tool",
+        "default": true
+      }
+    ]
   },
   {
-    "name": "@zhushanwen/pi-scheduler",
-    "description": "Task scheduling and delayed execution",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-rename-session",
-    "description": "Auto-generate session title after first successful round",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-host-internals",
-    "description": "Internal host protocol facilities: host commands (system prompt fetch, session tree nav for message revoke) and client UUID ↔ user entry ID mapping",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-system-prompt",
-    "description": "System prompt injection extension",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-system-prompt-trace",
-    "description": "System prompt trace: append taiji:system-prompt entries when the effective system prompt is established or changes",
-    "tier": "feature"
+    "name": "@zhushanwen/pi-host-bridge",
+    "description": "taiji host bridge: internal host commands, system prompt injection, system prompt trace and artifact tool facade",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "trace",
+        "label": "System prompt trace",
+        "default": true
+      },
+      {
+        "id": "artifact",
+        "label": "Artifact tools",
+        "default": true
+      }
+    ]
   },
   {
     "name": "@zhushanwen/pi-smart-context",
     "description": "Agent-driven context compaction: compact_context tool, dual-mode summary takeover, tiered reminders",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-session-manager",
-    "description": "Agent-managed sessions: create, message, monitor, abort, archive, delete child sessions via select+marker channel to runtime handler",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-base-tool-enhance",
-    "description": "Bash tool override: foreground delegates to pi official factory, incremental background mode + tool error audit (migrated from unified-hooks)",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-retry-rules",
-    "description": "Retryable error rules: message_end rewrite (appended [taiji-retry: marker) routes throttling-class provider errors into pi's native retry loop, with configurable rules (baseline + remote overlay + user custom) and ReDoS-guarded matching",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-provider-live-sync",
-    "description": "Keep the running pi process's model snapshot in sync with on-disk provider/model/credential changes",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-plan",
-    "description": "Lightweight plan mode for Pi coding agent",
     "tier": "feature"
   },
   {
@@ -100,18 +93,47 @@
     "tier": "feature"
   },
   {
-    "name": "@zhushanwen/pi-network-proxy",
-    "description": "LLM network proxy: rule-based per-hostname traffic splitting via an undici global dispatcher (proxied vs direct), with request counters",
-    "tier": "feature"
+    "name": "@zhushanwen/pi-provider",
+    "description": "Provider runtime: aggregation model routes (virtual models routed per request + quota watch), model snapshot live sync with provider instance bridge, LLM network proxy and retryable-error rules",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "routes",
+        "label": "Model routes",
+        "default": true
+      },
+      {
+        "id": "quotaWatch",
+        "label": "Quota watch",
+        "default": true
+      },
+      {
+        "id": "networkProxy",
+        "label": "Network proxy",
+        "default": true
+      },
+      {
+        "id": "retryRules",
+        "label": "Retry rules",
+        "default": true
+      }
+    ]
   },
   {
-    "name": "@zhushanwen/pi-provider-aggregation",
-    "description": "Model aggregation routing: one virtual model backed by multiple provider endpoints, routed per request by time-window / quota / retry rules",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-artifact",
-    "description": "Artifact tools: register / present / comments_list / comment_respond via the ARTIFACT_MARKER channel",
-    "tier": "feature"
+    "name": "@zhushanwen/pi-base-tools",
+    "description": "Base tooling: bash tool override with incremental background mode + tool error audit, and structured output tool (workflow schema gate + daily Ajv validation)",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "bashEnhance",
+        "label": "Bash enhancement",
+        "default": true
+      },
+      {
+        "id": "structuredOutputDaily",
+        "label": "Structured output (daily)",
+        "default": true
+      }
+    ]
   }
 ]

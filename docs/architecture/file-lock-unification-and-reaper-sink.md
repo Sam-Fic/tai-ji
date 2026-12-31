@@ -180,7 +180,7 @@ A 的关键约束（不是自由设计）：
 | U1-1 锁自实现 | `@zhushanwen/pi-file-lock` 内部替换：新增**零依赖** `lock-core.ts`（mkdir-lock 核心 acquire/release/stale 夺取/graceful-exit rmdir 兜底 + 可选注入 `opts.log`）；async 退避重试（语义对齐现 proper-lockfile retries 参数：10 次 factor2 100ms~10s randomize）+ ELOCKED 错误码；**对外 API 签名与默认常量导出不变**；package.json `exports` 增 `./core` 子入口 | `extensions/shared/file-lock/src/lock-core.ts`（新）、`file-lock.ts`（重写内部，logger 改注入）、`package.json`（exports + 移除 proper-lockfile 依赖） | 移除 jiti 触发范围（P1）；S1/S3 |
 | U1-2 runtime 侧收敛 | runtime `utils/file-lock.ts` 删除本地实现，改从 `@zhushanwen/pi-file-lock/core` import（零依赖子入口，**不引入** extension-logger/pi SDK 链）；保留本地签名适配层避免调用方改动；tsup noExternal：`proper-lockfile` → `@zhushanwen/pi-file-lock`；runtime package.json 增 workspace 依赖（先例：@zhushanwen/subagent-core） | `packages/runtime/src/utils/file-lock.ts`、`packages/runtime/tsup.config.ts`、`packages/runtime/package.json` | 单一源码（P1）；S3 |
 | U1-3 测试迁移与升级 | 现有 file-lock 测试套平移；parity 测试升级为「与 pi 内嵌 proper-lockfile 互斥」集成探针（S3 脚本入测试目录）；新增 jiti 环境冒烟（受控复现命令脚本化，CI 外本地门禁） | `extensions/shared/file-lock/src/__tests__/`、`packages/runtime/test/file-lock-parity.test.ts` | S1/S3 可重复执行 |
-| U1-4 幂等止血 | base-tool-enhance `runSessionStartMaintenance` 内**仅对 reapOrphanedTasks** 加模块级 once flag（reconcile 保持每 session_start 执行，见 D3 粒度段）；**入口加一条无条件 debug 日志**（reason + reap 是否将被跳过，S6 的观测通道） | `extensions/universal/base-tool-enhance/src/index.ts` | resume 双发下 reaper 单跑；S6 内联版 |
+| U1-4 幂等止血 | base-tool-enhance `runSessionStartMaintenance` 内**仅对 reapOrphanedTasks** 加模块级 once flag（reconcile 保持每 session_start 执行，见 D3 粒度段）；**入口加一条无条件 debug 日志**（reason + reap 是否将被跳过，S6 的观测通道） | `extensions/universal/base-tools/src/enhance/index.ts` | resume 双发下 reaper 单跑；S6 内联版 |
 
 ### 批次 2：收殓下沉 runtime（触发范围消失 + 职责归位）
 
@@ -188,7 +188,7 @@ A 的关键约束（不是自由设计）：
 |---|---|---|---|
 | U2-1 契约定义 | registry.json schema/目录布局/终态枚举/ownerPiPid 语义入 `@zhushanwen/extension-protocol`（新 section + zod/TS 类型） | `packages/extension-protocol/src/background-task.ts`（新）、index.ts 导出 | 跨层契约 SSOT（P2）；D2 决策 |
 | U2-2 runtime 收殓器（双触发范围） | 判定逻辑移植（reaper.ts 三分支 + isPidAlive/getProcessStartTimeSec/pid 复用防御，Node 环境实现）；**触发范围 A**：onSessionDestroyed 汇聚点挂接，fire-and-forget（void + catch warn，含 spawnSync ps 5s 超时不阻塞销毁链）；**触发范围 B**：startup-background-init 新增启动期全量扫描（扫 `<agentDir>/base-tool-enhance/*/registry.json`，**硬序：链式 await reapOrphanPiProcesses 完成后执行**，时序论证见 §2.3），顺带 rmdir stale reaper.lock 残留；写 registry 用统一锁 sync 版 | `packages/runtime/src/services/session/background-task-reaper.ts`（新）、`session-service.ts` 挂接（onSessionDestroyed 汇聚点本体 removeSessionEntry——transport/server.ts 为注册方而非汇聚点，DE2 澄清）、`startup-background-init.ts` 挂接（与孤儿 pi 收殓定时器的链式编排）、装配 | 职责归位 + 兜底等价承接（P2）；S4a/S4b |
-| U2-3 extension 侧移除 | base-tool-enhance 删 reapOrphanedTasks 及其调用；**reconcilePendingEntries 保留每 session_start 执行**（session 级豁免类，见 D3）；删 reaper.ts；依赖改引 extension-protocol 类型 | `extensions/universal/base-tool-enhance/src/index.ts`、删 `reaper.ts`、package.json 增 `@zhushanwen/extension-protocol` 依赖 | 触发范围消失（P2）；S4a/S4b/S6 |
+| U2-3 extension 侧移除 | base-tool-enhance 删 reapOrphanedTasks 及其调用；**reconcilePendingEntries 保留每 session_start 执行**（session 级豁免类，见 D3）；删 reaper.ts；依赖改引 extension-protocol 类型 | `extensions/universal/base-tools/src/enhance/index.ts`、删 `reaper.ts`、package.json 增 `@zhushanwen/extension-protocol` 依赖 | 触发范围消失（P2）；S4a/S4b/S6 |
 | U2-4 文档同步 | base-tool-enhance 设计文档 §3.5 收殓章节标注下沉（历史沿革 + 新链路指引）；release note 段落：npm 旧装残留卸载指引（参照 unified-hooks 先例） | `docs/design/base-tool-enhance.md`（已随 2026-09 docs 清理删除，git 可追溯）、发布说明草稿 | 文档符号漂移守护（C-proc-10）；S5 |
 
 ### 批次 3：pi 环境检查 + 观测补齐

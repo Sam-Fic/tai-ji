@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_COMPACTION_SETTINGS } from "@earendil-works/pi-coding-agent";
+
 import {
 	buildDegradationHintLine,
 	buildDownshiftNotice,
 	buildSwitchNotice,
 	buildThresholdReminder,
+	compactionTriggerLine,
 } from "../reminder.js";
 import { buildSameModelInstruction, buildTranscriptPointer, CHECKPOINT_PREAMBLE } from "../prompts.js";
 
@@ -62,6 +65,13 @@ describe("buildDownshiftNotice（D5 窗口收缩）", () => {
 		expect(notice).not.toContain("190K");
 		expect(notice).toContain("200K");
 		expect(notice).toContain("建议尽快压缩");
+	});
+});
+
+describe("compactionTriggerLine（S-1-7：让位线吃 pi 生效配置）", () => {
+	it("缺省回落 DEFAULT_COMPACTION_SETTINGS.reserveTokens；传自定义 reserveTokens 跟随", () => {
+		expect(compactionTriggerLine(1_000_000)).toBe(1_000_000 - DEFAULT_COMPACTION_SETTINGS.reserveTokens);
+		expect(compactionTriggerLine(1_000_000, 100_000)).toBe(900_000);
 	});
 });
 

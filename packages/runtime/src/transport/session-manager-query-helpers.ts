@@ -1,11 +1,12 @@
 /**
- * SessionManagerHandler 纯查询、分页、历史截断与错误格式化助手。
+ * SessionManagerHandler 纯查询、分页、历史截断、跨请求幂等回放与错误格式化助手。
  *
  * 从 session-manager-handler.ts 拆出以控制文件行数；所有行为、错误文案与边界判定与
  * 原方法保持逐字等价。
  */
 import { accessSync, constants as fsConstants, lstatSync, statSync } from 'node:fs'
 import { DeliveryPersistFailedError } from '@zhushanwen/session-delivery'
+import { isSessionManagerNotifyId } from '@zhushanwen/extension-protocol'
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ArchiveError } from '../services/archive/archive-service.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
@@ -15,6 +16,7 @@ import type {
   SessionManagerErrorResult,
   SessionManagerListParams,
   SessionManagerListResult,
+  SessionManagerSendResult,
   SessionManagerSessionSummary,
 } from '@zhushanwen/extension-protocol'
 
@@ -89,6 +91,98 @@ export function buildCrossSendDetails(
   })
 }
 
+/**
+ * 跨请求幂等回放表（MF-1-7，bridge 面）：作用域键 `parentSid\0targetSid\0idempotencyKey`
+ * → 首受理结果（含 runtime 生成的裸 uuid messageId）。同键重入 → 回放原受理结果、不
+ * 双投；失败不入表（重试真实执行）；跨进程重启不重放（at-least-once，恢复归 outbox
+ * 启动对账）。键空间与消息身份分离：messageId 恒为 runtime 生成的裸 uuid（isMessageId
+ * 契约），pi 侧幂等键不作条目 id / 交付 id（16-hex 内容派生键既不合形态，又会吞同参重发）。
+ * 表挂 handler 实例（WeakMap 键 = 实例）：不随模块常驻，实例回收即清。
+ *
+ * 有界（S-2-1）：每 owner 表按插入序 FIFO 上限 SEND_IDEMPOTENCY_MAX_ENTRIES（**按计数
+ * 淘汰，不用时间窗**——ADR-0190 红线）；同键重入命中时刷新其插入位（最近用者留尾，
+ * 淘汰只赶最旧）。目标会话终结（delete / archive）另按 targetSid 整批淘汰
+ * （evictSendIdempotencyEntries）——session 已删的键永不再被重入命中。
+ */
+const SEND_IDEMPOTENCY_MAX_ENTRIES = 256
+
+const sendIdempotencyTables = new WeakMap<object, Map<string, SessionManagerSendResult>>()
+
+/** 作用域键（三段 NUL 分隔）：第二段恒为 target sessionId（前缀淘汰据此切分）。 */
+function sendIdempotencyScope(parentSessionId: string, sessionId: string, key: string): string {
+  return `${parentSessionId}\u0000${sessionId}\u0000${key}`
+}
+
+/** 同键已受理 → 回放首受理结果；无注入键 / 首次受理 / 失败后重试 → undefined。 */
+export function sendIdempotent(
+  owner: object,
+  parentSessionId: string,
+  sessionId: string,
+  params: unknown,
+): SessionManagerSendResult | undefined
+/** 首受理结果入表并原样返回（仅带幂等键的请求入表；无键请求直返）。 */
+export function sendIdempotent(
+  owner: object,
+  parentSessionId: string,
+  sessionId: string,
+  params: unknown,
+  result: SessionManagerSendResult,
+): SessionManagerSendResult
+export function sendIdempotent(
+  owner: object,
+  parentSessionId: string,
+  sessionId: string,
+  params: unknown,
+  result?: SessionManagerSendResult,
+): SessionManagerSendResult | undefined {
+  const raw = (params as { __idempotencyKey?: unknown } | null | undefined)?.__idempotencyKey
+  if (typeof raw !== 'string' || raw === '') return result
+  const table = sendIdempotencyTables.get(owner)
+  const scope = sendIdempotencyScope(parentSessionId, sessionId, raw)
+  if (result !== undefined) {
+    let target = table
+    if (target === undefined) {
+      target = new Map()
+      sendIdempotencyTables.set(owner, target)
+    }
+    // 同键重新落表先删再加：Map 插入序 = 最近写入落尾（FIFO 淘汰只淘汰最旧）
+    target.delete(scope)
+    target.set(scope, result)
+    while (target.size > SEND_IDEMPOTENCY_MAX_ENTRIES) {
+      const oldest = target.keys().next().value
+      if (oldest === undefined) break
+      target.delete(oldest)
+    }
+    return result
+  }
+  if (table === undefined) return undefined
+  const hit = table.get(scope)
+  if (hit !== undefined) {
+    // 命中刷新插入序（值不变，仅保最近用者不被 FIFO 淘汰）
+    table.delete(scope)
+    table.set(scope, hit)
+  }
+  return hit
+}
+
+/**
+ * 按 target sessionId 前缀整批淘汰（delete / archive 终结边沿调用）：只删目标会话的键
+ * （不同 parent 侧同目标会话的键一并清理——会话已终结，任何重入都无处可投）。
+ * 返回删除条数（无该 owner 表即 0）。
+ */
+export function evictSendIdempotencyEntries(owner: object, sessionId: string): number {
+  const table = sendIdempotencyTables.get(owner)
+  if (table === undefined) return 0
+  let removed = 0
+  for (const key of [...table.keys()]) {
+    if (key.split('\u0000')[1] === sessionId) {
+      table.delete(key)
+      removed += 1
+    }
+  }
+  return removed
+}
+
 /** handle() catch 块错误折叠：ArchiveError 独占透传 code；create 携带 sessionId 走重试指引；内核 not-found 统一映射。 */
 export function formatHandlerCatchError(e: unknown): SessionManagerErrorResult {
   const rawMessage = toErrorMessage(e)
@@ -109,6 +203,67 @@ export function formatHandlerCatchError(e: unknown): SessionManagerErrorResult {
   return errorResult
 }
 
+/**
+ * send/create 的 notifyId 债权 arm（notify-once D2/D6）：notifyId 畸形/缺席 → log 留痕
+ * 不 arm（willNotify:false）；重复 arm → duplicate 错误信封。从 handler 迁出（MF-11
+ * 行数预算）：纯 claims 交互，无 this 依赖。
+ */
+export function armNotifyClaim(
+  claims: ClaimLedger | undefined,
+  parentSessionId: string,
+  sessionId: string,
+  notifyId: string | undefined,
+  logAbsence: (action: 'send' | 'create') => void,
+): { armedNotifyId: string | undefined } | SessionManagerErrorResult {
+  if (!isSessionManagerNotifyId(notifyId)) {
+    logAbsence('send')
+  }
+  let armedNotifyId: string | undefined
+  if (isSessionManagerNotifyId(notifyId) && claims) {
+    const armResult = claims.arm({ parentSid: parentSessionId, notifyId, kind: 'claim', sessionId })
+    if (!armResult.ok) {
+      return { error: 'duplicate notifyId — claim already armed for this agent session' }
+    }
+    armedNotifyId = notifyId
+  }
+  return { armedNotifyId }
+}
+
+/**
+ * MF-11 bridge 面错误契约：delivery_persist_failed 业务错误信封不入 ok:true value——
+ * 折为带 code 错误 throw（MethodRouter 按 rec.code 透传产生 result{ok:false}）。
+ * marker 面不经此（handle 的 respond 保持 value 信封，外部旧扩展契约不变）。
+ */
+export function throwIfDeliveryPersistFailedEnvelope(result: unknown): void {
+  if (typeof result !== 'object' || result === null || (result as { code?: unknown }).code !== 'delivery_persist_failed') return
+  const folded = result as { error?: unknown; hint?: unknown }
+  throw Object.assign(new Error(typeof folded.error === 'string' ? folded.error : 'delivery persist failed'), {
+    code: 'delivery_persist_failed',
+    ...(typeof folded.hint === 'string' ? { hint: folded.hint } : {}),
+  })
+}
+
+/** send 受理成功结果判定（MF-11 marker 兼容面分流锚：accepted:true = bridge 新形状）。 */
+export function isAcceptedSendResult(result: unknown): result is { accepted: true; willNotify: boolean } {
+  return typeof result === 'object' && result !== null && (result as { accepted?: unknown }).accepted === true
+}
+
+/**
+ * MF-11 bridge 面错误折锥（invokeAction catch）：formatHandlerCatchError 产物组装为带
+ * code/hint/data 的错误 throw（MethodRouter 透传）；persist 失败已在上游折锥，直通。
+ */
+export function rethrowSessionManagerActionError(e: unknown): never {
+  if ((e as { code?: unknown }).code === 'delivery_persist_failed') throw e
+  const folded = formatHandlerCatchError(e)
+  const message = typeof folded.error === 'string' ? folded.error : 'session-manager action failed'
+  const notFound = folded.hint === TARGET_NOT_FOUND_HINT
+  throw Object.assign(new Error(message), {
+    code: folded.code ?? (notFound ? 'not_found' : 'invalid_params'),
+    ...(folded.hint !== undefined ? { hint: folded.hint } : {}),
+    ...(folded.sessionId !== undefined ? { data: { sessionId: folded.sessionId } } : {}),
+  })
+}
+
 /** v13.1 D8/D9 send 派发失败分型（persist 抛错回滚 armed；not-found 映射回滚；出站首败保留承诺待重放）。 */
 export function formatSendDispatchFailure(params: {
   claims: ClaimLedger | undefined
@@ -121,7 +276,9 @@ export function formatSendDispatchFailure(params: {
   const message = toErrorMessage(error)
   if (error instanceof DeliveryPersistFailedError) {
     if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
-    return { error: message, hint: SEND_REJECTED_HINT }
+    // code = machine 错误码（C1 投递契约：bridge 面 ChannelRpcError 透传，不压 invalid_params；
+    // marker 面 SessionManagerErrorResult.code 同形状随 error 闭环下发）。
+    return { error: message, hint: SEND_REJECTED_HINT, code: 'delivery_persist_failed' }
   }
   if (isTargetNotFoundForm(message)) {
     console.warn(`[session-manager] send target vanished after gate (kernel form mapped): ${message}`)

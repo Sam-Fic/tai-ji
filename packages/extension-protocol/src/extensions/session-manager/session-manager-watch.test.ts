@@ -136,7 +136,7 @@ describe('send/create optional-notifyId 检查（缺省放行 + 类型范围，�
 
   it('create：model 三态（缺省 / 合法 provider-modelId 串 / 任意字符串）通过', () => {
     // 协议层只做类型范围检查（optional string）——存在性校验在 extension 侧对
-    // ctx.modelRegistry 全等裁决（pi-session-manager src/model-param.ts），畸形语义串
+    // ctx.modelRegistry 全等裁决（pi-session src/manager/model-param.ts），畸形语义串
     // 不该在协议层被当成形状违规拒掉（那是运行时才可知的域判据）
     expect(isSessionManagerCreateParams({ cwd: '/tmp' })).toBe(true)
     expect(isSessionManagerCreateParams({ cwd: '/tmp', model: 'deepseek/deepseek-v4-pro' })).toBe(true)

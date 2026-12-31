@@ -81,6 +81,11 @@ export interface WorkflowNextControlDeps { // oe-exempt:20261222:framework:控�
   dataDir?: string
   /** requestId 生成缝（缺省 = crypto.randomUUID）。 */
   createRequestId?(): string
+  /**
+   * Host Bridge 直发端口（C1 机器 RPC；生产 = ProcessManager.callPiBridge）：通道 READY
+   * → {ok:true, value}；未 READY → {ok:false}（走旧 prompt+回执链，仅未发帧前）。
+   */
+  callPiBridge?(sessionId: string, method: string, params?: unknown): Promise<{ ok: true; value: unknown } | { ok: false }>
 }
 
 /** next 域四动词词表（stop / discard / resume / setModel，值域单源 shared WORKFLOW_RUN_ACTIONS）。 */
@@ -243,6 +248,19 @@ export class WorkflowNextControl {
     const client = this.deps.getClient(sessionId)
     if (!client || client.exited === true) {
       throw errorWithCode(`Session ${sessionId} not active`, 'session_not_active')
+    }
+    // Host Bridge 直发路径（C1）：通道 READY → 反向方法直调 pi 侧同一 WorkflowService
+    // （handler 返回 view / {runs}；已发帧后的失败原样上抛——method_unavailable 等是
+    // 明确失败，不回退重发）。仅未发帧前（{ok:false} = 通道未 READY）回退旧链。
+    if (this.deps.callPiBridge !== undefined) {
+      const bridged = await this.deps.callPiBridge(sessionId, 'workflow.control', {
+        action,
+        runId,
+        ...(action === 'setModel' && model !== undefined
+          ? { model: `${model.provider}/${model.modelId}`, ...(model.thinkingLevel !== undefined ? { thinkingLevel: model.thinkingLevel } : {}) }
+          : {}),
+      })
+      if (bridged.ok) return { ok: true as const }
     }
     await ensureWorkflowsCommandRegistered(client, sessionId)
 

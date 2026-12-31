@@ -2319,3 +2319,54 @@ describe('BlockTextTracker.reset', () => {
   })
 })
 })
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：MF-10 双向互斥的 deferred dialog 帧登记/消费
+// ======================================================================
+
+describe('EventInterpreter MF-10 deferred dialog 帧（server 挂起 → adapter 帧跳过转发）', () => {
+  function dialogFrame(requestId: string): { kind: 'message'; message: { type: 'extension.dialog'; payload: Record<string, unknown> } } {
+    return { kind: 'message', message: { type: 'extension.dialog', payload: { requestId, m: 'frame' } } }
+  }
+
+  it('onExtensionUIRequest 返回 true（bridge busy 挂起）→ 登记 requestId；紧随的 extension.dialog 帧被消费跳过，后续帧正常转发', () => {
+    const sent: ServerMessage[] = []
+    const onExtensionUIRequest = vi.fn(() => true)
+    const interp = new EventInterpreter('sid-defer', { send: (m) => sent.push(m), onExtensionUIRequest })
+
+    // ① 挂起登记（server 返回 true = 已挂起，帧改由 server 补投）
+    interp.interpret([{ kind: 'extension-ui', requestId: 'req-def-1', sessionId: 'evt', method: 'confirm', payload: {} }])
+    expect(onExtensionUIRequest).toHaveBeenCalledTimes(1)
+
+    // ② 同批 adapter 帧按 requestId 跳过（防同 root 双帧）；未登记 id 的帧照常转发
+    interp.interpret([
+      dialogFrame('req-def-1'),
+      dialogFrame('req-other'),
+    ])
+    const forwarded = sent.filter((m) => m.type === 'extension.dialog')
+    expect(forwarded).toHaveLength(1)
+    expect((forwarded[0]?.payload as { requestId?: string }).requestId).toBe('req-other')
+
+    // ③ 消费是一次性的：同 requestId 的第二帧不再跳过（登记已摘除，正常转发防丢帧）
+    interp.interpret([dialogFrame('req-def-1')])
+    expect(sent.map((m) => m.type)).toContain('extension.dialog')
+  })
+
+  it('未登记的 requestId 的 extension.dialog 帧照常转发（登记 miss = 不消费）', () => {
+    const sent: ServerMessage[] = []
+    const onExtensionUIRequest = vi.fn(() => true)
+    const interp = new EventInterpreter('sid-defer-2', { send: (m) => sent.push(m), onExtensionUIRequest })
+    interp.interpret([{ kind: 'extension-ui', requestId: 'req-known', sessionId: 'evt', method: 'select', payload: {} }])
+    interp.interpret([dialogFrame('req-unknown')])
+    expect(sent.map((m) => m.type)).toContain('extension.dialog')
+  })
+
+  it('onExtensionUIRequest 返回 false（未挂起）→ 不登记，紧随帧照常转发', () => {
+    const sent: ServerMessage[] = []
+    const onExtensionUIRequest = vi.fn(() => false)
+    const interp = new EventInterpreter('sid-defer-3', { send: (m) => sent.push(m), onExtensionUIRequest })
+    interp.interpret([{ kind: 'extension-ui', requestId: 'req-x', sessionId: 'evt', method: 'confirm', payload: {} }])
+    interp.interpret([dialogFrame('req-x')])
+    expect(sent.map((m) => m.type)).toContain('extension.dialog')
+  })
+})

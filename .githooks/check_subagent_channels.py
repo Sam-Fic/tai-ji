@@ -10,7 +10,7 @@ custom 消息注入点唯一性检查（C-ext-19，pi-boundary-reliability §3.3
   与 *.test.ts / *.d.ts——测试模拟串不拦，同 install-hooks.sh EXTENSION_FILES 的
   __tests__|\.test\. 排除先例），deliverAs:"steer"/"followUp"/"nextTurn" 字面量不得
   出现在 delivery-port 白名单外——custom 投递路径唯一执行者 =
-  extensions/shared/delivery-port（port.deliver → 内核受理 → pi.sendMessage 直达
+  extensions/universal/notify/src/delivery-port（port.deliver → 内核受理 → pi.sendMessage 直达
   pi 唯一队列，受理前落 session entry 投递日志 + details-id 送达凭据 + session_start
   差集重放）。deliverAs 字面量注入点在检查层面收敛——字面量形态结构性排除，
   变量传参形态不在射程（goal/plan 等经参数传递的注入由端口迁移波次收敛）；
@@ -53,25 +53,25 @@ PKG_SRC_SUFFIX = f"{PKG_PREFIX}/src"
 # 直达唯一队列）——全项目通知唯一出口（统一投递设计 §3.7）。
 # 其余条目 = 逐文件定性豁免；后续包经 port 迁移时对应条目摘除（清单单调收缩）。
 WHITELIST_DELIVERAS = {
-    "shared/delivery-port/src/delivery-port.ts",
-    "shared/delivery-port/src/pi-host.ts",
+    "universal/notify/src/delivery-port/delivery-port.ts",
+    "universal/notify/src/delivery-port/pi-host.ts",
     # port 缺席降级直发（设计 §3.7 缺席语义：装配异常窗口的 at-most-once 兜底 +
     # warn 留痕；主路径本体经 port.deliver 入账——统一投递波 3）。
-    "universal/base-tool-enhance/src/background/notify.ts",
+    "universal/base-tools/src/enhance/background/notify.ts",
     # scheduler steer 直投（scheduler-steer-direct-dispatch 设计，2026-09-14 用户
     # 裁决）：提醒类豁免——不需要必达，steer 立即打断是期望行为；u6-exempt-eval
     # 终态裁决「不迁」。
-    "universal/scheduler/src/runtime.ts",
+    "universal/goal/src/scheduler/runtime.ts",
     # smart-context 五类通知（deliverAs:'nextTurn' 依赖「随下一次用户 prompt 注入」
     # 语义，port 两档队列不承载）：u6-exempt-eval 终态裁决「不迁」。
     "universal/smart-context/src/notices.ts",
     # plan 上下文注入（评审/恢复/执行提示，dialog 驱动的交互语义——非异步结果通知）。
-    "universal/plan/src/tool.ts",
-    "universal/plan/src/execution-notice.ts",
-    "universal/plan/src/index.ts",
+    "universal/goal/src/plan/tool.ts",
+    "universal/goal/src/plan/execution-notice.ts",
+    "universal/goal/src/plan/index.ts",
     # structured-output 门禁重试提醒（回喂：结构化校验失败后把错误清单发回子代理
     # 重试——hook 同步路径的活体交互通道，非异步结果通知）。
-    "universal/structured-output/src/workflow-hook.ts",
+    "universal/base-tools/src/structured-output/workflow-hook.ts",
     # goal continuation 提示通道（sendContextMessage 声明与注释——实装经参数传递；
     # agent-end 后唤醒继续的提示注入，丢失后果 = goal 停摆用户可见，非异步结果
     # 通知）。统一投递设计未列入迁移波次，处置待后续设计裁决（迁移候选）。
@@ -190,7 +190,7 @@ def main() -> int:
         print("修复指引：")
         print("  - 结果语义通知（任务/作业完成类）→ 经投递端口入账：getDeliveryPort().deliver(")
         print("    {id: <幂等键>, timing: 'steer'|'followUp', payload: {kind:'custom', ...}})")
-        print("    （extensions/shared/delivery-port——受理前落投递日志 + details-id 送达凭据 +")
+        print("    （extensions/universal/notify/src/delivery-port——受理前落投递日志 + details-id 送达凭据 +")
         print("    session_start 差集重放；禁依赖 pi 内存队列的 at-most-once 投递）")
         print("  - 模型身份引用 → shared/model-ref.ts（assertCanonicalModelRef）；argv 拼装只许白名单模块")
         print("  - 白名单定义处：.githooks/check_subagent_channels.py 顶部 WHITELIST_*（扩白名单须给职责定性注释）")

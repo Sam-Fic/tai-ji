@@ -977,6 +977,16 @@ describe('送达水位发布门', () => {
     expect(framesOf(publish, 'session.planState')).toHaveLength(1)
   })
 
+  it('getSubagentModel：内存投影同步取 record.model（tee resolveModel 事实源）；未投影/缺失返 undefined', async () => {
+    const { records, client } = makeRecords()
+    const fire = registerSession(records)
+    await seedRound(records, fire, client, [...subagentRecordEntries('sa-1', 'done', 'e1')], 'e1')
+
+    expect(records.getSubagentModel('s1', 'sa-1')).toBe('default')
+    expect(records.getSubagentModel('s1', 'no-such-sub')).toBeUndefined()
+    expect(records.getSubagentModel('no-such-session', 'sa-1')).toBeUndefined()
+  })
+
   it('稳态零帧：快照==水位 → 重复对账（agent_settled 路径）零帧', async () => {
     const { records, publish, client } = makeRecords()
     const fire = registerSession(records)
@@ -1677,5 +1687,93 @@ describe('session-lifecycle output-stall-guard 接线', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('plan docs artifactId 变更触发发布（planDocListEquals 补比 artifactId）', () => {
+  beforeEach(() => { dataDirRef.dir = join(tmpdir(), `session-records-reconcile-void-${process.pid}`) })
+  afterEach(() => { dataDirRef.dir = '' })
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('docs 仅 artifactId 不同 → 发布新 planState 帧；同值零帧', async () => {
+    const { records, publish, client } = makeRecords()
+    const fire = registerSession(records)
+    const base = fullPlanData('awaiting')
+    const doc = { fileName: 'design.md', absPath: '/tmp/taiji-plan/auth/design.md', sourceSkill: 'tech-design', version: 1 }
+    await seedRound(records, fire, client, [
+      planStateEntry({ ...base, docs: [{ ...doc, artifactId: 's1/plan/auth/design.md' }] }, 'e1'),
+    ], 'e1')
+    expect(framesOf(publish, 'session.planState')).toHaveLength(1)
+
+    await seedRound(records, fire, client, [
+      planStateEntry({ ...base, docs: [{ ...doc, artifactId: 's1/plan/auth/design.md' }] }, 'e2'),
+    ], 'e2')
+    expect(framesOf(publish, 'session.planState')).toHaveLength(1)
+
+    await seedRound(records, fire, client, [
+      planStateEntry({ ...base, docs: [{ ...doc, artifactId: 's1/plan/other/design.md' }] }, 'e3'),
+    ], 'e3')
+    expect(framesOf(publish, 'session.planState')).toHaveLength(2)
+  })
+})
+
+
+
+function makeBareRecords(): SessionRecords {
+  const deps: SessionRecordsDeps = {
+    pm: { getClient: vi.fn(() => undefined) } as unknown as SessionRecordsDeps['pm'],
+    sessionStore: { scanSessions: vi.fn(() => []) } as unknown as SessionRecordsDeps['sessionStore'],
+    hasSession: () => true,
+    getMessageBus: () => null,
+  }
+  return new SessionRecords(deps)
+}
+
+function seedCache(
+  records: SessionRecords,
+  sessionId: string,
+  subagent: Subagent,
+  foldOverride?: { ref: { provider: string; modelId: string } },
+): void {
+  const recordFolds = new Map()
+  if (foldOverride !== undefined) recordFolds.set(subagent.subagentId, { modelOverride: foldOverride })
+  const caches = Reflect.get(records, 'recordEntriesCaches') as Map<string, unknown>
+  caches.set(sessionId, {
+    subagents: new Map([[subagent.subagentId, subagent]]),
+    projection: { sources: { recordFolds } },
+  })
+}
+
+const baseSubagent: Subagent = {
+  subagentId: 'sa-1',
+  sessionFile: null,
+  agent: 'worker',
+  slug: 'w',
+  task: 't',
+  status: 'idle',
+  model: 'prov-init/m-initial',
+}
+
+describe('SessionRecords.getSubagentModel modelOverride 同步读取（零 IO）', () => {
+  it('fold.modelOverride.ref 存在时返回 override 的 provider/modelId，否则返回投影初始 model', () => {
+    const records = makeBareRecords()
+    seedCache(records, 's1', baseSubagent)
+    expect(records.getSubagentModel('s1', 'sa-1')).toBe('prov-init/m-initial')
+
+    seedCache(records, 's1', baseSubagent, { ref: { provider: 'prov-ov', modelId: 'm-ov' } })
+    expect(records.getSubagentModel('s1', 'sa-1')).toBe('prov-ov/m-ov')
+
+    // 无 override（fold 字段 undefined）回到初始 model
+    seedCache(records, 's1', baseSubagent, undefined)
+    expect(records.getSubagentModel('s1', 'sa-1')).toBe('prov-init/m-initial')
+  })
+
+  it('record 携带 SubagentModelOverrideStatus（model 已是 canonical ref）时亦返回 override model；缺记录/缺会话返回 undefined', () => {
+    const records = makeBareRecords()
+    seedCache(records, 's1', { ...baseSubagent, modelOverride: { model: 'prov-ov2/m-ov2' } })
+    expect(records.getSubagentModel('s1', 'sa-1')).toBe('prov-ov2/m-ov2')
+    expect(records.getSubagentModel('s1', 'missing')).toBeUndefined()
+    expect(records.getSubagentModel('missing-session', 'sa-1')).toBeUndefined()
   })
 })

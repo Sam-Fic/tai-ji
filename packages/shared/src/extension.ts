@@ -1,4 +1,5 @@
 import mandatoryExtensions from './mandatory-extensions.json'
+import type { ExtensionFeatureDeclaration, ExtensionFeatureInfo } from './extension-features'
 
 // ── Extension 领域 DTO（runtime ↔ renderer 之间流转的扩展相关 payload）──
 // 迁移自 protocol.ts 第 3 块：ExtensionInfo / UI 交互 / 安装流 / 状态推送。
@@ -59,6 +60,9 @@ export interface ExtensionInfo {
    *  - builtin：打包内置，不可卸载（infrastructure 子级不可禁，feature 子级可禁）
    *  - user：用户安装，可禁可卸 */
   layer?: 'builtin' | 'user'
+  /** 包内子开关派生视图（仅声明了 features 的 builtin 包携带；未声明时字段省略）。
+   *  enabled = 声明 default ∧ 未被 `npm:<pkg>#<featureId>` 禁用键关闭。 */
+  features?: ExtensionFeatureInfo[]
 }
 
 // ── Extension install flow payload interfaces ──────────────────
@@ -105,6 +109,8 @@ export interface MandatoryExtension {
   name: string
   description: string
   tier: 'infrastructure' | 'feature'
+  /** 包内子开关声明（可选；缺省 = 无子开关）。发行版事实，只读自本 JSON。 */
+  features?: ExtensionFeatureDeclaration[]
 }
 
 /**
@@ -130,6 +136,15 @@ export function isMandatoryExtension(name: string): boolean {
  */
 export function isInfrastructureExtension(name: string): boolean {
   return mandatoryExtensions.some(e => e.name === name && e.tier === 'infrastructure')
+}
+
+/**
+ * 取某包在 mandatory-extensions.json 声明的子开关列表（未声明 / 非 mandatory 包 → 空数组）。
+ * 声明是发行版事实；生效状态由 extensionFeaturesOf（声明 + 禁用键集合）派生。
+ */
+export function extensionFeatureDeclarationsOf(name: string): ExtensionFeatureDeclaration[] {
+  const entry = mandatoryExtensions.find((e) => e.name === name)
+  return entry?.features ?? []
 }
 
 /**

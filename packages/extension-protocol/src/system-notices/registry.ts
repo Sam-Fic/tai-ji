@@ -218,24 +218,8 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'phrase',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-base-tool-enhance',
+    owner: '@zhushanwen/pi-base-tools',
     trigger: '后台 bash 终态边沿',
-  },
-  // MF-1 回归锁：写侧 engine-awareness.ts 的 sendMessage 落 `display:true`（改造前透传
-  // 可见），误登记成 agent/false 会让这条从对话流消失。正文收敛为有界短语（from → to），
-  // 事实（source/from/to）进 details；原三行正文里的模型清单指路不是用户要读的东西，且同一
-  // handler 已把 <current_subagent_engine> / <available_<engine>_models> 段渲染进 system
-  // prompt——删掉不丢信息。无 entry marker、无端口账本，去重靠「事件本身一次性」。
-  {
-    customType: 'subagent-engine-changed',
-    source: 'engine-change',
-    audience: 'user',
-    channel: 'immediate',
-    display: true,
-    body: 'phrase',
-    dedupe: 'none',
-    owner: '@zhushanwen/pi-subagent-workflow',
-    trigger: 'before_agent_start（defaultEngine 变化；sendMessage 无 triggerTurn 同帧 append）',
   },
   // MF-2 回归锁：写侧 scheduler runtime.ts 落 `display:true` 且 SKILL.md 逐字记载该契约
   // （content = task.prompt 原文）。载荷是用户自己写的定时任务 prompt——读者要原文，故
@@ -248,7 +232,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'payload',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-scheduler',
+    owner: '@zhushanwen/pi-goal',
     trigger: '定时任务到期 tick（port.deliver，幂等键 ${taskId}:${epoch}；SKILL.md 成文契约）',
   },
   // 跨会话 agent 文本：send_to_session 的载荷就是要被目标 agent 处理的原文，与到期派
@@ -261,7 +245,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'payload',
     dedupe: 'none',
-    owner: 'pi-session-manager',
+    owner: '@zhushanwen/pi-session',
     trigger: 'rpc-command:__taiji_cross_session_send__',
   },
   // ── result：结果语义（用户可见 + 模型可见）──────────────────────────────
@@ -308,7 +292,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'phrase',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-session-manager',
+    owner: '@zhushanwen/pi-session',
     trigger: 'watch 应答 settle / 死亡',
   },
   // quota-watch 完成通知（provider-aggregation 守望）：结果语义走投递端口确认式送达
@@ -323,7 +307,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'phrase',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-provider-aggregation',
+    owner: '@zhushanwen/pi-provider',
     trigger: '守望子进程 exit 边沿 / 重启对账补送（port.deliver，steer 档）',
   },
   // 压缩完成回执：分界行（compactionSummary entry → ui 的行）已经是用户侧的唯一呈现，
@@ -442,7 +426,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-provider-aggregation',
+    owner: '@zhushanwen/pi-provider',
     trigger: 'route 求值（部分回落的额度边沿；sendMessage display:false + triggerTurn:false）',
   },
   {
@@ -462,7 +446,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-todo',
+    owner: '@zhushanwen/pi-goal',
     trigger: 'before_agent_start 返回值（待办摘要 / agent_end 延迟 steer 同通道）',
   },
   {
@@ -472,7 +456,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-plan',
+    owner: '@zhushanwen/pi-goal',
     trigger: '计划模式动作 / 恢复（sendMessage {deliverAs:"steer", triggerTurn:true}，无 nextTurn 队列形）',
   },
   {
@@ -482,7 +466,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-structured-output',
+    owner: '@zhushanwen/pi-base-tools',
     trigger: 'turn_end（校验失败）',
   },
   // ── entry：纯状态留痕（appendEntry，不进 LLM 上下文也不进对话流）────────
@@ -503,7 +487,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-cache-probe',
+    owner: 'scripts/perf-probes/cache-probe',
     trigger: '前缀指纹采集',
   },
   {
@@ -513,7 +497,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-system-prompt-trace',
+    owner: '@zhushanwen/pi-host-bridge',
     trigger: 'system prompt 变更留痕',
   },
   {
@@ -573,7 +557,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-plan',
+    owner: '@zhushanwen/pi-goal',
     trigger: '计划状态迁移',
   },
 ] as const satisfies ReadonlyArray<SystemNoticeRegistration>

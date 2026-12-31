@@ -110,7 +110,7 @@
 | 轮头元信息（tokens / 思考数 / 工具数 / 耗时 / 工作态 / 折叠通知计数） | packages/ui/src/features/chat/TurnMeta.vue:26-95 | 由记录派生 + 状态主题 | usage / thinking / toolCalls / endedAt 来自记录；工作态（dispatching / settling / compacting）来自状态主题 `occupancy` | 可得（occupancy 经 stateSnapshot） | T1, R1 |
 | 隐藏完成通知折叠行（subagent-bg-notify / workflow-result / managed-session-notify） | packages/core/src/domain/chat/notify-summary.ts:14-21、:319-334；词表 packages/shared/src/message.ts:33-37 | 由记录派生 | `entry`(custom_message) 记录（display:false 由 reducer 覆写） | 可得 | R1 |
 | 子代理定向气泡（subagent-directive） | packages/ui/src/features/chat/SystemNotice.vue:8-19 | 由记录派生 | `entry`(custom_message subagent-directive) 记录（附加广播并入同一记录） | 可得 | R1 |
-| scheduler 派发通知行与其他 display:true custom_message | extensions/universal/scheduler/src/runtime.ts:449 | 由记录派生 | `entry`(custom_message) 记录 | 可得 | R1 |
+| scheduler 派发通知行与其他 display:true custom_message | extensions/universal/goal/src/scheduler/runtime.ts:449 | 由记录派生 | `entry`(custom_message) 记录 | 可得 | R1 |
 | bash 执行块（BashOutputBlock）与 background-bash 结构化行 | packages/ui/src/features/chat/BashOutputBlock.vue:3-13、 packages/ui/src/features/chat/SystemNotice.vue:33-44；写点 packages/core/src/domain/chat/bash-effects.ts:1-30 | 由记录派生 | `entry`(bash_execution) 记录（bashResult） | 可得 | R3 |
 | 「正在执行 bash」活动条与「已 Ns」计时 | packages/renderer/src/components/panel/message-stream/ActivityStrip.vue:1-43 | 记录 + UI 本地态（时钟） | `bash_start` 记录（无终态记录 = 执行中）；计时 = 记录 timestamp + 本地时钟 | 可得（执行态随记录） | R3 |
 | 压缩中 / settling / thinking 活动条与压缩原因文案 | packages/renderer/src/components/panel/message-stream/ActivityStrip.vue:1-20 | 状态主题 + 记录 | `occupancy`（compacting / settling / generating）+ `notice{kind:'compacting-reason'}` | 可得 | R3 |
@@ -130,7 +130,7 @@
 | 「已加载最近 N 轮」截断条 | packages/ui/src/features/chat/TruncatedHistoryBar.vue:3-47； packages/renderer/src/components/panel/MessageStream.vue:184-206 | 由快照元数据派生 | `session.history` reply 的 `truncated / loadedTurns / totalTurnsEstimate`（快照元数据，非记录） | 可得（随每张快照） | C7 |
 | 「加载更早」失败行 / 渲染失败占位行 / 跳转按钮 / 朗读·复制·编辑·撤回动作 | packages/renderer/src/components/panel/message-stream/stream-view-items.ts:1-25、 packages/renderer/src/components/panel/MessageStream.vue:204-219 | UI 本地态 | 无 | 不适用（UI 本地态） | 不适用（UI 本地态） |
 | turn 展开态 / 思考展开态 / 滚动位置 | packages/ui/src/features/chat/composables/use-turn-trace.ts:161-250 | UI 本地态 | 无（key 稳定保证跨快照保持；epoch 翻转后重置，见 design.md 显式不做） | 不适用（UI 本地态） | 不适用（UI 本地态） |
-| `pending:*` 等 type 'custom' 数据 entry | extensions/universal/pending-notifications/src/index.ts:192-194 | 不显示（reducer no-op） | `entry`(custom) 记录（进日志、不投影） | 可得（不显示） | R1 |
+| `pending:*` 等 type 'custom' 数据 entry | extensions/universal/notify/src/index.ts:192-194 | 不显示（reducer no-op） | `entry`(custom) 记录（进日志、不投影） | 可得（不显示） | R1 |
 
 对账结论：登记表原缺的五类已补——taiji 自产 liveOnly 提示行（`notice` 记录，含 mobile 动作通知）、回合级终态（`turn_complete` 记录）、变更集（`file_changes` 记录）、bash 执行中行（`bash_start` 记录）、经 `entry_appended` 到达的 boundary draft entry（custom_message / compaction）；状态主题里只有 `occupancy` 与 `subagents` 被对话流消费；UI 本地态六类显式登记不进日志。
 

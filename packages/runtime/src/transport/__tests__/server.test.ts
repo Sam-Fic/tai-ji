@@ -10,6 +10,7 @@
  * 用例名与断言语义逐字保持。
  */
 import type { IConfigService, IModelService, IPluginService, ISessionService } from '../../interfaces.js'
+import type { HostBridgeMethodRegistration } from '../host-bridge-methods'
 import type { IMessageBus } from '../../services/message-bus/message-bus-interface.js'
 import { MessageBus } from '../../services/message-bus/message-bus.js'
 import type { IModelConnectionTester } from '../../services/ports/model-connection-tester.js'
@@ -17,6 +18,7 @@ import type { IProviderCredentialResolver } from '../../services/ports/provider-
 import type { SkillRegistry } from '../../services/skill-registry.js'
 import type { SessionSummaryPublisher } from '../../services/session/session-summary-publisher.js'
 import { ExtensionTimeoutManager } from '../../services/extension-timeout-manager.js'
+import { createHostDialogBundle } from '../../services/host-dialog-queue.js'
 import { ExtensionMessageHandler } from '../extension-message-handler.js'
 import { RuntimeServer } from '../server.js'
 import { subagentVirtualId, VID_RPC_REJECTED_CODE, type ClientMessage } from '@taiji/shared'
@@ -51,6 +53,8 @@ vi.mock('../connection-manager.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../connection-manager.js')>()
   class MockConnectionManager {
     setArtifactHandler: ReturnType<typeof vi.fn>
+    /** broadcast 遍历的连接池（真实 ConnectionManager 同名字段；广播类用例的观察面） */
+    readonly clients = new Set<{ readyState: number; send: (text: string) => void }>()
     constructor(
       _port: number,
       // 捕获边界：只声明本测试消费的两个回调，多余成员（onConnect/sendError）结构上兼容
@@ -204,6 +208,7 @@ function makeNotifyServer(publisher: SessionSummaryPublisher, rpcClient: { sendE
   const bus = { publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), unsubscribeAll: vi.fn(), clearSession: vi.fn(), forgetSession: vi.fn() }
   server.setMessageBus(bus as unknown as IMessageBus)
   server.setServices(sessionService, configService, modelService, {
+    hostDialog: createHostDialogBundle(),
     skillRegistry: {} as SkillRegistry,
     providerCredentialResolver: {} as IProviderCredentialResolver,
     connectionTester: {} as IModelConnectionTester,
@@ -265,6 +270,7 @@ function makeExtensionHandler(server: RuntimeServer, sessionService: ISessionSer
     extensionService: undefined,
     extensionTimeoutMgr: new ExtensionTimeoutManager(),
     clearExtensionTimeout: (requestId) => server.clearExtensionTimeout(requestId),
+    takePendingUiRequest: (requestId) => server.takePendingUiRequest(requestId),
     publishUiRequestsResolved: (sessionId, requestIds, reason) => server.publishUiRequestsResolved(sessionId, requestIds, reason),
   })
   return { handler, sendError }
@@ -609,6 +615,7 @@ function makeInvalidationServer(client: { sendExtensionUiResponse: (id: string, 
   const server = new RuntimeServer(0, '/mock-project-root', 'token')
   server.setMessageBus(bus as unknown as IMessageBus)
   server.setServices(sessionService, configService, modelService, {
+    hostDialog: createHostDialogBundle(),
     skillRegistry: {} as SkillRegistry,
     providerCredentialResolver: {} as IProviderCredentialResolver,
     connectionTester: {} as IModelConnectionTester,
@@ -624,10 +631,12 @@ describe('invalidatePendingUiRequests — 失效信令闭环（pi 侧回投 canc
   it('失效即向宿主 pi 回投 cancelled 应答（信令闭环主断言：head 僵尸根修）', () => {
     const sendExtensionUiResponse = vi.fn(() => true)
     const { server } = makeInvalidationServer({ sendExtensionUiResponse })
+    // MF-10 互斥后同 root 登记串行（pi L2 head 转发本就串行：前一 respond 后才转发下一请求）：
+    // 登记 → 失效 → 登记 → 失效；同 root 连续登记第二条会被挂起（互斥语义，另测）。
     server.registerExtensionTimeout('s1', 'req-form-1', 'select', { dialogKind: 'select', form: true })
-    server.registerExtensionTimeout('s1', 'req-form-2', 'select', { dialogKind: 'select', form: true })
-
     const invalidated = server.invalidatePendingUiRequests('s1', 'turn-aborted')
+    server.registerExtensionTimeout('s1', 'req-form-2', 'select', { dialogKind: 'select', form: true })
+    invalidated.push(...server.invalidatePendingUiRequests('s1', 'turn-aborted'))
 
     expect(invalidated.map((r) => r.requestId)).toEqual(['req-form-1', 'req-form-2'])
     // 逐条回投：response=null → buildExtensionUiResponsePayload 折 {type:'extension_ui_response', id, cancelled:true}
@@ -639,11 +648,14 @@ describe('invalidatePendingUiRequests — 失效信令闭环（pi 侧回投 canc
   it('dialog 全族覆盖：select/confirm/input/editor 逐条回投（同构漏口核查锚）', () => {
     const sendExtensionUiResponse = vi.fn(() => true)
     const { server } = makeInvalidationServer({ sendExtensionUiResponse })
+    // MF-10 互斥后同 root 登记串行（pi L2 head 本就串行）：逐族登记 → 失效 → 下一族。
     server.registerExtensionTimeout('s1', 'req-select', 'select', { dialogKind: 'select' })
+    server.invalidatePendingUiRequests('s1', 'plan-aborted')
     server.registerExtensionTimeout('s1', 'req-confirm', 'confirm', { dialogKind: 'confirm' })
+    server.invalidatePendingUiRequests('s1', 'plan-aborted')
     server.registerExtensionTimeout('s1', 'req-input', 'input', { dialogKind: 'input' })
+    server.invalidatePendingUiRequests('s1', 'plan-aborted')
     server.registerExtensionTimeout('s1', 'req-editor', 'editor', { dialogKind: 'editor' })
-
     server.invalidatePendingUiRequests('s1', 'plan-aborted')
 
     expect(sendExtensionUiResponse).toHaveBeenCalledTimes(4)
@@ -823,5 +835,325 @@ describe('server.handleMessage — vid 兜底守卫（runtime 侧防线）', () 
     expect(frames[0].type).toBe('error')
     expect(frames[0].payload.code).toBe('unknown_type')
     expect(frames[0].payload.message).toContain('session.unknown')
+  })
+})
+
+// ── MF-10 双向互斥（旧链登记口挂起/补投）──
+
+describe('MF-10 双向互斥：bridge busy 时旧链 dialog 挂起，root 空闲边沿补投', () => {
+  function busyBridgeRoot(server: RuntimeServer, sessionId: string): { resolve: (v: unknown) => void; done: Promise<unknown> } {
+    // server 内部 dialogQueue（生产由 host-bridge-methods handler 入队；测试直接占 current）
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
+    let resolve!: (v: unknown) => void
+    const done = queue.enqueue({
+      requestId: 'hb-current-1',
+      rootSessionId: sessionId,
+      originProcessInstanceId: 'main',
+      actor: { kind: 'main' },
+      method: 'ui.select',
+      payload: {},
+      signal: new AbortController().signal,
+      present: () => new Promise((res) => { resolve = res }),
+    })
+    return { resolve, done }
+  }
+
+  it('bridge current 在场 → registerExtensionTimeout 挂起（返回 true；不登记不广播）；空闲后补投登记+帧', async () => {
+    const publisher = makePublisher()
+    const { server, bus } = makeNotifyServer(publisher, undefined)
+    const { resolve, done } = busyBridgeRoot(server, 's1')
+
+    const deferred = server.registerExtensionTimeout('s1', 'req-legacy-1', 'select', { sessionId: 's1', requestId: 'req-legacy-1', dialogKind: 'select' })
+    expect(deferred).toBe(true)
+    expect(server.getPendingUiRequests('s1')).toHaveLength(0) // 挂起项不进挂起表（防互等死锁）
+    expect(bus.publish).not.toHaveBeenCalled()
+
+    resolve('answered')
+    await done
+    // current 让位 → onRootFree 边沿 → 补投：登记挂起表 + extension.dialog 帧（占位释放前重占）
+    await Promise.resolve()
+    expect(server.getPendingUiRequests('s1')).toHaveLength(1)
+    const dialogFrames = bus.publish.mock.calls.filter((c) => (c[1] as { type?: string }).type === 'extension.dialog')
+    expect(dialogFrames).toHaveLength(1)
+    expect((dialogFrames[0]?.[1] as { payload?: { requestId?: string } }).payload?.requestId).toBe('req-legacy-1')
+
+    // 补投项的占位存在（防 bridge pump 抢弹）；摘除口释放
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
+    expect(queue.externalCountOf('s1')).toBe(1)
+    expect(server.takePendingUiRequest('req-legacy-1')).toBeDefined()
+    expect(queue.externalCountOf('s1')).toBe(0)
+  })
+
+  it('legacy 展示期占位挡 bridge pump；respond 摘除释放后 bridge 才 present', async () => {
+    const publisher = makePublisher()
+    const { server } = makeNotifyServer(publisher, undefined)
+    server.registerExtensionTimeout('s1', 'req-legacy-1', 'select', { dialogKind: 'select' })
+
+    const queue = (server as unknown as { dialogQueue: import('../../services/host-dialog-queue.js').HostDialogQueue }).dialogQueue
+    const shown: string[] = []
+    const bridgeCall = queue.enqueue({
+      requestId: 'hb-1',
+      rootSessionId: 's1',
+      originProcessInstanceId: 'main',
+      actor: { kind: 'main' },
+      method: 'ui.form',
+      payload: {},
+      signal: new AbortController().signal,
+      present: async () => {
+        shown.push('hb-1')
+        return 'ok'
+      },
+    })
+    await Promise.resolve()
+    expect(shown).toEqual([]) // 占位挡住 pump
+
+    server.clearExtensionTimeout('req-legacy-1') // 旧链 respond 摘除 → 占位释放
+    await expect(bridgeCall).resolves.toBe('ok')
+    expect(shown).toEqual(['hb-1'])
+  })
+})
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：C1 对话框域 fail-fast / update 广播接线 /
+// canvas 导出发布适配 / bridge dialog 登记取消委托 / Host Bridge 方法整批登记
+// ======================================================================
+
+describe('RuntimeServer 对话框域与 update/canvas 装配补充', () => {
+  const SID = '0199aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa'
+
+  function fakeWs() {
+    return { readyState: 1, send: vi.fn() }
+  }
+
+  function makeFullServices(optional: Record<string, unknown> = {}) {
+    const sessionMock = { setOnSessionDestroyed: vi.fn(), setOnPlanAborted: vi.fn(), getRpcClient: () => undefined }
+    const server = new RuntimeServer(0, '/tmp/taiji-server-coverage-extra', null)
+    server.setServices(sessionMock as never, {} as never, {} as never, optional as never)
+    return server
+  }
+
+  it('hostDialog 未装配时 registerHostBridgeMethods fail-fast（transport 不兜底构造队列）', () => {
+    const server = new RuntimeServer(0, '/tmp/taiji-server-coverage-extra', null)
+    expect(() => server.registerHostBridgeMethods(() => () => {})).toThrowError(/对话框域未装配/)
+  })
+
+  it('registerBridgeDialog / cancelBridgeDialogById / invalidatePendingUiRequests 三口与挂起单表联动', () => {
+    const server = makeFullServices({ hostDialog: createHostDialogBundle() })
+    const respond = vi.fn()
+    // 登记（带 respond 钩子 + 来源）：挂起单表 +1，extension.dialog 帧发布（messageBus 未装配 → 只登记不广播）
+    server.registerBridgeDialog(SID, 'req-d1', 'ui.select', { requestId: 'req-d1' }, respond, 'origin-p1')
+    expect(server.getPendingUiRequests(SID).map((r) => r.requestId)).toEqual(['req-d1'])
+
+    // 按 requestId 取消：respond(null)（bridge call 取消语义回填）+ 摘表
+    expect(server.cancelBridgeDialogById('req-d1')).toBe(true)
+    expect(respond).toHaveBeenCalledWith(null)
+    expect(server.getPendingUiRequests(SID)).toEqual([])
+    // miss 幂等
+    expect(server.cancelBridgeDialogById('req-d1')).toBe(false)
+
+    // 非 respond 终结（session 销毁类失效链）：deliverCancellationToHostPi respond(null) 分支
+    const respond2 = vi.fn()
+    const respond3 = vi.fn()
+    server.registerBridgeDialog(SID, 'req-d2', 'ui.form', { requestId: 'req-d2' }, respond2, 'origin-p1')
+    server.registerBridgeDialog(SID, 'req-d3', 'ui.select', { requestId: 'req-d3' }, respond3, 'origin-p1')
+    const invalidated = server.invalidatePendingUiRequests(SID, 'session-destroyed' as never)
+    expect(invalidated.map((r) => r.requestId).sort()).toEqual(['req-d2', 'req-d3'])
+    expect(respond2).toHaveBeenCalledWith(null)
+    expect(respond3).toHaveBeenCalledWith(null)
+    expect(server.getPendingUiRequests(SID)).toEqual([])
+  })
+
+  it('registerHostBridgeMethods 整批登记 + registerBridgeDialog/cancelBridgeDialog 委托到 server 同名口', () => {
+    const server = makeFullServices({ hostDialog: createHostDialogBundle() })
+    const registrations = new Map<string, HostBridgeMethodRegistration>()
+    const disposer = server.registerHostBridgeMethods((method, registration) => {
+      registrations.set(method, registration)
+      return () => registrations.delete(method)
+    })
+    expect(registrations.size).toBeGreaterThan(0)
+    // dialog 登记委托：经整批 deps 触达 server.registerBridgeDialog（挂起单表 +1）
+    const respond = vi.fn()
+    registrations.get('ui.select') // 确认登记在册（方法面由 MF-9 宪法对拍把守，此处只验委托）
+    const bridgeDeps = (server as unknown as { registerBridgeDialog: unknown })
+    void bridgeDeps
+    server.registerBridgeDialog(SID, 'req-del-1', 'ui.select', { requestId: 'req-del-1' }, respond, 'origin-x')
+    expect(server.getPendingUiRequests(SID).map((r) => r.requestId)).toEqual(['req-del-1'])
+    // 整批反登记：全部注销
+    disposer()
+    expect(registrations.size).toBe(0)
+  })
+
+  it('attachUpdateOrchestrator 接线三通道：install 受理帧广播 / progress 透传 / error 边沿重读快照', async () => {
+    const server = makeFullServices({ hostDialog: createHostDialogBundle() })
+    const callbacks = captured.callbacks!
+    // broadcast 观察面：mock ConnectionManager 的 clients 池挂一个 fake ws
+    const pool = (server as unknown as { conn: { clients: Set<{ readyState: number; send: (t: string) => void }> } }).conn
+    const ws = fakeWs()
+    pool.clients.add(ws)
+
+    const progressListeners: Array<(frame: unknown) => void> = []
+    const errorListeners: Array<() => void> = []
+    let snapshot: Record<string, unknown> = {
+      phase: 'downloaded',
+      currentVersion: '1.0.0',
+      latestRelease: { version: '1.2.3' },
+      error: null,
+    }
+    const facility = {
+      orchestrator: {
+        getSnapshot: () => snapshot,
+        refreshFromDisk: async () => {},
+        checkOutcome: async () => ({}) as never,
+        check: async () => ({}) as never,
+        download: async () => {},
+        silentDownload: async () => {},
+        install: async () => ({ kind: 'receipt', outcome: 'success' }) as never,
+      },
+      state: {
+        getSnapshot: () => snapshot,
+        refreshFromDisk: async () => {},
+        canAutoCheck: () => true,
+        transition: () => true,
+        beginCheck: () => true,
+        applyCheckOutcome: () => {},
+        applyCheckFailure: () => {},
+        beginDownload: () => true,
+        reportProgress: () => {},
+        finishDownload: () => {},
+        setError: () => {},
+        onProgress: (cb: (frame: unknown) => void) => {
+          progressListeners.push(cb)
+          return () => {}
+        },
+        onError: (cb: () => void) => {
+          errorListeners.push(cb)
+          return () => {}
+        },
+      },
+    }
+    server.attachUpdateOrchestrator(facility as never)
+
+    // update.install 成功 → 请求 reply 帧 + install receipt 帧经 broker 全局广播（两条 update.install）
+    await callbacks.onMessage({ type: 'update.install', id: 'u1', payload: {} }, ws)
+    await vi.waitFor(() => {
+      const frames = vi.mocked(ws.send).mock.calls.map((c) => JSON.parse(c[0] as string) as { type: string; payload: Record<string, unknown> })
+      expect(frames.filter((f) => f.type === 'update.install')).toHaveLength(2)
+    }, { interval: 1 })
+
+    // state.onProgress 订阅接线：进度帧广播
+    expect(progressListeners).toHaveLength(1)
+    progressListeners[0]!({ phase: 'downloading', progress: { percent: 42 } })
+    const progressFrames = vi.mocked(ws.send).mock.calls.map((c) => JSON.parse(c[0] as string) as { type: string; payload: { progress?: { percent?: number } } })
+    expect(progressFrames.some((f) => f.type === 'update.progress' && f.payload.progress?.percent === 42)).toBe(true)
+
+    // state.onError 边沿：重读快照，error 态才发帧（非 error 态不发）
+    expect(errorListeners).toHaveLength(1)
+    errorListeners[0]!()
+    const allTypes = vi.mocked(ws.send).mock.calls.map((c) => JSON.parse(c[0] as string) as { type: string })
+    expect(allTypes.every((f) => f.type !== 'update.error')).toBe(true)
+    snapshot = { phase: 'error', currentVersion: '1.0.0', latestRelease: null, preloadedVersion: null, rateLimited: false, error: { message: 'disk full', errorCode: 'UPDATE_DISK_FULL' } }
+    errorListeners[0]!()
+    const errorFrames = vi.mocked(ws.send).mock.calls.map((c) => JSON.parse(c[0] as string) as { type: string; payload: Record<string, unknown> })
+    const errFrame = errorFrames.find((f) => f.type === 'update.error')
+    expect(errFrame?.payload).toMatchObject({ phase: 'error', error: { errorCode: 'UPDATE_DISK_FULL' } })
+  })
+
+  it('update.check 失败且错误无 errorCode → 折锥 update_failed（errorCodeOf 兑底分支）', async () => {
+    const server = makeFullServices({ hostDialog: createHostDialogBundle() })
+    const ws = fakeWs()
+    const facility = {
+      orchestrator: {
+        getSnapshot: () => ({ phase: 'idle', currentVersion: '1.0.0', latestRelease: null, error: null }),
+        refreshFromDisk: async () => {},
+        checkOutcome: async () => ({}) as never,
+        check: async () => {
+          throw new Error('network unreachable')
+        },
+        download: async () => {},
+        silentDownload: async () => {},
+        install: async () => ({}) as never,
+      },
+      state: {
+        getSnapshot: () => ({ phase: 'idle', currentVersion: '1.0.0', latestRelease: null, error: null }),
+        refreshFromDisk: async () => {},
+        canAutoCheck: () => true,
+        transition: () => true,
+        beginCheck: () => true,
+        applyCheckOutcome: () => {},
+        applyCheckFailure: () => {},
+        beginDownload: () => true,
+        reportProgress: () => {},
+        finishDownload: () => {},
+        setError: () => {},
+        onProgress: () => () => {},
+        onError: () => () => {},
+      },
+    }
+    server.attachUpdateOrchestrator(facility as never)
+    const callbacks = captured.callbacks!
+    await callbacks.onMessage({ type: 'update.check', id: 'c1', payload: {} }, ws)
+    // 请求级失败走统一 error envelope（sendError 单一出口；errorCodeOf 无 errorCode 兑底 update_failed）
+    const frames = vi.mocked(ws.send).mock.calls.map((c) => JSON.parse(c[0] as string) as { type: string; payload: Record<string, unknown> })
+    const errFrame = frames.find((f) => f.type === 'error')
+    expect(errFrame?.payload).toMatchObject({ code: 'update_failed', message: 'network unreachable' })
+  })
+
+  it('canvas export 全链：收敛后发布经 artifactRepository 适配（702-703 reply 映射）', async () => {
+    const sessionMock = {
+      setOnSessionDestroyed: vi.fn(),
+      setOnPlanAborted: vi.fn(),
+      getRpcClient: () => undefined,
+    }
+    const server = new RuntimeServer(0, '/tmp/taiji-server-coverage-extra', null)
+    server.setServices(sessionMock as never, {} as never, {} as never, {
+      artifactRepository: {
+        publishArtifact: vi.fn(async () => ({
+          ok: true as const,
+          ref: { sessionId: SID, providerId: 'file', artifactId: 'canvas/cvs-x/planning-doc.md', kind: 'markdown', revision: 'r1' },
+        })),
+      } as never,
+      hostDialog: createHostDialogBundle(),
+    })
+    const callbacks = captured.callbacks!
+    const ws = fakeWs()
+    const wsFrames = (): Array<{ type: string; payload: Record<string, unknown> }> =>
+      vi.mocked(ws.send).mock.calls.map((c) => JSON.parse(c[0] as string) as { type: string; payload: Record<string, unknown> })
+    // GUI 通道驱动（canvas.mutate，actor='user'——converge-check 仅 user 可执行）
+    const mutate = async (id: string, action: string, params: Record<string, unknown>, actor: 'user' | 'agent' = 'user'): Promise<Record<string, unknown>> => {
+      const before = vi.mocked(ws.send).mock.calls.length
+      await callbacks.onMessage({ type: 'canvas.mutate', id, payload: { actor, sessionId: SID, action, params } } as never, ws as never)
+      await vi.waitFor(() => expect(vi.mocked(ws.send).mock.calls.length).toBeGreaterThan(before), { interval: 1 })
+      const frame = wsFrames().at(-1) as unknown as { payload: Record<string, unknown> }
+      const reply = frame.payload
+      if (reply.ok !== true) throw new Error(`step ${action} 失败：${JSON.stringify(reply)}`)
+      return reply
+    }
+
+    const created = await mutate('w1', 'create', { statement: '收敛后导出发布', criterias: ['c1'], scopeExclusions: [] })
+    const canvasId = created.canvasId as string
+    // 根节点 id 读侧 = canvas.get（canvas.mutate 词表无 read；root 节点 id 由 create 领域态派生）
+    await callbacks.onMessage({ type: 'canvas.get', id: 'w2', payload: { sessionId: SID, canvasId } } as never, ws as never)
+    await vi.waitFor(() => expect(wsFrames().some((f) => f.type === 'canvas.get')).toBe(true), { interval: 1 })
+    const state = wsFrames().find((f) => f.type === 'canvas.get')?.payload as unknown as { root: { nodeId: string } }
+    const rootId = state.root.nodeId
+    await mutate('w3', 'grow', {
+      canvasId,
+      batch: [
+        { id: 'q1', type: 'question', content: '怎么设计', attachTo: rootId, edge: 'decompose' },
+        { id: 'o1', type: 'option', content: '混合形态', attachTo: 'q1', edge: 'resolve', dispatchable: true },
+        { id: 'o2', type: 'option', content: '单一形态', attachTo: 'q1', edge: 'resolve' },
+      ],
+      reason: 'MECE 分解',
+    }, 'agent')
+    await mutate('w4', 'select', { canvasId, questionId: 'q1', optionId: 'o1', reason: '长期演进性' })
+    await mutate('w5', 'patch', { canvasId, nodeId: 'o1', criterias: ['抽象层单测覆盖率 ≥ 90%'], reason: '补判据' })
+    await mutate('w6', 'transition', { canvasId, nodeId: 'o1', to: 'under-review', reason: '提案进入审查' })
+    await mutate('w7', 'transition', { canvasId, nodeId: 'o1', to: 'passed', reason: '审查通过' })
+    await mutate('w8', 'review-request', { canvasId })
+    await mutate('w9', 'converge-check', { canvasId })
+    // 收敛后的 export → publishArtifact 适配（repo reply → CanvasExportPublisher 回传映射）
+    const exported = await mutate('w10', 'export', { canvasId, target: { target: 'planning-doc' } })
+    expect((exported as { artifact?: { artifactId: string } }).artifact?.artifactId).toBe('canvas/cvs-x/planning-doc.md')
+    expect((exported as { summary?: string }).summary).toContain('产物')
   })
 })

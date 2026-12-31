@@ -105,17 +105,31 @@ export function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void
   ctx.chatApplyDelta(ctx.virtualId, payload.lines)
 }
 
-/** session.subagentStreamDegraded 帧（DC-8）：runtime markDegraded 的一次性推送——按
- *  subagentId 过滤后写 per-(virtualId, subagentId) 降级位（chunkOps.markDegraded → core 状态机
- *  与拉取响应 degraded 字段同一位）。chunkOps 未接线时忽略（与 chunk 帧同款兼容形态）。 */
+/** session.subagentStreamResync 帧（subagent-live-stream-resync）：runtime seq 空洞 resync 的
+ *  一次性推送——按 subagentId 过滤后清 chunk 中间态 + 触发历史重拉（chunkOps.resync → core
+ *  resyncSubagentStream；空洞经客户端补读收敛，ADR-0122 ③）。chunkOps 未接线时忽略
+ *  （与 chunk 帧同款兼容形态）。 */
+export function applyResyncFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
+  if (ctx.chunkOps === undefined) return
+  const payload = msg.payload as { subagentId?: string }
+  if (payload.subagentId !== ctx.subagentId) return
+  ctx.chunkOps.resync(ctx.virtualId, ctx.subagentId)
+}
+
+/** session.subagentStreamDegraded 帧：tee 放弃（连续翻译失败）的一次性推送——按 subagentId
+ *  过滤后主动拉快照（chunkOps.requestState：放弃态快照 found:false，core 按该分支清中间态）
+ *  + 重拉落盘历史（chunkOps.resync，与 seq 空洞同一补读通路）——不被动等下一条 chunk 或
+ *  session 头行恢复。放弃态无 UI 呈现（横幅已删），内容以落盘为准。chunkOps 未接线时
+ *  忽略（与 chunk 帧同款兼容形态）。 */
 export function applyDegradedFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
   if (ctx.chunkOps === undefined) return
   const payload = msg.payload as { subagentId?: string }
   if (payload.subagentId !== ctx.subagentId) return
-  ctx.chunkOps.markDegraded(ctx.virtualId, ctx.subagentId)
+  ctx.chunkOps.requestState(ctx.virtualId, ctx.subagentId)
+  ctx.chunkOps.resync(ctx.virtualId, ctx.subagentId)
 }
 
-/** 构造 stream 帧处理函数（chunk / stream_delta / degraded 三通道分派；双键订阅共用同一处理函数，
+/** 构造 stream 帧处理函数（chunk / stream_delta / resync / degraded 四通道分派；双键订阅共用同一处理函数，
  *  每条消息只命中一键）。 */
 function createStreamFrameHandler(ctx: StreamFrameContext): (msg: StreamFrame) => void {
   return (msg) => {
@@ -124,7 +138,12 @@ function createStreamFrameHandler(ctx: StreamFrameContext): (msg: StreamFrame) =
       applyChunkFrame(msg, ctx)
       return
     }
-    // ── DC-8：live 流降级一次性信号（payload.sessionId = 主 sid，经主键订阅命中）──
+    // ── subagent-live-stream-resync：seq 空洞 resync 一次性信号（payload.sessionId = 主 sid）──
+    if (msg.type === 'session.subagentStreamResync') {
+      applyResyncFrame(msg, ctx)
+      return
+    }
+    // ── tee 放弃（observability 帧）：主动拉快照 + 重拉落盘历史 ──
     if (msg.type === 'session.subagentStreamDegraded') {
       applyDegradedFrame(msg, ctx)
       return
@@ -147,8 +166,8 @@ interface SubagentStreamChunkOps {
   seal: (virtualId: string, subagentId: string, msgSeq: number) => void
   /** 触发点①接入拉取（订阅建立完成后运行中 record 主动拉取）→ chat.requestSubagentStreamState（core 在途拉取去重） */
   requestState: (virtualId: string, subagentId: string) => void
-  /** session.subagentStreamDegraded 帧（DC-8）→ chat.markSubagentStreamDegraded（与拉取响应 degraded 同一位） */
-  markDegraded: (virtualId: string, subagentId: string) => void
+  /** session.subagentStreamResync / subagentStreamDegraded 帧 → chat.resyncSubagentStream（清中间态 + 历史重拉） */
+  resync: (virtualId: string, subagentId: string) => void
 }
 
 export const useSubagentStore = defineStore('subagent', () => {
@@ -161,16 +180,14 @@ export const useSubagentStore = defineStore('subagent', () => {
   const partition = createPartitionedRecords<Subagent>()
 
   /**
-   * 每 session 加载态三件套（loading / loadError / oversize 分区，ADR-0049 派）。
-   * 实现单源在 lib/partitioned-session-records 的 createPartitionedLoadState
-   * （待裁决项 1 收敛 2026-10-04，原手抄 71 行退役）；facet 的领域语义注释保留在各
-   * 使用点——loading：split 双面板并行拉取任一 pane 的在途/失败不得遮蔽另一 pane；
+   * 每 session 加载态（loading / loadError 分区，ADR-0049 派）。
+   * 实现单源在 lib/partitioned-session-records 的 createPartitionedLoadState；
+   * loading：split 双面板并行拉取任一 pane 的在途/失败不得遮蔽另一 pane；
    * loadError：失败设该 sid 分区错误消息（全局单值形态会把 pane A 的失败显示到 pane B，
-   * 分区化治根）；oversize：[RT-4#8] session 文件 >32MB 列表不可用，置位时保留旧分区
-   * 数据（不可用 ≠ 删空），面板据此显示降级提示而非空列表。
+   * 分区化治根）。oversize 降级已随 32MB 预检废弃退役。
    */
   const loadState = createPartitionedLoadState()
-  const { isLoadingOf, loadErrorOf, oversizeOf } = loadState
+  const { isLoadingOf, loadErrorOf } = loadState
 
   // ── 非响应式资源表（参照 chat.ts streamingTimers 模式）──
   /**
@@ -347,18 +364,10 @@ export const useSubagentStore = defineStore('subagent', () => {
     if (!sessionId) return // 空 sid 不写分区
     loadState.beginLoad(sessionId)
     try {
-      // [RT-4#8] 结构化返回：oversize=true 时 records 恒空（文件 >32MB 列表不可用）——
-      // 置降级标志 + 保留旧分区数据（不可用 ≠ 删空），面板显示降级提示而非空列表。
       // [待裁决项 4] found=false = 会话不在册（pi 延迟落盘窗口 / 扫描竞态）——「读不到
       // 会话」≠「会话数据为空」，保留分区不覆盖；found=true 的空列表是真实空，直接覆盖
-      // （真实删空语义；原连续空计数 strike 检查随歧义根治退役）。缺省（undefined，mock /
-      // 旧 runtime）按 found 处理。推送路径是权威数据，不经本判定。
-      const { subagents: records, oversize, found } = await sessionApi.getSubagents(sessionId)
-      if (oversize) {
-        loadState.setOversize(sessionId)
-        return
-      }
-      loadState.clearOversize(sessionId)
+      // （真实删空语义）。缺省（undefined，mock）按 found 处理。推送路径是权威数据，不经本判定。
+      const { subagents: records, found } = await sessionApi.getSubagents(sessionId)
       if (found === false) return
       applyRecords(sessionId, records)
     } catch (e) {
@@ -374,7 +383,7 @@ export const useSubagentStore = defineStore('subagent', () => {
   /** 清空所有 subagent 分区 + 停止所有 streaming（全局重置场景用） */
   function clearSubagents(): void {
     for (const pid of streamUnsub.keys()) stopStream(pid)
-    // RD-3#12：全局重置须整表替换 records + 全清 loading/error（+ oversize）三 facet，
+    // RD-3#12：全局重置须整表替换 records + 全清 loading/error 两 facet，
     // 与 clearSession 全清语义对齐——残留 loading=true → spinner 永转 / 残留 error → 错误态卡死。
     partition.recordsBySession.value = new Map()
     loadState.clearAll()
@@ -431,9 +440,12 @@ export const useSubagentStore = defineStore('subagent', () => {
    *   事件必发的 entry 帧派生视图覆盖）。W 路径清除帧无 msgSeq，不进 chunk 状态机（§4.1）。
    * - `subagent.stream_delta` lines 非空（W 路径全量形态，R 路径已不产生）→ chatApplyDelta
    *   全量替换原样（W 产生端不动，行为零变化）。
-   * - `session.subagentStreamDegraded`（DC-8，一次性降级信号，payload.sessionId = 主 sid
-   *   经主键订阅命中）→ chunkOps.markDegraded 写 per-(virtualId, subagentId) 降级位（与拉取
-   *   响应 degraded 字段同一位，core 状态机单点）。chunkOps 缺省时忽略（同 chunk 帧兼容形态）。
+   * - `session.subagentStreamResync`（subagent-live-stream-resync，一次性 resync 信号，
+   *   payload.sessionId = 主 sid 经主键订阅命中）→ chunkOps.resync 清 chunk 中间态 + 历史重拉
+   *   （空洞经客户端补读收敛）。chunkOps 缺省时忽略（同款兼容形态）。
+   * - `session.subagentStreamDegraded`（tee 放弃的一次性 observability 帧，payload.sessionId =
+   *   主 sid 经主键订阅命中）→ chunkOps.requestState 拉快照（放弃态 found:false → core 清
+   *   中间态）+ chunkOps.resync 重拉落盘历史。放弃态无 UI 呈现，内容以落盘为准。
    *
    * W4 契约保持：内容 mutation 全部经注入的 chat store 回调，store 不直接碰 chat 分区。
    *
@@ -517,7 +529,6 @@ export const useSubagentStore = defineStore('subagent', () => {
     recordsBySession: partition.recordsBySession,
     isLoadingOf,
     loadErrorOf,
-    oversizeOf,
     // getters
     isRunning,
     isStreamingSubagent,

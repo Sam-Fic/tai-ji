@@ -37,7 +37,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-guards";
+import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-kit/guards";
 
 // ── mock modules（在 import 前声明；路径相对 src/__tests__/） ──
 

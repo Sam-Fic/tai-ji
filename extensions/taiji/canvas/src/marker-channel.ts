@@ -30,8 +30,9 @@ import {
   type GuiContext,
   type MarkerRpcResult,
 } from "@zhushanwen/extension-protocol";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { ChannelRpcError, callHostBridgeOrFallback } from "@zhushanwen/extension-protocol/host-bridge";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("pi-canvas");
 
@@ -81,9 +82,54 @@ export async function callCanvas<A extends CanvasMarkerAction>(
       message: `${NO_ASK_INTERCEPT_TEXT}\n${NO_ASK_INTERCEPT_GUIDANCE}`,
     };
   }
+  const parsed = await callCanvasOverTransport(ctx, action, params)
+  if (isChannelErrorResult(parsed)) {
+    throw new Error(formatChannelErrorText(parsed));
+  }
+  if (isMutateRejection(parsed)) {
+    throw new Error(formatCanvasError(parsed.error, action));
+  }
+  return parsed;
+}
+
+/**
+ * 通道选路（仅调用前）：Host Bridge READY 且声明 canvas 特性 → 直发 `canvas.call`
+ * （params = {action, params}，返回与 marker 通道同一份应答对象）；否则旧 marker 通道。
+ * 已发帧后的失败原样抛出，不回退（禁止双发）。
+ */
+async function callCanvasOverTransport(
+  ctx: { mode: GuiContext["mode"]; hasUI: boolean; ui: { select: unknown } },
+  action: CanvasMarkerAction,
+  params: unknown,
+): Promise<unknown> {
+  try {
+    return await callHostBridgeOrFallback("canvas", "canvas.call", { action, params }, () =>
+      callCanvasViaMarker(ctx, action, params),
+    );
+  } catch (error) {
+    if (error instanceof ChannelRpcError) {
+      // cancelled 保留原有可读文案（用户取消 / 无应答的统一说法）；其余通道拒绝按
+      // 领域错误同形折叠（code + message + 恢复动作），与 artifact / session-manager 一致。
+      if (error.code === "cancelled") {
+        throw new Error(`canvas ${action}: cancelled or channel error.`);
+      }
+      throw new Error(
+        `canvas ${action} 被拒绝 [${error.code}] ${error.message}` +
+          (error.hint !== undefined && error.hint !== "" ? ` 恢复动作：${error.hint}` : ""),
+      );
+    }
+    throw error;
+  }
+}
+
+/** 旧 marker 通道传输：返回已解析 JSON 值（后续统一判定走公共尾段）。 */
+async function callCanvasViaMarker(
+  ctx: { mode: GuiContext["mode"]; hasUI: boolean; ui: { select: unknown } },
+  action: CanvasMarkerAction,
+  params: unknown,
+): Promise<unknown> {
   const payload = JSON.stringify({ action, params });
   const result: MarkerRpcResult = await callMarkerRpc(toGuiCtx(ctx), CANVAS_MARKER, payload, {
-    // 不传 timeout（ADR-0122：无包内挂死兜底；无 timer 长挂，任意晚的 respond 按 id 精确 resolve）
     log: (msg, detail) => logger.error(`[canvas] ${msg}`, { ...detail, action }),
   });
   if (!result.ok) {
@@ -93,22 +139,14 @@ export async function callCanvas<A extends CanvasMarkerAction>(
         : `canvas ${action}: cancelled or channel error.`;
     throw new Error(reasonText);
   }
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(result.value);
+    return JSON.parse(result.value);
   } catch (error) {
     throw new Error(
       `canvas ${action}: 应答不是合法 JSON（runtime 契约漂移）— ${toErrorMessage(error)}。` +
         `恢复动作：核对 runtime 与 @zhushanwen/pi-canvas 版本一致后重试；详见扩展日志。`,
     );
   }
-  if (isChannelErrorResult(parsed)) {
-    throw new Error(formatChannelErrorText(parsed));
-  }
-  if (isMutateRejection(parsed)) {
-    throw new Error(formatCanvasError(parsed.error, action));
-  }
-  return parsed;
 }
 
 /** mutate 领域拒绝腿守卫：{ok:false, error:{code,message,recover}}。 */

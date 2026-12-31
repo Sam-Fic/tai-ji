@@ -19,7 +19,6 @@ import {
 	deriveNoAskEffective,
 } from "@zhushanwen/extension-protocol";
 
-import { PERCENT_FACTOR } from "../constants";
 import type { GoalRuntimeState } from "../engine/types";
 
 // ── XML 转义（防止 objective 中的 XML 标签破坏 prompt 结构）──
@@ -46,26 +45,6 @@ function successCriteriaBlock(state: GoalRuntimeState): string {
 	// 渲染模式对齐 scheduler/session-reader/plan 的 `${i+1}. ` 约定（goal-criteria-array/plan.md 需求 3）
 	const items = criteria.map((c, i) => `${i + 1}. ${escapeXmlText(c)}`).join("\n");
 	return `<successCriteria>\n${items}\n</successCriteria>\n`;
-}
-
-// ── budget 片段格式化 ────────────────────────────────
-
-/** ` (Token: N%)`（contextInjectionPrompt 用）。无预算返回空串。 */
-export function formatBudgetPercent(state: GoalRuntimeState): string {
-	if (state.budget.tokenBudget) {
-		const pct = Math.round((state.tokensUsed / state.budget.tokenBudget) * PERCENT_FACTOR);
-		return ` (Token: ${pct}%)`;
-	}
-	return "";
-}
-
-/** ` | Tokens: remaining/total`（continuationPrompt 用）。无预算返回空串。 */
-export function formatBudgetLine(state: GoalRuntimeState): string {
-	if (state.budget.tokenBudget) {
-		const remaining = Math.max(state.budget.tokenBudget - state.tokensUsed, 0);
-		return ` | Tokens: ${remaining}/${state.budget.tokenBudget}`;
-	}
-	return "";
 }
 
 // ── no-ask 托管提醒段（E25/E26，R4 裁决 goal 同路）──────
@@ -119,13 +98,12 @@ function noAskContinuationReminder(state: GoalRuntimeState): string {
 
 export function continuationPrompt(state: GoalRuntimeState): string {
 	const objective = escapeXmlText(state.objective);
-	const budgetLine = formatBudgetLine(state);
 	const criteria = successCriteriaBlock(state);
 	const noAskReminder = noAskContinuationReminder(state);
 
 	return (
 		`<goal_context>\n` +
-		`[GOAL] Turn ${state.currentTurnIndex}${budgetLine}\n` +
+		`[GOAL] Turn ${state.currentTurnIndex}\n` +
 		`<objective>${objective}</objective>\n` +
 		criteria +
 		`Keep working toward the objective. Report completion with overall evidence when done, or report blocked with what you have tried if genuinely stuck.\n` +
@@ -140,7 +118,7 @@ export function continuationPrompt(state: GoalRuntimeState): string {
 		`- Uncertain or indirect evidence means not completed — keep working\n` +
 		`- Recommend finishing all todos (including verification todos) before reporting completion — you decide\n` +
 		`- If you used plan mode, verify each plan.md step was executed before reporting completion\n` +
-		`Do not mark completed due to budget exhaustion. Do not report blocked due to difficulty.\n` +
+		`Do not report blocked due to difficulty.\n` +
 		`\n` +
 		`Fidelity:\n` +
 		`- Optimize for movement toward the requested end state, not the easiest passing change\n` +
@@ -151,31 +129,6 @@ export function continuationPrompt(state: GoalRuntimeState): string {
 		`- Do not report blocked the first time a blocker appears — try alternative approaches first\n` +
 		`- Only report blocked when genuinely at an impasse without user input, not because work is hard, slow, or uncertain\n` +
 		noAskReminder +
-		`</goal_context>`
-	);
-}
-
-// ── Budget Limit Prompt ───────────────────────────────
-
-export function budgetLimitPrompt(
-	state: GoalRuntimeState,
-): string {
-	const objective = escapeXmlText(state.objective);
-	const criteria = successCriteriaBlock(state);
-
-	return (
-		`<goal_context>\n` +
-		`[GOAL — TOKEN budget almost exhausted]\n\n` +
-		`<objective>\n${objective}\n</objective>\n\n` +
-		(criteria ? `${criteria}\n` : "") +
-		`Tokens used: ${state.tokensUsed} / ${state.budget.tokenBudget ?? "unknown"}\n` +
-		`\nYou must wrap up immediately:\n` +
-		`1. Check what remains and verify what is genuinely completed\n` +
-		`2. Only claim completion for work backed by concrete evidence` +
-			(criteria ? " — and only if every successCriteria condition is met\n" : "\n") +
-		`3. If the objective is met, report completion with overall evidence\n` +
-		`4. Summarize current progress and remaining work\n` +
-		`Do not start new work. Do not claim completion due to budget exhaustion. Do not report completion unless the objective is actually achieved.\n` +
 		`</goal_context>`
 	);
 }
@@ -217,15 +170,14 @@ export function objectiveUpdatedPrompt(
  * contextInjectionPrompt（before_agent_start 注入 LLM context）。
  *
  * 精简版（≤600 chars）：只保留 turn 初锚定必需信息——objective + successCriteria
- * + Status/Turn/预算% + 3 条核心铁律（C3：原 4 条合并为 3 条——track remaining work
+ * + Status/Turn + 3 条核心铁律（C3：原 4 条合并为 3 条——track remaining work
  * 与 evidence-based completion 语义重叠，合为一条）。详尽审计（intent≠evidence、
- * 预算耗尽≠完成、Fidelity、todo/plan 引导）收敛到 continuationPrompt（agent_end 发，
+ * Fidelity、todo/plan 引导）收敛到 continuationPrompt（agent_end 发，
  * turn 末详述），避免两 prompt 重复。
  * 删 planAvailable 参数（恒 true 死分支；plan 引导收敛到 continuation）。
  */
 export function contextInjectionPrompt(state: GoalRuntimeState): string {
 	const objective = escapeXmlText(state.objective);
-	const budgetInfo = formatBudgetPercent(state);
 	const criteria = successCriteriaBlock(state);
 	const noAskBlock = noAskContextBlock(state);
 
@@ -234,7 +186,7 @@ export function contextInjectionPrompt(state: GoalRuntimeState): string {
 		`[GOAL mode activated]\n` +
 		`<objective>${objective}</objective>\n` +
 		criteria +
-		`Status: ${state.status} | Turn: ${state.currentTurnIndex}${budgetInfo}\n` +
+		`Status: ${state.status} | Turn: ${state.currentTurnIndex}\n` +
 		`Rules:\n` +
 		`1. Work from evidence — inspect current state (files, command output) before relying on prior context.\n` +
 		`2. Track remaining work; claim completion only with concrete evidence` +

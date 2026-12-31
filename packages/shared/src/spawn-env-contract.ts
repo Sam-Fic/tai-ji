@@ -37,15 +37,6 @@ export const SPAWN_ENV_OUTBOUND_DENY_LIST: readonly string[] = [
    */
   'TAIJI_RUNTIME_TOKEN',
   /**
-   * [M3 relay-spawn-transport D4/D6] 引擎 raw mirror 通道标志：runtime 交给引擎进程
-   * 的「fd 3 是 raw stdout 镜像通道」L0 注入键，合法消费者只有引擎进程自身（引擎
-   * tap child.stdout 写 fd 3 供 GUI 实时流）。task pi（顶层/嵌套）零消费——泄漏会把
-   * 镜像语义误推给任务侧并暴露 runtime 引擎托管拓扑，出站一律剥除。引擎自身收取
-   * 不受影响（runtime 在 buildEngineChildEnv 之后 L0 显式注入，剥除发生在注入之前）；
-   * 刻意不进 ENGINE_ENV_DENY_LIST（引擎自己要读，deny 即自断）。
-   */
-  'TAIJI_ENGINE_RAW_MIRROR',
-  /**
    * [connection-datasync-ssot §6.1] runtime 实例标识：supervisor 每次 spawn 与 token
    * 同点签发的生命周期标志（main 写入 runtime env），合法消费者只有 runtime 进程自身
    * （auth 成功应答回传），pi 子树零消费——泄漏会让后代进程持有已死实例的陈旧标识，
@@ -176,15 +167,13 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     // 非 TAIJI_ 前缀，白名单 PI_ 整域准入后 ambient 值可随链流转，但目录权威值恒由
     // 各派发链终态强制写入覆盖（见 injectionPath），不依赖白名单继承
     injectionPath: '主会话链 = B3 显式追加（pi-rpc buildPiOutboundEnv env.PI_CODING_AGENT_DIR = piAgentDir，'
-      + 'rpc-client.ts start() 接线）；引擎链 = core 发现管线 EngineClient identityEnv L0 注入'
-      + '（engine-inspect-package.ts piHostedAgentDirIdentityEnv，2026-10-23 裁决：taiji 派发的'
+      + 'rpc-client.ts start() 接线；2026-10-23 裁决：taiji 派发的'
       + 'pi 参数一切由 taiji 控制，配置目录对齐 <dataDir>/agent）；builtin 插件宿主链 = '
       + 'plugin-host.ts pluginHostPiAgentDirEnv（fork 与 Worker 两宿主，值经 shared '
       + 'getPiAgentDir() 现算，extras/spread 后置覆盖 ambient 值）',
     piConsumerAnchors: [
-      'extensions/taiji/system-prompt/src/index.ts:77（process.env.PI_CODING_AGENT_DIR 直读，上推两级同源推导 dataDir）',
+      'extensions/taiji/host-bridge/src/system-prompt/index.ts:77（process.env.PI_CODING_AGENT_DIR 直读，上推两级同源推导 dataDir）',
       '全 extensions 面经 pi 导出的 getAgentDir() 间接消费（如 llm-shared/src/config.ts:8 注释点名禁止自实现路径推导，须尊重 PI_CODING_AGENT_DIR）',
-      'pi-subagent-cli engine-query.ts resolvePiAgentDir（引擎查询范围数据目录）',
     ],
     nonPiConsumerAnchors: [
       // 2026-11-01 dmg-r1-12：scheduler-manager 任务库面板原经相对路径直引 shared
@@ -197,7 +186,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     name: 'TAIJI_AGENT_DEBUG',
     injectionPath: 'B3 白名单放行（裸 TAIJI_ 前缀）',
     piConsumerAnchors: [
-      'extensions/shared/extension-logger/src/index.ts:342（fileLog gate：process.env.TAIJI_AGENT_DEBUG !== "1" 即 no-op）',
+      'extensions/shared/ext-kit/src/logger/index.ts:342（fileLog gate：process.env.TAIJI_AGENT_DEBUG !== "1" 即 no-op）',
       'extensions/universal/subagent-workflow/src/execution/subagent-service.ts:392（debug 分支启用）',
     ],
   },
@@ -205,18 +194,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     name: 'TAIJI_GLOBAL_AGENTS_DIR',
     injectionPath: 'B3 白名单放行（裸 TAIJI_ 前缀）',
     piConsumerAnchors: [
-      'extensions/taiji/system-prompt/src/index.ts:91（resolveGlobalAgentsDir 全局 agents 目录 override）',
-    ],
-  },
-  {
-    name: 'TAIJI_ZCODE_CLI',
-    injectionPath: 'B3 白名单放行（裸 TAIJI_ 前缀）',
-    // [W11] 锚点回写（W12 拖尾子项①）：core 内建 engines/zcode 已删，生产消费点
-    // 迁引擎包（registration.ts 的缺省 deps 组装）+ core D8 薄壳 createZcodeEngine
-    // 的 deps.cliPath 等价通道（原 inproc 回退分支的 env 读取已删）。
-    piConsumerAnchors: [
-      'packages/zcode-subagent-cli/src/registration.ts:40（zcode CLI 路径 override，引擎孵化外部 CLI）',
-      'packages/subagent-core/src/execution/engine/d8-compat.ts createZcodeEngine deps.cliPath（D8 薄壳等价通道）',
+      'extensions/taiji/host-bridge/src/system-prompt/index.ts:91（resolveGlobalAgentsDir 全局 agents 目录 override）',
     ],
   },
   {
@@ -235,7 +213,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
   {
     // F1b（设计 `mode-system-composer-density` §7.5 E4 的 trace 披露面）：
     // 模式定义不可得、本次回落 builtin:full 启动的事实（原悬空 id + 回落目标），随 spawn
-    // 出站 env 传到 pi 子进程，由 @zhushanwen/pi-system-prompt-trace 写入
+    // 出站 env 传到 pi 子进程，由 @zhushanwen/pi-host-bridge（trace 子开关）写入
     // `taiji:system-prompt` entry 的 presetFallback 字段。非回落路径写空串显式清除
     // （防白名单继承的父 env 陈旧值造成假披露）。
     name: `${PRESET_FALLBACK_ENV_KEYS.FROM} / ${PRESET_FALLBACK_ENV_KEYS.TO}`,
@@ -244,7 +222,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
       + 'ProcessManager.createSession → rpc-client start → buildPiOutboundEnv → buildOutboundChildEnv）；'
       + '名 SSOT = shared constants.ts PRESET_FALLBACK_ENV_KEYS（extension 侧按字面量镜像）',
     piConsumerAnchors: [
-      'extensions/taiji/system-prompt-trace/src/index.ts:readPresetFallbackFromEnv 读 process.env'
+      'extensions/taiji/host-bridge/src/trace/index.ts:readPresetFallbackFromEnv 读 process.env'
       + '（经 TraceEnv.getPresetFallback DI 进 trace.ts，回落时写入 entry.presetFallback）',
     ],
   },
@@ -267,7 +245,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     piConsumerAnchors: [
       '@earendil-works/pi-coding-agent dist/core/provider-composer.js composeApiKeyAuth.resolve → '
       + 'dist/core/resolve-config-value.js resolveConfigValueOrThrow（扩展注册 apiKey 的模板展开读 pi 进程 env）',
-      'extensions/universal/provider-live-sync/src/instances-bridge.ts（实例 apiKey 原样透传注册，'
+      'extensions/universal/provider/src/live-sync/instances-bridge.ts（实例 apiKey 原样透传注册，'
       + '$ENV 由 pi 原生解析，桥不展开）',
     ],
   },

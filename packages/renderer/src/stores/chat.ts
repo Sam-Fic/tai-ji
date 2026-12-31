@@ -43,6 +43,16 @@ export const useChatStore = defineStore('chat', () => {
     // streaming-state-machine）；失败（断连/错误回执 reject）由 core 在途去重表 settle 清槽。
     subagentStreamPull: (virtualId, subagentId) =>
       sessionApi.getSubagentStreamState(extractMainSessionId(virtualId), subagentId),
+    // [subagent-live-stream-resync] subagent 历史重拉执行器：seq 空洞 resync 帧到达时经此
+    // 重拉全量历史（session.getSubagentHistory → seedSubagentHistory 按稳定身份合并，已到达的
+    // live entry 不丢）。直调 sessionApi 不 import subagent store——stores 间禁止互相 import
+    // （review AB-2），与上方 subagentStreamPull 同款零依赖形态；拉取口径与 subagent store 的
+    // fetchAndInject 等价（空历史不写分区）。
+    subagentHistoryResync: async (virtualId, subagentId) => {
+      const history = await sessionApi.getSubagentHistory(extractMainSessionId(virtualId), subagentId)
+      if (history.length > 0) store.seedSubagentHistory(virtualId, history)
+      return history
+    },
   })
   // [chat-log filelog F05] ordinal 订阅 gap 兜底端口：resubscribeAll 的 subscribe reply 缺
   // 快照段（gap=true 且无 pathVersion）时由本编排拉一次 session.history 整体替换——这是

@@ -118,7 +118,7 @@ export function resolveEffectiveSystemPrompt(
 
 /**
  * 模式级追加系统提示词的取值 helper（D3 链序：模式 append 段无全局对手——全局追加由
- * `@zhushanwen/pi-system-prompt` 扩展独立处理，两者共存不互斥）。
+ * `@zhushanwen/pi-host-bridge`（system-prompt 子模块）独立处理，两者共存不互斥）。
  *
  * 未启用 / 空白 / 未配置 → undefined（不拼 `--append-system-prompt`）。
  * `\n` 前缀处理同 resolveEffectiveSystemPrompt，落在 spawn-args 拼装处。

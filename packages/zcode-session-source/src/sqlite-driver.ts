@@ -71,14 +71,15 @@ async function importSqliteModule(): Promise<SqliteModuleLike> {
   const bunGlobal = (globalThis as { Bun?: unknown }).Bun
   if (typeof bunGlobal !== 'undefined') {
     // [HISTORICAL] 变量间接（硬要求）：见模块头注——esbuild 无法静态分析变量 specifier。
-    const bunSqliteModuleId = 'bun:sqlite'
+    // 数组 join 构造 spec：minify 常量折叠不会把字面量化入 import()（P-bundle 门钦定形态）。
+    const bunSqliteModuleId = ['bun', 'sqlite'].join(':')
     const mod = (await import(bunSqliteModuleId)) as SqliteModuleLike
     if (typeof mod.Database !== 'function') {
       throw new Error('bun:sqlite 可用但缺 Database 导出（bun 版本异常）')
     }
     return mod
   }
-  const nodeSqliteModuleId = 'node:sqlite'
+  const nodeSqliteModuleId = ['node', 'sqlite'].join(':')
   const mod = (await import(nodeSqliteModuleId).catch(() => undefined)) as SqliteModuleLike | undefined
   if (typeof mod?.DatabaseSync !== 'function') {
     throw new Error('当前 node 运行时不支持 node:sqlite（需 >=22.13），且宿主非 bun 运行时')

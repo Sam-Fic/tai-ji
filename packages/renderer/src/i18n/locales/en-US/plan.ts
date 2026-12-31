@@ -11,7 +11,6 @@ export default {
     // (no turn kill, no state loss); copy carries the "keep for later" hint (plan progress and drafts kept)
     dismiss: 'Set aside',
     dismissTip: 'Keep for later: skip this review for now; plan progress and comment drafts are kept',
-    revising: 'The agent is revising docs based on your comments; versions update here when done',
     // D8 actionable degraded state (reason-by-source copy): resubmit = after an E3 session restart
     // the agent has not resubmitted yet; otherwise the source stays unknown (never guessed)
     degradedResubmit: 'The review prompt was invalidated by a session restart',
@@ -44,11 +43,8 @@ export default {
     exit: 'Exit',
     // E9: error message embeds the recovery action, the bar stays as-is
     exitError: 'Exit failed: {message}. Fix the issue and retry, or type /plan abort in the conversation',
-    // §3.5 exit-confirm Popover (context-aware warnings): revising = the agent-side revision will be
-    // aborted (GUI drafts were already cleared at revise submit); with drafts = they will be discarded;
-    // first matching warning wins
+    // §3.5 exit-confirm Popover (context-aware warning): with unsent comment drafts = they will be discarded
     exitConfirmTitle: 'Exit plan mode?',
-    exitWarnRevising: 'The agent is revising docs; exiting will abort the revision',
     exitWarnDrafts: '{count} comment drafts will be discarded',
     exitConfirm: 'Confirm exit',
     exitCancel: 'Cancel',
@@ -73,7 +69,6 @@ export default {
   docs: {
     // Docs panel (plan-mode redesign u1-docs-panel: L2 doc tabs + meta + body)
     sourceLabel: 'Source',
-    revisingBadge: 'Revising',
     copyPath: 'Copy document path',
     // E2: registered doc file missing (file.read failed) → error placeholder + re-produce hint, entry kept
     notFound: 'Document not found or deleted',
@@ -90,9 +85,6 @@ export default {
     cancel: 'Cancel',
     add: 'Add comment',
     delete: 'Delete',
-    // Design §3.1 failure path: comments disabled while revising (no concurrent-revision semantics);
-    // popover still shows, button unavailable
-    revisingDisabled: 'Revising in progress; comments are temporarily disabled',
     draftsTitle: 'Comment drafts ({count})',
   },
 }

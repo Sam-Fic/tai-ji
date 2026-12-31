@@ -74,8 +74,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | 搜索 modal | ⌘K 四类搜索、recents、跳转（testing 06） |
 | 自动更新 | 更新检查、下载、安装（update-e2e） |
 | 通知系统 | 桌面通知、pending-notifications 汇聚、collect_results 批量收取（agent 一次收割并行后台任务结果） |
-| zcode 引擎 | app-server RPC、会话库隔离、凭据注入（边界判例 #4） |
-| session-reader | 通知链 session_read 指针解析、跨进程读（pi 与 zcode 引擎 subagent 均覆盖） |
+| session（reader 子上下文） | 通知链 session_read 指针解析、跨进程读（pi 与 zcode 会话源均覆盖，zcode 只读；`@zhushanwen/pi-session` 子开关恒开） |
 | smart-context | 自动压缩（后台化：触发立即返回、执行期对话不受限、完成下次请求自动切换，ADR-0182；/compact 与溢出恢复保持同步）、双模式摘要接管、分档提醒 |
 | structured-output / plan / todo 面板 | workflow 结构化输出、计划面板（审批闸口三决策：修订/执行/搁置 + 降级「重新提交审批」），todo 渲染、plan 执行方式选择（无 plan-exec 技能时直通不弹表单；goal 桥派发 / plan-exec skill / goal） |
 | i18n | zh/en 切换、消息键完整（边界判例 #1） |
@@ -93,7 +92,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | fast-handoff 会话交接 | 源 session 一键交接：runtime 让源 session 跑 handoff turn 生成交接文档（agent-driven）→ 新建承接 session 注入文档首条 → 广播跳转（`HandoffService`；Staging Mode 模型/思考档位继承，ADR-0056）。**挂掉后果 = 一键交接失效**（手动新建 session + 自行迁移上下文仍可用，不动 P0 对话主链）。错误处理按 §1 P2 降级隔离契约：失败经 message.error 通道广播到源 session 对话流（空文档 / pi 出错重试用尽 / timeout / abort / pi 中途退出各分支显式 reject——重试中间消息 willRetry 跳过 + 终态 error 消息拒绝，pi1-disposition-chat-flow U3② 修复的「首个 agent_end 即收尾」重试误杀），不向上传播打断 P0/P1 主流程 |
 | 工具延迟加载（exposure deferred + tool_search） | 低频工具不逐请求常驻的加载形态：低频工具（session_read、rename_session、bash_output、bash_kill、subagent_manage、message_manage、workflow_control、session-manager 五件套等，defer 名单见 ADR-0136）注册声明 `exposure: "deferred"`（不声明给模型），pi 内置检索工具 tool_search（BM25）经启动迁移默认启用（settings `defaultTools` 幂等追加 `+tool_search`，复用 codemode 迁移通道，ADR-0136）；模型需要时经 tool_search 检索激活，下一轮起直接调用；跨进程 fork/resume 后激活态退场、重搜一次即恢复（pi 语义边界）。**挂掉后果 = 低频工具不可被发现 → 模型用 bash 兜底，功能可用性不灭**（高频工具 bash/todo/ask_user/subagent_start/workflow_run 等恒 direct 在场，对话主链路完整可用；tool_search 搜索无果返回空结果，模型自然回落 bash，行为与无该工具时一致）。错误处理按 §1 P2 降级隔离契约：启动迁移失败不阻塞启动（warn 留痕 + 下次启动幂等补跑，同 codemode 通道形态），不向上传播打断 P0/P1 主流程。**P0 关联**：写入域本身是 P0（§2 设置页行——settings.json 写坏影响全部会话），本功能对它的义务 = 只动 `defaultTools` 的 tool_search 相关系目，与 codemode 条目同域不同条目 |
 | LLM 网络代理（按 provider 规则分流） | settings「网络代理」菜单页三卡（代理服务器 + 测试连接两段归因 / 规则与 noProxy + provider 快速添加 / 请求统计）、pi extension 全局分发器分流（命中规则经代理、未命中委托 pi 原生通道）、ext-config 热生效（turn 粒度指纹比对）。**挂掉后果 = 无法按规则走代理，请求直连**（直连在无墙环境本就可用；关闭开关或禁用扩展即恢复直连基线，对话主链路完整可用；llm-network-proxy 设计原文口径 P2——「默认禁用零行为变化，启用故障降级为全直连」）。错误处理按 §1 P2 降级隔离契约：坏配置不炸 pi（校验失败回落默认禁用 + error 日志含恢复动作文案，验收场景 10）、分流器构造失败不安装全直连（首败即停，配置修正自然重试）、分流器安装/卸载任何一步失败不触碰 LLM 请求链路本身；统计写失败日志不阻断（计数是观测用途非请求链）；runtime RPC 错误经 reply 信封结构化返回。**P0 关联**：分流接管的是进程级全局分发器槽——接管语义经「未命中委托原分发器」保持 pi 原生 env 路由/连接调优不变（验收场景 13），该通道行为回退由 pi 上游漂移探针（场景 7 资产）+ TROUBLESHOOTING 排障条目承载 |
-| session 归档（可恢复的会话整理） | 侧边栏删除钮语义迁移为归档（悬停两段确认，Archive 归档箱图标）、归档列表视图（入口角标 / 行结构 / 恢复 + 彻底删除悬停双钮 / 空态）、摘要免解压查看（banner + 用户消息与每 turn agent 末段文本摘要流 + agent 引用视图 tab + 三类占位）、恢复回原路径原分组、agent 经 session_read 引用归档 session 只见摘要（session-reader 第五扫描根簿记收集器，显式「已归档」标注）。**挂掉后果 = 归档/恢复失效仅损失整理能力**（列表/对话/创建主链完整，同 btw 旁路提问条目口径；session-archive 设计原文口径「功能本体 P2」）。错误处理**不按 §1 P2 降级隔离而按 P0 契约 fail-fast**（显式例外，理由 = 归档/恢复涉及用户数据搬移 + zstd 压缩，属数据迁移形态，静默失败会造成数据丢失——六错误码 `archive_generating / archive_already_archived / archive_restore_conflict / archive_corrupted / archive_not_found / archive_io_error` 经 error envelope 结构化返回，恢复路径见 ADR-0153 条 5/6；中途崩溃由启动自愈六类中间态（ADR-0153 条 6）归位）。**P0 关联**：删除钮改造触及 §2「多会话管理」行的删除清理编排（杀 pi 前置五步逐项复刻 delete 分支），真删除入口移到归档列表（purgeArchive 复用 cascade 级联原语 + 簿记存在性门拦截对在场 session 的误删） |
+| session 归档（可恢复的会话整理） | 侧边栏删除钮语义迁移为归档（悬停两段确认，Archive 归档箱图标）、归档列表视图（入口角标 / 行结构 / 恢复 + 彻底删除悬停双钮 / 空态）、摘要免解压查看（banner + 用户消息与每 turn agent 末段文本摘要流 + agent 引用视图 tab + 三类占位）、恢复回原路径原分组、agent 经 session_read 引用归档 session 只见摘要（session-reader 第五扫描根簿记收集器，显式「已归档」标注）。**挂掉后果 = 归档/恢复失效仅损失整理能力**（列表/对话/创建主链完整，同 btw 旁路提问条目口径；session-archive 设计原文口径「功能本体 P2」）。错误处理**不按 §1 P2 降级隔离而按 P0 契约 fail-fast**（显式例外，理由 = 归档/恢复涉及用户数据搬移 + zstd 压缩，属数据迁移形态，静默失败会造成数据丢失——七错误码 `archive_generating / archive_held / archive_already_archived / archive_restore_conflict / archive_corrupted / archive_not_found / archive_io_error` 经 error envelope 结构化返回，恢复路径见 ADR-0153 条 5/6；中途崩溃由启动自愈六类中间态（ADR-0153 条 6）归位）。**P0 关联**：删除钮改造触及 §2「多会话管理」行的删除清理编排（杀 pi 前置五步逐项复刻 delete 分支），真删除入口移到归档列表（purgeArchive 复用 cascade 级联原语 + 簿记存在性门拦截对在场 session 的误删） |
 | 羊毛 provider（已登录 AI IDE 额度接入） | Provider「插件 Provider」来源（家族卡 WorkBuddy·腾讯 / Trae·字节 / Qoder·阿里，数据来自 `v2-plugins.json` 清单）+ 三个 taiji 插件包（`@zhushanwen/plugin-wool-*`：家族元数据、授权/提取/状态/目录刷新方法、`GuiComponent` 树渲染）；三个 pi provider 扩展包（`@zhushanwen/pi-wool-*`：`registerProvider` + `streamSimple` 私有协议翻译 + `refreshModels` 读 `models.json` 条目 + `oauth` 凭据钩子，实装在 pi 会话进程内——无独立进程、无常驻监听端口）；凭据与模型目录经 `providers.write` 收敛进 `models.json`（单一权威源，`models.json` 之外无第二落点）；pi 扩展成员由宿主薄模块按 `v2-plugins.json` 配对版本安装（`VERSION_PAIR_MISMATCH` 拒绝/热更新自愈）；管理动作在插件进程内执行（无隐藏 pi 会话、无冷起进程）。**挂掉后果 = 对话主链路完整可用**（羊毛条目/插件授权失效仅损失 IDE 额度接入面，既有 provider 对话与扩展装载不受影响；原 wool-provider 设计 P2 口径沿用）。错误处理按 §1 P2 降级隔离契约：清单不可达/损坏阻断重试不降级直装（结构化错误 + 恢复指引）、安装失败走既有安装链回滚、`providers.credential` 越权两态拒绝（`NAMESPACE_MISMATCH` / `PERMISSION_DENIED`，无凭据外泄）、插件崩溃不拖垮 provider 列表。**P0 关联**：设置页 provider 管理是 P0 载体，羊毛条目持久在 `models.json` 且与既有 provider 同管道（`model.list` 聚合特例已删）——义务 = 既有 provider 管理与模型列表行为零回归；扩展安装只消费既有 extension-service 机制，不改装载行为 |
 | no-ask 全托管模式 | `/no-ask on\|off` 进入退出（状态 = goal-state 契约 `noAsk` 字段，goal 非 active 自动熄灭，ADR-0215）、拦截面（ask_user 主进程/孙进程、permission 审批自动 approve、plan 自动批准与直通、canvas/scheduler/delete_session 入口固定文案）、必停清单机器闸门（九条 git 破坏形态，归一化判定含解释器包裹解包与别名注入通道封堵，checkPermission 顶部 + processToolCall 双消费点四档生效）、双阈值空转出口（软阈值升级文案 → 硬阈值转 blocked）、孙进程 env 快照传播。**挂掉后果 = 托管失效退回逐项人工问答/审批，各功能面单独可用**（谓词 fail-open：goal 禁用或 slot 缺席即不拦截，对话与工具主链路完整；ADR-0190 边界 = 双阈值是轮次事实计数触达后的显式停止，非时间判死）。错误处理按 §1 P2 降级隔离契约：拦截与快照均为读侧纯函数（无写侧故障面），env 快照缺席按未托管处理（零错误通道），字面量单源 `packages/extension-protocol/src/extensions/no-ask.ts` |
 
@@ -101,11 +100,11 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 
 | 模块 | 关键用例组 | 受影响人群 |
 |------|-----------|-----------|
-| cache-probe | 前缀指纹采集、analyze.py 归因 | 缓存分析用户 |
+| cache-probe（scripts/perf-probes/cache-probe，非扩展包） | 前缀指纹采集、analyze.py 归因 | 缓存分析用户 |
 | goal | 目标管理 | goal 用户 |
 | scheduler | 定时调度 | 定时任务用户 |
-| session-manager | agent-managed session 8 工具 | 高级编排用户（**调度模式内置预设的工具范围承载**——8 工具全部列入该预设 allowlist，含 archive_session / delete_session，裁决见 ADR-0136 补记；调度模式不可用时仅该模式降级，8 工具本身仍属高级编排，判例 #8） |
-| rename-session | 会话重命名 | 全体但低频、有手动路径 |
+| session（manager 子上下文，`manage` 子开关） | agent-managed session 9 工具 | 高级编排用户（**调度模式内置预设的工具范围承载**——8 工具全部列入该预设 allowlist，含 archive_session / delete_session，裁决见 ADR-0136 补记；调度模式不可用时仅该模式降级，8 工具本身仍属高级编排，判例 #8） |
+| session（rename / autoTitle 子开关） | 会话重命名 / 自动标题 | 全体但低频、有手动路径 |
 | system-prompt-trace | taiji:system-prompt 留痕 | 观测/调试 |
 | 用量统计页 | Settings → 用量 W1-W5 | 配额敏感用户 |
 | 视觉细节与动画 | 过渡动画、traffic light 布局数值；跨平台窗口外壳（win/linux 自绘圆点交互态/拖拽条带/圆角策略/窗口尺寸持久化） | 全体但纯视觉 |
@@ -117,40 +116,35 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 
 已移除条目（2026-10-04 用户裁决「直接废除 bridge」，功能已不存在）：plugin-bridge（插件工具接入 pi 的通路暂缺）。
 
+已移除条目（2026-12-29 用户裁决，随多引擎抽象退役 subagent-engine-collapse，功能已不存在）：zcode 引擎（引擎插件化 / 引擎路由 / 引擎切换 / 引擎凭据链整体退役，单 pi 引擎内建于 `packages/subagent-core/src/execution/pi/`；zcode 保留 session 导入源，见 §4 session 导入行）。
+
 ## 6. 引擎与 extension 分级表
 
-**引擎**：pi 引擎接入 = **P0**（主力，唯一不可替代）；zcode 引擎 = **P2**（第二引擎，边界判例 #4）。
+**引擎**：pi 单引擎（多引擎抽象已退役，2026-12-29，无引擎路由/切换面，内建于 `packages/subagent-core/src/execution/pi/`）= **P0**（主力，唯一不可替代）；原 zcode 第二引擎分级（P2，边界判例 #4）随退役失效。
 
 | 包 | 组 | 分级 | 依据 |
 |----|----|------|------|
-| ask-user | universal | **P0** | 边界判例 #3（2026-09-12 用户裁决升 P0） |
+| permission（@zhushanwen/pi-permission，W7 合并包：permission + ask_user；子开关 askUser） | universal | **P0**（askUser）/ P1（审批闭环） | ask_user 边界判例 #3（2026-09-12 用户裁决升 P0）；审批闭环边界判例 #7 |
 | subagent-workflow | universal | **P0** | 边界判例 #2（2026-09-12 用户裁决升 P0） |
 | host-internals | taiji | P1 | taiji 集成基座，挂了集成能力降级但 pi 主链路存活 |
-| base-tool-enhance | universal | P1 | bash 前台链挂了 agent 失去执行能力（原生回退仅保底）；2026-10-31 增前台空闲转后台机制（静默超阈值自动转后台 + 完成通知 + 可查可杀，挂了回到停滞假象事故形态，fix-chat-flow-stuck） |
-| permission | universal | P1 | 审批闭环（边界判例 #7） |
-| provider-live-sync | universal | **P0** | 挂了 = 运行中会话看不到新增/变更的 provider·模型·凭据，切新模型报 `Model not found` 且只能重开会话；[HISTORICAL] 目录投喂（catalog overlay）原挂于此包，已删除（pi 自身合并 pi.dev 目录）；overlay-only 模型的旧形态是「对新会话不可见」（模型控制主链路的实时性前提；与 ask-user/subagent-workflow 同族的「能力静默失效」形态，故 tier=infrastructure 不可禁） |
-| provider-aggregation（@zhushanwen/pi-provider-aggregation） | universal | P1 | 模型路由扩展（tier=feature 可禁用，opt-in 不强拉全体装载）。挂掉/禁用后果：未配置路由的用户零影响；运行中已绑定会话不受影响；重开会话按 resume 回落物理模型正常出话——路由自动切换能力失效、已绑定用户需手动换模型（降手动可恢复，故障契约按 P0 fail-fast 执行，ADR-0192）。§2「模型路由」功能行按最高级用例判 P0（被绑定后路由故障直接影响模型控制主链）；本包行按挂掉后果判 P1（主链完整、路由能力失效） |
+| base-tools（@zhushanwen/pi-base-tools，W7 合并包：base-tool-enhance + structured-output） | universal | P1（bash 增强）/ P2（structured_output） | bash 前台链挂了 agent 失去执行能力（原生回退仅保底）；2026-10-31 增前台空闲转后台机制（静默超阈值自动转后台 + 完成通知 + 可查可杀，挂了回到停滞假象事故形态，fix-chat-flow-stuck）；structured_output = workflow 模式依赖（P2） |
+| provider（@zhushanwen/pi-provider，W6 合并包：provider-aggregation + provider-live-sync + network-proxy + retry-rules） | universal | **P0**（live-sync 快照同步） | 挂了 = 运行中会话看不到新增/变更的 provider·模型·凭据，切新模型报 `Model not found` 且只能重开会话；[HISTORICAL] 目录投喂（catalog overlay）原挂于此包，已删除（pi 自身合并 pi.dev 目录）；overlay-only 模型的旧形态是「对新会话不可见」（模型控制主链路的实时性前提；与 ask-user/subagent-workflow 同族的「能力静默失效」形态，故 tier=infrastructure 不可禁）。子功能分级：provider-aggregation 路由 P1（§2「模型路由」功能行按最高级用例判 P0；本子功能按挂掉后果判 P1——主链完整、路由能力失效）/ quota-watch P2 / network-proxy P2（挂掉 = 请求全部直连）/ retry-rules P2（挂掉 = 尊重 pi 原生重试词表） |
 | system-prompt | taiji | P1 | 挂了 agent 裸人格、所有会话质量崩 |
-| pending-notifications | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付）。**活跃差集是 goal 防线的输入**（挂掉 = goal 在后台任务运行中仍催 continuation，见 ADR-0202） |
-| plan | universal | P2 | 面板能力 + 审批闸口（修订/执行/搁置 + 降级重新提交）+ 执行方式选择（2026-09-24 状态机显式化后行为描述核对：挂掉后果不变，P 级语义不变） |
-| session-reader | universal | P2 | 通知链依赖（2026-09-21 起覆盖 zcode 引擎 subagent 回读；挂掉后果不变，zcode 引擎自身 P2 封顶） |
+| notify（@zhushanwen/pi-notify） | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付）。**活跃差集是 goal 防线的输入**（挂掉 = goal 在后台任务运行中仍催 continuation，见 ADR-0202） |
+| goal（@zhushanwen/pi-goal，W3 合并包：goal + plan + todo + scheduler） | universal | P2（子功能 plan P2 / todo P2 / goal P3 / scheduler P3） | 合并包（子开关 plan / todo / scheduler，goal 本体恒开）：plan 面板能力 + 审批闸口（修订/执行/搁置 + 降级重新提交）+ 执行方式选择；todo 面板能力；goal 目标管理；scheduler 定时调度 |
+| session（reader 子上下文） | universal | P2 | 通知链依赖（覆盖 pi 与 zcode 会话源回读，zcode 只读；挂掉后果不变） |
 | smart-context | universal | P2 | 压缩生成接管 + 后台化（ADR-0182）。挂掉后果：压缩退回 pi 原生同步行为——阻塞对话但功能不丢（接管失效时 pi 内置自动压缩兜底） |
-| structured-output | universal | P2 | workflow 模式依赖 |
-| todo | universal | P2 | 面板能力 |
 | canvas（@zhushanwen/pi-canvas） | taiji | P2 | 问题解决画布（tech-design-wf 之前的方向规划层）；挂掉 = 对话与 subagent/workflow 派发主链完整可用，用户回到无画布状态（同 btw 口径） |
-| network-proxy（@zhushanwen/pi-network-proxy） | universal | P2 | LLM 网络代理分流域（feature 组可禁）；挂掉 = 请求全部直连（无墙环境本就可用），settings 页与统计失效不动主链（§4 LLM 网络代理行） |
 | pi-wool-qoder（@zhushanwen/pi-wool-qoder） | universal | P2 | 羊毛 provider Qoder 家族（非 builtin，npm 按需安装）；挂掉 = IDE 额度接入面失效，对话主链路完整可用（§4 羊毛 provider 行） |
 | pi-wool-trae（@zhushanwen/pi-wool-trae） | universal | P2 | 羊毛 provider Trae 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
 | pi-wool-workbuddy（@zhushanwen/pi-wool-workbuddy） | universal | P2 | 羊毛 provider WorkBuddy 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
-| cache-probe | universal | P3 | 特定人群 |
-| goal | universal | P3 | 特定人群 |
-| rename-session | universal | P3 | 低频有手动路径 |
-| scheduler | universal | P3 | 特定人群 |
-| session-manager | universal | P3 | 高级编排人群 |
+| cache-probe（scripts/perf-probes，非扩展包） | — | P3 | 特定人群 |
+| session（rename 子上下文） | universal | P3 | 低频有手动路径 |
+| session（manager 子上下文） | universal | P3 | 高级编排人群 |
 | system-prompt-trace | taiji | P3 | 观测留痕 |
 | unified-hooks（deprecated） | universal | — | 已废弃，残留安装需先卸载 |
 
-**包内标注规则**：包内有 `ARCHITECTURE.md` / `docs/*.md` 的（当前：ask-user、todo、session-reader），文件头加一行 `> 功能分级：P<x>（依据见 docs/FEATURE-PRIORITIES.md §6）`；只有 CHANGELOG/README 的包**只登记本表**（CHANGELOG 是发布记录、README 面向用户，均不作登记载体）。
+**包内标注规则**：包内有 `ARCHITECTURE.md` / `docs/*.md` 的（当前：permission/docs/ask-user-architecture.md、goal/docs、session/docs 等），文件头加一行 `> 功能分级：P<x>（依据见 docs/FEATURE-PRIORITIES.md §6）`；只有 CHANGELOG/README 的包**只登记本表**（CHANGELOG 是发布记录、README 面向用户，均不作登记载体）。
 
 ## 7. 维护规则 [MANDATORY]
 
@@ -166,7 +160,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | 1 | i18n | P2 | fallback 英文可用、功能无损；中文体验降级明显但不到「非常差」 |
 | 2 | subagent/workflow 派发 | **P0**（2026-09-12 用户裁决，自 P2 升） | 业务价值视角：agent 生产力的核心形态，对 GUI harness 必不可少、不能出错 |
 | 3 | ask-user overlay | **P0**（2026-09-12 用户裁决，自 P2 升） | agent↔用户交互闭环的唯一通道；低频不改变「必备」属性 |
-| 4 | zcode 引擎 | P2 | 对 zcode 用户群挂了=完全不可用，但 pi 引擎可用时主链路完整 |
+| 4 | zcode 引擎 | P2（已失效：2026-12-29 随多引擎抽象退役，判例保留作历史记录） | 对 zcode 用户群挂了=完全不可用，但 pi 引擎可用时主链路完整 |
 | 5 | base-tool-enhance | P1 | bash 是 agent 执行能力的主体；原生工厂回退只保底不保等价（后台模式/审计全失） |
 | 6 | 设置页 / 插件系统 / 扩展装载 | P0（2026-09-12 用户裁决） | provider 配置是首次使用必经路径；插件/扩展是 harness 可扩展能力主体 |
 | 7 | permission 审批闭环 | P1（待复核） | yolo 模式不经过审批、主链路可走；approve 模式下挂了工具卡死。业务价值视角下若审批是主用法则应升 P0 |

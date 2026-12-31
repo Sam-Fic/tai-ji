@@ -40,6 +40,18 @@ export function toggle(name: string, enabled: boolean): Promise<{ extensions: Ex
   return command('extension.toggle', { name, enabled })
 }
 
+/**
+ * 切换某包的子开关（W0 完整子开关机制）。runtime reply 携带最新扩展列表（同 toggle 形态），
+ * 前端用 reply 刷新 store（features[].enabled 跟随事实）。
+ */
+export function toggleFeature(
+  name: string,
+  featureId: string,
+  enabled: boolean,
+): Promise<{ extensions: ExtensionInfo[] }> {
+  return command('extension.toggleFeature', { name, featureId, enabled })
+}
+
 /** npm 包名直装（单步：runtime 装完推 config.extensions，onExtensions 刷新） */
 export function install(source: string): Promise<void> {
   return command('extension.install', { source })

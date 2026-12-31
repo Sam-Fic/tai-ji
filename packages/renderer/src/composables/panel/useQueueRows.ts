@@ -27,7 +27,7 @@
  * 快照交 `deps.restoreDraft` 回输入框草稿（ADR-0043 Segment[] 模型）。
  *
  * 重试（§3.4 失败行；消息域收敛后口径）：重试钮入口按 failed 态派生（wire `failed` = runtime
- * 侧帧装配按条目 `lastError` 在场派生，见 session-delivery-topic `frameStateOfEntry`——前端
+ * 侧帧装配按条目 `lastError` 在场派生，见 `@zhushanwen/session-core` facet 的 `projectDeliveryState`（`session-delivery-topic` `toFrameEntry` 单点调用）——前端
  * 读派生态即读 lastError 事实，不持第二状态源）。点击 = 先 `delivery.cancel` 取回失败条目
  * 全文 + segments 快照（同时移除失败条目，防旧条目留队双投），再 `delivery.submit` 以同内容
  * 重新提交（runtime 生成新 messageId = 新消息，幂等不由前端承诺）；submit 失败时全文回草稿
@@ -53,6 +53,9 @@ import { useChatStore } from '@/stores/chat'
 import { useToast } from '@/composables/useToast'
 
 /** 队列区一行（展示侧所需最小字段；lane 只参与过滤不掉进行数据）。 */
+/** 撤销回执形状（从投递域签名派生——漂移在编译期红，不复制字面量）。 */
+type DeliveryCancelReply = Awaited<ReturnType<typeof delivery.cancelDelivery>>
+
 export interface QueueRow {
   /** 内核条目 id = runtime messageId，撤销/重试/编辑的对账锚 */
   messageId: string
@@ -156,7 +159,17 @@ export function useQueueRows(
     return t('panel.queueBubble.pendingHint')
   })
 
-  async function onCancelEntry(messageId: string): Promise<void> {
+  /**
+   * 撤销受理共段（onCancelEntry / onRetryEntry 同一受理链）：单飞门（Q10）→
+   * `delivery.cancel` → 失败/不可撤/空内容三出口的显式反馈 → 拿到全文后把收尾
+   * （回草稿 / 重投）交调用方在单飞窗内跑完。同段两入口各写一份必漂移（单飞门与
+   * 不可撤/空内容反馈是同一契约），差异只留两处：失败文案键 + 撤销成功后的处置。
+   */
+  async function cancelWithReceipt(
+    messageId: string,
+    failureKey: 'panel.queueBubble.cancelFailed' | 'panel.queueBubble.retryFailed',
+    afterCancelled: (sid: string, content: string, segments: DeliveryCancelReply['segments']) => void | Promise<void>,
+  ): Promise<void> {
     const sid = sessionId.value
     if (!sid) return
     // 会话级撤销单飞（Q10，UX 防抖定位——正确性不依赖它，Q1 移交表已闭环并发撤销）：
@@ -168,14 +181,12 @@ export function useQueueRows(
     if (partition.cancelling !== null) return
     partition.cancelling = messageId
     try {
-      // 失败域拆分：cancelDelivery RPC / restoreDraft 回草稿是两个独立失败情形——混在一个 try
-      // 会把「回草稿失败」误标成「撤销失败」（撤销已成功、行随 state 帧消失，文案与事实相反）。
-      let reply: Awaited<ReturnType<typeof delivery.cancelDelivery>>
+      let reply: DeliveryCancelReply
       try {
         reply = await delivery.cancelDelivery(sid, messageId)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
-        toast.error(t('panel.queueBubble.cancelFailed', { msg }))
+        toast.error(t(failureKey, { msg }))
         return
       }
       if (!reply.cancelled) {
@@ -190,15 +201,24 @@ export function useQueueRows(
         toast.error(t('panel.queueBubble.restoreContentMissing'))
         return
       }
+      // 会话 id 用进入时捕获的那个（RPC 在途切换 session 也不把后续动作挪到新会话）。
+      await afterCancelled(sid, content, reply.segments)
+    } finally {
+      partition.cancelling = null
+    }
+  }
+
+  async function onCancelEntry(messageId: string): Promise<void> {
+    await cancelWithReceipt(messageId, 'panel.queueBubble.cancelFailed', (_sid, content, segments) => {
+      // 失败域拆分：cancel 已成功、回草稿是另一个独立失败情形——混在一个 try 会把
+      // 「回草稿失败」误标成「撤销失败」（撤销已成功、行随 state 帧消失，文案与事实相反）。
       try {
-        deps.restoreDraft({ text: content, segments: reply.segments })
+        deps.restoreDraft({ text: content, segments })
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         toast.error(t('panel.queueBubble.restoreDraftFailed', { msg }))
       }
-    } finally {
-      partition.cancelling = null
-    }
+    })
   }
 
   /** ✎ 编辑入口编排（D6）：行级入口直通壳层 beginEdit（单锚定/peek/预填全在壳层实现）。 */
@@ -214,40 +234,16 @@ export function useQueueRows(
    *    承诺）。② 失败时全文 + segments 回草稿兜底（内容不丢，用户可直接重发）。
    */
   async function onRetryEntry(messageId: string): Promise<void> {
-    const sid = sessionId.value
-    if (!sid) return
-    const partition = ui.current.value
-    if (partition.cancelling !== null) return
-    partition.cancelling = messageId
-    try {
-      let reply: Awaited<ReturnType<typeof delivery.cancelDelivery>>
+    await cancelWithReceipt(messageId, 'panel.queueBubble.retryFailed', async (sid, content, segments) => {
       try {
-        reply = await delivery.cancelDelivery(sid, messageId)
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        toast.error(t('panel.queueBubble.retryFailed', { msg }))
-        return
-      }
-      if (!reply.cancelled) {
-        toast.error(reply.reason ? t('panel.queueBubble.cancelUnavailableWithReason', { reason: reply.reason }) : t('panel.queueBubble.cancelUnavailable'))
-        return
-      }
-      const content = reply.content ?? ''
-      if (!content.trim()) {
-        toast.error(t('panel.queueBubble.restoreContentMissing'))
-        return
-      }
-      try {
-        await delivery.submitDelivery(sid, content, undefined, reply.segments)
+        await delivery.submitDelivery(sid, content, undefined, segments)
       } catch (e) {
         // 重新提交失败：条目已撤、新条目未受理——全文回草稿兜底（内容不丢）
-        deps.restoreDraft({ text: content, segments: reply.segments })
+        deps.restoreDraft({ text: content, segments })
         const msg = e instanceof Error ? e.message : String(e)
         toast.error(t('panel.queueBubble.retryFailed', { msg }))
       }
-    } finally {
-      partition.cancelling = null
-    }
+    })
   }
 
   /** 「重试全部失败项」（Q5）：按显示序（failed 置顶序）逐条走单条重试编排（顺序即提交序）。 */

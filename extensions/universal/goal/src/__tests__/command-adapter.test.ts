@@ -2,9 +2,8 @@
  * command-adapter.ts 测试 — /goal 子命令（FR-3 pause/resume 对称；#1 删除 abort + task CRUD）
  *
  * 覆盖：
- * - FR-3: pause（active→paused tick 前置）+ resume（paused/blocked→active 对称 + budget 重检）
- * - MF-3 回归：clear/set-overwrite 转 cancelled 前 tick 累加时间
- * - MF-6 覆盖：命令分发 + 各 FR 分支（G-R2-008/G-014/G-002）
+ * - FR-3: pause（active→paused）+ resume（paused/blocked→active 对称）
+ * - MF-6 覆盖：命令分发 + 各 FR 分支（G-R2-008/G-002；D50：G-014 预算重检已退役）
  *
  * 用 fake pi + fake ctx（不 import Pi SDK 真实实现）。
  * handleGoalCommand(pi, session, args, ctx) → Promise<void>。
@@ -27,7 +26,6 @@ import {
 	OBJECTIVE_TRUNCATE_KEEP,
 } from "../constants";
 import { parseGoalArgs } from "../commands";
-import { checkBudgetOnTurnEnd } from "../engine/budget";
 import { createGoalState } from "../engine/goal";
 import type { GoalRuntimeState } from "../engine/types";
 import type { GoalHistoryEntry, SessionEntryLike } from "../ports";
@@ -109,7 +107,6 @@ function makeActiveState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeStat
 	return {
 		...createGoalState("test objective"),
 		status: "active",
-		timeStartedAt: 0, // 默认关闭时间累计
 		...overrides,
 	};
 }
@@ -181,15 +178,12 @@ describe("handleGoalCommand — status", () => {
 // ── /goal pause（FR-3 用户暂停 active→paused）──
 
 describe("handleGoalCommand — pause (FR-3 active→paused)", () => {
-	it("active → paused：tick 前置累加 + persist + notify", async () => {
+	it("active → paused：persist + notify", async () => {
 		const h = makeHarness();
 		const session = createGoalSession();
-		const past = Date.now() - 4000;
-		session.state = makeActiveState({ timeStartedAt: past, timeUsedSeconds: 6 });
+		session.state = makeActiveState();
 		await handleGoalCommand(h.pi, session, "pause", h.ctx);
 		expect(session.state!.status).toBe("paused");
-		// tick 前置：转 paused 前累加当前运行段（6 + ~4s）
-		expect(session.state!.timeUsedSeconds).toBeGreaterThanOrEqual(9);
 		expect(h.states).toHaveLength(1); // persist 恰好 1 次
 		expect(notifyText(h).join("\n")).toContain("paused");
 		expect(notifyText(h).join("\n")).toContain("resume");
@@ -212,9 +206,9 @@ describe("handleGoalCommand — pause (FR-3 active→paused)", () => {
 	});
 });
 
-// ── /goal resume（FR-3：paused/blocked→active 对称 + G-014 预算重检）──
+// ── /goal resume（FR-3：paused/blocked→active 对称）──
 
-describe("handleGoalCommand — resume (FR-3 paused/blocked→active + G-014)", () => {
+describe("handleGoalCommand — resume (FR-3 paused/blocked→active)", () => {
 	const RESUME_STATUSES: GoalRuntimeState["status"][] = ["blocked", "paused"];
 	it.each(RESUME_STATUSES)("resume %s → active：成功 + persist + 触发 AI（FR-3 对称）", async (status) => {
 		const h = makeHarness();
@@ -233,35 +227,18 @@ describe("handleGoalCommand — resume (FR-3 paused/blocked→active + G-014)", 
 		expect(sends[0]?.content).toContain("Goal resumed");
 	});
 
-	it("resume 重置 timeStartedAt=now（FR-3.2 重启计时器）", async () => {
-		// T2.3 显式断言：resume 时 timeStartedAt 必须重置为当前时刻（command-adapter.ts:144）
-		const h = makeHarness();
-		const session = createGoalSession();
-		const staleTimeStartedAt = Date.now() - 100_000; // 旧值，远早于现在
-		session.state = makeActiveState({ status: "paused", timeStartedAt: staleTimeStartedAt });
-		const before = Date.now();
-		await handleGoalCommand(h.pi, session, "resume", h.ctx);
-		const after = Date.now();
-		expect(session.state!.status).toBe("active");
-		// timeStartedAt 已重置为 resume 调用时刻（落在 [before, after] 窗口内）
-		expect(session.state!.timeStartedAt).toBeGreaterThanOrEqual(before);
-		expect(session.state!.timeStartedAt).toBeLessThanOrEqual(after);
-		expect(session.state!.timeStartedAt).not.toBe(staleTimeStartedAt); // 旧值已废弃
-	});
-
-	it("token 预算耗尽 → resume 转 budget_limited（G-014）", async () => {
+	it("resume 重置 defer 去重锚 + 无进展计数（新激活周期）", async () => {
 		const h = makeHarness();
 		const session = createGoalSession();
 		session.state = makeActiveState({
-			status: "blocked",
-			budget: {
-				tokenBudget: 1000,
-			},
-			tokensUsed: 1200, // 已超 tokenBudget
+			status: "paused",
+			lastDeferredPendingIds: ["p1"],
+			noProgressTurns: 3,
 		});
 		await handleGoalCommand(h.pi, session, "resume", h.ctx);
-		expect(session.state!.status).toBe("budget_limited");
-		expect(notifyText(h)[0]).toContain("Token budget exhausted");
+		expect(session.state!.status).toBe("active");
+		expect(session.state!.lastDeferredPendingIds).toEqual([]);
+		expect(session.state!.noProgressTurns).toBe(0);
 	});
 
 	it("非 paused/blocked 状态（active）→ 无需 resume", async () => {
@@ -286,15 +263,14 @@ describe("handleGoalCommand — clear (FR-6.3)", () => {
 		expect(notifyText(h)[0]).toContain("cleared");
 	});
 
-	it("clear：MF-3 tick — active goal 转 cancelled 前累加时间", async () => {
+	it("clear：cancelled history 不含 elapsedSeconds（D50 耗时记账退役）", async () => {
 		const h = makeHarness();
 		const session = createGoalSession();
-		const past = Date.now() - 3000;
-		session.state = makeActiveState({ timeStartedAt: past, timeUsedSeconds: 5 });
+		session.state = makeActiveState();
 		await handleGoalCommand(h.pi, session, "clear", h.ctx);
-		// history 里的 elapsedSeconds 应 ≈ 8（5 + 3）
-		const histEntry = h.history[0] as { elapsedSeconds?: number } | undefined;
-		expect(histEntry?.elapsedSeconds).toBeGreaterThanOrEqual(7);
+		const histEntry = h.history[0] as { status?: string; elapsedSeconds?: number } | undefined;
+		expect(histEntry?.status).toBe("cancelled");
+		expect(histEntry?.elapsedSeconds).toBeUndefined();
 	});
 });
 
@@ -316,7 +292,6 @@ describe("handleGoalCommand — update (FR-8.4 G-002)", () => {
 		expect(session.state!.objective).toBe("brand new objective");
 		expect(session.state!.goalId).toBe(originalGoalId); // 保留
 		expect(session.state!.currentTurnIndex).toBe(0);
-		expect(session.state!.budgetLimitSteeringSent).toBe(false);
 		expect(session.state!.slug).toBeUndefined(); // GAP-6: update 重置 slug
 		expect(h.states).toHaveLength(1); // persist
 	});
@@ -487,21 +462,15 @@ describe("parseGoalArgs — 子命令路由", () => {
 		expect(parsed.criteria).toBeUndefined();
 	});
 
-	it("未知文本 → set 路径：objective 剥 --tokens flag + budget 透传", () => {
+	it("未知文本 → set 路径：objective 全文透传（D50：--tokens flag 不再剥离）", () => {
 		expect(parseGoalArgs("write docs --tokens 3000")).toEqual({
 			action: "set",
-			objective: "write docs",
-			budget: { tokenBudget: 3000 },
+			objective: "write docs --tokens 3000",
 		});
 		expect(parseGoalArgs("write docs")).toEqual({
 			action: "set",
 			objective: "write docs",
-			budget: {},
 		});
-	});
-
-	it("仅 --tokens（剥空 objective）→ status（非 set）", () => {
-		expect(parseGoalArgs("--tokens 500")).toEqual({ action: "status" });
 	});
 
 	it("原型链键名（constructor 等）不命中路由表 → set 路径", () => {
@@ -572,26 +541,16 @@ describe("handleGoalCommand — set (提示词触发器 + #11/D25 拒绝非终�
 		expect(notifyText(h)[0]).toContain("not active");
 	});
 
-	it("--tokens 0 → parseGoalArgs 过滤（val > 0 校验），发触发消息", async () => {
+	it("--tokens 旧 flag 不再剥离（D50 预算族退役）→ objective 原文透传触发消息", async () => {
 		const h = makeHarness();
 		const session = createGoalSession();
-		// parseGoalArgs 对 --tokens 0 的 val>0 校验失败，budget.tokenBudget 不设置
-		// handleSet 收到 budgetOverrides=undefined（无 tokenBudget），发触发消息（objective 去掉了 flag）
 		await handleGoalCommand(h.pi, session, "obj --tokens 0", h.ctx);
 		// 提示词触发器不直接创建 state
 		expect(session.state).toBeNull();
 		const sends = sendContextCalls(h);
 		expect(sends).toHaveLength(1);
-		expect(sends[0]?.content).toContain("obj");
-	});
-
-	it("--tokens N → 触发消息含 budget 值", async () => {
-		const h = makeHarness();
-		const session = createGoalSession();
-		await handleGoalCommand(h.pi, session, "obj --tokens 5000", h.ctx);
-		const sends = sendContextCalls(h);
-		expect(sends).toHaveLength(1);
-		expect(sends[0]?.content).toContain("5000");
+		// 触发消息不含 budget 引导段
+		expect(sends[0]?.content).not.toContain("Budget");
 	});
 });
 
@@ -608,7 +567,7 @@ describe("handleGoalCommand — history", () => {
 	it.each([
 		["complete → ✓", "complete", "✓"],
 		["cancelled → ✗", "cancelled", "✗"],
-		["budget_limited → ⊗", "budget_limited", "⊗"],
+		["legacy 预算终态 → ?（icon 词表收敛，状态文本原样展示）", "budget_limited", "?"],
 		["未知 status → ?", "active", "?"],
 	])("有 history → notify 含 icon + duration + status（%s）", async (_name, status, icon) => {
 		const entries = makeHistoryEntries({
@@ -739,7 +698,6 @@ function makeNoAskState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState
 	return {
 		...createGoalState("test objective"),
 		status: "active",
-		timeStartedAt: 0, // 默认关闭时间累计
 		...overrides,
 	};
 }
@@ -844,39 +802,20 @@ describe("handleNoAskCommand — on（paused/blocked resume）", () => {
 		expect(notifyCalls(h)[0]!.text).toContain("resumed goal");
 	});
 
-	it("resume 撞预算终态 → 落入新建分支（新 goal 托管，旧 goal 留终态 history）", async () => {
+	it("resume 后新激活周期：defer 锚与计数归零（不经新建，goalId 不变）", async () => {
 		const session = createGoalSession();
-		// 构造耗尽预算：tokenBudget=100、已用 100、steering 已发 → resume 重检触发 budget_limited
-		const exhausted = makeNoAskState({ status: "paused", budgetLimitSteeringSent: true });
-		exhausted.budget = { tokenBudget: 100 };
-		exhausted.tokensUsed = 100;
-		session.state = exhausted;
-		const entries = [makeMessageEntry("user", "build the thing")];
-		const h = makeNoAskHarness(entries);
-		await handleNoAskCommand(h.pi, session, "on", h.ctx);
-
-		// 新建 goal：新 goalId、objective 取最近 user 消息、托管生效；预算继承被撞 goal（C5）
-		expect(session.state!.goalId).not.toBe(exhausted.goalId);
-		expect(session.state!.objective).toBe("build the thing");
-		expect(session.state!.noAsk).toBe(true);
-		expect(session.state!.budget.tokenBudget).toBe(100);
-		expect(session.state!.tokensUsed).toBe(0); // tokensUsed 从零重计，预算字段保留
-		// P5 单写：新 goal 的落盘序列 = 含 noAsk 的单条首快照（无 noAsk 缺席中间快照）
-		const newGoalStates = h.states.filter((s) => (s as { goalId: string }).goalId === session.state!.goalId);
-		expect(newGoalStates).toHaveLength(1);
-		expect((newGoalStates[0] as { noAsk?: boolean }).noAsk).toBe(true);
-		expect(notifyCalls(h)[0]!.text).toContain("new goal created");
-	});
-
-	it("paused 无预算 goal → 正常 resume 托管（不撞预算不经新建，缺省仍不设预算）", async () => {
-		const session = createGoalSession();
-		const paused = makeNoAskState({ status: "paused" });
+		const paused = makeNoAskState({
+			status: "paused",
+			lastDeferredPendingIds: ["p1"],
+			noProgressTurns: 3,
+		});
 		session.state = paused;
 		const h = makeNoAskHarness([makeMessageEntry("user", "keep going")]);
 		await handleNoAskCommand(h.pi, session, "on", h.ctx);
 		expect(session.state!.goalId).toBe(paused.goalId);
 		expect(notifyCalls(h)[0]!.text).toContain("resumed goal");
-		expect(session.state!.budget.tokenBudget).toBeUndefined();
+		expect(session.state!.lastDeferredPendingIds).toEqual([]);
+		expect(session.state!.noProgressTurns).toBe(0);
 	});
 });
 
@@ -904,10 +843,9 @@ describe("handleNoAskCommand — on（新建分支）", () => {
 		expect(sendNoAskContextCalls(h)).toHaveLength(1);
 	});
 
-	it("终态 goal + user 消息存在 → 新建（不复活旧 goal，预算继承旧 goal 字段）", async () => {
+	it("终态 goal + user 消息存在 → 新建（不复活旧 goal；不继承旧 goal 预算字段——D50 退役）", async () => {
 		const session = createGoalSession();
 		session.state = makeNoAskState({ status: "complete" });
-		session.state.budget = { tokenBudget: 5000 };
 		const oldGoalId = session.state.goalId;
 		const h = makeNoAskHarness([makeMessageEntry("user", "next task")]);
 		await handleNoAskCommand(h.pi, session, "on", h.ctx);
@@ -915,7 +853,6 @@ describe("handleNoAskCommand — on（新建分支）", () => {
 		expect(session.state!.goalId).not.toBe(oldGoalId);
 		expect(session.state!.objective).toBe("next task");
 		expect(session.state!.noAsk).toBe(true);
-		expect(session.state!.budget.tokenBudget).toBe(5000);
 	});
 
 	it("无 goal 且无 user 消息 → 失败 warning，零状态变更", async () => {
@@ -998,17 +935,6 @@ describe("noAsk slot（command 侧联动验证）", () => {
 
 		await handleNoAskCommand(h.pi, session, "off", h.ctx);
 		expect(noAskSlotFn()).toBe(false);
-	});
-});
-
-// checkBudgetOnTurnEnd import 防漂移（resume 撞预算用例的同一预算口径，间接锚定
-// exhausted 构造确实会触发终态——若 budget 判定语义变化，此处显式红）
-describe("budget 口径锚", () => {
-	it("exhausted 构造（100/100 + steering 已发）经 checkBudgetOnTurnEnd 判终态", () => {
-		const exhausted = makeNoAskState({ budgetLimitSteeringSent: true });
-		exhausted.budget = { tokenBudget: 100 };
-		exhausted.tokensUsed = 100;
-		expect(checkBudgetOnTurnEnd(exhausted).terminal).not.toBeNull();
 	});
 });
 
@@ -1109,7 +1035,6 @@ describe("maskSecrets — 低置信形态零误伤（遮蔽是止损不是内容
 function makeState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState {
 	return {
 		...createGoalState("ship the feature"),
-		timeStartedAt: 0,
 		...overrides,
 	};
 }
@@ -1139,7 +1064,7 @@ describe("contextInjectionPrompt — no-ask 小节（E25）", () => {
 		expect(contextInjectionPrompt(makeState())).not.toContain("No-ask mode");
 	});
 
-	it.each(["paused", "blocked", "complete", "cancelled", "budget_limited"] as const)(
+	it.each(["paused", "blocked", "complete", "cancelled"] as const)(
 		"%s + noAsk → 零小节（谓词熄灭，G4）",
 		(status) => {
 			expect(contextInjectionPrompt(makeState({ status, noAsk: true }))).not.toContain(

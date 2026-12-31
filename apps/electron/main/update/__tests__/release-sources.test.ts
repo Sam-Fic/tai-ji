@@ -22,6 +22,10 @@
  *   - error-log mock：appendUpdateError 不落真实磁盘
  *   - beforeEach resetEnginePreferenceForTest：隔离进程级引擎偏好模块态
  *
+ * mock 路径必须落 runtime 真实模块（release-sources 经 main shell re-export 自
+ * runtime，其内部 import 的是 runtime 同层 download/proxy-config、download/upgrade-fetch、
+ * download/error-log——mock main 侧同名文件打不到该模块实例）。
+ *
  * 运行：cd apps/electron/main && npx vitest run update/__tests__/release-sources.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -35,15 +39,20 @@ import {
   RELEASE_SOURCE_HOSTS,
   ReleaseFetchError,
 } from '../release-sources.js'
-import { readProxyConfig, resolveProxyUrl } from '../proxy-config.js'
-import { resetEnginePreferenceForTest } from '../upgrade-fetch.js'
+import {
+  readProxyConfig,
+  resolveProxyUrl,
+} from '../../../../../packages/runtime/src/services/update/download/proxy-config.js'
+import { resetEnginePreferenceForTest } from '../../../../../packages/runtime/src/services/update/download/upgrade-fetch.js'
 
 // ─── 模块 mock（vi.mock 提升：先于被测模块静态导入生效） ───────────────────────
 
 // proxy-config mock：readProxyConfig/resolveProxyUrl 可控——防读真实数据目录
 // （~/.taiji/proxy-config.json）与宿主 env 代理变量干扰（测试确定性红线）
-vi.mock('../proxy-config.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../proxy-config.js')>()
+vi.mock('../../../../../packages/runtime/src/services/update/download/proxy-config.js', async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import('../../../../../packages/runtime/src/services/update/download/proxy-config.js')
+  >()
   return {
     ...actual,
     readProxyConfig: vi.fn(),
@@ -53,12 +62,14 @@ vi.mock('../proxy-config.js', async (importOriginal) => {
 
 // error-log mock：upgrade-fetch 降级点落盘走真实磁盘，mock 掉（本套件不应触发；
 // 若意外触发会在「拒绝默认」断言中暴露）
-vi.mock('../error-log.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../error-log.js')>()
+vi.mock('../../../../../packages/runtime/src/services/update/download/error-log.js', async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import('../../../../../packages/runtime/src/services/update/download/error-log.js')
+  >()
   return { ...actual, appendUpdateError: vi.fn() }
 })
 
-import { appendUpdateError } from '../error-log.js'
+import { appendUpdateError } from '../../../../../packages/runtime/src/services/update/download/error-log.js'
 
 const readProxyConfigMock = vi.mocked(readProxyConfig)
 const resolveProxyUrlMock = vi.mocked(resolveProxyUrl)

@@ -161,50 +161,42 @@ describe('runStartupBackgroundInit（D8-1 后台初始化序列）', () => {
     ])
   })
 
-  it('①b 实例删除中断续删：在 provider 迁移完成之后、其余步骤之前执行；有续删完成才触发镜像重跑', async () => {
+  it('①b 实例删除中断续删：在 provider 迁移完成之后、其余步骤之前执行', async () => {
     const { deps, extensionService } = makeDeps()
     const order: string[] = []
     vi.mocked(extensionService.migrateBuiltinExtensions).mockImplementation(async () => { order.push('migrateBuiltinExtensions') })
     const resume = vi.fn(async () => { order.push('resume'); return { resumed: ['anthropic-2'], pending: [], withdrawn: [] } })
-    const mirror = vi.fn(async () => { order.push('mirror') })
-    await runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume, zcodeProviderMirrorSync: mirror })
-    // 第一个 mirror = 迁移完成后的 S-9 重跑（fire-and-forget，主链继续前已触发）；第二个 = ①b 续删完成后的重跑
-    expect(order).toEqual(['mirror', 'resume', 'mirror', 'migrateBuiltinExtensions'])
+    await runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume })
+    expect(order).toEqual(['resume', 'migrateBuiltinExtensions'])
   })
 
-  it('①b：迁移未完成时续删不开始；没有续删完成（无登记 / 全部仍欠）不触发镜像重跑', async () => {
+  it('①b：迁移未完成时续删不开始；续删完成后序列继续', async () => {
     const { deps } = makeDeps()
     h.migrateProviderConfig.mockImplementation(() => new Promise((res) => { h.deferred.resolve = res }))
     const order: string[] = []
     const resume = vi.fn(async () => { order.push('resume'); return { resumed: [], pending: [{ id: 'anthropic-2', reason: 'ELOCKED providers.json' }], withdrawn: [] } })
-    const mirror = vi.fn(async () => { order.push('mirror') })
-    const pending = runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume, zcodeProviderMirrorSync: mirror })
+    const pending = runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume })
     await Promise.resolve()
     await new Promise((r) => setTimeout(r, 0))
     expect(order).toEqual([])
     h.deferred.resolve!(noopReport())
     await pending
-    // 镜像只在迁移完成后跑了一次（S-9）：续删无成果不重跑
-    expect(order).toEqual(['mirror', 'resume'])
+    expect(order).toEqual(['resume'])
   })
 
   it('①b best-effort：续删入口抛错只 warn，序列其余步骤照常走完', async () => {
     const { deps, calls } = makeDeps()
-    const mirror = vi.fn(async () => {})
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       await runStartupBackgroundInit({
         ...deps,
         resumeInterruptedInstanceDeletes: vi.fn(async () => { throw new Error('instances store boom') }),
-        zcodeProviderMirrorSync: mirror,
       })
       expect(warn).toHaveBeenCalledWith('[runtime] interrupted provider-instance delete resume failed:', expect.any(Error))
     } finally {
       warn.mockRestore()
     }
     expect(calls).toContain('getExtensionPaths')
-    // 镜像只在迁移完成后跑了一次（S-9）：续删抛错不重跑
-    expect(mirror).toHaveBeenCalledTimes(1)
   })
 
   it('⑦b：getExtensionPaths + ensureDeclaredStartupConfigs 在插件初始化之后执行（序列尾部）', async () => {
@@ -376,44 +368,6 @@ describe('⑨ 孤儿 pi 收殓挂载（integrity-hardening §3.4 D4a）', () => 
       warnSpy.mockRestore()
       vi.useRealTimers()
     }
-  })
-})
-
-describe('① 迁移后 zcode provider 镜像触发（S-9，dev-0.11.7-review-residue）', () => {
-  it('迁移成功 → zcodeProviderMirrorSync 恰被调用一次（启动同步先于迁移执行，副本须重跑）', async () => {
-    const { deps } = makeDeps()
-    const zcodeProviderMirrorSync = vi.fn(async () => {})
-    await runStartupBackgroundInit({ ...deps, zcodeProviderMirrorSync })
-    expect(zcodeProviderMirrorSync).toHaveBeenCalledTimes(1)
-  })
-
-  it('迁移失败 → 不触发镜像（整体失败保留现状副本，下次启动同步对账）', async () => {
-    const { deps } = makeDeps()
-    h.migrateProviderConfig.mockRejectedValue(new Error('migration boom'))
-    const zcodeProviderMirrorSync = vi.fn(async () => {})
-    await runStartupBackgroundInit({ ...deps, zcodeProviderMirrorSync })
-    expect(zcodeProviderMirrorSync).not.toHaveBeenCalled()
-  })
-
-  it('镜像 reject → 只 warn，序列照常完成（fire-and-forget，migration gate 语义不变）', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const { deps, extensionService } = makeDeps()
-      const zcodeProviderMirrorSync = vi.fn(async () => { throw new Error('mirror boom') })
-      await expect(runStartupBackgroundInit({ ...deps, zcodeProviderMirrorSync })).resolves.toBeUndefined()
-      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
-        '[runtime] zcode provider mirror sync after migration failed:',
-        expect.any(Error),
-      ), { interval: 1 })
-      expect(extensionService.migrateBuiltinExtensions).toHaveBeenCalled()
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('未注入 zcodeProviderMirrorSync → 不触发不炸（可选依赖，既有装配形态）', async () => {
-    const { deps } = makeDeps()
-    await expect(runStartupBackgroundInit(deps)).resolves.toBeUndefined()
   })
 })
 

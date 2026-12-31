@@ -38,7 +38,7 @@ canvas_unavailable_host: 画布需要 taiji 宿主。…
 |---|---|---|
 | `canvas <action>: cancelled or channel error` | 通道失败（取消/断连） | 重试一次；连续失败转排障节查日志 |
 | `non-JSON response from runtime` / 「应答不是合法 JSON（runtime 契约漂移）」 | runtime 与 extension 版本错配 | 核对两侧同版本后重试 |
-| `canvas <action> 被拒绝 [<错误码>] … 恢复动作：…` | 领域拒绝（不变量拦截，如 not_converged） | 按消息里的恢复动作修正后重试，不要原样重发 |
+| `canvas <action> 被拒绝 [<错误码>] … 恢复动作：…` | 领域拒绝（不变量拦截，如 not_converged）或通道拒绝（Bridge 直发被拒，未走旧通道） | 按消息里的恢复动作修正后重试，不要原样重发 |
 
 ## 存储概览（只读理解用，agent 不直改文件）
 

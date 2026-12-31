@@ -13,17 +13,16 @@
 
 ## taiji 仓私有研发流程脚本（不在本目录，不随包分发）
 
-`merge` / `pr-lifecycle` / `dev-merge-gates` 是 taiji 仓库自有的研发流程脚本，**不放进本包 `workflows/` 目录**（避免被当作通用内置脚本扫入所有项目的 `<available_workflows>` 并打进 npm tarball）：
+`merge` / `pr-lifecycle` 是 taiji 仓库自有的研发流程脚本，**不放进本包 `workflows/` 目录**（避免被当作通用内置脚本扫入所有项目的 `<available_workflows>` 并打进 npm tarball）：
 
-- 单源：本目录 `project-src/<name>.shared.ts` + `<name>.pi.tpl.js`（pi 壳）+ `<name>.zcode.tpl.ts`（zcode 壳），构建器 = `packages/subagent-core/scripts/build-project-workflows.mjs`。
+- 单源：本目录 `project-src/<name>.shared.ts` + `<name>.pi.tpl.js`（pi 壳），构建器 = `packages/subagent-core/scripts/build-workflows.mjs`（单入口，同管 review-fix-loop）。
 - pi 产物落点：taiji 仓内 `scripts/workflows/<name>.js`（不入 npm 包、不进 `<available_workflows>`；由门禁 `.githooks/check-workflow-scripts.mjs` 同样做 meta / 静态检查 / AsyncFunction 构造校验）。
-- 发起方式：由对应 skill（`merge` / `pr-cr-fix` / `dev-merge`）经 `workflow_run` 以绝对路径发起，`name` 传 `<目标 worktree 根>/scripts/workflows/<name>.js`（`workflow_run` 按 `name` 绝对路径直接读源码发起，不要求在发现列表中）。
+- 发起方式：由对应 skill（`merge` / `pr-cr-fix`）经 `workflow_run` 以绝对路径发起，`name` 传 `<目标 worktree 根>/scripts/workflows/<name>.js`（`workflow_run` 按 `name` 绝对路径直接读源码发起，不要求在发现列表中）。
 
 | 脚本（`scripts/workflows/`） | 用途 | 参数约束 |
 |------------------------------|------|----------|
-| `merge.js` | merge skill 九阶段合并发布单流程（6 个粗 step 串行，终态 `released` / `failed` / `needs-squash-approval` / `needs-human`） | `worktree` 必填（feature worktree 绝对路径，不得为 `main`）；`prNumber` / `squashMode` / `maxRescueRounds` / `skipSteps` 等可选 |
+| `merge.js` | merge skill 九阶段合并发布单流程（15 细 step 串行，step id 词表以脚本 `STEP_IDS` 为准，终态 `released` / `failed` / `needs-squash-approval` / `needs-human`；failed 处置后默认不带 skipSteps 全链幂等重发） | `worktree` 必填（feature worktree 绝对路径，不得为 `main`）；`prNumber` / `squashMode` / `maxRescueRounds` / `skipSteps` 等可选 |
 | `pr-lifecycle.js` | PR 生命周期（静态门禁 / PR 元数据 / 提交 / 约束 / gate-suite / cr-fix / simplify / final-gates） | `base` 强制非空 ref 名；`worktree`（可选，绝对路径）、`reviewers` / `simplifyMode` / `skipSteps` 等可选 |
-| `dev-merge-gates.js` | dev-merge 前置两步：quality-gates 门禁 + 分支审查循环（含聚合、分组修复与熔断） | `base` 强制非空 ref 名；`worktree`（可选，绝对路径）、`maxRounds`（1-50，默认 10）等可选 |
 
 参数失败语义：
 
@@ -64,7 +63,7 @@
 - `workflow_run` **后台运行**，立即返回 run view JSON（含 `runId`、`status`、`steps`、`ops` 等）；终态完成通知（`wf-done`，collect id = `runId`）经 `collect_results` 送达。**不要轮询完成状态**。
 - 前置拒绝（脚本缺失 / meta 非法 / `args` 不合 schema / 初始模型不可用 / 静态检查命中）→ 工具 throw（`isError`，文本为 `{code,message,detail?}` JSON），不创建 run。
 - 运行控制用 `workflow_control` 工具：`action` 取 `status` / `list` / `stop` / `discard` / `resume` / `setModel`；除 `list` 外 `runId` 必填；`setModel` 另需传 `model`（目标模型 `provider/modelId` 或档位 id）。
-- `review-fix-loop` 批次细节：`batch1..batchN` 串行推进（表达前置依赖，如静态分析批次先行）；批内 `skipCleanAgents`（默认 `true`）跳过已无 must-fix 的 agent，`recheckAfterFix`（默认 `false`）控制 fix 后是否重派 clean agent；`fallowScan: true`（仅 `targetType=git-diff`）前置插入静态分析批次（不占 `batchN`）；`fixAgent` 指定 fix 执行者 agent `.md` 绝对路径；`autoCommit` 默认 `false`。
+- `review-fix-loop` 批次细节：`batch1..batchN` 串行推进（表达前置依赖，如静态分析批次先行）；批内 `skipCleanAgents`（默认 `true`）跳过已无 must-fix 的 agent，`recheckAfterFix`（默认 `false`）控制 fix 后是否重派 clean agent；`zeroSuggestions` 默认 `false`（must-fix 清零即停止 reviewer 循环，残余 suggestion 转 deferred 并随 `result.residualSuggestions` 返回；传 `true` 恢复 suggestion 也清零才终止，`maxRounds` 硬上限不受其影响）；`fallowScan: true`（仅 `targetType=git-diff`）前置插入静态分析批次（不占 `batchN`）；`fixAgent` 指定 fix 执行者 agent `.md` 绝对路径；`autoCommit` 默认 `false`。
 
 ## 并行派发（不经 workflow 脚本）
 
@@ -72,7 +71,7 @@ N 条独立任务一次并行派发、结果合并交付，走 `subagent_start` 
 
 ## 沙箱 API（脚本内可见的 10 个注入名）
 
-沙箱 facade 唯一权威清单 = `src/workflow/sandbox/static-check.ts` 的 `WORKFLOW_FACADE_NAMES`（共 10 个），静态检查会拦截顶层同名声明（`facade_shadow`）：
+沙箱 facade 唯一权威清单 = `src/workflow/sandbox/facade-names.ts` 的 `WORKFLOW_FACADE_NAMES`（共 10 个），静态检查会拦截顶层同名声明（`facade_shadow`）：
 
 | facade | 说明 |
 |--------|------|

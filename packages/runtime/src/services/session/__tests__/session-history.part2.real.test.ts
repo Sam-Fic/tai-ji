@@ -28,6 +28,8 @@ function createMockSessionStore_m2(mainSessionFile: string, mainSessionId: strin
     lastModified: Date.now(),
     size: 0,
     outcome: null,
+    origin: { kind: 'direct' },
+    originSource: 'meta',
   }
   return {
     scanSessions: () => [meta],
@@ -99,28 +101,6 @@ function subagentRegisteredEntry(extra: Record<string, unknown> = {}): string {
 }
 
 
-/** v2 终态条目 JSONL 行（W1 [D1] 终局域：engine/engineHandle/result 的 v2 落点）。 */
-function subagentSettledEntry(extra: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    type: 'custom',
-    customType: 'subagent-record',
-    id: 'e-settled',
-    parentId: null,
-    timestamp: '2026-08-19T00:01:00Z',
-    data: {
-      v: 2,
-      kind: 'settled',
-      id: 'bg-route-1',
-      status: 'idle',
-      stopReason: 'completed',
-      endedAt: 1756000005000,
-      turns: 1,
-      totalTokens: 10,
-      result: 'routed outcome',
-      ...extra,
-    },
-  })
-}
 
 const MAIN_SESSION_ID = 'main-sess-id'
 
@@ -147,24 +127,6 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
     else process.env.TAIJI_AGENT_DATA_DIR = prevDataDir
   })
 
-  it('routes zcode 子代理 to the engine chain (tier3 outcome-only)', async () => {
-    writeFileSync(
-      join(tempDir, 'main.jsonl'),
-      `${subagentRegisteredEntry()}\n${subagentSettledEntry({
-        engine: 'zcode',
-        engineHandle: { poolKey: 'reviewer', sessionRef: {} },
-      })}\n`,
-      { flag: 'a' },
-    )
-
-    const { messages } = await createSvc(tempDir).getSubagentHistory(MAIN_SESSION_ID_m2, 'bg-route-1')
-
-    expect(messages).toHaveLength(2)
-    expect(messages[0]?.role).toBe('user')
-    expect(messages[0]?.content).toBe('routed task')
-    expect(messages[1]?.content).toBe('routed outcome')
-  })
-
   it('keeps pi 子代理 on the existing JSONL chain (sessionFile missing → [])', async () => {
     // pi 子代理（无 engine 字段）：路由段落回现有链——sessionFile 为 null 时现有行为 = []
     // （v2 终态条目缺席 ⇒ engine/sessionFile 均缺省）
@@ -175,7 +137,6 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
     // 数据范围真实经过了会话文件读取（子代理命中即文件已读，路由确实落在 pi 分支）
     const subagents = await svc.getSubagents(MAIN_SESSION_ID_m2)
     expect(subagents.records.map((r) => r.subagentId)).toEqual(['bg-route-1'])
-    expect(subagents.records[0]?.engine).toBeUndefined()
 
     const { messages } = await svc.getSubagentHistory(MAIN_SESSION_ID_m2, 'bg-route-1')
     expect(messages).toEqual([])

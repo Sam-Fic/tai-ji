@@ -30,6 +30,7 @@ interface UpdateSettingsModule {
   getUpdateSettings: () => UpdateSettings
   setUpdateSettings: (settings: Partial<UpdateSettings>) => void
   DEFAULT_UPDATE_SETTINGS: UpdateSettings
+  CORRUPT_UPDATE_SETTINGS_FALLBACK: UpdateSettings
   UPDATE_SOURCE_PREFS: readonly string[]
   normalizeUpdateSourcePref: (value: unknown) => UpdateSourcePref | undefined
 }
@@ -109,16 +110,18 @@ describe('update-settings (升级设置存储 SSOT)', () => {
     expect(mod.getUpdateSettings()).toEqual({ preDownload: true, autoUpdate: false, updateSource: 'auto' })
   })
 
-  // ── 3. 损坏 JSON 时 getUpdateSettings 降级默认值 ────────────────
-  it('getUpdateSettings：文件损坏（非法 JSON）→ 降级返回默认值，不抛错', () => {
+  // ── 3. 损坏 JSON 时 getUpdateSettings fail-closed 回退 ────────────
+  it('getUpdateSettings：文件损坏（非法 JSON）→ fail-closed 返回 autoUpdate:false，不抛错', () => {
     const dir = path.dirname(UPDATE_SETTINGS_FILE)
     mkdirSync(dir, { recursive: true })
     writeFileSync(UPDATE_SETTINGS_FILE, 'this is not valid json {{{', 'utf-8')
     expect(existsSync(UPDATE_SETTINGS_FILE)).toBe(true)
 
     const settings = mod.getUpdateSettings()
-    expect(settings).toEqual({ preDownload: false, autoUpdate: true, updateSource: 'auto' })
-    // 注意：损坏时不自动清除文件（与 pending-update 不同），但下次读仍降级默认值
+    // G2-01：损坏文件 fail-closed 回退（不静默重开用户可能已关闭的 autoUpdate）
+    expect(settings).toEqual(mod.CORRUPT_UPDATE_SETTINGS_FALLBACK)
+    expect(settings).toEqual({ preDownload: false, autoUpdate: false, updateSource: 'auto' })
+    // 注意：损坏时不自动清除文件（与 pending-update 不同），但下次读仍降级 fail-closed
     expect(() => mod.getUpdateSettings()).not.toThrow()
   })
 

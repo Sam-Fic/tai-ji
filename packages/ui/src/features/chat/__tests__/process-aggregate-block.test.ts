@@ -31,8 +31,10 @@ import type {
   ProcessToolGroup,
   RunGroupBase,
 } from '@taiji/core/domain/chat';
-import type { ThinkingBlock, ToolCall } from '@taiji/shared';
+import type { Message, ThinkingBlock, ToolCall } from '@taiji/shared';
 import ProcessAggregateBlock from '../ProcessAggregateBlock.vue';
+import SegmentRetryRow from '../process-aggregate/SegmentRetryRow.vue';
+import { retryErrorSummary } from '../format-utils';
 import { mockChatProvide } from './helpers';
 import type { VueWrapper } from '@vue/test-utils';
 
@@ -59,6 +61,9 @@ vi.mock('vue-i18n', async () => {
     'panel.message.copy': '复制',
     'panel.message.expandReasoning': '展开思考',
     'panel.message.collapseReasoning': '收起思考',
+    'panel.message.aggRetryRowLabel': '自动重试',
+    'panel.message.aggRetryRowRecovered': '已恢复',
+    'panel.message.aggRetryDetailTitle': '失败详情',
   });
 });
 
@@ -119,6 +124,7 @@ function emptyCounts(): ProcessSegmentCounts {
     thinkingCount: 0,
     totalDurationMs: 0,
     failedCount: 0,
+    retryCount: 0,
   };
 }
 
@@ -224,6 +230,7 @@ describe('process-aggregate-block tri-state (event-driven)', () => {
           thinkingCount: 1,
           totalDurationMs: 3000,
           failedCount: 0,
+          retryCount: 0,
         },
       }),
       true,
@@ -318,7 +325,7 @@ function makeFailedSegment(over: Partial<ProcessSegment> = {}): ProcessSegment {
   return makeSegment([ok, bad], {
     groups: [group],
     units: [{ kind: 'group', group }],
-    counts: makeCounts({ categoryCounts: { explore: 0, edit: 0, exec: 2 }, failedCount: 1, totalDurationMs: 2200 }),
+    counts: makeCounts({ categoryCounts: { explore: 0, edit: 0, exec: 2 }, failedCount: 1, retryCount: 0, totalDurationMs: 2200 }),
     ...over,
   });
 }
@@ -643,6 +650,17 @@ describe('process-aggregate-block live activity chip', () => {
     expect(waiting.find('[data-testid="agg-activity-label"]').text()).toBe('思考中');
     const settled = mountAgg(makeSegment([makeThinkingFlat('想')], { followedByText: true }), true);
     expect(settled.find('[data-testid="agg-activity-chip"]').exists()).toBe(false);
+  });
+
+  it('最后成员是重试块：不作「当前活动」（chip null，活动信号归卡头 warn 胶囊）', () => {
+    const retryFlat: FlatBlock = {
+      assistantId: 'a1',
+      assistantStatus: 'streaming',
+      block: { kind: 'retry', ref: retryMessage('ECONNRESET') },
+      flatIndex: flatSeq++,
+    };
+    const wrapper = mountAgg(makeSegment([retryFlat], { followedByText: false }), true);
+    expect(wrapper.find('[data-testid="agg-activity-chip"]').exists()).toBe(false);
   });
 });
 
@@ -1044,5 +1062,88 @@ describe('process-aggregate i18n keys (zh + en)', () => {
     }
     expect(zh['aggRowRetry']).toBeUndefined();
     expect(en['aggRowRetry']).toBeUndefined();
+  });
+});
+
+// ─── SegmentRetryRow（auto-retry-aggregate 方案 A 重试行）+ retryErrorSummary 纯函数 ───
+// 直接 mount 行组件（展开体经 AggregateExpandedBody 投影的行；本节覆盖行内形态与悬停浮层全分支）。
+
+function retryMessage(error: string | undefined) {
+  return { id: nextId('msg'), role: 'assistant', content: '', status: 'error', error, timestamp: 0 } as Message;
+}
+
+describe('retryErrorSummary（行内错误摘要）', () => {
+  it('undefined / 空串 → 空串（调用方不渲染摘要段）', () => {
+    expect(retryErrorSummary(undefined)).toBe('');
+    expect(retryErrorSummary('')).toBe('');
+  });
+
+  it('取首个非空行；纯空白行跳过', () => {
+    expect(retryErrorSummary('  \n\n  ECONNRESET at connect\nline2\n')).toBe('ECONNRESET at connect');
+  });
+
+  it('首行超 60 字符 → 截 60 加省略号（展示压缩，完整原文走悬停浮层）', () => {
+    const line = 'x'.repeat(61);
+    const summary = retryErrorSummary(line);
+    expect(summary).toHaveLength(61);
+    expect(summary.endsWith('…')).toBe(true);
+    expect(summary.startsWith('x'.repeat(60))).toBe(true);
+  });
+});
+
+describe('SegmentRetryRow（重试行形态与悬停浮层）', () => {
+  function mountRetry(error: string | undefined, retrying = false): VueWrapper {
+    return mount(SegmentRetryRow, {
+      props: { message: retryMessage(error), retrying },
+      global: { provide: mockChatProvide() },
+      attachTo: document.body,
+    });
+  }
+
+  it('形态：标签 + 错误摘要 + 已恢复状态；缺省 retrying = 中性图标', () => {
+    const wrapper = mountRetry('ECONNRESET at connect');
+    expect(wrapper.find('[data-testid="agg-retry-label"]').text()).toBe('自动重试');
+    expect(wrapper.find('[data-testid="agg-retry-error"]').text()).toBe('ECONNRESET at connect');
+    expect(wrapper.find('[data-testid="agg-retry-status"]').text()).toBe('已恢复');
+    expect(wrapper.find('svg').classes()).toContain('text-neutral-dim');
+    wrapper.unmount();
+  });
+
+  it('retrying = true → 图标 warn 色（恢复链进行中信号）', () => {
+    const wrapper = mountRetry('boom', true);
+    expect(wrapper.find('svg').classes()).toContain('text-warn');
+    wrapper.unmount();
+  });
+
+  it('无 error → 摘要段不渲染（占位 span 承载 flex-1）', () => {
+    const wrapper = mountRetry(undefined);
+    expect(wrapper.find('[data-testid="agg-retry-error"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('悬停浮层：mouseenter 显示完整原文（teleport 到 body）；Esc / mouseleave 隐藏', async () => {
+    const long = 'line1\nline2\nECONNRESET';
+    const wrapper = mountRetry(long);
+    await wrapper.find('[data-testid="agg-retry-row"]').trigger('mouseenter');
+    let card = document.body.querySelector('[data-testid="agg-retry-detail"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain(long);
+    // Esc 隐藏（keydown 捕获监听）
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await nextTick();
+    expect(document.body.querySelector('[data-testid="agg-retry-detail"]')).toBeNull();
+
+    await wrapper.find('[data-testid="agg-retry-row"]').trigger('mouseenter');
+    expect(document.body.querySelector('[data-testid="agg-retry-detail"]')).not.toBeNull();
+    // scroll 隐藏（capture 监听）+ 再次隐藏幂等
+    window.dispatchEvent(new Event('scroll'));
+    await nextTick();
+    expect(document.body.querySelector('[data-testid="agg-retry-detail"]')).toBeNull();
+
+    await wrapper.find('[data-testid="agg-retry-row"]').trigger('mouseenter');
+    await wrapper.find('[data-testid="agg-retry-row"]').trigger('mouseleave');
+    await nextTick();
+    expect(document.body.querySelector('[data-testid="agg-retry-detail"]')).toBeNull();
+    wrapper.unmount();
   });
 });

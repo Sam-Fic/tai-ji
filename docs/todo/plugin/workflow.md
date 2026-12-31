@@ -6,7 +6,7 @@
 
 ## 0 结论摘要
 
-1. **workflow 是四层里唯一零插件化的域**：todo/goal 走「插件推树 + ViewHost」（`extensions/universal/todo/src/index.ts:52-59` → `packages/ui/src/extension-host/ViewHost.vue:72-78`）；scheduler 的 overlay tab 也已是「插件推树 + ViewHost」（`resources/plugins/scheduler-manager/index.ts:497` → `workflow-viz/overlay/WorkflowVizOverlay.vue:326`）。workflow 全链路 0 处插件渲染；`workflow-viz/` 25 个生产文件 4814 行 + 托盘 4 文件 1065 行 + store 624 行全为宿主专属。
+1. **workflow 是四层里唯一零插件化的域**：todo/goal 走「插件推树 + ViewHost」（`extensions/universal/goal/src/todo/index.ts:52-59` → `packages/ui/src/extension-host/ViewHost.vue:72-78`）；scheduler 的 overlay tab 也已是「插件推树 + ViewHost」（`resources/plugins/scheduler-manager/index.ts:497` → `workflow-viz/overlay/WorkflowVizOverlay.vue:326`）。workflow 全链路 0 处插件渲染；`workflow-viz/` 25 个生产文件 4814 行 + 托盘 4 文件 1065 行 + store 624 行全为宿主专属。
 2. **半成品对照样本已存在，tab 位障碍已消解（容器统一批次 743f82e6f）**：`OverlayTab` 已开放为 `string` + `isKnownOverlayTab` 已知值判别（`workflow-viz/overlay/workflow-viz-overlay.ts:68`/`:74`——容器 tab 位一律开放，派生视图可产出非内置 tab 位）；三个内置 tab 中只有 scheduler 内容是插件树，另两段宿主专属。缺的只剩内容替换——而 runs 的内容（DAG/甘特）恰是原语表达不了的（§7.1）。
 3. **数据面已完全插件化，渲染面完全没有**：run 状态/事件流/成员表全由 `pi-subagent-workflow` 产出（`host/log-reporter.ts:156` → `runtime/src/infra/pi/event-adapter.ts:2057` → `services/session/session-records.ts:936` → `stores/workflow.ts:519`）。**零处需要新增协议**，改造是纯消费侧重排。
 4. **对话流的 plugin 通道是空的**：`WORKFLOW_TOOL_NAMES`（`shared/src/constants.ts:47-52`）四名被 pi 侧明示不构造 `__gui__`（`interface/tool/tool-workflow.ts:328`/`:404`、`tool-subagents.ts:30`），宿主按名硬编码路由 `WorkflowRow.vue`（132 行）。同包 `workflow-script` 却正常产树（`tool-workflow-script.ts:278`）——同包两策略并存。

@@ -32,7 +32,7 @@ case "$ID" in
     exec npx vitest run src/execution/__tests__/notifier-golden-snapshot.test.ts
     ;;
   S4)
-    exec bash extensions/universal/scheduler/scripts/e2e-scheduler-s4.sh
+    exec bash extensions/universal/goal/scripts/e2e-scheduler-s4.sh
     ;;
   *)
     echo "FAIL: unknown scenario '$ID' (expected S1|S2|S3|S4)" >&2

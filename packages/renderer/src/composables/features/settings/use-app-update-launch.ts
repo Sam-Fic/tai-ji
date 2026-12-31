@@ -1,14 +1,3 @@
-/**
- * useAppUpdate 的启动结果通知轴工厂（D5 决策：上次升级终态的一次性 toast）。
- *
- * main 侧 cleanupCompletedUpdate 在 bootstrapMainWindow 之前运行，返回值缓存在进程级变量。
- * renderer 启动时 invoke 一次 update:getLaunchResult（consumed 一次性，main 清缓存）：
- * - done → info toast sidebar.update.upgradedToast
- * - failed → warning toast sidebar.update.upgradeFailed（A-D1：按错误码细分文案）
- * - rolled-back → warning toast sidebar.update.rolledBack
- *
- * 调用时机：initAutoCheck 内（use-app-update-autocheck.ts，Sidebar 挂载即触发，早于 30s 自动检查）。
- */
 import { useToast } from '@/composables/useToast'
 import i18n from '@/i18n'
 import type { AppUpdateIpc } from './use-app-update-ipc'

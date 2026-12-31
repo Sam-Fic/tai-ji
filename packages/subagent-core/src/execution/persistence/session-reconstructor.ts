@@ -361,6 +361,8 @@ interface RebuiltTurns {
   totalTokens: number;
   /** 最后一条 entry 的时间戳（ms），推导 endedAt（避免重建子代理耗时随墙钟无限增长）。 */
   lastEntryTsMs: number | undefined;
+  /** 最后一条 role:'user' 消息时的 turns 长度（末 user 后窗口起点）；无 user = 0。 */
+  lastUserTurnStart: number;
 }
 
 /**
@@ -435,13 +437,14 @@ function applyToolResultMessage(msg: JsonlToolResultMessage, pending: PendingToo
   }
 }
 
-/** 顺序遍历 entries 重建 turns[]（assistant 开 turn / toolResult 配对回填；user 跳过）。 */
+/** 顺序遍历 entries 重建 turns[]（assistant 开 turn / toolResult 配对回填；user 只记末轮窗口边界）。 */
 function rebuildTurns(entries: JsonlEntry[]): RebuiltTurns {
   const turns: Turn[] = [];
   const pending: PendingToolCall[] = [];
   let lastError: string | undefined;
   let totalTokens = 0;
   let lastEntryTsMs: number | undefined;
+  let lastUserTurnStart = 0;
 
   for (const entry of entries) {
     // entry 级别 timestamp（ISO）→ ms。优先用 entry 级别（每条都有），message.timestamp 作兼底。
@@ -464,10 +467,13 @@ function rebuildTurns(entries: JsonlEntry[]): RebuiltTurns {
       lastError = applied.lastError;
     } else if (msg.role === "toolResult") {
       applyToolResultMessage(msg, pending);
+    } else if (msg.role === "user") {
+      // task 来自 identity custom entry；user 消息只用于记录「末 user 后窗口」起点
+      // （多轮续聊 result 只含末轮正文，与读侧 readResultWindow 同规则）。
+      lastUserTurnStart = turns.length;
     }
-    // role:"user" → 跳过（task 来自 identity custom entry）。
   }
-  return { turns, lastError, totalTokens, lastEntryTsMs };
+  return { turns, lastError, totalTokens, lastEntryTsMs, lastUserTurnStart };
 }
 
 /** 组装 ReconstructedRecord（终态派生视图：status 恒 closed/gc + 身份字段归一化 + 派生数据）。 */
@@ -488,8 +494,9 @@ function buildReconstructedRecord(
   const closedReason: import("../domain/subagent-types.ts").SubagentClosedReason = "gc";
 
   const turnCount = rebuilt.turns.length;
-  // 正文拼接经单源 helper（subagent-execution.joinTurnText——与活态 getFullText 同规则）。
-  const resultText = joinTurnText(rebuilt.turns);
+  // 正文拼接经单源 helper（subagent-execution.joinTurnText——与活态 getFullText 同规则）；
+  // 窗口 = 末 user 后（多轮续聊不混旧轮；无 user 时起点 0 = 全量，与旧行为一致）。
+  const resultText = joinTurnText(rebuilt.turns.slice(rebuilt.lastUserTurnStart));
 
   // mainSessionId 归一化：新文件读 mainSessionId；旧文件 fallback rootSessionId / parentSessionId。
   const mainSessionId = identity.mainSessionId ?? identity.rootSessionId ?? identity.parentSessionId;

@@ -2,7 +2,8 @@
  * Pi /goal Extension — 工厂入口（重构后架构）
  *
  * 注册 command / events，全部委托 adapters 层。
- * goalInit slot 内部调 service.createGoal（FR-4.1）。
+ * 包内 goal 桥（src/bridge.ts createGoalBridge）直调 service.createGoal（FR-4.1；
+ * 原 GOAL_INIT_SLOT_KEY 跨扩展 slot 随 W3 合包退役）。
  *
  * 架构（D-21 双路径 + Ports/Adapters）：
  * - engine/：零 Pi 依赖的纯状态机（goal/budget/types）
@@ -31,19 +32,20 @@ import { registerGoalControlTool } from "./adapters/goal-control-adapter";
 import { buildPorts } from "./adapters/ports";
 import { handleNoAskCommand } from "./adapters/no-ask-command";
 import { updateWidget } from "./projection/widget";
-import { createGoal } from "./service";
 import { createGoalSession, reconstructGoalState, type GoalSession } from "./session";
 
 // ── Extension Factory ─────────────────────────────────
 
-export default function goalExtension(pi: ExtensionAPI) {
-	const session: GoalSession = createGoalSession();
+export default function goalExtension(
+	pi: ExtensionAPI,
+	session: GoalSession = createGoalSession(),
+): GoalSession {
 
 	// ── Command: /goal ────────────────────────────────
 
 	pi.registerCommand("goal", {
 		description:
-			"Goal-driven mode: /goal <objective> [--tokens N] | /goal resume | /goal pause | /goal clear | /goal update <new-objective> [--criteria <text>] | /goal status | /goal history",
+			"Goal-driven mode: /goal <objective> | /goal resume | /goal pause | /goal clear | /goal update <new-objective> [--criteria <text>] | /goal status | /goal history",
 		handler: async (args: string | undefined, ctx: ExtensionCommandContext) => {
 			await handleGoalCommand(pi, session, args, ctx);
 		},
@@ -127,15 +129,13 @@ export default function goalExtension(pi: ExtensionAPI) {
 
 	// ── Message Renderers ──────────────────────────────
 
-	const goalMessageTypes = ["goal-context", "goal-context-exceeded"];
+	// D50：goal-context-exceeded（预算窗口超限历史 customType）随预算族退役，不再注册渲染器
+	const goalMessageTypes = ["goal-context"];
 	for (const customType of goalMessageTypes) {
 		pi.registerMessageRenderer(
 			customType,
 			(message, _options, theme) => {
-				const prefix =
-					message.customType === "goal-context-exceeded"
-						? theme.fg("error", "[GOAL Budget] ")
-						: theme.fg("accent", "[GOAL] ");
+				const prefix = theme.fg("accent", "[GOAL] ");
 				const content =
 					typeof message.content === "string" ? message.content : JSON.stringify(message.content);
 				return new Text(prefix + theme.fg("dim", content), 0, 0);
@@ -143,42 +143,12 @@ export default function goalExtension(pi: ExtensionAPI) {
 		);
 	}
 
-	// ── External API: goalInit slot（FR-4 双轨消除）──────────
-
-	/**
-	 * 允许其他扩展（plan）通过 goalInit slot 编程式初始化 goal。
-	 * 内部调 service.createGoal（FR-4.1——与 goal_control create 走同一创建逻辑）。
-	 *
-	 * FR-4.2/D-16: ctx 必填（消除 lastCtx 模块级可变状态）。
-	 * ports 构造复用 adapters/ports.buildPorts（DRY：单一 ports 构造点）。
-	 *
-	 * 通道形态（C-ext-06 globalThis slot 惯例）：裸函数直挂——plan 侧使用点以 typeof 检查
-	 * 读取 `globalThis[Symbol.for("@zhushanwen/pi-goal.goalInit")]`（plan/src/compact.ts）。
-	 * 不挂 pi API 对象：pi 为每个扩展创建独立 ExtensionAPI（1.0.0 复核同构），挂 pi 对象的字段
-	 * 跨扩展不可见。
-	 *
-	 * @param objective 目标描述
-	 * @param budget 预算配置，传 undefined 用默认值
-	 * @param ctx **必填**——调用方的 ExtensionContext。省略会返回 false（创建失败）。
-	 * @param slug 可选短标识（仅 widget 标题 + history 用，不注入 prompt）
-	 * @returns true 创建成功；false 已有 active goal 或 ctx 缺失
-	 */
-	const goalInitFn: GoalInitFn = (
-		objective: string,
-		budget: GoalInitBudget | undefined,
-		ctx: ExtensionContext,
-		slug?: string,
-		successCriteria?: string[],
-	): boolean => {
-		if (!ctx) return false;
-		return createGoal(session, objective, budget ?? {}, buildPorts(pi, ctx), slug, successCriteria);
-	};
-	Reflect.set(globalThis, GOAL_INIT_SLOT_KEY, goalInitFn);
-
 	// ── No-ask 谓词 slot（E3 单点装配：闭包读 session 内存态）──
 
 	/**
-	 * 全部拦截点 / 提醒消费方经 extension-protocol isNoAskActive() 读本 slot。
+	 * 包外消费方经 extension-protocol isNoAskActive() 读本 slot；plan 子域同包
+	 * 直读闭包（planCtx.isNoAskActive），scheduler 仍走 slot。两通道同源
+	 * deriveNoAskEffective，值不分歧。
 	 * 闭包直读 session 内存态——goal 的任何状态转移（含 /no-ask on|off、resume、
 	 * 终态转换、entry 重建）即时反映，无需逐转移点同步；session.state 为 null 时
 	 * deriveNoAskEffective(undefined, undefined) = false（fail-open）。
@@ -186,49 +156,10 @@ export default function goalExtension(pi: ExtensionAPI) {
 	const noAskSlotFn: NoAskSlotFn = () =>
 		deriveNoAskEffective(session.state?.status, session.state?.noAsk);
 	Reflect.set(globalThis, NO_ASK_SLOT_KEY, noAskSlotFn);
+
+	return session;
 }
 
-// ── Cross-extension API 类型（单一 source of truth，API-1）──────────
+// ── 包内 goal 桥类型（供同包 plan 与外部编译消费；原 goalInit slot 已退役）──────────
 
-/**
- * goalInit 跨扩展通道的 globalThis slot key（C-ext-06「包名.角色」全限定命名）。
- *
- * ⚠️ 必须与 `extensions/universal/plan/src/compact.ts` 的字符串字面量完全一致——
- * 两侧不共享运行时模块（plan 对 goal 是 optional peer），靠同一字符串拿到同一 slot。
- * 改名必须两侧同步。
- */
-export const GOAL_INIT_SLOT_KEY = Symbol.for("@zhushanwen/pi-goal.goalInit");
-
-/**
- * goalInit slot 的预算配置形状。
- *
- * 跨扩展（plan）通过 goalInit slot 编程式初始化 goal 时使用。
- * 与 `BudgetConfig` 的差异：本类型只暴露外部可设的可选字段，且全部 optional。
- */
-export interface GoalInitBudget {
-	tokenBudget?: number;
-}
-
-/**
- * goalInit slot 的规范函数签名（API-1：单一 source of truth）。
- *
- * 跨扩展消费者应 import 本类型而非重复声明 inline alias，避免签名 drift：
- * ```ts
- * import type { GoalInitFn } from "@zhushanwen/pi-goal";
- * const fn = Reflect.get(globalThis, Symbol.for("@zhushanwen/pi-goal.goalInit"));
- * const goalInit = typeof fn === "function" ? (fn as GoalInitFn) : undefined;
- * ```
- *
- * @param objective 目标描述
- * @param budget 预算配置，传 undefined 用默认值
- * @param ctx **必填**——调用方的 ExtensionContext。省略会返回 false（创建失败）。
- * @param slug 可选短标识（仅 widget 标题 + history 用，不注入 prompt）
- * @returns true 创建成功；false 已有 active goal 或 ctx 缺失
- */
-export type GoalInitFn = (
-	objective: string,
-	budget: GoalInitBudget | undefined,
-	ctx: ExtensionContext,
-	slug?: string,
-	successCriteria?: string[],
-) => boolean;
+export type { GoalInitFn } from "./bridge";

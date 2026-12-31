@@ -11,10 +11,16 @@ import type { Message, ThinkingBlock, ToolCall } from '@taiji/shared'
  * 有序渲染块 —— 单条 assistant Message 内部块按真实时序解出后的渲染单元。
  * Turn.vue trace 区按此数组顺序 v-for 渲染 Block.vue。
  * 数据形状用 type（同族渲染项 RenderItem 同款；非被 implements 的行为契约）。
+ *
+ * kind 'retry'（auto-retry-aggregate 方案 A）：已被 pi 恢复机制省略的中间失败 attempt
+ * （Message.retryOmitted，见 shared/message.ts 字段注释）——ref 是宿主 Message 本身
+ * （error 原文供行内摘要与悬停详情），不再产 text 块（红字正文块会把过程段切成两段）。
+ * 切段层（trace-window splitProcessSegments）把 retry 块并入过程段成员，与 thinking/tool
+ * 同组呈现。
  */
 export type OrderedBlock = {
-  kind: 'thinking' | 'tool' | 'text' | 'agentgraph'
-  ref: ThinkingBlock | ToolCall | string
+  kind: 'thinking' | 'tool' | 'text' | 'agentgraph' | 'retry'
+  ref: ThinkingBlock | ToolCall | string | Message
 }
 
 /** 判断 toolName 是否属于 agentgraph（subagent/workflow）。 */
@@ -27,13 +33,26 @@ function toolBlockOf(tc: ToolCall): OrderedBlock {
   return { kind: isAgentgraphToolName(tc.toolName) ? 'agentgraph' : 'tool', ref: tc }
 }
 
+/**
+ * retry 块构造（auto-retry-aggregate 方案 A）：status==='error' 且已被 pi 恢复机制省略
+ * （retryOmitted）的 assistant → retry 过程块，不产 text 块。retryOmitted 消息的 error
+ * 原文不再以红字正文呈现（它已被 pi 从模型上下文省略、重试已/将接管），改由过程聚合卡的
+ * retry 行承载（行内摘要 + 悬停详情看原文）。
+ */
+function retryBlockOf(msg: Message): OrderedBlock | null {
+  return msg.status === 'error' && msg.retryOmitted === true ? { kind: 'retry', ref: msg } : null
+}
+
 /** 主路径：contentBlocks 非空时按其真实时序解出（text/thinking/toolCall 的 refId 回查）。 */
 function expandFromContentBlocks(blocks: NonNullable<Message['contentBlocks']>, msg: Message): OrderedBlock[] {
   const result: OrderedBlock[] = []
   // [ADR-0122 断连未确认终局] error 消息的 text 块宿主保证（与 expandFallback 同判据）：
   // content 空但 error 非空时仍产 text 块——Block 的 error danger 行只挂 text 分支，
   // 缺宿主 = 错误文案在对话流不可见（静默悬挂）。
-  const needsTextBlock = !!msg.content || (msg.status === 'error' && !!msg.error)
+  // [auto-retry-aggregate] retryOmitted 消息排除在宿主保证外：它的 error 已由 retry
+  // 过程块承载（过程聚合卡 retry 行 + 悬停详情），不再产 text 块。
+  const needsTextBlock = !!msg.content || (msg.status === 'error' && !!msg.error && msg.retryOmitted !== true)
+  const retry = retryBlockOf(msg)
   for (const b of blocks) {
     if (b.type === 'text') {
       if (needsTextBlock) result.push({ kind: 'text', ref: normalizeContent(msg.content) })
@@ -45,6 +64,9 @@ function expandFromContentBlocks(blocks: NonNullable<Message['contentBlocks']>, 
       if (tc) result.push(toolBlockOf(tc))
     }
   }
+  // retry 块置于本消息块序列末尾：partial 正文/思考先按时序列出，随后才是本次失败触发的
+  // 自动重试行（避免 retry 行插在该 attempt 正文之前倒装时序）。
+  if (retry !== null) result.push(retry)
   return result
 }
 
@@ -56,9 +78,12 @@ function expandFallback(msg: Message): OrderedBlock[] {
   // Block 的 error danger 行只挂 text 分支——零块消息（秒败 turn / 断连显式失败上报
   // 「执行结果未确认」）的 error 文案在对话流不可见（静默悬挂）。补空正文 text 块，
   // error 行随 Block text 分支渲染（空正文 + 独立 danger 行 = M2 追加形态）。
-  if (text.trim() || (msg.status === 'error' && !!msg.error)) fallback.push({ kind: 'text', ref: text })
+  // [auto-retry-aggregate] retryOmitted 消息同上排除：retry 块替代 text 块宿主。
+  const retry = retryBlockOf(msg)
+  if (text.trim() || (msg.status === 'error' && !!msg.error && msg.retryOmitted !== true)) fallback.push({ kind: 'text', ref: text })
   for (const th of msg.thinking ?? []) fallback.push({ kind: 'thinking', ref: th })
   for (const tc of msg.toolCalls ?? []) fallback.push(toolBlockOf(tc))
+  if (retry !== null) fallback.push(retry)
   return fallback
 }
 

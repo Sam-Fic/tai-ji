@@ -116,6 +116,54 @@ function readThreshold(): number {
 }
 
 /**
+ * 两入口共段（③–⑤）：quota.enabled 过滤 → 计数 + 阈值判定 → 过阈触发。
+ *
+ * 唯一差异 = 增量（主路径恒 1，引擎路径 = 本帧 assistant 条数）与触发留痕形（调用方提供
+ * logTrigger）。本段是 design.md 「计数口径」与 api.md 挂点表的实现体——两入口各写一份会
+ * 漂移（F03-2/QCR-C07-01 已因此踩过：pending 挡下时先落 Map 再返回，不得直接丢弃增量）。
+ */
+function countAndMaybeTrigger(
+  providerId: string,
+  delta: number,
+  dbg: (reason: string) => void,
+  logTrigger: (count: number, threshold: number) => void,
+): void {
+  // quota.enabled 过滤：未启用额度的 provider 不计数也不触发——不过滤会向 store 写
+  // 失败态甚至发真实 HTTP（T2 零触发、store 无失败态）。
+  const enabled = getSettingsStore().providers.value.some((p) => p.id === providerId && p.quota?.enabled)
+  if (!enabled) {
+    dbg('quota-not-enabled')
+    return
+  }
+
+  // 阈值现读（无缓存副本）：配置变更本身不发起 provider 请求，新阈值对下一次计数事件
+  // 生效（裁决④ 过渡语义）。
+  const count = (callCounts.get(providerId) ?? 0) + delta
+  const threshold = readThreshold()
+  if (count < threshold) {
+    callCounts.set(providerId, count)
+    return
+  }
+
+  // 过阈触发。门 = pending 槽：markPending false = 已有查询在途 → 保留计数，等在途查询
+  // 落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）。
+  if (!useQuotaStore().markPending(providerId)) {
+    callCounts.set(providerId, count) // pending-held-retain: 保留增量（F03-2/QCR-C07-01）
+    dbg('pending-held')
+    return
+  }
+  // 槽位已由本次触发占用（pendingHeld=true 交给执行体，避免同一槽被双 claim 后执行体
+  // 被自己的并发保护挡掉而永不发请求）；释放仍由执行体 finally 承担。
+  callCounts.delete(providerId)
+  logTrigger(count, threshold)
+  void fetchProviderQuota(providerId, true).catch((e) => {
+    // fire-and-forget 触发链的兜底留痕：查询失败已由执行体写 store error（保留旧 data），
+    // 此处只防未消费 rejection 噪音
+    console.debug('[quota-call-monitor] fetch rejected:', e instanceof Error ? e.message : e)
+  })
+}
+
+/**
  * 主路径计数入口：一条 assistant message_end = 一次 provider 调用。
  *
  * 由 core ROUTE_TABLE 'message.message_end' 条目的 sessionEffect 经
@@ -156,40 +204,9 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
     return
   }
 
-  // ③ quota.enabled 过滤：未启用额度的 provider 不计数也不触发——不过滤会向 store 写
-  // 失败态甚至发真实 HTTP（T2 零触发、store 无失败态）。
-  const enabled = getSettingsStore().providers.value.some((p) => p.id === providerId && p.quota?.enabled)
-  if (!enabled) {
-    dbg('quota-not-enabled')
-    return
-  }
-
-  // ④ 计数 + 阈值判定。阈值现读（无缓存副本）：配置变更本身不发起 provider 请求，
-  // 新阈值对下一次计数事件生效（裁决④ 过渡语义）。
-  const count = (callCounts.get(providerId) ?? 0) + 1
-  const threshold = readThreshold()
-  if (count < threshold) {
-    callCounts.set(providerId, count)
-    return
-  }
-
-  // ⑤ 过阈触发。门 = pending 槽：markPending false = 已有查询在途 → **保留计数**，等在途
-  // 查询落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）。
-  // 计数保留 = 本次增量必须先落 Map 再返回：直接 return 会把整批增量丢弃（F03-2/QCR-C07-01，
-  // 违反 design.md 计数口径与 api.md 挂点表共同声明的语义）。
-  if (!useQuotaStore().markPending(providerId)) {
-    callCounts.set(providerId, count) // pending-held-retain: 保留增量（F03-2/QCR-C07-01）
-    dbg('pending-held')
-    return
-  }
-  // 槽位已由本次触发占用（pendingHeld=true 交给执行体，避免同一槽被双 claim 后执行体
-  // 被自己的并发保护挡掉而永不发请求）；释放仍由执行体 finally 承担。
-  callCounts.delete(providerId)
-  console.debug('[quota-call-monitor] trigger', { providerId, count, threshold })
-  void fetchProviderQuota(providerId, true).catch((e) => {
-    // fire-and-forget 触发链的兜底留痕：查询失败已由执行体写 store error（保留旧 data），
-    // 此处只防未消费 rejection 噪音
-    console.debug('[quota-call-monitor] fetch rejected:', e instanceof Error ? e.message : e)
+  // ③–⑤ quota.enabled 过滤 → 计数（一条调用 = 增量 1）→ 过阈触发。
+  countAndMaybeTrigger(providerId, 1, dbg, (count, threshold) => {
+    console.debug('[quota-call-monitor] trigger', { providerId, count, threshold })
   })
 }
 
@@ -201,11 +218,12 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
  * 帧 `entries` 中 `type==='message' && message.role==='assistant'` 的条数，每条 = 一次
  * provider 调用（与主路径「一条 assistant message_end = 一次调用」同口径）。
  *
- * 归属 = 帧 `model` 字段（孙进程自报生效模型 canonical "provider/id"，由引擎侧
- * 每子代理 stamp 经 raw-mirror 帧 `m` → runtime mirror → tee 透传）——**不**是主 agent
- * 当前模型（裁决③：孙进程生效模型在 spawn 时冻结，用户事后切主 agent 即错配）。
- * `model` 缺席（stamp 未播种 / 旧形态帧）或形态非法（无 `/` 段）→ 整帧跳过：少计方向
- * 安全，10 分钟定时兜底。
+ * 归属 = 帧 `model` 字段（子代理生效模型 canonical "provider/id"，由发送侧每子代理
+ * 已验证 stamp 随 subagent.raw_stdout `payload.model` → tee 透传：get_state
+ * 回执回读播种（先于 assistant entry 定稿）+ set_model switched 回读更新）——**不**是主 agent 当前模型（裁决③：孙进程
+ * 生效模型不取主会话模型，用户事后切主 agent 即错配）。
+ * `model` 缺席（stamp 未播种 / 旧形态帧）或形态非法（无 `/` 段）→ 整帧跳过（不猜 provider，
+ * 少计方向安全）。
  *
  * 无需去重：该帧是 state-no-key topic（不入 ring、无回放，A4 已核实）。
  *
@@ -251,33 +269,9 @@ export function recordEngineCall(
     return
   }
 
-  // ③ quota.enabled 过滤（同主入口）：未启用额度不计数也不触发。
-  const enabled = getSettingsStore().providers.value.some((p) => p.id === providerId && p.quota?.enabled)
-  if (!enabled) {
-    dbg('quota-not-enabled')
-    return
-  }
-
-  // ④ 计数 + 阈值判定（与主入口同一 Map、同一阈值读取、同一归零语义：markPending 成功
-  // 才消费计数；pending 复用返回 false 时计数保留，等在途落定后的下一个计数事件）。
-  const count = (callCounts.get(providerId) ?? 0) + calls
-  const threshold = readThreshold()
-  if (count < threshold) {
-    callCounts.set(providerId, count)
-    return
-  }
-
-  // ⑤ 过阈触发。门 = pending 槽（与主入口完全一致——含 pending 挡下时保留计数：
-  // 批量增量先落 Map 再返回，F03-2/QCR-C07-01）。
-  if (!useQuotaStore().markPending(providerId)) {
-    callCounts.set(providerId, count) // pending-held-retain: 保留增量（F03-2/QCR-C07-01）
-    dbg('pending-held')
-    return
-  }
-  callCounts.delete(providerId)
-  console.debug('[quota-call-monitor] engine trigger', { mainSessionId, subagentId, providerId, calls, threshold })
-  void fetchProviderQuota(providerId, true).catch((e) => {
-    console.debug('[quota-call-monitor] fetch rejected:', e instanceof Error ? e.message : e)
+  // ③–⑤ 共段同主入口（同一 Map / 同一阈值 / 同一归零语义），增量 = 本帧 assistant 条数。
+  countAndMaybeTrigger(providerId, calls, dbg, (_count, threshold) => {
+    console.debug('[quota-call-monitor] engine trigger', { mainSessionId, subagentId, providerId, calls, threshold })
   })
 }
 

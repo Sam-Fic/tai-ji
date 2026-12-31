@@ -48,7 +48,6 @@
     "src/__tests__/composables/use-plan-sync.test.ts",
     "src/__tests__/composables/useAppUpdate.test.ts",
     "src/__tests__/composables/useExtensionHostBridge-plugin-replay.test.ts",
-    "src/__tests__/composables/useSubagentTabData.test.ts",
     "src/__tests__/effects/use-pin-bottom-guard.test.ts",
     "src/__tests__/effects/use-virtua-follow.test.ts",
     "src/__tests__/helpers/reka-ui-slim.ts",

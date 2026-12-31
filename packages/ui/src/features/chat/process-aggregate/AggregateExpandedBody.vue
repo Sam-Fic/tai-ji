@@ -1,9 +1,10 @@
 <!--
-  过程卡 · 窗口内容（chat-flow-v2）：思考块与工具步按发生顺序逐行平铺，一个 block 一行。
-  行序列 = segment.units 的逐行投影：member 单元原样成行，group 单元按成员顺序展开成行
+  过程卡 · 窗口内容（chat-flow-v2）：思考块、工具步与自动重试行按发生顺序逐行平铺，一个 block 一行。
+  行序列 = segment.units 的逐行投影：member 单元原样成行（retry 成员行 = SegmentRetryRow，
+  auto-retry-aggregate 方案 A），group 单元按成员顺序展开成行
   （窗口内不设分组标题行）；不重新归组、不改顺序。
   思考块的展开态不落在行上：行只上报点击，由卡持有展开集合并透传（卡头的活动 chip 点开同一段思考）。
-  工具行 24px、思考头行 28px+3px 间距；窗口 max-h 超限自滚动。
+  工具/重试行 24px、思考头行 28px+3px 间距；窗口 max-h 超限自滚动。
   行入场动效只用透明度、不用位移：位移会临时增大窗口的内容高度，把贴底的窗口判成未贴底
   （机制探针 scripts/acceptance/motion-overflow.mjs）。
   单步详情通道（2026-11-28 用户裁决，取代原 420px 浮层）：成员行 open-detail 在本组件终结，
@@ -14,7 +15,7 @@
 <template>
   <div
     class="agg-expanded flex flex-col"
-    :class="bodyIn ? 'agg-body-in' : ''"
+    :class="bodyIn ? 'agg-body-in chat-enter' : ''"
     data-testid="agg-expanded"
   >
     <div
@@ -22,7 +23,7 @@
       :key="row.key"
       v-memo="rowMemoDeps(row, i)"
       v-bind="rowAnchorAttrs"
-      class="agg-row-in"
+      class="agg-row-in chat-enter"
       :data-testid="`agg-row-${i}`"
     >
       <SegmentThinkingRow
@@ -33,6 +34,11 @@
         :live="live"
         :message-key="row.block.assistantId"
         @toggle="emit('toggle-thinking', (row.block.block.ref as ThinkingBlock).id)"
+      />
+      <SegmentRetryRow
+        v-else-if="row.kind === 'retry'"
+        :message="row.block.block.ref as Message"
+        :retrying="retrying"
       />
       <SubagentRow
         v-else-if="isSubagentRow(row)"
@@ -51,9 +57,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { FlatBlock, ProcessSegment } from '@taiji/core/domain/chat'
-import type { ThinkingBlock, ToolCall } from '@taiji/shared'
+import type { Message, ThinkingBlock, ToolCall } from '@taiji/shared'
 import { AGG_ROW_ANCHOR } from '../composables/useProcessAggregate'
 import SegmentThinkingRow from './SegmentThinkingRow.vue'
+import SegmentRetryRow from './SegmentRetryRow.vue'
 import SegmentToolRow from './SegmentToolRow.vue'
 import SubagentRow from '../SubagentRow.vue'
 import { SUBAGENT_TOOL_NAMES } from '@taiji/shared'
@@ -69,6 +76,8 @@ const props = defineProps<{
   sessionId?: string | null
   /** 段进行中（isLive 透传）：思考行按自身时间戳启用流式形态，缺省完成态形态 */
   live?: boolean
+  /** [auto-retry-aggregate] session 自动重试中（AggregateTape 透传）：retry 行 warn 图标信号 */
+  retrying?: boolean
   /** 已点开的思考块 id（卡的展开集合透传：思考行与卡头的活动 chip 共用这一份状态）；缺省 = 都没点开 */
   expandedThinking?: ReadonlySet<string>
 }>()
@@ -87,6 +96,7 @@ const chatViewDeps = useChatViewDeps()
 type TapeRow =
   | { key: string; kind: 'thinking'; block: FlatBlock }
   | { key: string; kind: 'tool'; block: FlatBlock }
+  | { key: string; kind: 'retry'; block: FlatBlock }
 
 /** 窗口行序列：units 逐行投影（group 单元按成员顺序展开，不另设标题行） */
 const rows = computed<TapeRow[]>(() => {
@@ -95,9 +105,10 @@ const rows = computed<TapeRow[]>(() => {
     if (unit.kind === 'group') {
       for (const m of unit.group.members) out.push({ key: `m${m.flatIndex}`, kind: 'tool', block: m })
     } else {
+      const kind = unit.block.block.kind === 'thinking' ? 'thinking' : unit.block.block.kind === 'retry' ? 'retry' : 'tool'
       out.push({
         key: `m${unit.block.flatIndex}`,
-        kind: unit.block.block.kind === 'thinking' ? 'thinking' : 'tool',
+        kind,
         block: unit.block,
       })
     }
@@ -115,12 +126,12 @@ function isSubagentRow(row: TapeRow): boolean {
   return SUBAGENT_TOOL_NAMES.has((row.block.block.ref as ToolCall).toolName)
 }
 
-/** 行级 memo：块事实、思考展开态、进行态与行号变化才 patch；段切分的包装对象重建不触发。 */
+/** 行级 memo：块事实、思考展开态、进行态、重试态与行号变化才 patch；段切分的包装对象重建不触发。 */
 function rowMemoDeps(row: TapeRow, index: number): unknown[] {
   const thinkingOpen = row.kind === 'thinking'
     ? openThinkingIds.value.has((row.block.block.ref as ThinkingBlock).id)
     : false
-  return [row.block.block.ref, thinkingOpen, props.live, index]
+  return [row.block.block.ref, thinkingOpen, props.live, props.retrying === true, index]
 }
 
 /* 展开内容浮现 500ms：挂载即播（onMounted 后挂类，避免首帧抢在插入前播）；

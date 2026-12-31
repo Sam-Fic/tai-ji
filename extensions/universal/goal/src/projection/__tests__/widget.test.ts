@@ -3,8 +3,8 @@
  *
  * 覆盖：
  * - toSingleLine: 多行压缩
- * - renderStatusLine: slug 标题（fallback objective 截断）+ 状态后缀 + cancelled 短路 + token/耗时显示
- * - renderWidgetLines: cancelled 短路 + 标题行 + criteria 摘要单行 + 预算进度条（Objective 全文行已移除，GAP-8）
+ * - renderStatusLine: slug 标题（fallback objective 截断）+ 状态后缀 + cancelled 短路
+ * - renderWidgetLines: cancelled 短路 + 标题行 + criteria 摘要单行（Objective 全文行已移除，GAP-8；token/耗时行随 D50 预算族退役）
  * - renderTerminalStatusLine: 终态单行 + cancelled 短路
  * - updateWidget: FR-6.6 hasUI 检查 + 终态折叠 + cancelled 清除
  *
@@ -20,8 +20,6 @@ import { OBJECTIVE_DISPLAY_LIMIT, OBJECTIVE_TRUNCATE_KEEP } from "../../constant
 import { formatDuration, formatHistoryEntry } from "../../adapters/command-adapter";
 import { escapeXmlText } from "../prompts";
 import {
-	formatMinutes,
-	formatTokens,
 	renderStatusLine,
 	renderTerminalStatusLine,
 	renderWidgetLines,
@@ -82,36 +80,18 @@ describe("renderStatusLine", () => {
 		expect(text).not.toContain("test objective"); // slug 优先，objective 不显示
 	});
 
-	it("无预算 → 显示已消耗绝对值 token 段（非百分比分支）", () => {
-		const text = renderStatusLine(
-			makeState({ status: "active", tokensUsed: 12000, timeUsedSeconds: 90 }),
-			theme,
-		);
-		// 无预算走绝对值分支：含 "tokens" 不含 "% tokens"。
-		// 缩写(12k)/时间格式(1m30s)的正确性已下沉到 format.test.ts 直接测。
-		expect(text).toContain("tokens");
-		expect(text).not.toContain("% tokens");
-	});
-
 	it.each([
 		["blocked", "⊘ Blocked"],
 		["paused", "⏸ Paused"],
 		["complete", "✓ Completed"],
-		["budget_limited", "⊗ Token budget exhausted"],
 	])("renderStatusLine %s → 含后缀 %s", (status, suffix) => {
 		expect(renderStatusLine(makeState({ status: status as GoalStatus }), theme)).toContain(suffix);
 	});
 
-	it("tokenBudget > 0 → 显示 token 百分比", () => {
-		const text = renderStatusLine(
-			makeState({
-				status: "active",
-				budget: { tokenBudget: 1000 },
-				tokensUsed: 500,
-			}),
-			theme,
-		);
-		expect(text).toContain("50% tokens");
+	it("active 状态行不含 token/耗时段（D50 预算族退役）", () => {
+		const text = renderStatusLine(makeState({ status: "active", currentTurnIndex: 1 }), theme);
+		expect(text).not.toContain("tokens");
+		expect(text).not.toContain("%");
 	});
 });
 
@@ -141,29 +121,10 @@ describe("renderWidgetLines", () => {
 		expect(lines[0]).toContain("◆ test objective");
 	});
 
-	it("tokenBudget → 含 token 进度条行（used/total 格式）", () => {
-		const lines = renderWidgetLines(
-			makeState({
-				status: "active",
-				budget: { tokenBudget: 1000 },
-				tokensUsed: 250,
-				timeUsedSeconds: 540,
-			}),
-			theme,
-		);
-		// token 进度条行渲染（缩写 250/1k 的正确性下沉到 format.test.ts）
-		expect(lines.some((l) => l.includes("Token:"))).toBe(true);
-		expect(lines.some((l) => /[█░]/.test(l))).toBe(true);
-	});
-
-	it("无预算 → token 显示已消耗绝对值，time 显示纯耗时", () => {
-		const lines = renderWidgetLines(
-			makeState({ status: "active", tokensUsed: 5000, timeUsedSeconds: 120 }),
-			theme,
-		);
-		// 无预算绝对值分支结构（缩写 5k / 2m 的正确性下沉到 format.test.ts）
-		expect(lines.some((l) => l.includes("used (no budget)"))).toBe(true);
-		expect(lines.some((l) => l.includes("Time:") && l.includes("elapsed"))).toBe(true);
+	it("active → 不含 token/Time 行（D50 预算族退役）", () => {
+		const lines = renderWidgetLines(makeState({ status: "active" }), theme);
+		expect(lines.some((l) => l.includes("Token:"))).toBe(false);
+		expect(lines.some((l) => l.includes("Time:"))).toBe(false);
 	});
 
 	it("有 successCriteria → 含 ✓ 摘要行", () => {
@@ -274,48 +235,34 @@ describe("updateWidget (FR-6.6 hasUI guard)", () => {
 		expect(statusCall!.args[1]).toEqual(expect.stringContaining("Turn"));
 		const widgetCall = calls.find((c) => c.method === "setWidget");
 		const payload = widgetCall!.args[1] as { gui: unknown; text: string[] };
-		expect(payload.text).toEqual(expect.arrayContaining([expect.stringContaining("Token:")]));
+		// text 臂只含标题行 + criteria 摘要（无 token/耗时行——D50 预算族退役）
+		expect(payload.text.length).toBeGreaterThan(0);
 	});
 });
 
 // ── updateWidget dual payload（gui 臂 = projection/gui.ts buildGoalGui 信封）──
 
 describe("updateWidget dual payload（gui 臂）", () => {
-	it("active + 有预算 → gui 臂 v1.1 信封（group + meta.progress）", () => {
-		const { ui, calls } = makeUiPort(true);
-		const session = createGoalSession();
-		session.state = makeState({ status: "active", budget: { tokenBudget: 10000 } });
-		updateWidget(session, ui);
-		const widgetCall = calls.find((c) => c.method === "setWidget" && c.args[0] === "goal");
-		const payload = widgetCall!.args[1] as {
-			gui: {
-				component: { type: string };
-				meta: { title: string; progress?: { total: number }; icon?: string | { paths: string[] } };
-			};
-			text: string[];
-		};
-		// v1.1：gui 臂整个 GuiRenderResult（group 组合根 + meta 宿主元数据，head 由壳层渲染）
-		expect(payload.gui.component.type).toBe("group");
-		expect(payload.gui.meta.progress).toMatchObject({ total: 10000 });
-		// 托盘 icon 随 dual payload 的 gui 臂到达宿主（协议形状 = string key）
-		expect(payload.gui.meta.icon).toBe("target");
-		// text 臂同步构造（TUI 渲染行）
-		expect(payload.text.length).toBeGreaterThan(0);
-	});
-
-	it("active 无预算 → gui 臂 meta 无 progress", () => {
+	it("active → gui 臂 v1.1 信封（group + meta，无 progress——D50 预算族退役）", () => {
 		const { ui, calls } = makeUiPort(true);
 		const session = createGoalSession();
 		session.state = makeState({ status: "active" });
 		updateWidget(session, ui);
 		const widgetCall = calls.find((c) => c.method === "setWidget" && c.args[0] === "goal");
 		const payload = widgetCall!.args[1] as {
-			gui: { component: { type: string }; meta: { title: string; progress?: unknown; icon?: unknown } };
+			gui: {
+				component: { type: string };
+				meta: { title: string; progress?: unknown; icon?: string | { paths: string[] } };
+			};
+			text: string[];
 		};
+		// v1.1：gui 臂整个 GuiRenderResult（group 组合根 + meta 宿主元数据，head 由壳层渲染）
 		expect(payload.gui.component.type).toBe("group");
 		expect(payload.gui.meta.progress).toBeUndefined();
-		// icon 与预算无关，两种形态都推（托盘不依赖宿主 widgetKey 映射兜底）
+		// 托盘 icon 随 dual payload 的 gui 臂到达宿主（协议形状 = string key）
 		expect(payload.gui.meta.icon).toBe("target");
+		// text 臂同步构造（TUI 渲染行）
+		expect(payload.text.length).toBeGreaterThan(0);
 	});
 });
 
@@ -334,37 +281,7 @@ function makeHistoryEntry(overrides?: Partial<GoalHistoryEntry>): GoalHistoryEnt
 	};
 }
 
-// ── formatTokens（token 缩写，≥1000 用 k）──────────────
-
-describe("formatTokens", () => {
-	it.each([
-		["0 → 原样", 0, "0"],
-		["999 → 原样（阈值下）", 999, "999"],
-		["1000 → 整数 k（不带小数）", 1000, "1k"],
-		["1500 → 一位小数 k", 1500, "1.5k"],
-		["12000 → 整数 k", 12000, "12k"],
-		["12500 → 一位小数 k", 12500, "12.5k"],
-	])("%s", (_name, input, expected) => {
-		expect(formatTokens(input)).toBe(expected);
-	});
-});
-
-// ── formatMinutes（widget 用，secs=0 省略秒）──────────
-
-describe("formatMinutes", () => {
-	it.each([
-		["0 → 0m（省略秒）", 0, "0m"],
-		["59 → 0m59s", 59, "0m59s"],
-		["60 → 1m（省略秒）", 60, "1m"],
-		["61 → 1m1s", 61, "1m1s"],
-		["90 → 1m30s", 90, "1m30s"],
-		["120 → 2m（省略秒）", 120, "2m"],
-	])("%s", (_name, input, expected) => {
-		expect(formatMinutes(input)).toBe(expected);
-	});
-});
-
-// ── formatDuration（history/status 用，始终带秒）──────
+// ── formatDuration（history 用，始终带秒；旧 entry elapsedSeconds 显示）──
 
 describe("formatDuration", () => {
 	it.each([
@@ -385,8 +302,7 @@ describe("formatHistoryEntry", () => {
 	it.each([
 		["complete → ✓", "complete", "✓"],
 		["cancelled → ✗", "cancelled", "✗"],
-		["budget_limited → ⊗", "budget_limited", "⊗"],
-		["time_limited → ⏱（旧数据兼容）", "time_limited", "⏱"],
+		["legacy 预算终态 → ?（icon 词表收敛，状态文本原样展示）", "budget_limited", "?"],
 		["未知 status → ?", "active", "?"],
 	])("%s", (_name, status, icon) => {
 		const lines = formatHistoryEntry(makeHistoryEntry({ status, elapsedSeconds: 0 }), 0);
@@ -427,13 +343,21 @@ describe("formatHistoryEntry", () => {
 		expect(lines[0]).not.toContain(`${"x".repeat(OBJECTIVE_DISPLAY_LIMIT + 10)}`);
 	});
 
-	it("详情行格式：3 空格缩进 + duration + status", () => {
+	it("详情行格式：3 空格缩进 + duration + status（旧 entry 含 elapsedSeconds）", () => {
 		const lines = formatHistoryEntry(
 			makeHistoryEntry({ status: "complete", elapsedSeconds: 90 }),
 			0,
 		);
 		// formatDuration(90) = "1m30s"
 		expect(lines[1]).toBe("   1m30s | complete");
+	});
+
+	it("新 entry 无 elapsedSeconds（D50）→ 详情行只含 status，不显示耗时", () => {
+		const lines = formatHistoryEntry(
+			makeHistoryEntry({ status: "complete", elapsedSeconds: undefined }),
+			0,
+		);
+		expect(lines[1]).toBe("   complete");
 	});
 
 	it("输出固定 2 行（标题行 + 详情行）", () => {

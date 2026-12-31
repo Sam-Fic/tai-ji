@@ -229,8 +229,8 @@ describe('W2-download-classify download-asset 单段 fetch 分类', () => {
 
   // 区分力：download-asset.ts 必须 import classifyNetError（w2 集成点，父 commit 无此 import）
   it('W2-download-classify download-asset.ts import classifyNetError from net-errors', () => {
-    const src = readSource('apps/electron/main/update/download-asset.ts')
-    expect(src).toMatch(/import\s*\{[^}]*classifyNetError[^}]*\}\s*from\s*['"]\.\/net-errors\.js['"]/)
+    const src = readSource('packages/runtime/src/services/update/download/download-asset.ts')
+    expect(src).toMatch(/import\s*\{[^}]*classifyNetError[^}]*\}\s*from\s*[\x27\x22]\.\/net-errors\.js[\x27\x22]/)
   })
 })
 
@@ -255,7 +255,7 @@ describe('W2-downloadPart-classify downloadPart 分类', () => {
 
   // 区分力：download-asset.ts downloadPart 函数体必须调用 classifyNetError（父 commit 无此调用）
   it('W2-downloadPart-classify downloadPart 函数体调用 classifyNetError', () => {
-    const src = readSource('apps/electron/main/update/download-asset.ts')
+    const src = readSource('packages/runtime/src/services/update/download/download-asset.ts')
     const fnMatch = src.match(/async function downloadPart[\s\S]*?^}/m)
     expect(fnMatch).not.toBeNull()
     expect(fnMatch![0]).toContain('classifyNetError')
@@ -313,7 +313,7 @@ describe('W2-handler-error-log appendUpdateError 落盘', () => {
   // 区分力：update-handlers.ts 必须 import appendUpdateError（w2 集成点，父 commit 无此 import）
   it('W2-handler-error-log update-handlers.ts import appendUpdateError from error-log', () => {
     const src = readSource('apps/electron/main/gateway/update-handlers.ts')
-    expect(src).toMatch(/import\s*\{[^}]*appendUpdateError[^}]*\}\s*from\s*['"]\.\.\/update\/error-log\.js['"]/)
+    expect(src).toMatch(/import\s*\{[^}]*appendUpdateError[^}]*\}\s*from\s*[\x27\x22]\.\.\/update\/error-log\.js[\x27\x22]/)
   })
 
   // [批次 3 m17] 原 update:perform catch 落盘断言已随 handler 删除；落盘防线的
@@ -331,10 +331,12 @@ describe('W2-handler-error-log appendUpdateError 落盘', () => {
     expect(src).toContain("source: 'install'")
   })
 
-  // 区分力：preloadUpdateSilently catch 必须调用 appendUpdateError
-  it('W2-handler-error-log preloadUpdateSilently catch 调用 appendUpdateError', () => {
-    const src = readSource('apps/electron/main/gateway/update-handlers.ts')
-    expect(src).toContain("source: 'preload'")
+  // 区分力：静默预下载失败必须被 catch 留痕（原 main preloadUpdateSilently 已迁 runtime autocheck）
+  it('W2-handler-error-log 静默预下载失败 catch 留痕（runtime autocheck）', () => {
+    const src = readSource('packages/runtime/src/services/update/state/autocheck.ts')
+    const fnMatch = src.match(/async function maybeSilentDownload[\s\S]*?\n  }/)
+    expect(fnMatch).not.toBeNull()
+    expect(fnMatch![0]).toMatch(/try[\s\S]*await silentDownload\(release\)[\s\S]*catch[\s\S]*console\.warn/)
   })
 })
 
@@ -361,7 +363,7 @@ describe('W2-preload-types 类型签名含 suggestion', () => {
   // 区分力：preload.ts 必须 import UpdateErrorPayload（w2 集成点，父 commit 无此 import）
   it('W2-preload-types preload.ts import UpdateErrorPayload from shared', () => {
     const src = readSource('apps/electron/preload/preload.ts')
-    expect(src).toMatch(/import\s*type\s*\{[^}]*UpdateErrorPayload[^}]*\}\s*from\s*['"]@taiji\/shared['"]/)
+    expect(src).toMatch(/import\s*type\s*\{[^}]*UpdateErrorPayload[^}]*\}\s*from\s*[\x27\x22]@taiji\/shared[\x27\x22]/)
   })
 
   // 区分力：preload.ts onUpdateError callback 使用 UpdateErrorPayload 类型
@@ -378,7 +380,7 @@ describe('W2-preload-types 类型签名含 suggestion', () => {
     // 杂项将内联类型收敛到共享 ProxyTestResult（shared/update.ts SSOT，字段含
     // success/code/message/suggestion）。改断言两层：①接口声明返回 Promise<ProxyTestResult>
     // ②ProxyTestResult 从 @taiji/shared 导入（堵手写副本漂移，字段语义仍在 SSOT 保证）。
-    expect(src).toMatch(/import\s*type\s*\{[^}]*ProxyTestResult[^}]*\}\s*from\s*['"]@taiji\/shared['"]/
+    expect(src).toMatch(/import\s*type\s*\{[^}]*ProxyTestResult[^}]*\}\s*from\s*[\x27\x22]@taiji\/shared[\x27\x22]/
     )
     expect(src).toMatch(/^\s*testProxy\(.*\)\s*:\s*Promise<ProxyTestResult>/m)
   })

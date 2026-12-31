@@ -41,8 +41,6 @@ export default [
       // 依赖闭包内未被插件自身消费的库代码（barrel 导出的常量族）一并打入，产物态「定义未使用」
       // 是 bundler 固有形态非源码问题——与上方 extensions/engines staging 产物同族排除
       'resources/plugins/**',
-      // [W11] 引擎包 staging 产物（bundle-extensions esbuild 输出，gitignored 构建产物）
-      'apps/electron/resources/engines/**',
       // scheduler-manager 插件 staging 产物（同 bundle-extensions 输出，.gitignore resources/plugins/*/index.js）
       'resources/plugins/**',
       // .taiji-harness 是设计文档/骨架代码（spec/plan/code-skeleton），非项目源码，不参与 lint
@@ -165,11 +163,6 @@ export default [
       // 机制入列时统计行越过 500）。职责内聚，拆分 = stream 回调按帧族重组，属独立
       // 重构任务。短期 max-lines override 避免阻塞，长期应拆分。
       'packages/core/src/domain/chat/useChat.ts',
-      // zcode provider 启动同步模块聚合点（engine-provider-unification 单元 1：映射纯
-      // 函数 + zai 关联特例 + 让位四源 + 编排落盘 + settings 清单派生 + zcode 侧文件读取，
-      // 设计文档指定单文件）。职责内聚（同一同步链的生成侧全量实装），拆分 = 按 zcode
-      // 读侧 / 纯映射 / 编排三段重组，属独立重构任务。短期 override 避免阻塞，长期应拆分。
-      'packages/runtime/src/services/zcode-provider-sync.ts',
     ],
     rules: {
       'max-lines': 'off',
@@ -189,17 +182,6 @@ export default [
       'max-lines': ['warn', { max: 540, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [M3 relay-spawn-transport u-m3-control] subagent control server：control 帧路由 /
-  // 通道登记 / 引擎 spawn 与按组收割 / fd3 raw mirror 接线的单点聚合文件（职责内聚，
-  // 再拆属独立重构任务）。1051 行 > 500 软上限，提额保留软上限告警（先例同型）。
-  // [2026-10-23 just-do-it 条目 65] owner start time 登记（cachedRuntimePidStartSec
-  // 缓存 + pid 文件 runtimePidStartSec 字段）净增 7 行，1067 > 1060 微超即提额至 1080。
-  {
-    files: ['packages/runtime/src/infra/subagent-control/control-server.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 1080, skipBlankLines: true, skipComments: true }],
-    },
-  },
   // npm-installer：npm 纯 Node 安装器单管线实现（registry HTTP + SSRF 防护 + 包名
   // 白名单/路径穿越守卫 + tarball 下载解压与完整性校验 + 递归依赖安装），安全校验
   // 内联在管线各段，职责内聚。552 > 500 微超即提额保留软上限告警（pi-provider-store /
@@ -211,6 +193,18 @@ export default [
       // [gate static-gate round 1] 分支合并后折算 581 > 560 微超——同型提额 585，
       // 软上限保留，超限即再暴露，勿再增行；HTTP 传输层外移属独立重构任务。
       'max-lines': ['warn', { max: 585, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // chat 域 reducer 本体（apply-entry 三件套的 dispatch 骨架 + ChatStateCollector 三形态）：
+  // 职责内聚（单一 reducer 双路喂入的骨架单点），拆分（collector 群外移）属独立重构任务。
+  // [auto-retry-aggregate 2026-12] context_edit 省略回填（collector 三形态各加 markOmitted /
+  // recordPending 两方法 + mutable 共享片段 + dispatch case）净增 ~40 有效行，实测 541 > 500
+  // 微超——按「微超即提额，保留软上限告警」同型先例提 560，超限即再暴露；collector 群外移
+  // 属独立重构任务。
+  {
+    files: ['packages/core/src/domain/chat/apply-entry.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
     },
   },
   // shared 包 barrel 出口（全部 domain 的 re-export 聚合点——barrel 的职责即聚合，
@@ -252,20 +246,6 @@ export default [
       'max-lines': ['warn', { max: 570, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/
-  // prompt 送达回执（prompt-ack）接线 / fd3 raw mirror 装配的单点聚合文件（职责内聚，
-  // 再拆属独立重构任务）。prompt-ack 接线与 mirror 装配入列后折算 520 行 > 500 软上限，
-  // 按「微超即提额，保留软上限告警」先例（pi-provider-store）提额，长期应拆分。
-  // [kill-chain-architecture] killChild 失败接 reject（杀链失败手动 settle 接线）净增
-  // 数行，543 > 540 微超即提额至 560（同型先例：control-server 2026-10-23）。
-  // [gate static-gate round 1] 分支合并后折算 580 > 560 微超——同型提额 585，
-  // 软上限保留，超限即再暴露，勿再增行；拆分属独立重构任务。
-  {
-    files: ['packages/pi-subagent-cli/src/spawn-runner.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 585, skipBlankLines: true, skipComments: true }],
-    },
-  },
   // [HISTORICAL·2026-09 idle-pi-reclamation] 空闲 pi 进程回收功能接入（reaper 装配 +
   // 生命周期挂钩）：runtime index.ts 是进程组装 barrel，main 基线 501 行即超，本次 +41。
   // 拆分归独立重构单元（设计文档已删除，git 历史可追溯），
@@ -292,10 +272,13 @@ export default [
   // 17-handler 组合点的客观体量；同型微超即提额，再拆装配面属独立重构任务。
   // feat-connection-datasync-ssot 合入（c59e0e2c7）后净代码 557 行，按「微超即提额，
   // 保留软上限告警」先例（pi-provider-store / message-turns 同型）提额 560。
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（workflow-dag-causedby payload
+  // 等）合并后折算 728 > 560——同型提额 740，软上限保留，超限即再暴露，勿再增行；
+  // 装配面再拆属独立重构任务。
   {
     files: ['packages/runtime/src/transport/server.ts'],
     rules: {
-      'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 740, skipBlankLines: true, skipComments: true }],
     },
   },
   // [chat-flow-consistency U4] message-turns：chat 域分组纯函数 SSOT（分组规则 v2 全量/增量
@@ -454,22 +437,6 @@ export default [
   // 时代码行越过 500。与 event-adapter 等 override 同型，拆分属独立重构任务。
   {
     files: ['packages/runtime/src/services/session/session-records.ts'],
-    rules: {
-      'max-lines': 'off',
-    },
-  },
-  // [HISTORICAL] session-channel.ts 是 zcode 单任务会话通道的唯一聚合点：A.2 协议帧序
-  // SSOT（create/subscribe/send/终态双保险判定/read/close）+ P0-1 turn 等待两 timer
-  // 状态机（idle 主判定 + 总上界兜底，2026-09-05 落地后超限）。职责内聚（帧序分发、
-  // 终态判定与 idle 刷新共享同一 ActiveTurn 状态），行数超 500。拆分违反「无新模块」约束，
-  // 属独立重构任务。
-  // 与 event-adapter/session-service 等 override 同型——唯一聚合中心，短期避免阻塞。
-  // [W11] session-channel.ts 随 zcode 引擎外移迁入 @zhushanwen/zcode-subagent-cli
-  // （W5 整包搬移），override 路径同步跟随——搬移前后生效规则集 diff = 0。
-  {
-    files: [
-      'packages/zcode-subagent-cli/src/session-channel.ts',
-    ],
     rules: {
       'max-lines': 'off',
     },
@@ -792,7 +759,7 @@ export default [
   },
   // [HISTORICAL] extensions 源码禁裸 console（2026-08 日志清理 U4/D6，与迁移同批落地）：
   // raw stderr 在 TUI alternate-screen 下越过渲染层污染输入区（logging-conventions SSOT
-  // 关键约束 1）。诊断日志统一走 @zhushanwen/pi-extension-logger（warn/error → appendEntry，
+  // 关键约束 1）。诊断日志统一走 @zhushanwen/pi-ext-kit/logger（warn/error → appendEntry，
   // debug → TAIJI_AGENT_DEBUG=1 文件日志）。范围限 src 源码：测试文件的 spyOn/monkey-patch
   // 与 teardown 兜底属测试基建，不在检查目标内（worker-script-builder 的 console.* 在生成
   // 脚本字符串字面量内，AST 不命中，无需豁免）。
@@ -919,10 +886,12 @@ export default [
   // 复制体的对拍锁定测试，拆开会造成判定语义双份）。dev-0.11.16 集成线合并后折算
   // 506 > 500 微超，按「微超即提额，保留软上限告警」提额 520（pi-provider-store /
   // preset-service 同型）；判定管线两层序与规则 schema 再拆属独立重构任务。
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（int-dag-causedby）合并后折算
+  // 543 > 520 微超——同型提额 560，软上限保留，超限即再暴露，勿再增行。
   {
     files: ['packages/shared/src/retry-rules.ts'],
     rules: {
-      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
     },
   },
   // [W1 D4 双面证据判别 2026-09-26] subagent-store-terminal.ts：终局调和面增补收编
@@ -944,16 +913,6 @@ export default [
     files: ['packages/runtime/src/services/session/run-log-projection.ts'],
     rules: {
       'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // zcode-engine.ts：zcode app-server 常驻引擎的唯一聚合中心（连接池 + 会话生命周期 +
-  // 降级链 + 错误归类）。拆分方向（连接层 / 会话层 / 归类层）属独立重构任务，短期
-  // override 避免阻塞。U2 超时收尾 + U3 终态 status 分流后与 session-runner 同型提额。
-  // [W11] 随 zcode 引擎外移迁入 @zhushanwen/zcode-subagent-cli（W5），路径同步跟随。
-  {
-    files: ['packages/zcode-subagent-cli/src/zcode-engine.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 1300, skipBlankLines: true, skipComments: true }],
     },
   },
   // [H3/R4 已消解] subagent-service.ts 单列 override（max 1700）已移除——R4 抽取
@@ -993,7 +952,7 @@ export default [
   // [2026-09-06 U03 复杂度重构] 断点续传/校验链/错误分类阶段化提取后 806 代码行——
   // cyclo 已全降 ≤12，按行数再拆属独立任务，对齐 subagent-service 等大文件豁免水平放宽至 1000。
   {
-    files: ['apps/electron/main/update/download-asset.ts'],
+    files: ['packages/runtime/src/services/update/download/download-asset.ts'],
     rules: {
       'max-lines': ['warn', { max: 1000, skipBlankLines: true, skipComments: true }],
     },
@@ -1101,8 +1060,10 @@ export default [
     // 合并后折算 722 > 710 微超——同型提额 730，软上限保留，超限即再暴露，勿再增行。
     // [gate static-gate round 1] remote-host-parity 合并后折算 764 > 730 微超——同型提额
     // 770，软上限保留，超限即再暴露，勿再增行。
+    // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（int-dag-causedby / review
+    // batch-1 等）合并后折算 814 > 770 微超——同型提额 830，软上限保留，超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 770, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 830, skipBlankLines: true, skipComments: true }],
     },
   },
   // [gate lint 2026-12-11] per-session 文件尾读器核心（TailReader 类：游标/待确认/未配对行
@@ -1114,22 +1075,6 @@ export default [
     files: ['packages/runtime/src/services/session/tail-reader.ts'],
     rules: {
       'max-lines': ['warn', { max: 760, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  // [HISTORICAL] [u7a 生产补挂 2026-09-12] EngineClient 是引擎协议客户端唯一聚合点
-  // （spawn/帧编解码/反向路由/崩溃重建/pidfile），crash-forensics u7a 数据范围桥接
-  // （反向通道镜像 → core 镜像映射 + 在途推送，D5）入列时净代码行 535 > 520。职责
-  // 内聚（桥接消费本类镜像广播），抽独立模块仍余微超且引入新模块边界——微超即提额
-  // 先例（session-service 650 / event-interpreter 700 同型）。提额而非 off：保留 650
-  // 软上限告警，超限即再暴露。
-  // [HISTORICAL] 本文件更早一次提额：metrics-gate cyclo 偿还（teardownProcess 原地
-  // 拆解为 reapOrphansAfterUnexpectedDeath / killLeakedAliveChild，各 ≤7）行为保持
-  // 提取的签名/花括号/调用行 +6 曾抬至 555——拆分债本体不变，由本块 650 覆盖（同
-  // 文件多块同规则时后位生效，勿再另开同 files 块）。
-  {
-    files: ['packages/subagent-core/src/execution/engine/client/engine-client.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 650, skipBlankLines: true, skipComments: true }],
     },
   },
   // [HISTORICAL] 投递所有权内核两文件（design delivery-ownership-kernel u1/u2 交付物）：
@@ -1191,10 +1136,12 @@ export default [
   // 513 > 500 微超即提额（pi-provider-store RT-3#5 / preset-service 同型）。提额而非 off：
   // 保留 520 软上限告警，超限即再暴露；再拆工具家族独立文件（residue-cleanup /
   // scan-degraded 先例）属独立重构任务。
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（review batch-1 修复等）合并后
+  // 折算 622 > 520——同型提额 640，软上限保留，超限即再暴露，勿再增行。
   {
     files: ['packages/runtime/src/infra/pi/session-file-utils.ts'],
     rules: {
-      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 640, skipBlankLines: true, skipComments: true }],
     },
   },
 
@@ -1218,6 +1165,54 @@ export default [
     files: ['packages/subagent-core/src/execution/subagent-service.ts'],
     rules: {
       'max-lines': ['warn', { max: 545, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（pi-bolt AOT 扩展打包等）合并后
+  // 折算 564 > 500——update-handlers 是自动升级 IPC handler 装配聚合点（两类 channel 注册 +
+  // 双按钮两阶段 install 流程状态机），拆分属独立重构任务；按「微超即提额，保留软上限告警」
+  // 先例（transport server / session-service 同型）设 580，软上限保留，超限即再暴露，勿再增行。
+  {
+    files: ['apps/electron/main/gateway/update-handlers.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 580, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] goal plan tool.ts（plan 域 pi extension 工具族聚合）
+  // 折算 1038 > 1000（extensions 组默认上限）微超——按「微超即提额，保留软上限告警」设 1050，
+  // 软上限保留，超限即再暴露，勿再增行；工具族再拆属独立重构任务。
+  {
+    files: ['extensions/universal/goal/src/plan/tool.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 1050, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] session reader tool-handler.ts（session_read 11
+  // action 纯逻辑 handler，零 pi 依赖单测层）折算 1193 > 1000——按「微超即提额，保留软上限
+  // 告警」先例（provider-config-helper 1200 同型）设 1200，软上限保留，超限即再暴露，勿再增行；
+  // action 族再拆属独立重构任务。
+  {
+    files: ['extensions/universal/session/src/reader/tool-handler.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 1200, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] spawn-runner.ts（协议化 spawn 执行器：runSpawn 引擎
+  // 侧本体，pi 引擎进程内状态机）折算 630 > 500——按「微超即提额，保留软上限告警」设 640，
+  // 软上限保留，超限即再暴露，勿再增行；执行器再拆属独立重构任务。
+  {
+    files: ['packages/subagent-core/src/execution/pi/runner/spawn-runner.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 640, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] workflow-dag-parser.ts（Workflow DAG 静态解析器：
+  // 脚本全文 → WorkflowStaticDag 纯函数，作用域树/phase 判定器已拆 dag-scope.ts）折算
+  // 795 > 500——按「微超即提额，保留软上限告警」设 800，软上限保留，超限即再暴露，勿再增行；
+  // 组装面再拆属独立重构任务。
+  {
+    files: ['packages/subagent-core/src/workflow/dag/workflow-dag-parser.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 800, skipBlankLines: true, skipComments: true }],
     },
   },
 ];

@@ -30,8 +30,8 @@ describe('parseChangesetFrontmatter：两种引号 + 无 scope 包名 + 边界',
     ])
   })
   it('双引号包名', () => {
-    expect(parseChangesetFrontmatter('---\n"@zhushanwen/pi-todo": patch\n---\n')).toEqual([
-      { name: '@zhushanwen/pi-todo', bumpType: 'patch' },
+    expect(parseChangesetFrontmatter('---\n"@zhushanwen/pi-goal": patch\n---\n')).toEqual([
+      { name: '@zhushanwen/pi-goal', bumpType: 'patch' },
     ])
   })
   it('无引号无 scope 包名（create-taiji-plugin 形态，旧 @ 开头正则抓不到）', () => {
@@ -40,8 +40,8 @@ describe('parseChangesetFrontmatter：两种引号 + 无 scope 包名 + 边界',
     ])
   })
   it('frontmatter 外正文不解析；非 bump 档位键不解析', () => {
-    const text = '---\n"@zhushanwen/pi-todo": minor\n---\n\n`pkg: patch` 出现在正文里不算\n'
-    expect(parseChangesetFrontmatter(text)).toEqual([{ name: '@zhushanwen/pi-todo', bumpType: 'minor' }])
+    const text = '---\n"@zhushanwen/pi-goal": minor\n---\n\n`pkg: patch` 出现在正文里不算\n'
+    expect(parseChangesetFrontmatter(text)).toEqual([{ name: '@zhushanwen/pi-goal', bumpType: 'minor' }])
   })
   it('缺 frontmatter 或缺结束标记 → 空', () => {
     expect(parseChangesetFrontmatter('无 frontmatter 正文')).toEqual([])
@@ -55,7 +55,7 @@ describe('findUnversionable：幽灵名 ∨ private ∨ ignore 判定', () => {
   const registry = {
     byName: new Map([
       ['@taiji/shared', { private: true, dir: '/x/packages/shared' }],
-      ['@zhushanwen/pi-todo', { private: false, dir: '/x/extensions/universal/todo' }],
+      ['@zhushanwen/pi-goal', { private: false, dir: '/x/extensions/universal/todo' }],
     ]),
     ignoreSet: new Set(['frozen-pkg']),
   }
@@ -69,7 +69,7 @@ describe('findUnversionable：幽灵名 ∨ private ∨ ignore 判定', () => {
     expect(findUnversionable(['no-such-pkg'], registry)).toEqual(['no-such-pkg'])
   })
   it('发布包放行', () => {
-    expect(findUnversionable(['@zhushanwen/pi-todo'], registry)).toEqual([])
+    expect(findUnversionable(['@zhushanwen/pi-goal'], registry)).toEqual([])
   })
 })
 
@@ -95,7 +95,7 @@ function writeWorkspaceFixture(root, { withConfig = true } = {}) {
   for (const [dir, name, priv] of [
     ['packages/shared', '@taiji/shared', true],
     ['packages/frozen', 'frozen-pkg', false],
-    ['packages/todo', '@zhushanwen/pi-todo', false],
+    ['packages/todo', '@zhushanwen/pi-goal', false],
   ]) {
     mkdirSync(join(root, dir), { recursive: true })
     writeFileSync(join(root, dir, 'package.json'), JSON.stringify({ name, private: priv }))
@@ -145,7 +145,7 @@ describe('check_changeset_packages.mjs 端到端（--root 指临时仓）', () =
     expect(r.status).toBe(1)
   })
   it('发布包声明 → exit 0', () => {
-    writeFileSync(join(root, '.changeset', 'c.md'), '---\n"@zhushanwen/pi-todo": patch\n---\n')
+    writeFileSync(join(root, '.changeset', 'c.md'), '---\n"@zhushanwen/pi-goal": patch\n---\n')
     stageFile(root, '.changeset/c.md')
     const r = spawnSync('node', [HOOK_SCRIPT, '--root', root, '.changeset/c.md'], { encoding: 'utf-8' })
     expect(r.status).toBe(0)
@@ -221,7 +221,7 @@ describe('loadPackageRegistry 对真实仓库', () => {
     const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
     const registry = loadPackageRegistry(repoRoot)
     expect(registry.byName.get('@taiji/shared')?.private).toBe(true)
-    expect(registry.byName.get('@zhushanwen/pi-todo')?.private).toBe(false)
+    expect(registry.byName.get('@zhushanwen/pi-goal')?.private).toBe(false)
     expect(registry.ignoreSet.has('@taiji/ui')).toBe(true)
   })
 })

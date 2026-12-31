@@ -1427,7 +1427,7 @@ function makeCreateEnv() {
       const sid = `pi-sid-${seq}`
       return {
         exited: false,
-        getState: vi.fn(async () => ({ sessionId: sid, sessionFile: '/tmp/s.jsonl' })),
+        getState: vi.fn(async () => ({ sessionId: sid, sessionFile: join(tmpdir(), 'taiji-item13-s.jsonl') })),
         setSessionName: vi.fn(async () => ({ success: true })),
       }
     }),

@@ -28,6 +28,7 @@ import { WebSocket } from 'ws'
 
 import type { ServerMessage } from '@taiji/shared'
 import type { IGitInfoReader } from '../src/services/ports/git-info.js'
+import { createHostDialogBundle } from '../src/services/host-dialog-queue.js'
 import {
   createMockSessionServiceClass,
   createMockConfigServiceClass,
@@ -225,7 +226,7 @@ async function createWSFixture(extensionService?: object): Promise<WSFixture> {
     sessionService,
     new ConfigService('/tmp', new PiConfigStore()),
     new ModelService(new ModelApiDiscoverer()),
-    { extension: extensionService as never | undefined },
+    { extension: extensionService as never | undefined, hostDialog: createHostDialogBundle() },
   )
   await server.start()
   const port = server.listeningPort
@@ -443,6 +444,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 超时路径${IN
       sessionService,
       new ConfigService('/tmp', new PiConfigStore()),
       new ModelService(new ModelApiDiscoverer()),
+      { hostDialog: createHostDialogBundle() },
     )
 
     vi.spyOn(sessionService, "getRpcClient").mockReturnValue({

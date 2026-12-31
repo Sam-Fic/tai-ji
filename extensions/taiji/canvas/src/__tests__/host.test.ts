@@ -1,7 +1,7 @@
 // host.test.ts —— 宿主检测真值表（设计：env 信号 + ctx.mode === "rpc" 完整谓词；
 // 非 taiji GUI 宿主不进入 select）。
 
-import { isTaijiHost } from "@zhushanwen/pi-ext-guards";
+import { isTaijiHost } from "@zhushanwen/pi-ext-kit/guards";
 import { describe, expect, it } from "vitest";
 
 // isTaijiGuiHost 经 host.js re-export（canvas 工具门实走同一引用）；isTaijiHost

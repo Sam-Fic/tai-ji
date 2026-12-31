@@ -11,7 +11,7 @@
 //     （releaseWriteLeaseImpl）。
 //
 // 变化原因 = 「子代理持久化终态/收尾写侧的编排规则」：写序（D8 v7）、锚分派
-// （pi/zcode 双路径）、CAS 语义、词汇双写派生视图的选择集中在此文件。
+// （binding 快照）、CAS 语义、词汇双写派生视图的选择集中在此文件。
 //
 // [D7 写侧约束] 本文件不 import 任何 `.alive`/manifest 写函数——
 // 七名写函数的调用字面只留在 subagent-store.ts（检查 R1 与 eslint
@@ -22,16 +22,15 @@
 import { getLogger } from "../../core/logger.ts";
 
 import { resumeClosed } from "./subagent-execution.ts";
-import { updateBinding, writeBinding, readBinding, zcodeAnchorBasePath } from "./state-marker.ts";
+import { updateBinding, writeBinding, readBinding } from "./state-marker.ts";
 import type { RecordBinding } from "./state-marker.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
-import { derivedManifestRecord, hydrateResumeBaseline, recordToSubagent, zcodeRefOf } from "./subagent-store-rebuild.ts";
+import { derivedManifestRecord, hydrateResumeBaseline, recordToSubagent } from "./subagent-store-rebuild.ts";
 import { findForeignLiveInstance } from "./alive-store.ts";
 import { abandonedTurnMarkToDiskMark } from "./subagent-events.ts";
 import type { SubagentEventInput, SubagentEventFoldState } from "./subagent-events.ts";
 import { ReopenDeniedError } from "../domain/subagent-types.ts";
 import { permanentSessionStatusMachine } from "../domain/subagent-status-machine.ts";
-import { isPiTranscriptRef } from "../domain/subagent-model.ts";
 import type { SubagentClosedReason, SubagentStopReason, TranscriptRef } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 
@@ -166,12 +165,9 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * 均 **acquire marker**（「接管即声明」——现状此路径不写 marker 的双写窗随写点统一消灭）。
  * 中间形态推演（G3 单点论证）见设计 D3c (i)(ii)(iii)：三形态无卡死态、无双写窗。
  *
- * [U7 / §3.2.6 锚分派] zcode 锚不再被「no sessionFile anchor」硬拒：写权声明的
- * 物理对象 = 会话库条目（dbPath 单库共享，双宿主开同一 dataDir 时互斥语义与 pi
- * 同构），声明键 = transcriptRef 派生锚基底（zcodeAnchorBasePath）。zcode 无
- * 文件锚（settle 不写落定 sidecar——无文件锚），legacy 删位动作只对 pi 路径。
- * zcode 的异进程占用探针收编到 acquire 点（cold-lookup 探针侧只覆盖 sessionFile
- * 形态——findColdLookupCandidate 对无 sessionFile 候选不探）。
+ * [U7 / §3.2.6 写权声明] 写权声明的物理对象 = 子 session 文件，声明键 = sessionFile。
+ * 异进程占用探针在 acquire 点执行（cold-lookup 探针侧的候选定位统一检查与本处
+ * acquire 前检查双层）。
  *
  * [U7 / §3.2.7] resume 统计基线水合先于 acquire/register：冷 resume 链的 createSubagentState
  * 产物 turnCount/totalTokens/round/epoch 全部归零，不水合则 register/reportSessionTransition
@@ -182,37 +178,31 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * @param 子代理调用方重建的可变子代理（createSubagentState 产物）
  * @param wasClosed 磁盘候选是否为 closed 形态（cold-lookup 的 found.status 判定）
  * @throws Error acquire 或终态位删除失败（含双锚皆缺——无锚点无法声明写权）；
- *         zcode 锚被异进程持有时 ReopenDeniedError（含 pid 与恢复指引）。
+ *         异进程持有锚时 ReopenDeniedError（含 pid 与恢复指引）。
  */
 export function markResumedImpl(record: SubagentState, wasClosed: boolean, ctx: TerminalCtx): void {
   const { id, sessionFile } = record;
-  const zcodeAnchor = sessionFile === undefined ? zcodeRefOf(record) : undefined;
-  // 写权声明键：pi = 子 session 文件；zcode = transcriptRef 派生锚基底。双锚皆缺
-  // （无任何可声明的物理锚点）→ 响亮抛错（现行语义保留）。
-  const leaseBase =
-    sessionFile !== undefined
-      ? sessionFile
-      : zcodeAnchor !== undefined
-        ? zcodeAnchorBasePath(zcodeAnchor)
-        : undefined;
+  
+  
+  const leaseBase = sessionFile;
   if (leaseBase === undefined) {
     throw new Error(
       `markResumed(${id}): no sessionFile anchor — cannot acquire write lease; ` +
         `resume aborted without touching disk or memory (no half-state).`,
     );
   }
-  // zcode 锚 acquire 前探针（pi 路径的探针在 cold-lookup 候选定位统一执行；zcode
-  // 形态 cold-lookup 不探——此处收编，放在 try 域外保持「占用拒绝 ≠ acquire 失败」
-  // 的错误语义分离）。
-  if (sessionFile === undefined) {
-    const foreign = findForeignLiveInstance(leaseBase);
-    if (foreign) {
-      throw new ReopenDeniedError(
-        `another process (pid ${foreign.pid}) is writing this session (${leaseBase}, ` +
-          `startedAt=${new Date(foreign.startedAt).toISOString()}); ` +
-          `close it or wait for it to exit, then retry.`,
-      );
-    }
+  // 异进程占用探针（cold-lookup 候选定位统一检查之外的本处复检，放在 try 域外
+  // 保持「占用拒绝 ≠ acquire 失败」的错误语义分离）。无条件执行：锚缺失已在上方
+  // leaseBase 检查抛错，此处不再按 sessionFile 缺席分流（历史包裹层是死分支——
+  // 能走到这里 sessionFile 必非 undefined，探针永不进入，ReopenDeniedError 兜底
+  // 失效）。
+  const foreign = findForeignLiveInstance(leaseBase);
+  if (foreign) {
+    throw new ReopenDeniedError(
+      `another process (pid ${foreign.pid}) is writing this session (${leaseBase}, ` +
+        `startedAt=${new Date(foreign.startedAt).toISOString()}); ` +
+        `close it or wait for it to exit, then retry.`,
+    );
   }
   // [U7 / §3.2.7] 统计基线水合（纯读 + 内存赋值，无副作用——折叠缺失/无落定时
   // 静默保持归零基线）：[② 读侧换源] 读源 = 事件流折叠（ctx.foldOf），原 binding
@@ -263,18 +253,14 @@ function commitDerivedTransition(record: SubagentState, ctx: TerminalCtx): void 
 }
 
 /**
- * [U7 / §3.2.4 release 出口] 写权声明 release 的锚分派：pi = 子 session 文件
- * （现行键）；zcode = transcriptRef 派生锚基底（markResumed acquire 的对称
- * 反向）。双锚皆缺（spawn 窗口期未确立锚）无声明可释——静默跳过（acquire 同形态
- * 硬拒，对称成立）。
+ * [U7 / §3.2.4 release 出口] 写权声明 release：声明键 = 子 session 文件
+ *（markResumed acquire 的对称反向）。锚缺席（spawn 窗口期未确立锚）无声明可释——
+ * 静默跳过（acquire 同形态硬拒，对称成立）。
  */
 export function releaseWriteLeaseImpl(record: SubagentState, ctx: TerminalCtx): void {
   if (record.sessionFile !== undefined) {
     ctx.releaseLease(record.sessionFile);
-    return;
   }
-  const zcode = zcodeRefOf(record);
-  if (zcode !== undefined) ctx.releaseLease(zcodeAnchorBasePath(zcode));
 }
 
 /**
@@ -313,12 +299,11 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
   record.status = "idle";
   record.stopReason = stopReason;
   const settledAt = Date.now();
-  // [U7 / §3.2.7 统计口径单基准] settle 快照锚分派（U6-D2 交接收编）：
-  //   - pi：子 session 文件锚（现行——binding 快照；落定由 subagent-settled 事件承载）；
-  //   - zcode：transcriptRef 派生锚键承载 binding 快照（zcode 无 pi 文件锚是常态
-  //     形态非异常，不 warn）；
-  //   - 双锚皆缺（spawn 窗口期 / 从未开跑）：warn 留痕（现行）。
-  const zcodeAnchor = record.sessionFile === undefined ? zcodeRefOf(record) : undefined;
+  
+  
+  
+  
+  
   if (record.sessionFile !== undefined) {
     // binding 快照。[U5 / §3.2.7] epoch 与放弃回合标记同批落盘（cancel/编排性
     // 关闭的中断回合 settle 是标记的置位点——gate ②判据跨重启有效是硬要求，丢标记
@@ -326,12 +311,6 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
     // 缺失（spawn 回填点 best-effort 写失败的窗口）时以 settle 时点的完整身份域
     // 造全载荷（对齐 markReopened 创建先例）——统计基准不因回填点失败而永久丢失。
     persistSettleSnapshot(record.sessionFile, record);
-  } else if (zcodeAnchor !== undefined) {
-    // [U7 / U6-D2] zcode 锚 settle 快照：锚键基底承载（readBinding/
-    // writeBinding 的键形态对 pi/zcode 同构，见 state-marker 注释）。
-    // transcriptRef 显式落位（锚键是派生形态，显式字段让 markResumed 水合
-    // 与重启恢复的读侧单源）。
-    persistSettleSnapshot(zcodeAnchorBasePath(zcodeAnchor), record, zcodeAnchor);
   } else {
     logger.warn("[subagents] settleSession: no sessionFile anchor, binding snapshot skipped", {
       detail: { id: record.id },
@@ -350,7 +329,7 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
 
 /**
  * 意图原语：带历史重开（reopen，锚失效降级路径 §3.2.3）。同 id 不换——新
- * transcriptRef（pi 新 sessionFile / zcode 新 sessionId）+ round 归零 + epoch+1 +
+ * transcriptRef（新 sessionFile）+ round 归零 + epoch+1 +
  * stopReason=reopened；首回合 prompt 的历史摘要注入编排留调用方（U4 reopen 降级
  * 路径接线）。触发方式：仅用户显式 message（不自动重开）。
  *
@@ -358,8 +337,7 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
  *
  * epoch 持久化（跨重启单调是硬要求，丢 epoch 会被二次 reopen 击穿）：pi 锚经
  * writeBinding 在新 sessionFile 旁落盘完整 binding（新锚旁无存量 binding 可
- * merge——updateBinding 不造新，reopen 的新文件锚必须走创建入口）；
- * [U7 / U6-D2 收编] zcode 锚同款落盘（锚键基底派生，见 zcodeAnchorBasePath）。
+ * merge——updateBinding 不造新，reopen 的新文件锚必须走创建入口）。
  * **binding 写失败 = 拒绝重开**（§3.4 失败语义）：epoch 未落盘时推进内存世代会让
  * 二次 reopen 防撞击穿——内存侧回滚（transcriptRef/round/epoch/stopReason 还原，
  * 子代理保持原 idle 形态可重试）并返回 false，走调用方既有拒绝路径（resumeOrThrow
@@ -377,7 +355,7 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
   // 逐字段回滚 + return false 契约留域内（D2 事务语义裁决：M2 维持域内实现）。
   if (!permanentSessionStatusMachine.transition(record.status, "reopened").ok) {
     logger.warn("[subagents] markReopened: CAS rejected (record not idle)", {
-      detail: { id: record.id, status: record.status, engine: transcriptRef.engine },
+      detail: { id: record.id, status: record.status },
     });
     return false;
   }
@@ -392,12 +370,10 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
   record.turnIndex = 0;
   record.reopenGeneration = (record.reopenGeneration ?? 0) + 1;
   record.stopReason = "reopened";
-  // 锚分派（U7 / U6-D2）：pi = 子 session 文件锚；zcode = transcriptRef 派生锚键
-  // 基底（state-marker.writeBinding 键形态对 pi/zcode 同构）。epoch/统计基线
-  // 随新锚落盘——旧锚下 binding 保留（历史锚回溯，与 pi 侧旧文件 binding 同族）。
-  const anchorBase = isPiTranscriptRef(transcriptRef)
-    ? transcriptRef.sessionFile
-    : zcodeAnchorBasePath(transcriptRef);
+  
+  
+  
+  const anchorBase = transcriptRef.sessionFile;
   if (!writeBinding(anchorBase, fullBindingPayload(record, transcriptRef))) {
     // epoch 随 binding 持久化是硬要求（types.ts SubagentReopenGeneration：防撞依赖跨重启单调，丢
     // epoch 会被二次 reopen 击穿）——拒绝重开 + 回滚（错误详情已由 writeBinding

@@ -29,7 +29,7 @@ const dataDirHolder = vi.hoisted(() => ({
   value: "",
   throwOnCall: false,
 }));
-vi.mock("../engine/common/data-dir.ts", () => ({
+vi.mock("../pi/process/data-dir.ts", () => ({
   getEngineDataDir: () => {
     if (dataDirHolder.throwOnCall) throw new Error("data dir not configured");
     return dataDirHolder.value;

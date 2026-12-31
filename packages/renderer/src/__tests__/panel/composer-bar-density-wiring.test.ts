@@ -825,8 +825,6 @@ describe('Composer subagent 通道（composer-subagent-channel 合并节）', ()
       task: 'do something',
       status: 'running',
       model: 'p/stamped',
-      engine: undefined,
-      chatCapable: true,
       elapsedSeconds: 12,
       ...over,
     }
@@ -876,7 +874,6 @@ describe('Composer subagent 通道（composer-subagent-channel 合并节）', ()
       expect(wrapperEl.find('[data-testid="subagent-composer-stats-aggregate"]').exists()).toBe(false)
       expect(wrapperEl.find('[data-testid="subagent-composer-identity"]').exists()).toBe(false)
       expect(wrapperEl.find('[data-testid="subagent-composer-elapsed"]').exists()).toBe(false)
-      expect(wrapperEl.find('[data-testid="drawer-subagent-readonly"]').exists()).toBe(false)
       expect(wrapperEl.find('[data-testid="composer-metrics-aggregate"]').exists()).toBe(false)
       // 指标槽位对 subagent 恒 absent（不占位）
       expect(wrapperEl.find('[data-testid="composer-bar"]').attributes('data-slot-metrics')).toBe('absent')

@@ -3,6 +3,9 @@
  *
  * html.app-hidden 由 boot/hidden-animation-pause.ts 在窗口失焦时挂载；
  * style.css 不应让以下有限入场动画停在 opacity:0。
+ * 登记机制：一次性入场动画消费处必须与 chat-enter 标记类同串出现
+ * （.app-hidden .chat-enter { animation-play-state: running !important }，登记点 style.css）；
+ * 门禁 = .githooks/check_chat_entrance_registry.mjs。本 fixture 的入场元素同挂 chat-enter。
  *
  * 运行：npx playwright test e2e/visual/hidden-animation-pause.spec.ts --project=visual-chromium
  */
@@ -79,11 +82,11 @@ test.describe('hidden-animation-pause：对话内容入场动画', () => {
           <head><style>${css}</style></head>
           <body>
             <div class="trace trace--just-done">
-              <div class="trace-blk"><div class="agg-enter"></div></div>
-              <div class="agg-text-enter"></div>
-              <div class="animate-notice-in"></div>
-              <div class="agg-body-in"><div class="agg-row-in"></div></div>
-              <div class="agg-think-tx"></div>
+              <div class="trace-blk chat-enter"><div class="agg-enter chat-enter"></div></div>
+              <div class="agg-text-enter chat-enter"></div>
+              <div class="animate-notice-in chat-enter"></div>
+              <div class="agg-body-in chat-enter"><div class="agg-row-in chat-enter"></div></div>
+              <div class="agg-think-tx chat-enter"></div>
             </div>
           </body>
         </html>`)

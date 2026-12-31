@@ -19,8 +19,8 @@
  */
 
 import type { Node, Tree } from "web-tree-sitter";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import type { BashAnalysis } from "../types.js";
 import { getBashParser } from "./loader.js";

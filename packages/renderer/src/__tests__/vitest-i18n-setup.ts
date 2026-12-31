@@ -88,6 +88,9 @@ vi.mock('vue-i18n', async (importOriginal) => {
         }
         return result
       },
+      // 组件用 te(key) 判「locale 是否有此键」以实现缺键回落（如子开关文案 te 不命中回落 manifest label）；
+      // resolveFromLocale 未命中时返回 key 原文，以此判 te。
+      te: (key: string) => resolveFromLocale(key) !== key,
       locale: { value: 'zh-CN' },
     }),
   }

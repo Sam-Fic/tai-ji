@@ -44,7 +44,6 @@ export interface HostServices {
     agents?: DiscoveryRoot[];
     skills?: DiscoveryRoot[];
     workflows?: DiscoveryRoot[];
-    engines?: DiscoveryRoot[];
   };
   /**
    * [D2 扩展加载显式化] 孙进程（subagent 任务子进程）显式加载的扩展路径集——

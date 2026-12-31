@@ -1,32 +1,31 @@
-// review-fix-loop.shared.ts — review-fix-loop 双平台单源机制段（zcode / pi 产物共用）
+// review-fix-loop.shared.ts — review-fix-loop 单源机制段（构建拼接进 pi 产物）
 //
-// 单源纪律（对齐 zsw-skills build-workflows 管线）：本文件是唯一实现源，经
-// scripts/build-review-fix-loop.mjs 拼进两侧产物——zcode 产物（.dwf.ts）原文拼接，
-// pi 产物（review-fix-loop.js）经 TS 剥离后拼接。改本文件必须重跑构建，两产物
-// 不得手改（--check 拦截漂移）。
+// 单源纪律：本文件是唯一实现源，经包构建器单入口 scripts/build-workflows.mjs 拼进
+// pi 产物（review-fix-loop.js，经 TS 剥离后拼接）。改本文件必须重跑构建，产物不得手改
+//（--check 拦截漂移）。
 //
 // 形态约束：TS 子集（类型注解/interface/泛型可用，enum/namespace 禁用——
 // transpileModule 剥离）；无 import/require（单文件自包含）；无字面 agent( 调用
-// （平台 agent 形态差异经 ctx 注入，zcode GUI 泳道分析依赖壳内字面调用点）。
+// （agent 形态差异经 ctx 注入，字面调用点由壳模板承载）。
 //
 // 承载机制（2026-10-23 收编，源自空壳缺陷 + 补修子循环双版本漂移治理）：
 // - inheritCarryoverFields / refreshTrackedFields：跨轮条目字段级安全合并
 //   （空壳缺陷修复——wf-1792073055433：聚合器延续条目无 title/severity 时
-//   旧 zcode 版无条件覆盖把已追踪字段抹成空壳，跨轮身份锚点断链）
+//   旧版无条件覆盖把已追踪字段抹成空壳，跨轮身份锚点断链）
 // - contentRepairLoop：统一 commit 的 content 补修子循环（commit 被 pre-commit
 //   拦截且恢复需改仓库内文件时：派补修 agent 按报错原文补全 → git status 快照
 //   差集对账 → 显式路径 add → 重跑同一 commit，上限 maxRepairs 次）
 // 设计依据：commit content 补修子循环 = 路线 B 数据流（2026-10-23 落地；原始登记文档已删，见 git 历史）。
 
-/** 命令执行结果（平台注入统一形状：zcode 侧 world.run / pi 侧 execFileSync 包装） */
-export interface CmdResult { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+/** 命令执行结果（壳注入统一形状：execFileSync 包装） */
+export interface CmdResult { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   exitCode: number;
   stdout: string;
   stderr: string;
 }
 
 /** 补修 agent 的结构化返回契约（两平台共享；校验在 isValidRepairReport 单点） */
-export interface CommitRepairReport { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+export interface CommitRepairReport { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   /** 补修涉及的全部文件，不只报错点名文件——供对账核对越权改动（与修复前后 git status 增量交叉验证，不一致以实际为准并披露） */
   repairedFiles: string[];
   /** 一句补修说明 */
@@ -34,7 +33,7 @@ export interface CommitRepairReport { // oe-exempt:20261023:framework:双平台�
 }
 
 /** content 补修子循环的结果。repaired = 重跑 commit 成功；其余三值均由调用方转 fix-failure 终态。 */
-export interface ContentRepairResult { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+export interface ContentRepairResult { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   outcome: "repaired" | "exhausted" | "unrepairable" | "invalid-return";
   tries: number;
   allRepairFiles: string[];
@@ -46,7 +45,7 @@ export interface ContentRepairResult { // oe-exempt:20261023:framework:双平台
 }
 
 /** 平台注入面。壳（模板）负责装配；本文件不触碰平台 API。 */
-export interface ContentRepairCtx { // oe-exempt:20261023:framework:双平台单源契约/平台注入面——接口先立、单实现常态（zcode world.run 与 pi execFileSync 等差异经此边界注入）
+export interface ContentRepairCtx { // oe-exempt:20261023:framework:单源契约/壳注入面——接口先立、单实现常态（命令执行差异经此边界注入）
   /** 轮次标签（日志与 prompt 语境，如「第 3 轮」「Batch 1 round 3」） */
   roundLabel: string;
   /** 补修尝试上限（循环头判定；达上限返回 exhausted） */
@@ -193,6 +192,70 @@ export function refreshTrackedFields(
     const nonEmpty = Array.isArray(v) ? v.length > 0 : typeof v === "string" && v !== "";
     if (nonEmpty) target[f] = v;
   }
+}
+
+/** 终态残留判定/收集的清单条目最小形状：pi 侧字典值经 Object.entries 映射补 id，
+ *  zcode 侧 IssueRecord 数组元素直接兼容——两侧谓词经此单源，防「同一不变量两侧各自
+ *  表达」漂移（check-rfl-parity 登记的差异只接受宿主形态差异，不接受语义分叉）。 */
+export interface LedgerEntryLike { // oe-exempt:20261023:framework:双平台单源契约——两侧清单条目异构（pi 字典值 / zcode 数组元素），经此最小形状注入统一谓词
+  id?: unknown;
+  severity?: unknown;
+  status?: unknown;
+  title?: unknown;
+  files?: unknown;
+}
+
+/** 条目关闭态：fixed/deferred/disputed——与既有 hasOpenResidue / buildRemaining /
+ *  buildRoundReconciliation 的非关闭词表同源（deferred 是有意退出修复队列的未修复条目，
+ *  disputed 是待人工裁决的申述，均不算 must-fix 残留）。 */
+function isClosedStatus(status: unknown): boolean {
+  return status === "fixed" || status === "deferred" || status === "disputed";
+}
+
+/** 是否存在未关闭（非 fixed/deferred/disputed）的非 minor 条目（must-fix 残留谓词）：
+ *  pi 侧传 Object.values(state.issues || {})，zcode 侧传 issues 数组。默认终止判据
+ *  （zeroSuggestions=false，must-fix 清零即停）用它做清单级兜底——本轮聚合活跃视图
+ *  为 0 不蕴涵清单已清（fix-attempted 等 pi 中间态仍在场时不得按 must-fix 清零收工）。 */
+export function hasUnclosedMustFix(entries: Array<LedgerEntryLike | null | undefined>): boolean {
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" && !isClosedStatus(e.status)) return true;
+  }
+  return false;
+}
+
+/** 剩余未关闭非 minor 条目数（LoopResult.mustFixRemaining 口径）：must-fix 清零退出
+ *  与 clean 退出时为 0；max-rounds 且 must-fix>0 时 >0。与 hasUnclosedMustFix 同谓词。 */
+export function countUnclosedMustFix(entries: Array<LedgerEntryLike | null | undefined>): number {
+  let n = 0;
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" && !isClosedStatus(e.status)) n++;
+  }
+  return n;
+}
+
+/** 残余 suggestion 结构化收集（LoopResult.residualSuggestions 口径）：minor 且未
+ *  fixed/disputed 的条目（含 open/regressed/fix-attempted/deferred——已移交 deferred
+ *  的残余 suggestion 也随它带出，不静默吞掉）；id = 清单键（pi 侧字典键 / zcode 侧条目
+ *  id），title/files 缺失时兜底空串/空数组。 */
+export function collectResidualSuggestions(entries: Array<LedgerEntryLike | null | undefined>): Array<{ id: string; severity: string; files: string[]; title: string }> {
+  const out: Array<{ id: string; severity: string; files: string[]; title: string }> = [];
+  for (const e of entries || []) {
+    if (!e || typeof e !== "object") continue;
+    if (e.severity !== "minor" || e.status === "fixed" || e.status === "disputed") continue;
+    out.push({
+      id: typeof e.id === "string" ? e.id : "",
+      severity: "minor",
+      // files 归一与族内 normalizeEntryFiles 同口径（trim + 剔空白项）；pi 条目不落 files
+      //（buildIssueEntry 无该键）→ 兜底空数组，zcode 侧 IssueRecord.files 有真实值
+      files: Array.isArray(e.files)
+        ? e.files.filter((f): f is string => typeof f === "string" && f.trim() !== "").map((f) => f.trim())
+        : [],
+      title: typeof e.title === "string" ? e.title : "",
+    });
+  }
+  return out;
 }
 
 /**

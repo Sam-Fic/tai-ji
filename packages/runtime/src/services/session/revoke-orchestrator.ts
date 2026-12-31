@@ -40,6 +40,8 @@ import {
 import type { IManagedSessionView } from './types.js'
 import type { SessionDeliveryRegistry } from './session-delivery-registry.js'
 import type { SystemCommandOutcome } from './message-dispatcher.js'
+import { isStaleNavigateRejection } from './nav-bridge-rejection.js'
+import { toErrorMessage } from '../../utils/errors.js'
 
 /**
  * 撤回失效信号的 customType（双侧同构字面量，域字符串自由域、零 RPC 契约变更）：
@@ -89,6 +91,16 @@ export interface RevokeOrchestratorDeps {
    * undefined = 组合根未接线 → revokeMessage 显式抛错（fail-fast 语义保持）。
    */
   registry(): SessionDeliveryRegistry | undefined
+  /**
+   * Host Bridge 直发端口（C1 命令式控制；缺席 → {ok:false} 走旧命令链）。
+   * 拒绝形态分流：stale command ctx（isStaleNavigateRejection，副作用前拒绝）视同未发帧
+   * 回退旧命令链；其余 throw 为已发帧后失败，明确失败 nav-failed 不回退（禁止双发）。
+   */
+  callPiBridge?(
+    sessionId: string,
+    method: string,
+    params?: unknown,
+  ): Promise<{ ok: true; value: unknown } | { ok: false }>
   /** 系统信令入口（⑤——MessageDispatcher.sendSystemCommand，不经 hook / 不经内核）。 */
   sendSystemCommand(
     sessionId: string,
@@ -129,11 +141,37 @@ export class RevokeOrchestrator {
       const { client, located, expectedParentId } = prelude
 
       // ── ⑤ 信令 + prompt resolve 后校验 ──────────────────────────────────────────
-      const outcome = await this.deps.sendSystemCommand(
-        sessionId,
-        `/${TAIJI_NAV_COMMAND} ${located.entryId}`,
-        TAIJI_NAV_COMMAND,
-      )
+      // Host Bridge 直发（C1 命令式控制，与 edit-resend signalRewind 同款）：READY →
+      // session.navigate_tree（label 缺省 taiji:revoked 由 pi handler 闭集缺省承担）；
+      // {ok:false} → 旧命令链（仅未发帧前）；stale command ctx 拒绝（session 替换后
+      // pi 侧在调用 navigateTree 之前就拒绝，零副作用）同走旧命令链；其余已发帧后失败
+      // throw = nav-failed 不回退（禁止双发）。
+      let outcome: SystemCommandOutcome
+      if (this.deps.callPiBridge !== undefined) {
+        let bridged: { ok: true; value: unknown } | { ok: false } | undefined
+        try {
+          bridged = await this.deps.callPiBridge(sessionId, 'session.navigate_tree', {
+            entryId: located.entryId,
+          })
+        } catch (e) {
+          if (!isStaleNavigateRejection(e)) {
+            warn(`nav-failed: bridge navigate_tree failed (post-send failure, no fallback), sid=${sessionId}, entryId=${located.entryId}, message=${toErrorMessage(e)}`)
+            return { sessionId, revoked: false, error: 'nav-failed' }
+          }
+          warn(`nav fallback: bridge navigate_tree rejected stale command ctx (no side effect), sid=${sessionId}, entryId=${located.entryId}`)
+        }
+        outcome = bridged?.ok === true ? { kind: 'sent' } : await this.deps.sendSystemCommand(
+          sessionId,
+          `/${TAIJI_NAV_COMMAND} ${located.entryId}`,
+          TAIJI_NAV_COMMAND,
+        )
+      } else {
+        outcome = await this.deps.sendSystemCommand(
+          sessionId,
+          `/${TAIJI_NAV_COMMAND} ${located.entryId}`,
+          TAIJI_NAV_COMMAND,
+        )
+      }
       if (outcome.kind === 'extension-missing' || outcome.kind === 'pi-reclaimed') {
         return { sessionId, revoked: false, error: outcome.kind }
       }

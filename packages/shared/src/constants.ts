@@ -72,13 +72,12 @@ export const PROVIDER_API_TYPES = ['anthropic-messages', 'openai-completions'] a
 export type ProviderApiType = (typeof PROVIDER_API_TYPES)[number]
 
 /** pi 运行时实际支持的所有 api 终值（用于 runtime warn 校验）。
- *  = pi-ai KnownApi 10 值全集（W2 对齐 pi-assumption-remediation A-09，2026-08-20 现场核实）。
- *  锚点：pi 0.84.1 实装依赖内嵌 pi-ai 0.84.2
- *  `node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/types.d.ts:15`
- *  的 KnownApi 联合（与根 pi-ai 0.82.1 `node_modules/@earendil-works/pi-ai/dist/types.d.ts:14` 同集）。
- *  维护注：升级 pi / pi-ai 时 diff 上面锚点行并同步此处（顺序保持与 KnownApi 定义一致便于逐值对照），
- *  避免白名单再漂移——此前仅 3 值导致 7 种合法 api type 误报「pi 可能不支持」warn。
- *  比 PROVIDER_API_TYPES 多 8 值：前者是「前端可选」，本集合是「pi 认识」。 */
+ *  = pi-ai KnownApi 11 值全集（W2 对齐 pi-assumption-remediation A-09，2026-08-20 现场核实；
+ *  pi 1.12.0 增补 google-interactions——google-ai-ultra 的 interactions API）。
+ *  维护注：升级 pi / pi-ai 时 diff 实装 types.d.ts 的 KnownApi 联合并同步此处（顺序保持与
+ *  KnownApi 定义一致便于逐值对照），check-pi-sync S6 会机检漂移——此前仅 3 值导致 7 种合法
+ *  api type 误报「pi 可能不支持」warn。
+ *  比 PROVIDER_API_TYPES 多 9 值：前者是「前端可选」，本集合是「pi 认识」。 */
 export const KNOWN_PI_API_TYPES: ReadonlySet<string> = new Set([
   'openai-completions',
   'mistral-conversations',
@@ -89,6 +88,7 @@ export const KNOWN_PI_API_TYPES: ReadonlySet<string> = new Set([
   'bedrock-converse-stream',
   'google-generative-ai',
   'google-vertex',
+  'google-interactions',
   'pi-messages',
 ])
 
@@ -330,58 +330,6 @@ export const PLUGIN_NOTIFY_LIMITS = {
   NOTIFY_MESSAGE_MAX_BYTES: 8 * 1024,
 } as const
 
-/**
- * 引擎子进程 env 契约常量 SSOT（W12）。
- *
- * 消费形态：@zhushanwen/subagent-engine-sdk 的 src/env.ts 内联镜像本块（构建期生成物，
- * SDK 不得运行时 import @taiji/shared——F9：zsw 宿主链不可依赖 shared）；
- * 逐项相等由 .githooks/check_env_whitelist_sync.py 断言（漂移即红）。
- * 两处改动必须同批提交。
- */
-export const ENGINE_ENV_PREFIXES: readonly string[] = [
-  // L2 manifest 放行的保留前缀拒绝表：manifest envPrefixes 声明这些前缀 = 试图
-  // 越过 L0/L1 基础设施面自配 TAIJI_ 族变量，一律拒绝 + warn（引擎基础设施键只经 L0 注入）
-  'TAIJI_', 'TAIJI_AGENT_', 'TAIJI_SUBAGENT_',
-]
-
-export const ENGINE_ENV_DENY_LIST: readonly string[] = [
-  // 出站 deny 清单。前两键与 spawn-env-contract.ts SPAWN_ENV_OUTBOUND_DENY_LIST 同成员
-  // （引擎 spawn 面同样不得携带生命周期标志 / WS 令牌；此处单列因 SDK 不能 import shared）；
-  // 其余为引擎面特有的 deny 项（见各条注释）。
-  'TAIJI_AGENT_PACKAGED',
-  'TAIJI_RUNTIME_TOKEN',
-  // 凭证键：引擎凭据不跨进程（设计不变量 5），泄漏面与 WS 令牌同级
-  'TAIJI_AGENT_API_KEY',
-  // 「进程生命周期标志不出站」同族（env 名 SSOT = 下方 PRESET_FALLBACK_ENV_KEYS，
-  // 此处按字面量镜像：guard 只提取引号条目，且本常量声明先于该对象）。模式回落事实是
-  // runtime 直接 spawn 的那个 pi 的「本进程本次运行」事实；引擎一跳（主 pi → 引擎 CLI
-  // → 子 agent pi）继承陈旧值会让子 agent pi 的 trace 扩展记一个从未发生的
-  // presetFallback 假披露——故在引擎出站环节一律剥除。
-  'TAIJI_PRESET_FALLBACK_FROM',
-  'TAIJI_PRESET_FALLBACK_TO',
-  // [connection-datasync-ssot §6.1] runtime 实例标识（env 名 SSOT = 下方 RUNTIME_ID_ENV，
-  // 此处按字面量镜像，形态对齐上方 PRESET_FALLBACK 两键）：supervisor 每次 spawn 签发、
-  // 只有 runtime 进程自身消费（auth 成功应答回传）。引擎一跳继承陈旧值 = 后代进程持有
-  // 已死实例标识——生命周期标志族同害，引擎出站环节一并剥除。
-  'TAIJI_RUNTIME_ID',
-]
-
-/**
- * 引擎启动 env 名 SSOT（W9 生成块挂载，impl-plan §2.9；与上方 W12 的 ENGINE_ENV_*
- * 生成块同文件、行区间互斥——串行边 W12→W9 保证）。
- *
- * 两个 env 名的写入方/读取方（跨包镜像登记，勿单独改动）：
- * - ROOTS（L1 引擎发现根，path.delimiter 分隔绝对路径列表）：写入 =
- *   packages/runtime/src/services/session/engine-roots.ts（本 SSOT import 消费）；
- *   读取 = core engine-discovery-roots.ts（parseEngineRootsEnv，W4 字面量）。
- * - NODE（引擎 node 执行器）：写入 =
- *   runtime engine-roots.ts（打包态注入 pi 子进程）；读取 = SDK
- *   src/node-executor.ts（字面量镜像——SDK 不得 import shared，F9 同上方 W12 块）。
- */
-export const ENGINE_LAUNCH_ENV_KEYS = {
-  ROOTS: 'TAIJI_AGENT_ENGINE_ROOTS',
-  NODE: 'TAIJI_AGENT_ENGINE_NODE',
-} as const
 
 /**
  * taiji 设置页「子代理 → 加载路径」目录的 pi 注入 env 名 SSOT（agent-dir-bridge）。
@@ -409,12 +357,12 @@ export const DISCOVERY_AGENT_DIRS_ENV = 'TAIJI_AGENT_DISCOVERY_AGENT_DIRS'
  *
  * 语义：restore / create / fork 解析模式时，sidecar 里的 presetId 定义不可得 → 本次已
  * 回落 `builtin:full` 启动。runtime 把这一「本进程本次运行」的事实经出站 env 传给 pi
- * 子进程，`@zhushanwen/pi-system-prompt-trace` 读取后写进 `taiji:system-prompt` entry
+ * 子进程，`@zhushanwen/pi-host-bridge`（trace 子开关）读取后写进 `taiji:system-prompt` entry
  * 的可选 `presetFallback` 字段——事后审计从 trace 即可得知「提示词为何变了」。
  *
  * 写入 = `packages/runtime/src/services/session/launch-params.ts` 的
  * `buildPresetFallbackEnv`（未回落时写空串**显式清除**，防白名单继承的父 env 陈旧值
- * 穿透造成假披露）；读取 = `extensions/taiji/system-prompt-trace/src/types.ts`
+ * 穿透造成假披露）；读取 = `extensions/taiji/host-bridge/src/trace/types.ts`
  * （extension 独立发布体系不依赖 @taiji/shared，按字面量镜像，单侧改名即静默断链）。
  * 出站路径 = runtime ProcessManager → RpcClient → buildPiOutboundEnv →
  * buildOutboundChildEnv（C-proc-09 出站契约构建器）。
@@ -511,19 +459,15 @@ export const NOTICE_APPEND_LOG_UNAVAILABLE = 'notice_append_log_unavailable' as 
 export const CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES: number = OUTBOUND_FRAME_WARN_BYTES
 
 /**
- * runtime 全量读预检阈值（默认 32MB）[D5]。
+ * 全量读/逆序读预算阈值（32MB）[D5]。
  *
- * 全量读入口统一 statSync 大小预检：① getHistoryFromFilePath（含 subagent 历史
- * 消费方）② 离线尾读 fallback ③ findLastEntryField fallback ④ readSessionJsonlText
- * （Trace 视图）⑤ restore 附着 normalize ⑥ workflow 子代理事件流拉取
- * （workflow-run-events-reader，2026-10-02 增——子代理含无上界 worker-log 行且信号
- * force 重新拉取放大读侧）。超限按调用方语义分档降级（逆序分块读 / oversize 标记 /
- * 跳过 normalize + warn），消除「读巨文件 → OOM」恶性循环。
+ * 当前剩余用途均为「路径选择或单次扫描预算」（数据可经分块/窗口路径获取）：
+ * ① getHistoryFromFilePath 最近窗口预算 ② 逆序分块读单次总读取量上限
+ * ③ findLastEntryField 逆序分块预算 ④ readSessionJsonlText（Trace 视图）
+ * ⑤ restore 附着 normalize 的最小流式扫描预算。
  *
- * 校准依据：本机实测 session 历史文件最大 6MB（探针 P-hist-sizes，`du` 实测）、单
- * session tee 累计流量最大 198MB——32MB ≈ 历史文件实测最大值的 5 倍余量，正常流量
- * 永不触发（命中即防御纵深）；与 OUTBOUND_FRAME_TRUNCATE_BYTES 同值（同一风险标尺）；
- * D5 ②档「分块扩窗」的总读取量上限亦取此值。
+ * 注意：主会话 subagent/plan 提取链已不再使用本阈值（2026-12-31 用户裁决废弃
+ * 32MB 超限放弃提取——该阈值曾以「历史最大 6MB 的 5 倍余量」标定，被 37MB 正常会话击穿）。
  */
 // eslint-disable-next-line no-magic-numbers -- 设计标定阈值非魔法数，校准依据见上方 JSDoc
 export const READ_PRECHECK_MAX_BYTES: number = 32 * 1024 * 1024
@@ -611,7 +555,7 @@ export const TTS_CACHE_MAX_BYTES: number = 512 * 1024 * 1024
  * 字节 hex），经本 env 注入 runtime 进程；runtime 在 WS auth 成功应答中回传自己的
  * runtimeId，renderer 连接控制器与目标快照（RuntimeTargetSnapshot）比对做实例核对。
  * 与 TAIJI_RUNTIME_TOKEN 同属「进程生命周期标志」族：出站剥除清单（spawn-env-contract
- * 的 SPAWN_ENV_OUTBOUND_DENY_LIST / 本文件 ENGINE_ENV_DENY_LIST）须一并登记该成员，
+ * 的 SPAWN_ENV_OUTBOUND_DENY_LIST）须一并登记该成员，
  * 漏登记则随 spawn 链泄漏到全部 pi 子进程 env。
  */
 export const RUNTIME_ID_ENV = 'TAIJI_RUNTIME_ID' as const

@@ -18,6 +18,7 @@
 // mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
 
 import * as fs from "node:fs";
+import { recordToSubagent } from "../persistence/subagent-store-rebuild.ts";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -81,7 +82,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 import { writeAliveMarker, readAliveMarker } from "../persistence/alive-store.ts";
 import { createSubagentState, resumeClosed, trySettleLegacyClosed } from "../persistence/subagent-execution.ts";
-import { readBinding, zcodeAnchorBasePath } from "../persistence/state-marker.ts";
+import { readBinding } from "../persistence/state-marker.ts";
 import { SubagentStore } from "../persistence/subagent-store.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import type { SubagentView } from "../assembly/types.ts";
@@ -443,6 +444,28 @@ describe("SubagentStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       });
     });
 
+    it("turn-ended 同步即写 record stopReason 与读视图（同步返回 boolean、不等引擎退出、不经引擎 RPC）", async () => {
+      const okRec = makeRecord("chat-sr-ok", { turnIndex: 0 });
+      const failRec = makeRecord("chat-sr-fail", { turnIndex: 0 });
+      await store.register(okRec);
+      await store.register(failRec);
+
+      // settleTurn 返回值为同步 boolean（非 Promise）：函数返回的同一拍内存 record、读视图、
+      // .events 文件均已写入 stopReason——不 await 引擎退出、也不向引擎发任何请求。
+      const okRet: boolean = store.settleTurn("chat-sr-ok", { kind: "success", content: "done text", stopReason: "stop" });
+      expect(okRet).toBe(true);
+      expect(okRec.stopReason).toBe("stop");
+      expect(recordToSubagent(okRec).stopReason).toBe("stop");
+      expect(recordToSubagent(okRec).status).toBe("idle");
+      expect(lastRunLogEvent(manifestDir, "chat-sr-ok")).toMatchObject({ type: "subagent-turn-ended", stopReason: "stop" });
+
+      const failRet: boolean = store.settleTurn("chat-sr-fail", { kind: "failed", reason: "engine died before exit" });
+      expect(failRet).toBe(true);
+      expect(failRec.stopReason).toBe("failed");
+      expect(recordToSubagent(failRec).stopReason).toBe("failed");
+      expect(lastRunLogEvent(manifestDir, "chat-sr-fail")).toMatchObject({ type: "subagent-turn-ended", stopReason: "failed" });
+    });
+
     it("失败回合：lastError 写原因、result=前值??失败摘要", async () => {
       const record = makeRecord("chat-3", { turnIndex: 0 });
       await store.register(record);
@@ -662,15 +685,13 @@ describe("findByIdManifestFallback（D3 缺陷五 manifest 兜底单 id 读取�
     expect(store.findByIdManifestFallback("ghost-id")).toBeUndefined();
   });
 
-  it("合法 manifest → 返回投影，身份域字段（origin/parentRunId/engine/engineHandle）逐字段可信", async () => {
-    // 先经真实写面落盘 manifest（register + settleTurn 派生投影），再以重启形态
-    // 的新 store 实例（内存空）走兜底读取——对齐 model-switch-wiring 的重启恢复消费。
+  it("合法 manifest → 返回投影，身份域字段（origin/parentRunId）逐字段可信", async () => {
+    
+    
     const dbPath = path.join(tmpDir, "session-db", "db.sqlite");
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     const writer = new SubagentStore(() => sessionsDir, undefined, { appendEntry: vi.fn() }, () => manifestDir);
     const record = makeRecord("fb-zcode", {
-      engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "z-sess-9", dbPath } },
       origin: "workflow",
       parentRunId: "wf-run-fb",
       stepIndex: 2,
@@ -687,9 +708,6 @@ describe("findByIdManifestFallback（D3 缺陷五 manifest 兜底单 id 读取�
     expect(projected?.mainSessionId).toBe("sess-current");
     expect(projected?.origin).toBe("workflow");
     expect(projected?.parentRunId).toBe("wf-run-fb");
-    expect(projected?.engine).toBe("zcode");
-    expect(projected?.engineHandle?.sessionRef.sessionId).toBe("z-sess-9");
-    expect(projected?.engineHandle?.sessionRef.dbPath).toBe(dbPath);
   });
 
   it("损坏 JSON（非合法 manifest 文本）→ undefined（保守侧）", () => {
@@ -751,8 +769,6 @@ describe("markModelOverride 身份守卫臂（非 in-memory 实例拒绝）", ()
   it("同 id 异实例（子代理非从本 store 取出）→ false，原注册实例不被触碰", async () => {
     const store = new SubagentStore(() => sessionsDir, undefined, { appendEntry: vi.fn() }, () => manifestDir);
     const registered = makeRecord("real-ovr", {
-      engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "z-1", dbPath: path.join(tmpDir, "db.sqlite") } },
     });
     await store.register(registered);
 
@@ -963,36 +979,7 @@ describe("settleTurn 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () =
     expect(lastTurnReceipt("bg-multi")?.stopReason).toBe("completed");
   });
 
-  it("zcode 路径锚分派：快照写 transcriptRef 派生锚键、`.state` 不写、revive 水合不归零", async () => {
-    const dbPath = path.join(tmpDir, "session-db", "db.sqlite");
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const transcriptRef = { engine: "zcode", sessionId: "z-sess-1", dbPath } as const;
-    const record = makeRecord("bg-zcode", { transcriptRef });
-    record.turnCount = 5;
-    record.totalTokens = 900;
-    await store.register(record);
-
-    expect(store.settleTurn("bg-zcode", { kind: "success", content: "zcode done" })).toBe(true);
-
-    // zcode 无 pi 文件锚（sessionFile undefined）——`.state` 不写（对齐 settleSession）。
-    expect(record.sessionFile).toBeUndefined();
-    expect(fs.existsSync(`${sessionFile}.state`)).toBe(false);
-    // binding 快照落锚键基底（`<dbPath>.<sessionId>.binding`）。
-    const anchorBase = zcodeAnchorBasePath(transcriptRef);
-    const binding = readBinding(anchorBase);
-    expect(binding?.turns).toBe(5);
-    expect(binding?.totalTokens).toBe(900);
-    expect(binding?.transcriptRef).toEqual(transcriptRef);
-    expect(record.stopReason).toBe("completed");
-
-    // revive 水合（zcode 锚）：createSubagentState 产物统计归零 → markResumed 恢复。
-    const revivedStore = makeStore(sessionsDir, manifestDir);
-    const revived = makeRecord("bg-zcode", { status: "idle", transcriptRef });
-    revivedStore.markResumed(revived, false);
-    expect(revived.turnCount).toBe(5);
-    expect(revived.totalTokens).toBe(900);
-  });
-
+  
   it("双锚皆缺（spawn 窗口期）：warn 留痕不抛、内存簿记照常、无 sidecar 产出", async () => {
     const record = makeRecord("bg-noanchor");
     await store.register(record);
@@ -1069,7 +1056,7 @@ describe("settleTurn 回合落定事实化（subagent-observability u3）", () =
       store.settleTurn("bg-fact-error", {
         kind: "failed",
         reason: "429: tier_limit_exceeded, resets 2026-10-24T06:58:00Z",
-        engineStopReason: "error",
+        stopReason: "error",
         failure: {
           class: "provider",
           kind: "rate_limited",
@@ -1082,14 +1069,13 @@ describe("settleTurn 回合落定事实化（subagent-observability u3）", () =
 
     // 事实字段：事件并行产出（§3.4）。
     const frame = readIdleFrame("bg-fact-error");
-    expect(frame?.engineStopReason).toBe("error");
+    expect(frame?.stopReason).toBe("error");
     expect(frame?.failure).toMatchObject({ class: "provider", kind: "rate_limited", retryable: "conditional" });
     // 停因展示位 = 引擎原值（停因只存事实——不再写推断值 completed/failed）。
     expect(record.stopReason).toBe("error");
     expect(frame?.stopReason).toBe("error");
     // 事实快照（内存读侧权威源——recordToSubagent/list 消费）。
     expect(record.lastTurn).toMatchObject({
-      engineStopReason: "error",
       failure: { class: "provider", kind: "rate_limited" },
     });
     // 结清枚举：回合失败结清 = failed。
@@ -1125,14 +1111,14 @@ describe("settleTurn 回合落定事实化（subagent-observability u3）", () =
     });
     const frame = readIdleFrame("bg-handled");
     expect(frame?.stopReason).toBeUndefined();
-    expect(frame?.engineStopReason).toBeUndefined();
+    expect(frame?.stopReason).toBeUndefined();
     expect(frame?.failure).toBeUndefined();
     expect(frame?.promptDisposition).toBe("handled");
     // 结清：被接管 = 无果（细因经回合落定 promptDisposition 披露，§3.3.6）。
     expect(settlements).toEqual([{ id: "bg-handled", reason: "no_result" }]);
   });
 
-  it("正常收尾事实：engineStopReason=stop 且无失败分类 → 停因存引擎原值 stop + 结清 completed", async () => {
+  it("正常收尾事实：stopReason=stop 且无失败分类 → 停因存引擎原值 stop + 结清 completed", async () => {
     const record = makeRecord("bg-fact-stop", { sessionFile });
     await store.register(record);
 
@@ -1140,7 +1126,7 @@ describe("settleTurn 回合落定事实化（subagent-observability u3）", () =
       store.settleTurn("bg-fact-stop", {
         kind: "success",
         content: "done",
-        engineStopReason: "stop",
+        stopReason: "stop",
         usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3, cost: 0 },
         retryAttempts: 0,
       }),
@@ -1148,12 +1134,11 @@ describe("settleTurn 回合落定事实化（subagent-observability u3）", () =
 
     expect(record.stopReason).toBe("stop");
     expect(record.lastTurn).toMatchObject({
-      engineStopReason: "stop",
       retryAttempts: 0,
     });
     expect(record.lastTurn?.usage?.output).toBe(2);
     const frame = readIdleFrame("bg-fact-stop");
-    expect(frame?.engineStopReason).toBe("stop");
+    expect(frame?.stopReason).toBe("stop");
     expect(frame?.stopReason).toBe("stop");
     expect(frame?.usage).toMatchObject({ output: 2 });
     expect(settlements).toEqual([{ id: "bg-fact-stop", reason: "completed" }]);
@@ -1167,7 +1152,7 @@ describe("settleTurn 回合落定事实化（subagent-observability u3）", () =
       store.settleTurn("bg-split-error", {
         kind: "success",
         content: "partial text",
-        engineStopReason: "error",
+        stopReason: "error",
       }),
     ).toBe(true);
 
@@ -1184,7 +1169,7 @@ describe("settleTurn 回合落定事实化（subagent-observability u3）", () =
       store.settleTurn("bg-user-cancel", {
         kind: "failed",
         reason: "user abort",
-        engineStopReason: "aborted",
+        stopReason: "aborted",
         failure: { class: "user", kind: "cancelled", retryable: false, raw: "user abort" },
       }),
     ).toBe(true);
@@ -1251,7 +1236,7 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
       store.settleTurn(id, {
         kind: "failed",
         reason: "429: tier_limit_exceeded",
-        engineStopReason: "error",
+        stopReason: "error",
         stderrTeePath: TEE_PATH,
       }),
     ).toBe(true);
@@ -1270,14 +1255,14 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
       stderrTeePath: TEE_PATH,
     });
     expect(mem?.evidence?.lastSeq).toBeGreaterThan(0);
-    // 落定自身回合终值（F1-46：settleTurn 时点定格，非 live 计数器）。
-    expect(mem?.lastTurn).toMatchObject({ engineStopReason: "error", turns: 6, stderrTeePath: TEE_PATH });
+    
+    expect(mem?.lastTurn).toMatchObject({ stopReason: "error", turns: 6, stderrTeePath: TEE_PATH });
 
     // getFullRecord（内存 recordToSubagent 投影）：lastRound 直读在场、evidence 不产
     // （附加只发生在 mergedRecords 漏斗——listHandler 富化合并的输入侧事实）。
     const full = store.getFullRecord("bg-ev-mem");
     expect(full?.evidence).toBeUndefined();
-    expect(full?.lastTurn).toMatchObject({ engineStopReason: "error", turns: 6 });
+    expect(full?.lastTurn).toMatchObject({ stopReason: "error", turns: 6 });
   });
 
   it("磁盘重建路（新 store 实例）：fold 恢复 evidence/lastTurn（含诊断 tee 路径）；磁盘 full 不带 evidence", async () => {
@@ -1292,8 +1277,8 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
       lastSeq: expect.any(Number),
       stderrTeePath: TEE_PATH,
     });
-    // 回合落定事实随 fold 重建恢复（落定事件 turns 快照 + 诊断引用透传）。
-    expect(disk?.lastTurn).toMatchObject({ engineStopReason: "error", turns: 15, stderrTeePath: TEE_PATH });
+    
+    expect(disk?.lastTurn).toMatchObject({ stopReason: "error", turns: 15, stderrTeePath: TEE_PATH });
 
     // 磁盘全量重建（buildRecord）不恢复回合落定快照/证据——listHandler 富化时从漏斗
     // 条目补缺（F1-39 合并职责的另一半输入侧事实）。
@@ -1306,7 +1291,7 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
     record.turnCount = 2;
     await store.register(record);
     expect(
-      store.settleTurn("bg-ev-ok", { kind: "success", content: "done", engineStopReason: "stop" }),
+      store.settleTurn("bg-ev-ok", { kind: "success", content: "done", stopReason: "stop" }),
     ).toBe(true);
 
     const items = store.collectRecords(20, "all", undefined, false);
@@ -1316,7 +1301,7 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
       lastSeq: expect.any(Number),
     });
     expect("stderrTeePath" in (ok?.evidence ?? {})).toBe(false);
-    expect(ok?.lastTurn).toMatchObject({ engineStopReason: "stop", turns: 2 });
+    expect(ok?.lastTurn).toMatchObject({ stopReason: "stop", turns: 2 });
   });
 });
 
@@ -1397,7 +1382,7 @@ describe("agent-binding-sidecar（spawn 链角色标记 sidecar 写点）", () =
     });
 
     it("zcode 形态（sessionFile 缺失）与父 id 缺失 → false 零写入", () => {
-      const record = makeBindingRecord({ engineHandle: { sessionRef: { sessionId: "z", dbPath: "/d" } } });
+      const record = makeBindingRecord({});
       expect(writeSubagentRoleBinding(record, "root-1")).toBe(false);
       expect(writeSubagentRoleBinding(makeBindingRecord({ sessionFile: path.join(dir, "y.jsonl") }), undefined)).toBe(false);
       expect(fs.readdirSync(dir)).toHaveLength(0);

@@ -106,10 +106,10 @@ const props = defineProps<{
 }>()
 
 /**
- * 密度门控（mobile-v3 P0 枝 3，design G7 / G17）：移动密度三处分支——默认展开（逐文件
- * +/- 可见，spec §9.2.3）、卡头点击 = 打开首文件 diff（整卡入口）、卡头内折叠 chevron
- * （卡头已用于开 diff，折叠需独立目标）。桌面密度三处均不进入：初值收起、卡头 = 折叠
- * 开关、无 chevron 节点——桌面分支字节不变（快照 + T5 双证）。
+ * 密度门控（mobile-v3 P0 枝 3，design G7 / G17）：移动密度三处分支——卡头点击 = 打开
+ * 首文件 diff（整卡入口）、卡头内折叠 chevron（卡头已用于开 diff，折叠需独立目标）。
+ * 两密度初值均收起（移动端文件列表默认不展开，避免长变更集撑高对话流难以收起），
+ * 用户可点 chevron 手动展开。桌面卡头 = 折叠开关、无右侧 chevron 节点。
  * Wave-D 追加四处：卡面 1px --border（原型 .changeset-card 亮底描边形态；桌面无描边
  * 维持现状）、卡头下增删比例条（原型 .cs-bar）、行首 chevron 删除（双 chevron 收敛）、
  * ready 态 pill 转 --mid 中性字（原型 .cs-review 无底 mid 字；--info 青蓝底 pill 违反
@@ -125,10 +125,9 @@ const cardClass = computed(() =>
 )
 
 /**
- * 移动密度默认展开（文件行直接可见——真机 T2 无需先点卡头）；桌面默认收起（现状不变）。
- * userToggled 跟踪用户是否手动操作过——status prop 变化时不干扰用户已设的折叠态。
+ * 两密度默认收起；userToggled 跟踪用户是否手动操作过——status prop 变化时不干扰用户已设的折叠态。
  */
-const collapsed = ref(!isMobileDensity)
+const collapsed = ref(true)
 const userToggled = ref(false)
 
 function toggleCollapsed(): void {

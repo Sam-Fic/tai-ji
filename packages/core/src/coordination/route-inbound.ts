@@ -156,9 +156,10 @@ export interface InboundEffects {
     subagentId: string,
     entries: Array<PiEntry | PiToolCallEntryForm>,
     /**
-     * [quota-call-refresh §G2] 孙进程自报生效模型 canonical 词形 "provider/id"（additive
-     * 可选；payload.model 缺席 = 旧形态帧，undefined）。归属来源 = 引擎侧每子代理 stamp
-     * （get_state 握手播种 + setModel 回读更新），**不**是主 agent 当前模型（裁决③）。
+     * [quota-call-refresh §G2] 子代理已验证生效模型 canonical 词形 "provider/id"（additive
+     * 可选；payload.model 缺席 = stamp 未播种帧，undefined）。归属来源 = 发送侧每子代理 stamp
+     * （get_state 回执回读播种，先于 assistant entry 定稿 + setModel switched 回读更新，经 subagent.raw_stdout
+     * payload.model → subagent-tee 透传），**不**是主 agent 当前模型（裁决③）。
      */
     model?: string,
   ): void

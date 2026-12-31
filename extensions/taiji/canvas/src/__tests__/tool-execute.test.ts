@@ -3,7 +3,13 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CANVAS_MARKER } from "@zhushanwen/extension-protocol";
+import { CANVAS_MARKER, setCanvasReviewerDispatcher } from "@zhushanwen/extension-protocol";
+import {
+  ChannelRpcError,
+  HOST_BRIDGE_CLIENT_SLOT_KEY,
+  HOST_BRIDGE_CLIENT_SLOT_VERSION,
+  setHostBridgeChannel,
+} from "@zhushanwen/extension-protocol/host-bridge";
 
 import {
   lastMarkerCall,
@@ -280,9 +286,10 @@ describe("canvas_review / canvas_export / canvas_list 转译", () => {
           }),
         );
       // service 槽 = 陷阱：停回态下 reviewer 不得被派发（本轮没有开始）
-      const SLOT_KEY = Symbol.for("@zhushanwen/subagent-core.service");
+      // 陷阱挂新协议槽（A4 收口后消费链只读 CANVAS_REVIEWER_DISPATCH_SLOT_KEY——
+      // 旧 subagent-core 槽已是空证明），使「未派发」否定断言有真证明力
       const dispatch = vi.fn();
-      (globalThis as Record<symbol, unknown>)[SLOT_KEY] = { executeAndAwait: dispatch };
+      setCanvasReviewerDispatcher({ executeAndAwait: dispatch });
       try {
         const review = toolOf(harness, "canvas_review");
         const result = (await review.execute("t1", { action: "run", runParams: { canvasId: "c1" } }, undefined, undefined, harness.ctx)) as {
@@ -295,7 +302,7 @@ describe("canvas_review / canvas_export / canvas_list 转译", () => {
         expect(String(payload.recoverHint)).toContain("升级裁决");
         expect(dispatch).not.toHaveBeenCalled();
       } finally {
-        delete (globalThis as Record<symbol, unknown>)[SLOT_KEY];
+        setCanvasReviewerDispatcher(undefined);
       }
     });
   });
@@ -312,6 +319,55 @@ describe("canvas_review / canvas_export / canvas_list 转译", () => {
         action: "export",
         params: { canvasId: "c1", target: { target: "planning-doc" } },
       });
+    });
+  });
+
+  it("export 成功腿带 artifact → details.artifact 透传；无 artifact 时 details 不含该键", async () => {
+    await withExtLogEnv("1", async () => {
+      const exp = toolOf(harness, "canvas_export");
+      harness.selectMock.mockResolvedValueOnce(
+        JSON.stringify({
+          ok: true,
+          eventId: "e5",
+          evType: "CanvasExported",
+          summary: "已导出（产物：canvas/c1/planning-doc.md）",
+          artifact: {
+            sessionId: "s1",
+            providerId: "file",
+            artifactId: "s1/canvas/c1/planning-doc.md",
+            kind: "markdown",
+            format: "markdown",
+            revision: "rev-1",
+            origin: { kind: "canvas", refId: "c1" },
+          },
+        }),
+      );
+      const withArtifact = (await exp.execute(
+        "t1",
+        { canvasId: "c1", target: "planning-doc" },
+        undefined,
+        undefined,
+        harness.ctx,
+      )) as { details: { summary: string; artifact?: Record<string, unknown> } };
+      expect(withArtifact.details.artifact).toMatchObject({
+        artifactId: "s1/canvas/c1/planning-doc.md",
+        providerId: "file",
+        origin: { kind: "canvas", refId: "c1" },
+      });
+      expect(withArtifact.details.summary).toBe("Exported planning-doc");
+
+      harness.selectMock.mockResolvedValueOnce(
+        JSON.stringify({ ok: true, eventId: "e6", evType: "CanvasExported", summary: "x" }),
+      );
+      const withoutArtifact = (await exp.execute(
+        "t1",
+        { canvasId: "c1", target: "planning-doc" },
+        undefined,
+        undefined,
+        harness.ctx,
+      )) as { details: { summary: string; artifact?: unknown } };
+      expect("artifact" in withoutArtifact.details).toBe(false);
+      expect(withoutArtifact.details.summary).toBe("Exported planning-doc");
     });
   });
 
@@ -389,5 +445,74 @@ describe("错误闭环（禁止错误成功模式）", () => {
       const opts = harness.selectMock.mock.calls[0][2] as { timeout?: number } | undefined;
       expect(opts?.timeout).toBeUndefined();
     });
+  });
+});
+
+describe("Host Bridge 通道拒绝折叠（ChannelRpcError）", () => {
+  let harness: ToolHarness;
+  beforeEach(() => {
+    harness = mountCanvas();
+  });
+
+  function mountBridgeChannel(call: (method: string, params?: unknown) => Promise<unknown>): void {
+    setHostBridgeChannel({
+      version: HOST_BRIDGE_CLIENT_SLOT_VERSION,
+      channel: {
+        state: "ready",
+        features: () => ["canvas"],
+        call: (method: string, params?: unknown) => call(method, params),
+        on: () => () => {},
+        registerMethod: () => () => {},
+      },
+    });
+  }
+  function unmountBridgeChannel(): void {
+    delete (globalThis as Record<string | symbol, unknown>)[Symbol.for(HOST_BRIDGE_CLIENT_SLOT_KEY)];
+  }
+
+  it("非 cancelled 拒绝：保留 [code] + message + 恢复动作（hint），不回落旧通道", async () => {
+    mountBridgeChannel(async () => {
+      throw new ChannelRpcError({
+        code: "not_authorized",
+        message: "caller lacks canvas permission",
+        hint: "grant canvas feature on the runtime side",
+        method: "canvas.call",
+        requestId: "r1",
+        outcome: "answered",
+      });
+    });
+    try {
+      await withExtLogEnv("1", async () => {
+        const list = toolOf(harness, "canvas_list");
+        await expect(list.execute("t1", {}, undefined, undefined, harness.ctx)).rejects.toThrow(
+          "canvas list 被拒绝 [not_authorized] caller lacks canvas permission 恢复动作：grant canvas feature on the runtime side",
+        );
+        expect(harness.selectMock).not.toHaveBeenCalled();
+      });
+    } finally {
+      unmountBridgeChannel();
+    }
+  });
+
+  it("cancelled 拒绝：保留原有可读文案", async () => {
+    mountBridgeChannel(async () => {
+      throw new ChannelRpcError({
+        code: "cancelled",
+        message: "aborted",
+        method: "canvas.call",
+        requestId: "r2",
+        outcome: "answered",
+      });
+    });
+    try {
+      await withExtLogEnv("1", async () => {
+        const list = toolOf(harness, "canvas_list");
+        await expect(list.execute("t1", {}, undefined, undefined, harness.ctx)).rejects.toThrow(
+          "canvas list: cancelled or channel error.",
+        );
+      });
+    } finally {
+      unmountBridgeChannel();
+    }
   });
 });

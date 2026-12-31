@@ -2,10 +2,10 @@
  * workflow 域（重做 next）barrel —— 仅导出契约面：domain/types、domain/events、
  * application/errors 三模块。
  *
- * 边界：sandbox/static-check 的 checkScriptStatic / WORKFLOW_FACADE_NAMES 经本 barrel
- * 具名导出（供 hook 与宿主校验脚本复用同一份预检实现，避免 tsImport 深路径）；
- * 只用具名重导出——`export *` 无法文本枚举，会被 scripts/check-core-dist-gate.mjs
- * 门②（src↔dist 符号双向对账）拒收。
+ * 边界：sandbox 的 checkScriptStatic（./sandbox/static-check）与 WORKFLOW_FACADE_NAMES
+ * （./sandbox/facade-names，名单唯一权威模块）经本 barrel 具名导出（供 hook 与宿主校验
+ * 脚本复用同一份预检实现，避免 tsImport 深路径）；只用具名重导出——`export *` 无法文本枚举，
+ * 会被 scripts/check-core-dist-gate.mjs 门②（src↔dist 符号双向对账）拒收。
  *
  * IllegalTransitionError 刻意不在此导出（领域内部信号，应用边界统一映射成
  * WorkflowOpError，不向扩展 / UI 泄漏）。
@@ -35,6 +35,8 @@ export type {
   SpillRef,
   StepOutcomeEnvelope,
   Step,
+  WorkflowDispatchFrame,
+  WorkflowStaticDag,
   WorkflowRunSpec,
   WorkflowRun,
   RunOpDecision,
@@ -159,14 +161,15 @@ export type {
 } from "./engine/ports.ts";
 export { withRunLogLockAsync } from "./engine/run-lock.ts";
 export { WorkflowService, mapWorkflowError } from "./application/workflow-service.ts";
-export {
-  checkScriptStatic,
-  SCRIPT_STATIC_RULE_IDS,
-  WORKFLOW_FACADE_NAMES,
-} from "./sandbox/static-check.ts";
+export { checkScriptStatic, SCRIPT_STATIC_RULE_IDS } from "./sandbox/static-check.ts";
+export { WORKFLOW_FACADE_NAMES } from "./sandbox/facade-names.ts";
 export type { ScriptStaticRuleId, ScriptStaticViolation } from "./sandbox/static-check.ts";
 export { deriveRunView } from "./application/run-view.ts";
 export type { ModelPricingLookup, RunViewInput } from "./application/run-view.ts";
+export { attributeInstances } from "./application/instance-attribution.ts";
+export { parseStaticDag } from "./dag/parse-static-dag.ts";
+export { parseWorkflowDag } from "./dag/workflow-dag-parser.ts";
+export type { WorkflowDagParseResult } from "./dag/workflow-dag-parser.ts";
 export {
   EffectHandlerError,
   createEffectRegistry,

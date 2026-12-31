@@ -387,7 +387,16 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
   }
   const proc: ChildProcess = spawn(PI_PATH, args, {
     cwd: sessionDir,
-    env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, ...fauxScriptEnv },
+    // 夹具本身是 taiji GUI 宿主模拟（--mode rpc + 测试侧 marker responder）：显式声明宿主
+    // env 腿 TAIJI_AGENT_EXT_LOG=1（isTaijiGuiHost 判据，taiji runtime spawn pi 时恒注入），
+    // 不依赖外层 shell 是否带该变量——否则干净环境（CI / env -u）下 W5 宿主门会拦掉
+    // session 9 工具与 marker 通道，集成测试假红。
+    env: {
+      ...process.env,
+      PI_CODING_AGENT_DIR: agentDir,
+      TAIJI_AGENT_EXT_LOG: '1',
+      ...fauxScriptEnv,
+    },
     stdio: ['pipe', 'pipe', 'pipe'],
     // posix 下 pi 自成进程组（detached → pgid = pid）：账本收割可按登记 pgid 组杀，连带 pi
     // 自拉起的子进程；win32 无此语义，不设 detached（会另开控制台组改变行为）。

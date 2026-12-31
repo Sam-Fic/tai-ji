@@ -26,7 +26,7 @@
 
 ### 3. zcode 引擎成员校验 async 化（listModels 协议方法）
 
-状态：设计完成（2026-10-23 裁决立项 → 设计产物 `.tmp/need-design-batch/zcode-listmodels-async-design.md`，待实施排期）。设计期关键事实修正：引擎协议 listModels 方法已存在、两引擎 server 均已应答，缺口仅在宿主侧 RemoteEngine 不发帧——选型 = 复用既有帧（probe 捎带否决）、union 签名保同步消费方保形、RPC 失败放行 + per-engine 一次性 warn。详见来源登记状态行。
+状态：已失效关闭（2026-12-29，随多引擎抽象退役 subagent-engine-collapse）——条目前提（zcode 引擎 / 宿主侧 RemoteEngine / 引擎协议 listModels 帧）已随退役整体删除，缺口不复存在，不再实施；设计产物已随 .tmp 清理，本条目关闭。原设计期事实登记保留于下文供溯源。设计期关键事实修正：引擎协议 listModels 方法已存在、两引擎 server 均已应答，缺口仅在宿主侧 RemoteEngine 不发帧——选型 = 复用既有帧（probe 捎带否决）、union 签名保同步消费方保形、RPC 失败放行 + per-engine 一次性 warn。详见来源登记状态行。
 
 来源：engine-remote-membership-face.md（本登记唯一未决主体）。
 
@@ -114,11 +114,11 @@
 
 ## 二、低优先债（正式 deferred 登记，不重报）
 
-- dev-0.11.7 S-10：`zcode-provider-sync.ts` warn sink 未收敛统一日志通道
 - dev-0.11.7 S-16：翻译通道键集三处手写；runtime 测试按源码树相对路径读 zcode 包 package.json
 - dev-0.11.7 S-14：provider/oauth handler 领域失效判定仍在 transport 层（7+2 触发点），无结构收敛与枚举式检查——收敛方案需小设计
-- dev-0.11.8 S-15：`TAIJI_ENGINE_RAW_MIRROR` 字面量三处镜像无机器锁，真正修法 = `.githooks/check_env_whitelist_sync.py` 新增 rule-3 断言（独立加固改动、带自己的测试）
 - dev-0.11.7-review SG-7 其余 7 个设置页 `overflow: clip` 复核（属验证活动不属代码，原文见已删的 just-do-it 登记之 git 历史）
+
+已失效移除（对象已随多引擎退役删除，2026-12-29 核实）：dev-0.11.7 S-10（`zcode-provider-sync.ts` warn sink——文件已随 provider 镜像同步退役删除）；dev-0.11.8 S-15（`TAIJI_ENGINE_RAW_MIRROR` 字面量三处镜像无机器锁——raw mirror 通道随 W2 整体退役，全仓生产 0 命中）。
 
 ## 三、保留原文件的登记（非待办，不进本清单处置）
 

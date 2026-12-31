@@ -3,7 +3,7 @@
  *
  * 逐字复刻 session-reader extension 归档态返回正文（D7 字面契约：agent 必须能区分
  * 摘要与完整历史）——extension 侧权威实装在
- * `extensions/universal/session-reader/src/discovery/archive-ledger.ts` 的
+ * `extensions/universal/session/src/reader/discovery/archive-ledger.ts` 的
  * formatArchivedText（其测试锁定字面）。renderer 无法 import extension 包（bundle
  * 隔离边界，同 shared/archive.ts 头注释登记的「bundle 隔离侧复制同语义实现」口径，
  * 但方向相反：extension 是运行时真值产出方，本函数只服务「用户预检 agent 将看到

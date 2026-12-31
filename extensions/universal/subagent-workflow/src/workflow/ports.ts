@@ -29,8 +29,8 @@ import {
   PENDING_UNREGISTER_ENTRY_TYPE,
   WORKFLOW_RESULT_CUSTOM_TYPE,
 } from "@zhushanwen/extension-protocol";
-import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getDeliveryPort } from "@zhushanwen/pi-notify/delivery-port";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import {
   getModelConfigService,
   getSubagentService,
@@ -220,8 +220,8 @@ export function createWorkflowNextPorts(deps: {
       });
     },
     unregisterPending(id, reason) {
-      // 本钩子是 run 终态 / 中断 / shutdown 统一清理边沿（id = runId）：per-window 驻留引擎实例
-      // 在所有非 running 注销释放（后续 resume 按需重建）。成员复用热池只在 interrupted 保留——
+      // 本钩子是 run 终态 / 中断 / shutdown 统一清理边沿（id = runId）：releaseWorkflowRunEngines
+      // 按 parentRunId 收割本 run 残留 task pi 进程（不影响同服务其它并发 run）。成员复用热池只在 interrupted 保留——
       // 同进程 resume 核实与续写可直接复用热池绑定，跨进程绑定由 run log 持久化 fold 重建；
       // 其余终态（completed / failed / cancelled 及其它非 interrupted reason）才清理成员池。
       const service = getSubagentService();

@@ -29,7 +29,6 @@ import {
 } from '@/composables/features/subagent/useSubagentModel'
 import { failureCauseLabel, failureCauseToneClass } from '@/lib/subagent-bucket'
 import { isSubagentStopped } from '@/composables/panel/subagent-composer-lane'
-import { DEFAULT_ENGINE_ID } from '@/constants/engine-icons'
 
 export interface SubagentChannelDiagnostic { // oe-exempt:20261217:framework:通道展示派生形状（composable 单实现返回契约）
   text: string
@@ -38,10 +37,6 @@ export interface SubagentChannelDiagnostic { // oe-exempt:20261217:framework:通
 }
 
 export interface SubagentChannelState { // oe-exempt:20261217:framework:通道展示契约（派生单源）
-  /** 展示用短名（displayAgentName 口径） */
-  agent: ComputedRef<string>
-  /** 引擎名（缺省 pi） */
-  engine: ComputedRef<string>
   /** 可否切换模型（switchRecord 在场 = chat 域子代理） */
   hasModelSwitch: ComputedRef<boolean>
   /** 模型显示态（四分支合成，与头部旧逻辑同源） */
@@ -117,9 +112,6 @@ export function useSubagentChannel(
     }
   }
 
-  const agent = computed(() => subagentMeta.value?.agent ?? 'subagent')
-  const engine = computed(() => subagentMeta.value?.engine || DEFAULT_ENGINE_ID)
-
   const failure = computed<SubagentChannelDiagnostic | undefined>(() => {
     const cause: FailureCause | undefined = switchRecord.value?.lastTurn?.failure
     if (!cause) return undefined
@@ -131,8 +123,6 @@ export function useSubagentChannel(
   })
 
   return {
-    agent,
-    engine,
     hasModelSwitch: computed(() => switchRecord.value !== null),
     modelLabel: computed(() => modelDisplay.value.label),
     modelOverridden: computed(() => modelDisplay.value.overridden),

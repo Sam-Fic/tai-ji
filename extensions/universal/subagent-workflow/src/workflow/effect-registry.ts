@@ -1,22 +1,4 @@
-/**
- * 内置 effect 注册表 + WorkflowPorts 端口兑现（workflow 域重做 next 的宿主侧能力）。
- *
- * 设计 SSOT：docs/architecture/workflow-domain-redesign.md §2.3 / §6.4（外部写/执行
- * 副作用只能经 effect()，与 agent() 共用 step 检查点）、§9（不设硬截断）、
- * ADR-0122 / ADR-0190（无超时 / 无等待判死 / 无自动重试）。
- *
- * 机制在 core（`workflow/application/effect-registry.ts`，host 中立），本文件只做
- * 内置 handler（fs / git / proc / env / time）+ 端口兑现（createEffectPort → WorkflowPorts
- * 的 hasEffect / runEffect 两方法）。禁通用 shell 字符串拼接：git.exec / proc.exec 只收
- * argv 字符串数组（不经 shell 拼串）；除 proc.exec 显式传入正有限 `timeoutMs`（仅 SIGTERM
- * 终止、无延迟 SIGKILL 升级窗）外无任何 timeout / 重试 / 等待判死。中止（ctx.signal abort）
- * 统一只向进程组发 SIGTERM 并等 `close` 结算。
- *
- * 路径安全边界：相对路径以 ctx.workspace 为基 resolve，绝对路径原样采信（规范化后）。
- * 不做 workspace 越界硬拒——内置脚本（review-fix-loop 等）按设计要写 skill-data 根
- * （~/.agents/skill-data）与系统临时目录，硬拒会阻断合法内置脚本；路径来自冻结脚本
- * 的 effect 输入（纯 JSON），非用户任意输入通道。
- */
+
 
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -36,7 +18,7 @@ import {
 import { homedir } from "node:os";
 import path, { type PlatformPath } from "node:path";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { EffectHandlerError, createEffectRegistry } from "@zhushanwen/subagent-core/workflow";
 import type {
   EffectContext,
@@ -45,7 +27,7 @@ import type {
   WorkflowPorts,
 } from "@zhushanwen/subagent-core/workflow";
 
-/** runEffect 入参（engine 按 step 事实装配：effect 名 + 输入 + 稳定幂等键 + 归属与中止信号）。 */
+
 type EffectCallRequest = {
   name: string;
   input: unknown;
@@ -59,7 +41,7 @@ type EffectCallRequest = {
 
 const logger = getLogger("workflow-next-effects");
 
-/** timeout 命令约定的超时退出码（proc.exec 显式 timeoutMs 到点杀进程后回填）。 */
+
 const PROC_TIMEOUT_EXIT_CODE = 124;
 
 function describeValue(value: unknown): string {
@@ -107,12 +89,12 @@ function requireNonEmptyStringField(record: Record<string, unknown>, field: stri
   return value;
 }
 
-/** 相对路径以 ctx.workspace 为基；绝对路径原样采信（规范化）。 */
+
 function resolveEffectPath(workspace: string, target: string): string {
   return path.resolve(workspace, target);
 }
 
-/** fs.writeFile：{ path, content } → { path }（UTF-8 直写、幂等覆盖；父目录自动 recursive 建齐）。 */
+
 function fsWriteFile(input: unknown, ctx: EffectContext): { path: string } {
   const record = requireRecordInput(input, "fs.writeFile");
   const target = requireNonEmptyStringField(record, "path", "fs.writeFile");
@@ -123,10 +105,7 @@ function fsWriteFile(input: unknown, ctx: EffectContext): { path: string } {
   return { path: resolved };
 }
 
-/**
- * fs.writeFileAtomic：{ path, content } → { path }（单 effect 内完成 写同目录唯一 tmp + rename 覆盖，
- * 避免「writeFile 与 rename 两个 step 之间中断后 tmp 未落盘 / rename 重复执行」的非原子配对窗口）。
- */
+
 function fsWriteFileAtomic(input: unknown, ctx: EffectContext): { path: string } {
   const record = requireRecordInput(input, "fs.writeFileAtomic");
   const target = requireNonEmptyStringField(record, "path", "fs.writeFileAtomic");
@@ -151,7 +130,7 @@ function fsWriteFileAtomic(input: unknown, ctx: EffectContext): { path: string }
   return { path: resolved };
 }
 
-/** fs.appendFile：{ path, content } → { path }（UTF-8 追加，父目录自动 recursive 建齐）。 */
+
 function fsAppendFile(input: unknown, ctx: EffectContext): { path: string } {
   const record = requireRecordInput(input, "fs.appendFile");
   const target = requireNonEmptyStringField(record, "path", "fs.appendFile");
@@ -162,7 +141,7 @@ function fsAppendFile(input: unknown, ctx: EffectContext): { path: string } {
   return { path: resolved };
 }
 
-/** fs.mkdir：{ path, recursive? } → { path }（recursive 缺省 true；返回规范化后的实际路径）。 */
+
 function fsMkdir(input: unknown, ctx: EffectContext): { path: string } {
   const record = requireRecordInput(input, "fs.mkdir");
   const target = requireNonEmptyStringField(record, "path", "fs.mkdir");
@@ -176,11 +155,7 @@ function fsMkdir(input: unknown, ctx: EffectContext): { path: string } {
   return { path: resolved };
 }
 
-/**
- * fs.rename：{ from, to } → { from, to }。
- * 幂等兜底：from 不存在且 to 已存在时视作上次已完成 rename，返回成功（resume 重放不炸）；
- * 其余 fs 错误（带 string `code` 如 ENOENT / EXDEV）原样上抛，注册表采信该 code 进失败信封。
- */
+
 function fsRename(input: unknown, ctx: EffectContext): { from: string; to: string } {
   const record = requireRecordInput(input, "fs.rename");
   const fromRaw = requireNonEmptyStringField(record, "from", "fs.rename");
@@ -198,7 +173,7 @@ function fsRename(input: unknown, ctx: EffectContext): { from: string; to: strin
   return { from, to };
 }
 
-// ── 子进程执行共用原语（异步 spawn / 无输出截断 / abort 仅 SIGTERM 进程组等 close）──────
+
 
 export type WorkflowChildEnvOptions = {
   isNodeBinDir?: (dir: string) => boolean;
@@ -260,12 +235,19 @@ function realpathOrUndefined(target: string): string | undefined {
 
 function createDefaultIsNodeBinDir(
   platform: NodeJS.Platform,
-  engineNodePath: string | undefined,
+  baseEnv: NodeJS.ProcessEnv,
   pathApi: PlatformPath,
 ): (dir: string) => boolean {
   const nodeFileName = platform === "win32" ? "node.exe" : "node";
   const electronPaths: string[] = [];
-  if (engineNodePath) electronPaths.push(engineNodePath);
+  // 仅 Electron 执行器才排除其同名路径；开发态 TAIJI_AGENT_NODE_EXEC 指真 node，不能误排除。
+  // 形态信号读私有标记键（宿主 env 不带 ELECTRON_RUN_AS_NODE 本体），ELECTRON_RUN_AS_NODE 本体仅兼容外部显式传入形态。
+  if (
+    baseEnv.TAIJI_AGENT_NODE_EXEC &&
+    (baseEnv.TAIJI_AGENT_NODE_EXEC_RUN_AS_NODE === "1" || baseEnv.ELECTRON_RUN_AS_NODE === "1")
+  ) {
+    electronPaths.push(baseEnv.TAIJI_AGENT_NODE_EXEC);
+  }
   if (process.versions.electron) electronPaths.push(process.execPath);
   return (dir: string): boolean => {
     if (!dir) return false;
@@ -275,8 +257,8 @@ function createDefaultIsNodeBinDir(
       accessSync(candidate, constants.X_OK);
       const realCandidate = realpathSync(candidate);
       const realBaseName = pathApi.basename(realCandidate).toLowerCase();
-      // 打包态 TAIJI_AGENT_ENGINE_NODE 指向宿主 Electron（macOS 二进制名可能是 TaiJi 而非 Electron），
-      // 故既按路径/realpath 对账已知 Electron 路径，也按 realpath 文件名拦截 electron 别名链接。
+      
+      
       if (realBaseName === "electron" || realBaseName === "electron.exe") return false;
       const candidateResolved = pathApi.resolve(candidate);
       const realCandidateResolved = pathApi.resolve(realCandidate);
@@ -299,11 +281,7 @@ function normalizeDirKey(dir: string, pathApi: PlatformPath, isWin: boolean): st
   return isWin ? resolved.toLowerCase() : resolved;
 }
 
-/**
- * 工作流子进程（proc.exec / git.exec 含 pre-commit hooks）统一环境契约。
- * 不 mutate baseEnv；extraEnv 最后叠加，调用方显式传入的键视为其显式意图。
- */
-/** 回退候选目录（nvm / volta / 平台包管理器路径）：纯 fs 判定不入 shell 探针。 */
+
 function nodeBinFallbackCandidates(
   isWin: boolean,
   pathApi: PlatformPath,
@@ -330,7 +308,7 @@ function nodeBinFallbackCandidates(
   return candidates;
 }
 
-/** 定位真 node bin 目录（PATH 内命中优先，未命中回退候选目录）。 */
+
 function resolveNodeBinDir(
   rawEntries: string[],
   isWin: boolean,
@@ -341,25 +319,26 @@ function resolveNodeBinDir(
 ): string | undefined {
   const hit = rawEntries.find((entry) => isNodeBinDir(entry));
   if (hit !== undefined) return hit;
-  // 纯 fs 判定真 node bin 目录，禁 spawn shell 探针；找不到不伪造 wrapper、不拿 Electron 冒充 node。
+  
   return nodeBinFallbackCandidates(isWin, pathApi, baseEnv, options, isNodeBinDir).find((dir) => isNodeBinDir(dir));
 }
 
-/** 去掉 Electron-as-node 变量（只供宿主引擎内部跑 JS 用，泄漏给业务子进程 / git hooks 会让
- *  git / pnpm / electron 走错二进制）。 */
+
+// 宿主执行器侧 env 剥离表（workflow 子进程基线 env 用）：剥 Electron node 执行器与
+// node 执行器路径键（含执行器形态标记键）。与 task pi 出站 deny 表
+// （execution/pi/process/env.ts 的 ENGINE_ENV_DENY_LIST，六键身份/凭据键）分工不重叠：
+// 本表管执行器形态，deny 表管身份外泄。
 function stripHostEngineEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const cleanBase: NodeJS.ProcessEnv = { ...baseEnv };
   delete cleanBase.ELECTRON_RUN_AS_NODE;
-  delete cleanBase.TAIJI_AGENT_ENGINE_NODE;
+  delete cleanBase.TAIJI_AGENT_NODE_EXEC;
+  delete cleanBase.TAIJI_AGENT_NODE_EXEC_RUN_AS_NODE;
   delete cleanBase.ELECTRON_NO_ASAR;
   delete cleanBase.ELECTRON_OVERRIDE_DIST_PATH;
   return cleanBase;
 }
 
-/**
- * 工作流子进程（proc.exec / git.exec 含 pre-commit hooks）统一环境契约。
- * 不 mutate baseEnv；extraEnv 最后叠加，调用方显式传入的键视为其显式意图。
- */
+
 export function buildWorkflowChildEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   extraEnv?: Record<string, string>,
@@ -377,7 +356,7 @@ export function buildWorkflowChildEnv(
   const rawEntries = (originalPath ?? "").split(delimiter).filter((entry) => entry.length > 0);
   const isNodeBinDir =
     options.isNodeBinDir ??
-    createDefaultIsNodeBinDir(platform, baseEnv.TAIJI_AGENT_ENGINE_NODE, pathApi);
+    createDefaultIsNodeBinDir(platform, baseEnv, pathApi);
 
   const nodeBinDir = resolveNodeBinDir(rawEntries, isWin, pathApi, baseEnv, options, isNodeBinDir);
 
@@ -392,7 +371,7 @@ export function buildWorkflowChildEnv(
   return { ...cleanBase, ...extraEnv };
 }
 
-/** 给子进程所在进程组发信号（POSIX 负 pid 组信号优先，失败回退 child.kill；绝不发 SIGKILL 定时器）。 */
+
 function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   const pid = child.pid;
   if (pid !== undefined && pid > 0 && process.platform !== "win32") {
@@ -420,12 +399,7 @@ type SpawnCollectResult =
   | { kind: "close"; code: number | null; stdout: string; stderr: string; timedOut: boolean }
   | { kind: "spawn-error"; error: Error };
 
-/**
- * 异步 spawn 并收集完整 UTF-8 stdout/stderr（不截断、默认无墙钟 timeout）。
- * - `signal` abort：向进程组发 SIGTERM，等 `close` 结算；
- * - 显式 `timeoutMs`（仅正有限数由调用方传入）到点：标 `timedOut=true` 并发进程组 SIGTERM，等 `close`；
- * - 启动 `error`：立即以 `{ kind: "spawn-error" }` 结算（清 timeout 与 abort 监听，迟到 close 忽略）。
- */
+
 function spawnAndCollect(params: {
   command: string;
   args: readonly string[];
@@ -497,7 +471,7 @@ function spawnAndCollect(params: {
   });
 }
 
-/** git.exec：{ args: string[] } → { exitCode, stdout, stderr }（无 shell、无 timeout、输出不截断、消费 ctx.signal）。 */
+
 async function gitExec(
   input: unknown,
   ctx: EffectContext,
@@ -515,7 +489,7 @@ async function gitExec(
     args: rawArgs,
     options: {
       cwd: ctx.workspace,
-      // stdin 关闭：git 需要交互输入（凭据 / 编辑器）时立即失败而不是挂起等终端。
+      
       stdio: ["ignore", "pipe", "pipe"],
       env: buildWorkflowChildEnv(process.env),
       windowsHide: true,
@@ -527,7 +501,7 @@ async function gitExec(
     throw new EffectHandlerError("git_unavailable", `git.exec 无法启动 git 进程：${result.error.message}`);
   }
   return {
-    // code === null 表示被信号终止（非零退出码语义由调用方按 exitCode 判定）。
+    
     exitCode: result.code ?? -1,
     stdout: result.stdout,
     stderr: result.stderr,
@@ -551,14 +525,7 @@ function requireOptionalEnv(value: unknown): Record<string, string> | undefined 
 
 type ProcExecResult = { exitCode: number; stdout: string; stderr: string; timedOut: boolean };
 
-/**
- * proc.exec：{ cmd, args?, cwd?, timeoutMs?, env? } → { exitCode, stdout, stderr, timedOut }。
- * 纯 argv 无 shell；cwd 相对路径以 ctx.workspace 为基 resolve（缺省 ctx.workspace）；env 经
- * buildWorkflowChildEnv 统一净化并补真 node bin 目录后叠加 extraEnv；仅正有限 timeoutMs 生效
- * （到点 SIGTERM 进程组，不延迟 SIGKILL）；启动失败返回 exitCode 2（ENOENT）/ 1（其它 spawn
- * 错误）结果对象而非 throw，供脚本 world.run 同构消费。
- */
-/** timeoutMs 字段校验与正有限值归一（非正/非有限视为不设超时）。 */
+
 function resolveProcExecTimeout(timeoutRaw: unknown): number | undefined {
   if (timeoutRaw === undefined) return undefined;
   if (typeof timeoutRaw !== "number") {
@@ -567,7 +534,7 @@ function resolveProcExecTimeout(timeoutRaw: unknown): number | undefined {
   return Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : undefined;
 }
 
-/** spawn 失败结果对象（ENOENT → exitCode 2，其它 → 1）。 */
+
 function spawnFailureResult(cmd: string, error: NodeJS.ErrnoException): ProcExecResult {
   if (isNodeErrorCode(error, "ENOENT")) {
     return {
@@ -596,13 +563,7 @@ function spawnOutcomeToProcResult(
   };
 }
 
-/**
- * proc.exec：{ cmd, args?, cwd?, timeoutMs?, env? } → { exitCode, stdout, stderr, timedOut }。
- * 纯 argv 无 shell；cwd 相对路径以 ctx.workspace 为基 resolve（缺省 ctx.workspace）；env 经
- * buildWorkflowChildEnv 统一净化并补真 node bin 目录后叠加 extraEnv；仅正有限 timeoutMs 生效
- * （到点 SIGTERM 进程组，不延迟 SIGKILL）；启动失败返回 exitCode 2（ENOENT）/ 1（其它 spawn
- * 错误）结果对象而非 throw，供脚本 world.run 同构消费。
- */
+
 async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecResult> {
   const record = requireRecordInput(input, "proc.exec");
   const cmd = requireNonEmptyStringField(record, "cmd", "proc.exec");
@@ -635,7 +596,7 @@ async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecRes
   return result.kind === "spawn-error" ? spawnFailureResult(cmd, result.error) : spawnOutcomeToProcResult(result);
 }
 
-/** env.get：{ name } → { value: string | null }（读 process.env，缺失返 null）。 */
+
 function envGet(input: unknown): { value: string | null } {
   const record = requireRecordInput(input, "env.get");
   const name = requireNonEmptyStringField(record, "name", "env.get");
@@ -643,7 +604,7 @@ function envGet(input: unknown): { value: string | null } {
   return { value: value ?? null };
 }
 
-/** time.sleep：{ ms: number }（有限 >=0）→ { ms }；ctx.signal abort 清 timer 并 reject `aborted`。 */
+
 function timeSleep(input: unknown, ctx: EffectContext): Promise<{ ms: number }> {
   const record = requireRecordInput(input, "time.sleep");
   const ms = record.ms;
@@ -667,16 +628,13 @@ function timeSleep(input: unknown, ctx: EffectContext): Promise<{ ms: number }> 
   });
 }
 
-/**
- * time.now：{} → { nowMs, iso }（脚本沙箱禁时钟，墙钟读取收敛为单一 effect step；结果落 step.settled，
- * resume 回放直接消费已 settled 值不重复执行，故回放确定性成立）。
- */
+
 function timeNow(): { nowMs: number; iso: string } {
   const nowMs = Date.now();
   return { nowMs, iso: new Date(nowMs).toISOString() };
 }
 
-/** 内置 effect 注册表（10 个：fs×5 / git.exec / proc.exec / env.get / time×2）。 */
+
 export function createBuiltinEffectRegistry(): WorkflowEffectRegistry {
   const registry = createEffectRegistry();
   registry.register("fs.writeFile", fsWriteFile);
@@ -692,7 +650,7 @@ export function createBuiltinEffectRegistry(): WorkflowEffectRegistry {
   return registry;
 }
 
-/** WorkflowPorts 的 effect 两方法兑现（hasEffect 前置判定 + runEffect 透传注册表信封）。 */
+
 export function createEffectPort(
   registry: WorkflowEffectRegistry,
 ): Pick<WorkflowPorts, "hasEffect" | "runEffect"> {

@@ -11,7 +11,7 @@
  *   mutate 族 reply = CanvasMutateReply（ok/eventId/evType/summary，无画布名）。
  * - review run 的 reply 是本包编排产物（review.ts runReviewRound：round/appended）；
  *   max-rounds 停回短路是 stopped/status 形状（tool-review.ts）。
- * - export 的 reply 是 CanvasMutateReply，不携带导出文件路径——target 从 params 取。
+ * - export 的 reply 是 CanvasMutateReply，成功腿带 additive artifact（ArtifactRef）与含产物 entry 的 summary——摘要文本仍按 target 呈现。
  */
 import type { Static } from "typebox";
 
@@ -123,7 +123,7 @@ export function canvasReviewSummary(params: Static<typeof CanvasReviewParams>, r
   return "Review resolved";
 }
 
-/** canvas_export：reply 是 mutate 信封不携带产物路径——按 target 呈现导出物。 */
+/** canvas_export：按 target 呈现导出物（产物引用在 details.artifact，摘要文本不依赖解析）。 */
 export function canvasExportSummary(params: Static<typeof CanvasExportParams>, reply: unknown): string {
   const intercepted = noAskInterceptSummary(reply);
   if (intercepted !== undefined) return intercepted;

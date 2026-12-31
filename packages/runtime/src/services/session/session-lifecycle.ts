@@ -139,7 +139,8 @@ import { CreateIdempotencyRegistry } from './create-idempotency.js'
 // session 存活路径（pi 崩溃 / forceQuit / restore 清场）刻意不清——绑定不随 pi 进程死亡
 // 解绑（崩溃后 session 重开即恢复回推）；runtime 重启 = 绑定全清（内存态随进程消亡）。
 import { unbindCanvasOnSessionDeleted } from '../canvas/canvas-service.js'
-import { cleanupMigrateResidues } from '../../infra/pi/session-file-utils.js'
+import { cleanupMigrateResidues, clearSessionOutcomeFields, persistCreatedOrigin } from '../../infra/pi/session-file-utils.js'
+import { deriveCreateOrigin, type SessionOrigin } from '@zhushanwen/session-core'
 // 绑定字段注册表模块（BINDING_FIELDS / hydrateBindingMeta / CREATE_DERIVED_CALLERS SSOT）
 import { hydrateBindingMeta } from '../../infra/pi/session-binding-fields.js'
 import { assertPiSessionFile } from '../../infra/pi/session-attach-assert.js'
@@ -212,6 +213,11 @@ interface CreateOptions {
   clientUuid?: string
   /** 发起来源：'user' | 'agent'。agent-managed session 标记。 */
   spawnSource?: 'user' | 'agent'
+  /**
+   * R2：显式身份来源（缺省按 spawnSource 走 deriveCreateOrigin 派生）。
+   * handoff 承接走 `{kind:'handoff', sourceSessionId}`（handoff 目标侧首个持久事实源）。
+   */
+  origin?: SessionOrigin
   /** 父 agent session id（spawnSource='agent' 时必填）。 */
   parentAgentSessionId?: string
   /**
@@ -458,6 +464,8 @@ export class SessionLifecycle implements ISessionRegistry {
     spawnExtensionPaths?: readonly string[],
     /** W3：展示归属（缺省 'sidebar'；btw 线显式 'btw'）。 */
     surface?: SessionSurface,
+    /** R2：身份来源（缺省按 surface 派生；surface 反向由 origin 单源派生）。 */
+    origin?: SessionOrigin,
   ): Promise<IManagedSessionRecord> {
     const send = (msg: ServerMessage) => {
       // wave:perf-w09（02 文档 D1-2）：session 级消息单通道——payload 带 sessionId 的消息
@@ -513,6 +521,8 @@ export class SessionLifecycle implements ISessionRegistry {
     // U2 播种优先级：metaOverride > modelOverride > 全局默认（hydrateBindingMeta 后续回填按矩阵语义）。
     const defaultModelRef = this.configStore.getDefaultModel()
     const fallbackModelId = defaultModelRef ? `${defaultModelRef.provider}/${defaultModelRef.modelId}` : ''
+    // R2：origin 单源——surface 由 origin 派生（btw 线 = origin.kind==='btw'）。
+    const resolvedOrigin: SessionOrigin = origin ?? deriveCreateOrigin({ btw: surface === 'btw' })
     const session: IManagedSessionRecord = {
       id, cwd, label,
       modelId: metaOverride?.modelId ?? modelOverride ?? fallbackModelId,
@@ -529,8 +539,9 @@ export class SessionLifecycle implements ISessionRegistry {
       // 显式宣告帧保证（写 state 快照 + 重订阅回放），不依赖「无帧 = idle 缺省」假设。
       occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false },
       adapter, sessionFilePath,
-      // W3 surface 落地：缺省 'sidebar'（主会话）；btw 直注册链显式传 'btw'。
-      surface: surface ?? 'sidebar',
+      // R2：surface 由 origin 单源派生（origin.kind==='btw' → 'btw'，其余 'sidebar'）。
+      surface: resolvedOrigin.kind === 'btw' ? 'btw' : 'sidebar',
+      origin: resolvedOrigin,
       parentSession,
       forkEntryId,
     }
@@ -636,7 +647,7 @@ export class SessionLifecycle implements ISessionRegistry {
    *
    * 派生 label **不调 RPC**——display-only：含 basename(cwd) 与前端 prompt 预览名
    *（createSessionFlow 派生的首条 prompt 前 10 码点，2026-08-24 前曾被误当显式名持久化，
-   * 踩死 pi-rename-session 防覆盖守卫 getSessionName() 非空即 skip → auto-rename 全量
+   * 踩死 pi-session 改名子扩展防覆盖守卫 getSessionName() 非空即 skip → auto-rename 全量
    * 失效，v0.9.3 起）。显示由内存 session.label + 既有 scanner fallback（extractSessionName
    * 返回 null → basename(cwd)）承担；pi 内存 sessionName 保持空，auto-rename 守卫照常通过。
    * 代价：auto-rename 未跑（禁用/失败）时重启，侧边栏从预览名回退 basename（窗口极小）。
@@ -682,26 +693,13 @@ export class SessionLifecycle implements ISessionRegistry {
     const tempId = randomUuid()
     const sessionCwd = resolveCreateCwd(cwd)
 
-    // 启动 pi 前检查 model 配置,避免 pi 因无 model 直接 exit(1)
-    if (!this.configStore.getDefaultModel()) {
-      throw errorWithCode('No model configured. Please configure a provider and model in Settings before starting a session.', MODEL_NOT_CONFIGURED)
-    }
+    this.requireConfiguredDefaultModel()
 
     const { presetId, resolution, allExtPaths, presetClientOptions } = await this.resolveCreateLaunch(sessionCwd, options)
     // D8-3（perf W29）：迁移完成前 spawn pi 会读到未迁移配置——gate 等待。
     // gate 恒 resolve（迁移失败已 catch），正常迁移 <10ms 不可感知。
     await migrationGate
-    const client = await this.pm.createSession(tempId, sessionCwd, {
-      skillPaths: resolution?.skillPaths ?? this.svc.getSkillPaths(sessionCwd),
-      extensionPaths: allExtPaths,
-      // 模式提示词两通道（设计 §7.2）——replace 走 D3 优先级（模式 > 全局 > pi 默认），
-      // append 只有模式一段（全局追加归 pi-system-prompt 扩展）。
-      systemPrompt: resolveEffectiveSystemPrompt(resolution, this.svc.getReplaceSystemPrompt()),
-      appendSystemPrompt: resolveAppendSystemPrompt(resolution),
-      // F1b（设计 §7.5 E4 trace 披露面）：模式回落事实现随 spawn 出站 env 到达 pi 子进程。
-      env: buildPresetFallbackEnv(resolution),
-      ...presetClientOptions,
-    })
+    const client = await this.spawnCreateClient(tempId, sessionCwd, resolution, allExtPaths, presetClientOptions)
 
     // 从 pi 获取真实 session ID + U2: 顺带读回生效 model+thinkingLevel（D2 设计）。
     // （getState / piSessionId 空值门禁 / 失败 safeDestroy 清理细节见 readBackCreateState；
@@ -715,15 +713,14 @@ export class SessionLifecycle implements ISessionRegistry {
       this.pm.rekey(tempId, id)
     }
 
+    const createOrigin = this.createOriginOf(options)
+    await this.persistCreateOriginSafely(id, sessionFilePath, createOrigin)
+
     const session = await this.registerCreateSession(
-      id, client, sessionCwd, label, sessionFilePath, options, presetClientOptions, createMetaOverride, allExtPaths,
+      id, client, sessionCwd, label, sessionFilePath, options, presetClientOptions, createMetaOverride, allExtPaths, createOrigin,
     )
 
-    // W1 → A'：仅语义性命名（options.persistLabel=true：handoff/agent-managed）持久化；
-    // 前端派生 prompt 预览名 display-only（防覆盖守卫恢复，详见 persistExplicitLabel docstring）
-    if (options?.persistLabel) {
-      await this.persistExplicitLabel(client, id, label, 'create')
-    }
+    await this.persistLabelIfRequested(client, id, label, options)
 
     this.persistCreateBindings(session, presetId, options, presetClientOptions, createMetaOverride)
 
@@ -732,13 +729,76 @@ export class SessionLifecycle implements ISessionRegistry {
     // btw 线不经 createNew），读 options 会使全部生产 create 停记工作区历史。
     // 仅 sidebar 会话记录（btw 线的 cwd = 主会话 cwd，记录会污染最近工作区列表）。
     // 谓词取正向（=== 'sidebar'）：未知枚举值不落工作区历史。
-    if (this.get(id)?.surface === 'sidebar') {
-      this.workspaceService.record(sessionCwd)
-    }
+    this.recordWorkspaceHistoryIfSidebar(id, sessionCwd)
     const createdSummary = this.svc.toSummary(session)
     // S3-W2：创建入口收敛点（create 路径）——触发插件 didCreateSession 定向投递。
     this.svc.notifySessionCreated(createdSummary)
     return createdSummary
+  }
+
+  /** 启动 pi 前检查 model 配置（无 model 时 pi 直接 exit(1)，提前 fail-fast）。 */
+  private requireConfiguredDefaultModel(): void {
+    if (!this.configStore.getDefaultModel()) {
+      throw errorWithCode('No model configured. Please configure a provider and model in Settings before starting a session.', MODEL_NOT_CONFIGURED)
+    }
+  }
+
+  /** pi 进程 spawn：模式提示词两通道（设计 §7.2）+ F1b env 披露 + preset 客户端选项。 */
+  private async spawnCreateClient(
+    tempId: string,
+    sessionCwd: string,
+    resolution: PresetResolution | undefined,
+    allExtPaths: string[],
+    presetClientOptions: PresetClientOptions,
+  ): Promise<IPiEngine> {
+    return this.pm.createSession(tempId, sessionCwd, {
+      skillPaths: resolution?.skillPaths ?? this.svc.getSkillPaths(sessionCwd),
+      extensionPaths: allExtPaths,
+      // 模式提示词两通道（设计 §7.2）——replace 走 D3 优先级（模式 > 全局 > pi 默认），
+      // append 只有模式一段（全局追加归 pi-system-prompt 扩展）。
+      systemPrompt: resolveEffectiveSystemPrompt(resolution, this.svc.getReplaceSystemPrompt()),
+      appendSystemPrompt: resolveAppendSystemPrompt(resolution),
+      // F1b（设计 §7.5 E4 trace 披露面）：模式回落事实现随 spawn 出站 env 到达 pi 子进程。
+      env: buildPresetFallbackEnv(resolution),
+      ...presetClientOptions,
+    })
+  }
+
+  /** 创建 origin 派生：显式 origin 优先；spawnSource + btw surface 派生（R2 一次写死）。 */
+  private createOriginOf(options: CreateOptions | undefined): SessionOrigin {
+    return options?.origin ?? deriveCreateOrigin({ spawnSource: options?.spawnSource, btw: options?.surface === 'btw' })
+  }
+
+  /** R2：创建期 origin 一次写死（PR-R2-1 扩权 / PR-R2-2 硬失败：写失败收尸上抛）。
+   * JSONL 未 flush 也写 sidecar（不触碰 .jsonl 本体，规则 #6 不受影响）。 */
+  private async persistCreateOriginSafely(id: string, sessionFilePath: string | undefined, createOrigin: SessionOrigin): Promise<void> {
+    if (!sessionFilePath) return
+    try {
+      persistCreatedOrigin(sessionFilePath, createOrigin)
+    } catch (e) {
+      await this.safeDestroy(id)
+      throw e
+    }
+  }
+
+  /** W1 → A'：仅语义性命名（options.persistLabel=true：handoff/agent-managed）持久化；
+   * 前端派生 prompt 预览名 display-only（防覆盖守卫恢复，详见 persistExplicitLabel docstring）。 */
+  private async persistLabelIfRequested(
+    client: IPiEngine,
+    id: string,
+    label: string | undefined,
+    options: CreateOptions | undefined,
+  ): Promise<void> {
+    if (options?.persistLabel) {
+      await this.persistExplicitLabel(client, id, label, 'create')
+    }
+  }
+
+  /** 工作区历史登记：仅注册后 surface === 'sidebar' 的会话记录（btw 线不落）。 */
+  private recordWorkspaceHistoryIfSidebar(id: string, sessionCwd: string): void {
+    if (this.get(id)?.surface === 'sidebar') {
+      this.workspaceService.record(sessionCwd)
+    }
   }
 
   /**
@@ -848,6 +908,7 @@ export class SessionLifecycle implements ISessionRegistry {
     presetClientOptions: PresetClientOptions,
     createMetaOverride: EffectiveMetaOverride | undefined,
     spawnExtensionPaths: readonly string[],
+    origin: SessionOrigin,
   ): Promise<IManagedSessionView> {
     try {
       // Staging Mode（ADR-0056）：透传 effectiveModel（presetClientOptions.model，已含 C-RL-6 优先级解析）
@@ -857,7 +918,7 @@ export class SessionLifecycle implements ISessionRegistry {
       // 生产 create 路径不传（协议无 surface 入参），btw 线不经 createNew。
       return await this.registerSession(
         id, client, sessionCwd, label ?? basename(sessionCwd), sessionFilePath,
-        undefined, undefined, presetClientOptions.model, createMetaOverride, spawnExtensionPaths, options?.surface,
+        undefined, undefined, presetClientOptions.model, createMetaOverride, spawnExtensionPaths, options?.surface, origin,
       )
     } catch (initErr) {
       await this.safeDestroy(id)
@@ -1706,7 +1767,8 @@ export class SessionLifecycle implements ISessionRegistry {
       const asT0 = Date.now()
       await assertPiSessionFile(client, target.filePath, `restoreSession(${sessionId})`)
       console.log(`[session-lifecycle] restore-timing attach-detail normalize=${normMs}ms switchSession=${swMs}ms assert=${Date.now() - asT0}ms`)
-      try { unlinkSync(target.filePath + '.meta.json') } catch { void 0 }
+      // R2 W6：清终态保 origin（只删 type/outcome/reason/timestamp；origin/未知键保留）。
+      clearSessionOutcomeFields(target.filePath)
     } catch (e) {
       // switch_session 失败时清理已创建的资源,避免子进程/监听器泄漏
       await this.safeDestroy(sessionId)
@@ -1726,7 +1788,7 @@ export class SessionLifecycle implements ISessionRegistry {
     try {
       return await this.registerSession(
         sessionId, client, sessionCwd, target.name ?? basename(sessionCwd), target.filePath,
-        undefined, undefined, undefined, restoreMetaOverride, spawnExtensionPaths,
+        undefined, undefined, undefined, restoreMetaOverride, spawnExtensionPaths, undefined, target.origin,
       )
     } catch (initErr) {
       await this.safeDestroy(sessionId)
@@ -2055,7 +2117,9 @@ export class SessionLifecycle implements ISessionRegistry {
       // W2-4：清理旧 sidecar 移到 switchSession 成功之后。
       // 原顺序是 switchSession 之前 unlink，若 switchSession 抛错，session 的终态 sidecar
       //（done/stopped）已被删 → 终态永久丢失。现在只在切换成功后才删，失败时保留旧终态。
-      try { unlinkSync(forkedFilePath + '.meta.json') } catch { void 0 }
+      // R2 W6：清终态保 origin；fork 目标写 fork origin（必须在清之后——写点落在清终态之后）。
+      clearSessionOutcomeFields(forkedFilePath)
+      persistCreatedOrigin(forkedFilePath, { kind: 'fork', sourceSessionId: srcSessionId })
       // fork 不继承 agent binding（binding 是创建时语义）——防御性清理同名残留 sidecar
       try { unlinkSync(forkedFilePath + '.agent.json') } catch { void 0 }
       // 写 preset 绑定到 forkedFilePath 的 sidecar（设计文档 §4.5）。
@@ -2105,6 +2169,7 @@ export class SessionLifecycle implements ISessionRegistry {
       return await this.registerSession(
         forkedId, client, sessionCwd, label ?? basename(sessionCwd), forkedFilePath,
         parentSessionKey, resolvedEntryId, presetClientOptions.model, undefined, spawnExtensionPaths,
+        undefined, { kind: 'fork', sourceSessionId: srcSessionId },
       )
     } catch (initErr) {
       // L5: registerSession 失败时清理孤儿 fork 文件（已写出但 session 未进 Map）

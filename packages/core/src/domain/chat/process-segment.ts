@@ -69,6 +69,14 @@ export interface ProcessSegmentCounts { // oe-exempt:20261106:framework:chat 域
    * thinking 无失败形态。本字段是段内全量口径：失败块是段正式成员，不做任何可见性剔除。
    */
   failedCount: number
+  /**
+   * 重试恢复计数（auto-retry-aggregate 方案 A）= 段内 retry 成员数（kind==='retry'：已被
+   * pi 恢复机制省略的中间失败 attempt，Message.retryOmitted）。它是已省略的恢复尝试，
+   * 不是失败终态（不计入 failedCount）、不是工具步（不计入 categoryCounts 分类步数）、
+   * 无工具耗时语义（不计入 totalDurationMs）——只作为过程卡卡头徽标（「含 N 次重试」）
+   * 与展开区 retry 行的数据源。
+   */
+  retryCount: number
 }
 
 /**

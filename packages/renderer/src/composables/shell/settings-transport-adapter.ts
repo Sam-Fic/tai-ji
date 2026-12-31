@@ -19,7 +19,7 @@
  */
 import type { SettingsTransport, DiscoverModelsRequest, DiscoverModelsResponse } from '@taiji/core/domain/settings'
 import type { ExtensionInfo, ProviderId } from '@taiji/shared'
-import { config, model, extension, settings, quota, preset, usage, session, plugin } from '@/api'
+import { config, model, extension, settings, quota, preset, usage, plugin } from '@/api'
 
 /**
  * 构造 SettingsTransport 实现：逐方法转发 @/api 门面八元（VITE_MOCK 感知）。
@@ -77,7 +77,6 @@ export function createSettingsTransport(): SettingsTransport {
     getCodemodeEnabled: () => settings.getCodemodeEnabled(),
     getUsageAnalysis: (filter) => usage.getUsageAnalysis(filter),
     clearUsageLedger: () => usage.clearUsageLedger(),
-    getSubagentEngineConfig: () => session.getSubagentEngineConfig(),
     getCachedQuota: (providerId) => quota.getCached(providerId),
     refreshQuota: (providerId) => quota.refreshQuota(providerId),
     listPresets: () => preset.list(),
@@ -124,8 +123,6 @@ export function createSettingsTransport(): SettingsTransport {
     setSmartContextExcludedModels: (models) => settings.setSmartContextExcludedModels(models),
     setSmartContextAutoCompactThresholdRatio: (ratio) => settings.setSmartContextAutoCompactThresholdRatio(ratio),
     setCodemodeEnabled: (enabled) => settings.setCodemodeEnabled(enabled),
-    setSubagentDefaultEngine: (engineId) => session.setSubagentDefaultEngine(engineId),
-    setSubagentEngineDefaultModel: (engineId, modelRef) => session.setSubagentEngineDefaultModel(engineId, modelRef),
     oauthLogin: (providerId) => config.oauthLogin(providerId),
     oauthCancel: (providerId) => config.oauthCancel(providerId),
     oauthLogout: (providerId) => config.oauthLogout(providerId),
@@ -135,6 +132,7 @@ export function createSettingsTransport(): SettingsTransport {
     updatePreset: (p) => preset.update(p),
     removePreset: (presetId) => preset.remove(presetId),
     toggleExtension: (name, enabled) => extension.toggle(name, enabled),
+    toggleExtensionFeature: (name, featureId, enabled) => extension.toggleFeature(name, featureId, enabled),
     installExtension: (source) => extension.install(source),
     uninstallExtension: (name) => extension.uninstall(name),
     installExtensionDir: (path) => extension.installDir(path),

@@ -2,7 +2,7 @@
  * RenameSessionPage 的标题提示词数据常量（与页面分离：内置词表含 emoji 属数据内容
  * 而非 UI 装饰，taste/no-emoji-in-template 只看 SFC 模板——数据常量独立 .ts 承载）。
  *
- * 与 extension 侧 extensions/universal/rename-session/src/llm.ts 的 BUILTIN_TEMPLATES /
+ * 与 extension 侧 extensions/universal/session/src/rename/llm.ts 的 BUILTIN_TEMPLATES /
  * RENAME_SYSTEM_PROMPT / GENERIC_SYSTEM_PROMPT 同值镜像（跨包不 import，extension 改词表
  * 须同步本处——预览文案漂移只影响展示，不影响实际生效内容）。
  */

@@ -352,10 +352,10 @@ describe('ExtensionService', () => {
 
     it('infrastructure builtin 包无视 disabled 强加载', async () => {
       // pi-pending-notifications 是 infrastructure builtin（被依赖的基础包），仍无视 disabled 强加载
-      const pkgDir = join(testSettingsDir, 'npm', 'node_modules', '@zhushanwen', 'pi-pending-notifications')
+      const pkgDir = join(testSettingsDir, 'npm', 'node_modules', '@zhushanwen', 'pi-notify')
       mkdirSync(pkgDir, { recursive: true })
       writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
-        name: '@zhushanwen/pi-pending-notifications',
+        name: '@zhushanwen/pi-notify',
         version: '1.0.0',
         description: 'infra ext',
         keywords: ['pi-package'],
@@ -363,17 +363,17 @@ describe('ExtensionService', () => {
       }), 'utf-8')
       const settingsPath = join(testSettingsDir, 'settings.json')
       const settings = JSON.parse(readFileSync(settingsPath, 'utf-8'))
-      settings.packages = [...(settings.packages || []), 'npm:@zhushanwen/pi-pending-notifications']
+      settings.packages = [...(settings.packages || []), 'npm:@zhushanwen/pi-notify']
       writeFileSync(settingsPath, JSON.stringify(settings), 'utf-8')
 
       // 把 infrastructure 包加入 disabled-packages.json（应当被无视）
       writeFileSync(join(testSettingsDir, 'disabled-packages.json'), JSON.stringify({
-        disabled: ['npm:@zhushanwen/pi-pending-notifications'],
+        disabled: ['npm:@zhushanwen/pi-notify'],
       }), 'utf-8')
 
       const paths = await service.getExtensionPaths()
       // infrastructure 包即使被 disabled 仍出现在路径中（强制加载）
-      expect(paths.some(p => p.includes('@zhushanwen') && p.includes('pi-pending-notifications'))).toBe(true)
+      expect(paths.some(p => p.includes('@zhushanwen') && p.includes('pi-notify'))).toBe(true)
     })
   })
 
@@ -603,7 +603,7 @@ describe('ExtensionService', () => {
 
       // [1] infrastructure builtin（pi-pending-notifications）禁用应抛 infrastructure_cannot_disable
       // （阶段 2 改名：mandatory_cannot_disable → infrastructure_cannot_disable）
-      await expect(service.toggleExtension('@zhushanwen/pi-pending-notifications', false))
+      await expect(service.toggleExtension('@zhushanwen/pi-notify', false))
         .rejects.toThrow(/Infrastructure extension cannot be disabled/)
 
       // [2] feature builtin（pi-goal）禁用应成功（feature 现在可禁）
@@ -1339,22 +1339,19 @@ describe('ExtensionService', () => {
   // ── Phase 4: migrateBuiltinExtensions（清理旧版 mandatory npm install 遗留）──
 
   describe('migrateBuiltinExtensions', () => {
-    /** 9 个 builtin 包名（与 shared/mandatory-extensions.json SSOT 对齐） */
+    /** builtin 包名（与 shared/mandatory-extensions.json SSOT 对齐；W6/W7 合包后的现行包名） */
     const builtinNames = [
-      '@zhushanwen/pi-ask-user',
       '@zhushanwen/pi-goal',
-      '@zhushanwen/pi-todo',
-      '@zhushanwen/pi-pending-notifications',
+      '@zhushanwen/pi-notify',
       '@zhushanwen/pi-subagent-workflow',
-      '@zhushanwen/pi-structured-output',
+      '@zhushanwen/pi-provider',
       '@zhushanwen/pi-permission',
-      '@zhushanwen/pi-scheduler',
-      '@zhushanwen/pi-rename-session',
+      '@zhushanwen/pi-smart-context',
     ]
     /** 一个不属于 builtin 的 user 包（迁移后必须保留） */
     const userPkg = 'npm:user-installed-pkg'
     /** infrastructure 级 builtin（不可禁，disabled 记录属残留，迁移清除） */
-    const infraNames = ['@zhushanwen/pi-pending-notifications', '@zhushanwen/pi-structured-output']
+    const infraNames = ['@zhushanwen/pi-notify', '@zhushanwen/pi-provider']
     /** feature 级 builtin（可禁，disabled 记录是用户合法状态，迁移必须保留，M6a-02） */
     const featureNames = builtinNames.filter(n => !infraNames.includes(n))
 
@@ -1431,7 +1428,7 @@ describe('ExtensionService', () => {
     it('迁移清除 infrastructure builtin 的 disabled 残留（M6a-02）', async () => {
       // 旧 mandatory 机制/手动编辑残留的 infrastructure disabled 记录应被清除
       writeFileSync(join(testSettingsDir, 'disabled-packages.json'), JSON.stringify({
-        disabled: ['npm:@zhushanwen/pi-pending-notifications', 'npm:@zhushanwen/pi-structured-output'],
+        disabled: ['npm:@zhushanwen/pi-notify', 'npm:@zhushanwen/pi-base-tools'],
       }), 'utf-8')
 
       await service.migrateBuiltinExtensions()

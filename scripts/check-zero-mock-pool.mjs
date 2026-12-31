@@ -79,9 +79,7 @@ const REGISTRY_PATH = path.join(ROOT, 'docs', 'testing', 'zero-mock-pool.json')
 const POOL_PKGS = [
   { name: 'subagent-core', scanDirs: ['src'] },
   { name: 'core', scanDirs: ['src'] },
-  { name: 'zcode-subagent-cli', scanDirs: ['src', 'test'] },
   { name: 'shared', scanDirs: ['__tests__', 'src'] },
-  { name: 'subagent-engine-sdk', scanDirs: ['src', 'test'] },
   { name: 'runtime', scanDirs: ['src', 'test', 'scripts'], wired: false },
   { name: 'renderer', scanDirs: ['src'], wired: false },
 ]
@@ -345,7 +343,7 @@ if (process.argv.includes('--update')) {
   writeFileSync(REGISTRY_PATH, JSON.stringify(next, null, 2) + '\n')
   const counts = POOL_PKGS.map((pkg) => `${pkg.name}:${next.packages[pkg.name].length}`).join(' ')
   console.log(`[zero-mock-pool] 登记表已按派生结果重写（${counts}；dynamicExclusions ${dynamicExclusions.length} 条保留）`)
-  console.log('[zero-mock-pool] 提交前必跑：已接线包（当前 subagent-core / core / zcode-subagent-cli / shared / subagent-engine-sdk）各两轮全量（TAIJI_SKIP_REAL_PI=1 pnpm test）全绿 + junit 用例名守恒')
+  console.log('[zero-mock-pool] 提交前必跑：已接线包（当前 subagent-core / core / shared）各两轮全量（TAIJI_SKIP_REAL_PI=1 pnpm test）全绿 + junit 用例名守恒')
   process.exit(0)
 }
 

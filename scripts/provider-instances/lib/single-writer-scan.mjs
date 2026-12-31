@@ -50,7 +50,7 @@ export const PATH_ROLE_REGISTRY = Object.freeze({
   'packages/extension-protocol/src/provider-store-paths.ts': Object.freeze({ role: 'definition' }),
   'packages/runtime/src/services/provider-instances-store.ts': Object.freeze({ role: 'writer' }),
   'packages/runtime/src/index.ts': Object.freeze({ role: 'composition' }),
-  'extensions/universal/provider-live-sync/src/instances-bridge.ts': Object.freeze({ role: 'reader' }),
+  'extensions/universal/provider/src/live-sync/instances-bridge.ts': Object.freeze({ role: 'reader' }),
 })
 
 /** provider-instances.json 的唯一写方类（组合根把路径喂给它的构造器）。 */
@@ -60,7 +60,7 @@ export const WRITER_CLASS_NAME = 'ProviderInstancesStore'
  * extensions/ 下允许引用实例路径的包前缀 = 注册表注入调用点白名单（约束 C-ext-32）的实例桥包
  * （同 .githooks/check_register_allowlist.py 白名单首项）。读侧出现在别的扩展包 = 第二注入点。
  */
-export const EXTENSION_FEED_PACKAGE_PREFIX = 'extensions/universal/provider-live-sync/'
+export const EXTENSION_FEED_PACKAGE_PREFIX = 'extensions/universal/provider/'
 
 /** fs 变更原语（含目录级：建目录 / 删目录 / 改名 / 改权限 / 建链接 / 写句柄）；open / openSync 另按 flag 判。 */
 const FS_MUTATOR_NAMES = new Set([

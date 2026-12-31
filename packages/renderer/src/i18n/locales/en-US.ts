@@ -25,6 +25,7 @@ import archive from './en-US/archive'
 import piSetup from './en-US/piSetup'
 import dirBrowser from './en-US/dirBrowser'
 import remoteMode from './en-US/remoteMode'
+import updatePage from './en-US/updatePage'
 
 export default {
   common,
@@ -65,4 +66,5 @@ export default {
   piSetup,
   dirBrowser,
   remoteMode,
+  updatePage,
 }

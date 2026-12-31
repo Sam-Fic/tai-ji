@@ -45,6 +45,7 @@ interface HostOptions { // oe-exempt:20261221:framework:测试夹具类型（单
   buildSource?: (payload: WorkerPayload) => string;
   workerData?: unknown;
   onMessage?: (host: WorkflowWorkerHost, message: WorkerOutbound, harness: HostHarness) => void;
+  log?: (level: "warn" | "error", message: string, meta?: Record<string, unknown>) => void;
 }
 
 function createHarness(payload: WorkerPayload, options: HostOptions = {}): HostHarness {
@@ -96,6 +97,7 @@ function createHarness(payload: WorkerPayload, options: HostOptions = {}): HostH
     payload,
     ...(options.buildSource !== undefined ? { buildSource: options.buildSource } : {}),
     ...(options.workerData !== undefined ? { workerData: options.workerData } : {}),
+    ...(options.log !== undefined ? { log: options.log } : {}),
     onMessage: (message) => {
       messages.push(message);
       notifyWaiters();
@@ -186,14 +188,17 @@ describe("worker-host：协议帧（phase / log / call / call-result / return）
     expect(logFrame).toEqual({ type: "log", level: "log", message: "working 1" });
 
     const calls = harness.framesOf("call");
-    expect(calls[0]).toEqual({
+    // dispatchChain = 真实 worker 捕获的调用点帧链（脚本相对坐标，真机探针 e2e-align 实证）
+    // ——按字段断言；链的具体数值由 dag/dispatch-frames 单测锚定，此处只锚「存在且非空」。
+    expect(calls[0]).toMatchObject({
       type: "call",
       callId: 1,
       kind: "agent",
       opts: { prompt: "a", name: "n" },
       phase: "collect",
     });
-    expect(calls[1]).toEqual({
+    expect(calls[0]?.dispatchChain?.length ?? 0).toBeGreaterThan(0);
+    expect(calls[1]).toMatchObject({
       type: "call",
       callId: 2,
       kind: "effect",
@@ -201,6 +206,7 @@ describe("worker-host：协议帧（phase / log / call / call-result / return）
       input: { path: "x" },
       phase: "finish",
     });
+    expect(calls[1]?.dispatchChain?.length ?? 0).toBeGreaterThan(0);
 
     const returned = harness.framesOf("return")[0]?.value as { first: StepOutcomeEnvelope; second: StepOutcomeEnvelope };
     expect(returned.first).toEqual(envelopes.get(1));
@@ -361,6 +367,53 @@ describe("worker-host：dispose 契约", () => {
     } finally {
       await harness.host.dispose();
     }
+  });
+});
+
+describe("worker-host：畸形帧字段守卫（dispatchChain 丢弃 + warn）", () => {
+  it("畸形 dispatchChain 整字段丢弃并补 warn 日志；合法 dispatchChain 原值透传；未知字段不透传", async () => {
+    const warns: Array<{ level: string; message: string }> = [];
+    const harness = createHarness(payloadOf("return 1;"), {
+      buildSource: (payload) => `
+        const { parentPort } = require("node:worker_threads");
+        parentPort.on("message", () => {});
+        parentPort.postMessage({
+          type: "call",
+          callId: 1,
+          kind: "agent",
+          opts: { prompt: "p", name: "n" },
+          legacyCausedBy: "not-an-array",
+          dispatchChain: [{ line: 0, column: "x" }],
+        });
+        parentPort.postMessage({
+          type: "call",
+          callId: 2,
+          kind: "effect",
+          name: "git.exec",
+          input: {},
+          dispatchChain: [{ line: 3, column: 17 }, { line: 12, column: 5 }],
+        });
+        parentPort.close();
+      `,
+      log: (level, message) => {
+        warns.push({ level, message });
+      },
+    });
+    harness.host.start();
+    const exit = await harness.exit;
+    expect(exit.exitCode).toBe(0);
+    const calls = harness.framesOf("call");
+    expect(calls).toHaveLength(2);
+    // 畸形字段整字段丢弃（不半放行错位坐标）；未知字段不透传（协议外字面不进帧）
+    expect(calls[0]).not.toHaveProperty("legacyCausedBy");
+    expect(calls[0]).not.toHaveProperty("dispatchChain");
+    // 合法链原值透传（内→外）
+    expect(calls[1]?.dispatchChain).toEqual([
+      { line: 3, column: 17 },
+      { line: 12, column: 5 },
+    ]);
+    // 静默丢弃补 warn
+    expect(warns.filter((w) => w.message.includes("dispatchChain malformed"))).toHaveLength(1);
   });
 });
 

@@ -100,7 +100,7 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 | 包形态 | 选池 | 理由 |
 |--------|------|------|
 | DOM 驻留（happy-dom mount，renderer / ui） | vmThreads + 垫片 setupFile + `NODE_OPTIONS` 堆上限 | 每文件新 Window 隔离语义成立；forks 每文件付整份 env / setup / import |
-| node 纯逻辑（core / shared / subagent-core / zcode-subagent-cli / subagent-engine-sdk） | 零特征共享池（`isolate:false`，登记表 `docs/testing/zero-mock-pool.json`） | 单 realm、无 DOM，模块图复用无 realm 代价；占比门槛与准入见 §3 / §8 |
+| node 纯逻辑（core / shared / subagent-core） | 零特征共享池（`isolate:false`，登记表 `docs/testing/zero-mock-pool.json`） | 单 realm、无 DOM，模块图复用无 realm 代价；占比门槛与准入见 §3 / §8 |
 | 真进程 spawn（runtime 真 pi / 真 bash） | 门控档（`@real-impl` / 集成门控），默认档零 spawn | spawn 成本与等待窗口不是装载成本，池选择无关 |
 
 **已知边界**：
@@ -145,7 +145,7 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 | extension-protocol | threads | 7.58 → 5.24 | −30.9% | 接 |
 | session-delivery | threads | 1.19 → 1.04 | −12.6% | 接 |
 
-缓存失效语义（实测）：缓存键含 vitest config 文件内容——单 config 包（renderer / pi-subagent-cli）编辑 config 即整体失效重付冷价；projects 型包（subagent-core / core / runtime / electron）根 config 编辑不失效。另：`apps/electron/vitest.config.ts`（cwd 兜底挂载点，非 `pnpm test` 入口）未测未接；mobile-renderer 等其余包未做 A/B，触达时按本节口径补测。
+缓存失效语义（实测）：缓存键含 vitest config 文件内容——单 config 包（如 renderer）编辑 config 即整体失效重付冷价；projects 型包（subagent-core / core / runtime / electron）根 config 编辑不失效。另：`apps/electron/vitest.config.ts`（cwd 兜底挂载点，非 `pnpm test` 入口）未测未接；mobile-renderer 等其余包未做 A/B，触达时按本节口径补测。
 
 **回退**：删 `experimental.fsModuleCache`（缓存目录可直接删，无其他状态）。
 

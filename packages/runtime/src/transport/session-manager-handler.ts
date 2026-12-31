@@ -67,9 +67,14 @@ import {
   buildCrossSendDetails,
   crossSessionSourceLabel,
   formatHandlerCatchError,
+  armNotifyClaim,
   formatSendDispatchFailure,
+  isAcceptedSendResult,
   listAndPaginateSessions,
+  rethrowSessionManagerActionError,
   sliceHistoryTailTurns,
+  throwIfDeliveryPersistFailedEnvelope,
+  sendIdempotent, evictSendIdempotencyEntries,
 } from './session-manager-query-helpers.js'
 
 // notify-once 桥接与 settle 读链助手已拆出至 './session-manager-notify-bridge.ts'；
@@ -199,6 +204,12 @@ export class SessionManagerHandler {
       // null = watch 分支已自行收尾（fail-closed / 立即 respond / 挂等 deferred）——
       // watch 的应答键是 watchId 且多数路径晚于本次调用返回，不走常规 respond。
       if (result === null) return
+      // MF-11 marker 兼容裁决：send 成功回包恢复旧形 {queued, willNotify}（外部旧版
+      // session-manager 扩展按旧契约读 queued；bridge 面保持 {messageId, accepted, willNotify}）。
+      if (action === 'send' && isAcceptedSendResult(result)) {
+        this.respond(parentSessionId, requestId, { queued: true, willNotify: result.willNotify === true })
+        return
+      }
       this.respond(parentSessionId, requestId, result)
     } catch (e) {
       this.respond(parentSessionId, requestId, formatHandlerCatchError(e))
@@ -208,6 +219,32 @@ export class SessionManagerHandler {
   /** respond 通过 select value 通道回写 pi（发起方 session） */
   private respond(parentSessionId: string, requestId: string, data: unknown): void {
     this.opts.sendExtensionUiResponse(parentSessionId, requestId, JSON.stringify(data), 'select')
+  }
+
+  /**
+   * Host Bridge `session.*` / `message.manage` 入口（C1 机器 RPC）：与 marker 通道共用
+   * 同一 dispatch（同一业务 handler，不形成两套执行体）。成功返回结构化结果；失败
+   * throw 携 code 错误（MethodRouter 原样透传，不压成 invalid_params）。
+   * watch 例外：应答键是 watchId 且经 select 通道回写，bridge 面登记为 unsupported_capability。
+   */
+  async invokeAction(action: SessionManagerAction, ownerSessionId: string, params: Record<string, unknown>, requestId: string): Promise<unknown> {
+    if (!(SESSION_MANAGER_ACTIONS as readonly string[]).includes(action)) {
+      throw Object.assign(new Error(`unknown session-manager action '${action}'`), { code: 'invalid_params' })
+    }
+    if (action === 'watch') {
+      throw Object.assign(
+        new Error('session.watch responds via the marker select channel only; use the marker channel for watch'),
+        { code: 'unsupported_capability' },
+      )
+    }
+    try {
+      const result = await this.dispatch(action, ownerSessionId, params, requestId)
+      // MF-11：persist 失败信封不入 ok:true value——折为带 code 错误 throw（MethodRouter 透传）。
+      throwIfDeliveryPersistFailedEnvelope(result)
+      return result
+    } catch (e) {
+      rethrowSessionManagerActionError(e)
+    }
   }
 
   /**
@@ -398,7 +435,7 @@ export class SessionManagerHandler {
     // 持久化且防 auto-rename 覆盖；未传 label 则 no-op（见 session-lifecycle persistExplicitLabel）
     // projectId：undefined 时空值检查（persistCreateSidecars）跳过 sidecar 落盘 = 落默认项目。
     // modelOverride：extension 侧已对 ctx.modelRegistry 全等校验（同 agentDir 派生，与子进程
-    // 同目录——见 pi-session-manager src/model-param.ts）；此处只透传，语义 = C-RL-6 最高优先
+    // 同目录——见 pi-session src/manager/model-param.ts）；此处只透传，语义 = C-RL-6 最高优先
     // （agent-managed create 不携 presetId，preset 档不可达），经 buildPresetClientOptions
     // 落 pi spawn --model + readBackCreateState 的生效值播种与 L2 对账探针。
     // 缺省（undefined）= 全局默认模型档，与既有行为逐字节一致。
@@ -538,26 +575,6 @@ export class SessionManagerHandler {
   /** notify-once D2 受理点 arm：notifyId 缺省/畸形 → 不 arm + once 日志；形态合法但同键
    * 重复 → isError 回包（幂等不变量的执行点）。arm 在投递前——投递失败路径（catch 同步
    * disarm）保证失败不留幽灵记录（E7：零通知零 undelivered 计数）。 */
-  private armNotifyClaim(
-    parentSessionId: string,
-    sessionId: string,
-    notifyId: string | undefined,
-  ): { armedNotifyId: string | undefined } | SessionManagerErrorResult {
-    const claims = this.opts.claims
-    if (!isSessionManagerNotifyId(notifyId)) {
-      logNotifyIdAbsence('send')
-    }
-    let armedNotifyId: string | undefined
-    if (isSessionManagerNotifyId(notifyId) && claims) {
-      const armResult = claims.arm({ parentSid: parentSessionId, notifyId, kind: 'claim', sessionId })
-      if (!armResult.ok) {
-        return { error: 'duplicate notifyId — claim already armed for this agent session' }
-      }
-      armedNotifyId = notifyId
-    }
-    return { armedNotifyId }
-  }
-
   /**
    * send 分支（sd-u5：busy 直接拒绝 → 排队投递）。
    *
@@ -572,17 +589,21 @@ export class SessionManagerHandler {
   ): Promise<SessionManagerSendResult | SessionManagerErrorResult> {
     const { sessionId, prompt, notifyId } = params
     const sourceLabel = this.resolveSourceLabel(parentSessionId)
-    const deliveryId = randomUUID()
-    const details = buildCrossSendDetails(parentSessionId, sessionId, deliveryId, sourceLabel)
+    // MF-1-7 幂等键独立键空间：bridge 面注入的 __idempotencyKey（pi 侧每次调用新发）只作
+    // 请求幂等键——同键重入回放首受理结果（不双投）；marker 面无注入键 → 无回放（跨请求
+    // 幂等由 notifyId claim 承担）。messageId/deliveryId 恒为 runtime 生成的裸 uuid
+    //（isMessageId 契约），不作幂等键载体。
+    const replayed = sendIdempotent(this, parentSessionId, sessionId, params)
+    if (replayed !== undefined) return replayed
+    const details = buildCrossSendDetails(parentSessionId, sessionId, randomUUID(), sourceLabel)
     // 存在性门（session-free-interconnect）：内存在册 ‖ 磁盘在册即放行（冷会话经 delivery
     // 的 ensureActive 惰性拉起）；不在册（未知/已删/已归档）统一文案 + re-list hint。
     if (!this.sessionExists(sessionId)) {
       return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
     }
-    const armOutcome = this.armNotifyClaim(parentSessionId, sessionId, notifyId)
+    const armOutcome = armNotifyClaim(this.opts.claims, parentSessionId, sessionId, notifyId, logNotifyIdAbsence)
     if ('error' in armOutcome) return armOutcome
     const armedNotifyId = armOutcome.armedNotifyId
-    const armed = armedNotifyId !== undefined
     try {
       // D1 申报制：agent 通路出站文本不附裸标记（无回执锚点），申报 'acceptance' = 受理
       // 即落地（缺省 'marker' 会让该条目永挂 in-flight，死锁形态复发——接入义务见 ADR-0074）
@@ -602,13 +623,13 @@ export class SessionManagerHandler {
             // notifyId 穿 envelope additive meta（D2）：delivery 内核 onSettled 回执读 meta
             // 完成 armed→injected 受理锚定；parentSid 同携（回执侧无须反查归属）。
             // rejected 回执 → 投递失败路径 disarm。
-            ...(armed ? { meta: { notifyId: armedNotifyId, parentSid: parentSessionId } } : {}),
+            ...(armedNotifyId !== undefined ? { meta: { notifyId: armedNotifyId, parentSid: parentSessionId } } : {}),
           },
           // 显式条目 id = details.deliveryId（回执/重放判重同源）。receiptAnchor 保持
           // 'acceptance'（受理即送达的口径例外锁定）。onFailure 申报已随 v13.1 D9 失败
           // 政策统一移除：首败承诺留队（custom 缺省 retain → queued 边沿重投）+ 显式
           // 上报，重放以会话记录对账接管——不再「失败即出队」无痕消失。
-          { id: deliveryId, receiptAnchor: 'acceptance' },
+          { id: details.deliveryId, receiptAnchor: 'acceptance' },
         )
       // [session-manager-send-sidecar-stale] 受理成功（含排队：queued 同样是新周期受理）
       // → 清上一回合终态 sidecar，对齐 GUI 通路 message-dispatcher.runAcceptance 受理成功
@@ -616,7 +637,7 @@ export class SessionManagerHandler {
       // agent 在子会话 abort/error 终态后继续 send，新回合终态被旧终态的第一终态优先检查
       // 吞掉，重启后侧栏滞留旧终态。失败路径（catch 分支）不清：被拒的提交不开启新周期。
       this.opts.sessionService.clearSessionOutcome(sessionId)
-      return { queued: true, willNotify: armed }
+      return sendIdempotent(this, parentSessionId, sessionId, params, { messageId: details.deliveryId, accepted: true, willNotify: armedNotifyId !== undefined })
     } catch (e) {
       return formatSendDispatchFailure({
         claims: this.opts.claims,
@@ -764,7 +785,8 @@ export class SessionManagerHandler {
     }
     // DR-1：变更中登记在服务层门面（sessionService.delete 内 acquire/finally release）——
     // handler 不再自维护登记（GUI session.delete 同一窗口同一事实源），本处只保留存在性门。
-    await this.opts.sessionService.delete(sessionId)
+    // S-2-1：目标会话终结 → 按其 sessionId 整批淘汰幂等回放表条目（会话已删，旧键永不再命中）。
+    await this.opts.sessionService.delete(sessionId).then(() => evictSendIdempotencyEntries(this, sessionId))
     return { sessionId, deleted: true }
   }
 
@@ -795,7 +817,8 @@ export class SessionManagerHandler {
     }
     // DR-1：变更中登记在归档执行体（archiveService.archive 内 acquire/finally release）——
     // handler 不再自维护登记（GUI session.archive 同一窗口同一事实源）。
-    await archiveService.archive(sessionId)
+    // S-2-1：归档终结 → 按 sessionId 整批淘汰幂等回放表条目（与 handleDelete 同一边沿）。
+    await archiveService.archive(sessionId).then(() => evictSendIdempotencyEntries(this, sessionId))
     return { sessionId, archived: true }
   }
 

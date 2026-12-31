@@ -247,6 +247,20 @@ export function useChatViewDeps(
     renderMemo.clear()
   })
 
+  /** markdown 渲染 env 单源（全量 / 增量两条渲染路径共用）：白名单与基准目录按
+   *  引用/值读取，copyLabel 仅传给渲染模块（每次调用求值 → locale 切换下一帧生效）。
+   *  imageSrcLookup 是图片源同步查询桥（markdown-sanitize img 重写 hook 消费），
+   *  绑定本装配器 session（vid 归一后查 core 缓存表）；env 是每次调用新建对象，
+   *  函数字段不参与增量签名（签名只比较 filePaths/localFiles 引用与
+   *  resourceBaseDir/copyLabel 值）。 */
+  const markdownRenderEnv = () => ({
+    filePaths: filePaths.value,
+    localFiles: localFiles.value,
+    resourceBaseDir: resourceBaseDir.value,
+    copyLabel: t('composable.copyLabel'),
+    imageSrcLookup: (absPath: string) => coreLookupImageSrc(realSidOf(sessionId.value), absPath),
+  })
+
   return {
     // ── 数据获取器（读 chatStore 派生状态）──
     isActive: (sid: string): boolean => chat.isActive(sid),
@@ -256,6 +270,9 @@ export function useChatViewDeps(
     // [D3] pendingSend 派生视图桥接：UserBubble submitEdit 双发锁（「正在提交」最贴近的既有信号
     // ——send/editAndResend 提交前置位、message_start 清；语义窄于 isActive）
     isPendingSend: (sid: string): boolean => chat.isPendingSend(sid),
+    // [auto-retry-aggregate 方案 A] 自动重试中桥接：过程卡卡头 warn「重试中」胶囊数据源，
+    // 与底部 RetryIndicator 同一 retryStates 事实源（chat store getRetryState 单键读口）。
+    isRetrying: (sid: string): boolean => sid !== '' && chat.getRetryState(sid) !== undefined,
     // D4 双通道：ui MarkdownRenderer ④路相对链接点击的 props 缺省 fallback（与上方
     // resourceBaseDir env 装配共用 sessionCwdOf 单一实现；override 存在时 env 与 deps
     // 字段取值不同是有意的——override 只覆盖 env 通道，deps 恒按 id 查 session cwd）
@@ -369,24 +386,14 @@ export function useChatViewDeps(
     loadFileCandidates: (sid: string): Promise<FileNode[]> => loadFileCandidates(sid),
 
     // ── 渲染桥接 ──
-    /** 渲染 markdown 为 segments（含 shiki 高亮 + 路径/basename 链接化 + img 相对 src 重写，
-     *  白名单与 resourceBaseDir 由上方 computed/watch 维护）。
+    /** 渲染 markdown 为 segments（含 shiki 高亮 + 路径/basename 链接化 + img 相对 src 重写；
+     *  白名单与 resourceBaseDir 由上方 computed/watch 维护；env 字段集合见 markdownRenderEnv。
      *  copyLabel 注入：ui 渲染模块不依赖壳 i18n 单例（D10 i18n 解耦），复制按钮 title 文案
      *  每次调用求值传入（locale 切换下一帧生效；迁移前由渲染模块 bake 的 t('composable.copyLabel')
      *  逐字等价——文案等价由 ui markdown.test.ts C1/C2 断言检查）。 */
     renderMarkdown: (source: string, sid?: string) => {
       void sid // sid 仅作 sessionId 派生提示，实际白名单/基准目录由 watch(sessionId) 统一刷新（单 session 壳）
-      return renderMarkdownSegments(source, {
-        filePaths: filePaths.value,
-        localFiles: localFiles.value,
-        resourceBaseDir: resourceBaseDir.value,
-        copyLabel: t('composable.copyLabel'),
-        // [remote-host-parity E15] 图片源同步查询桥（markdown-sanitize img 重写 hook 消费）：
-        // 绑定本装配器 session（vid 归一后查 core 缓存表）；env 函数引用每次重建（env 是
-        // 每次调用新建对象，无引用稳定性约束——增量签名只比较 filePaths/localFiles 引用与
-        // resourceBaseDir/copyLabel 值，函数字段不参与签名）
-        imageSrcLookup: (absPath: string) => coreLookupImageSrc(realSidOf(sessionId.value), absPath),
-      })
+      return renderMarkdownSegments(source, markdownRenderEnv())
     },
     /** D-5 增量渲染（W22 协议 / W23 消费）：前缀段引用恒等缓存 + tail 段每帧重建 + streaming-fence
      *  占位。cache 为 opaque 句柄（ui 组件 per-instance 持有）：首次 null 由本桥接创建，随返回值
@@ -415,14 +422,7 @@ export function useChatViewDeps(
       const result = await renderIncremental(
         source,
         c,
-        {
-          filePaths: filePaths.value,
-          localFiles: localFiles.value,
-          resourceBaseDir: resourceBaseDir.value,
-          copyLabel: t('composable.copyLabel'),
-          // [remote-host-parity E15] 与全量路径同款图片源同步查询桥（增量轴 env 同构）
-          imageSrcLookup: (absPath: string) => coreLookupImageSrc(realSidOf(sessionId.value), absPath),
-        },
+        markdownRenderEnv(),
         opts,
       )
       if (memoKey !== null && !result.cancelled) {

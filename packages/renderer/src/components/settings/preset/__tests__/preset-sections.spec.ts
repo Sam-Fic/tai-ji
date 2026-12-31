@@ -45,7 +45,7 @@ const BUILTIN: PiLaunchPreset = {
   order: 0,
   toolMode: 'all',
   extensionMode: 'allowlist',
-  allowedExtensions: ['pi-goal', 'pi-todo', 'pi-subagents'],
+  allowedExtensions: ['pi-goal', 'pi-session', 'pi-subagent-workflow'],
 }
 
 /** 自定义预设 fixture：默认展开（TC2）+ 可编辑（TC5）+ 可删除（TC7）。 */

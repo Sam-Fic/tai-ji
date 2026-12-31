@@ -514,7 +514,7 @@ const WORKFLOWS_UNDECLARED_ALLOWED = new Map([
   [
     'review-fix-loop-utils.cjs',
     new Set([
-      // 调度池常量/阈值：仅 check-rfl-parity.mjs（纯 JS require 对账）与 workflow 主脚本
+      // 调度池常量/阈值：供 workflow 主脚本与纯 JS 对账消费
       // 运行时消费，无 TS 类型消费面——d.cts 政策下无声明义务
       'SLOW_POOL',
       'FAST_POOL',

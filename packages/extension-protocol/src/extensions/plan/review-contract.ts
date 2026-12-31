@@ -10,7 +10,7 @@
  * - `unknown-decision`（对象合法但 decision 不在值域）：版本错配信号（R2），消费方
  *   额外 logger.warn 留痕；出口与文案与 malformed 同款——bad-response 报错提示重挂。
  *   裁决与重审触发（候选替代 = 恢复独立 version-mismatch 不重挂出口）登记于消费方
- *   extensions/universal/plan/src/tool.ts「条目 7 降级」注释段。
+ *   extensions/universal/goal/src/plan/tool.ts「条目 7 降级」注释段。
  * - `malformed`（非对象 / 缺 decision / 形状不合法）：垃圾数据（E5 判据），bad-response
  *   报错提示重挂。
  *

@@ -49,10 +49,10 @@ const CANNED_REPLY = "好的，我来处理这个请求。（mock 模拟回复�
  *  压向 min-content 的形态），供 e2e/markdown-table-layout.spec.ts 的列宽地板回归检查取数。
  *  哨兵词取 ASCII 形态，避免自然语言误触发（同 emitUiRequest 的 'ui-select' 哨兵纪律）。 */
 const TABLE_REPLY = [
-  "| 维度 | pi | zcode | 风险 |",
+  "| 维度 | pi | codex | 风险 |",
   "| --- | --- | --- | --- |",
   "| 报告目录 | `~/.review-fix-loop/<repo-slug>/<runId>/`（含时间戳） | `.tmp/review-fix-loop/rfl-<short-HEAD>/` | 同 HEAD 二次发起复用同目录、产物覆盖写——两次独立 run 的报告互覆，失去事后对账能力 |",
-  "| 参数面 | `reviewPrompt` / `fixPrompt` / `fixAgent` / `recheckAfterFix` / `convergeNewIssues` / `fallbackScan` / `batchNames` / `aggregatorModel` | 全无 | zcode 定制能力弱 |",
+  "| 参数面 | `reviewPrompt` / `fixPrompt` / `fixAgent` / `recheckAfterFix` / `convergeNewIssues` / `fallbackScan` / `batchNames` / `aggregatorModel` | 全无 | codex 定制能力弱 |",
 ].join("\n");
 
 /** 'md-table' 哨兵词判定（大小写不敏感，容许 md_table / md table 分隔变体） */

@@ -29,7 +29,7 @@ pi 宿主层（`ExtensionAPI` / `ExtensionContext`）**不提供 logger 接口**
 
 ### 关键约束
 
-1. **禁止裸 `console.*` 与 `process.stderr.write` 单通道日志**——raw stderr 在 TUI 下污染 input 区，且 pi 不捕获 extension stderr（落盘语义见「问题背景」），日志一律走 `@zhushanwen/pi-extension-logger`。仅两种形态允许 stderr 直出：logger 自身故障的终极兜底（`system-prompt/src/index.ts` 先例）；terminal 态日志的「stderr 直出 + appendEntry 持久化」双通道（`structured-output/src/loop-gate.ts` `writeTerminatedLog` 先例——持久化由 appendEntry 承担，stderr 只为 taiji tee 即时可见）。存量 stderr 单通道未迁移点：`cache-probe/src/index.ts`、`ext-guards` stale-ctx 降级（`src/index.ts`）——新增代码不得仿写，待后续收敛
+1. **禁止裸 `console.*` 与 `process.stderr.write` 单通道日志**——raw stderr 在 TUI 下污染 input 区，且 pi 不捕获 extension stderr（落盘语义见「问题背景」），日志一律走 `@zhushanwen/pi-ext-kit/logger`。仅两种形态允许 stderr 直出：logger 自身故障的终极兜底（`system-prompt/src/index.ts` 先例）；terminal 态日志的「stderr 直出 + appendEntry 持久化」双通道（`structured-output/src/loop-gate.ts` `writeTerminatedLog` 先例——持久化由 appendEntry 承担，stderr 只为 taiji tee 即时可见）。存量 stderr 单通道未迁移点：`scripts/perf-probes/cache-probe/src/index.ts`、`ext-kit` stale-ctx 降级（`extensions/shared/ext-kit/src/guards/index.ts`）——新增代码不得仿写，待后续收敛
 2. **`notify` 只给用户操作反馈**——诊断信息不用 notify（会刷屏），走 `logger.warn`/`error`；低频生命周期观测走 `logger.info`
 3. **tool error 不需要额外 notify**——pi 原生 tool result 已在对话流里显示给用户和 AI，再 notify 是冗余
 4. **hook block reason 不走 logger**——直接 `return { block: true, reason }`，pi 自动作为 tool error 回灌 AI
@@ -42,14 +42,14 @@ pi 的 `session-manager.js` 明确注释（`sessionEntryToContextMessages`）：
 
 custom entry 只持久化到 session.jsonl，**不被序列化进 LLM 的 conversation messages**。这使其成为「事后排查」的理想通道——不消耗 token，用户运行时不直接看到，重开 session 后可从 JSONL 复盘。
 
-## `@zhushanwen/pi-extension-logger` 用法
+## `@zhushanwen/pi-ext-kit/logger` 用法
 
-共享 logger 包：`extensions/shared/extension-logger/`。
+共享 logger 包：`extensions/shared/ext-kit/src/logger/`（`@zhushanwen/pi-ext-kit/logger` 子路径）。
 
 ### 基本用法（extension 初始化层）
 
 ```ts
-import { createLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { createLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
 export default function myExtension(pi: ExtensionAPI): void {
   // 1. 最早期注入 pi handle（让全局 logger 都能走 appendEntry）
@@ -75,7 +75,7 @@ export default function myExtension(pi: ExtensionAPI): void {
 深层代码（worker、orchestration engine、best-effort helper）用 `getLogger` 拿全局 singleton，无需逐层透传 pi：
 
 ```ts
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("subagents");
 
@@ -132,7 +132,7 @@ pi.registerCommand("my-cmd", async (_args, ctx) => {
 
 ### session-delivery / delivery-port 的 warn 出口（确认式送达可观测性）
 
-`@zhushanwen/session-delivery` 内核的投递失败警告默认 `console.warn`（stderr tee 不到日志盘、排查无痕）——接入方必须参数化接到 extensionLogger（先例：subagent-workflow notifier 的 `warn: (msg, err) => notifyLogger.warn(msg, err)`，pi-boundary-reliability U4 对接点）。delivery-port 的投递计数两桶（`settleRejected` / `recoveryReplays`——`watchdogReplays` 已随看门狗退役，分桶定义在 `extensions/shared/delivery-port/src/delivery-port.ts`）增量同样经 `host.logger`（extensionLogger）落盘（`delivery-port bucket [<bucket>]`）——排查「结果语义通知没送到」（C-ext-19 port 通道）先 grep 这两类 warn。
+`@zhushanwen/session-delivery` 内核的投递失败警告默认 `console.warn`（stderr tee 不到日志盘、排查无痕）——接入方必须参数化接到 extensionLogger（先例：subagent-workflow notifier 的 `warn: (msg, err) => notifyLogger.warn(msg, err)`，pi-boundary-reliability U4 对接点）。delivery-port 的投递计数两桶（`settleRejected` / `recoveryReplays`——`watchdogReplays` 已随看门狗退役，分桶定义在 `extensions/universal/notify/src/delivery-port/delivery-port.ts`）增量同样经 `host.logger`（extensionLogger）落盘（`delivery-port bucket [<bucket>]`）——排查「结果语义通知没送到」（C-ext-19 port 通道）先 grep 这两类 warn。
 
 ## 迁移指南（从裸 console 收敛）
 

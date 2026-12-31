@@ -190,7 +190,7 @@
       "id": "C-pi-09",
       "summary": "系统提示词替换走 --system-prompt CLI（仅新会话），追加走 extension before_agent_start hook（每轮热生效）；禁 hook 内整段替换",
       "scope": [
-        "extensions/taiji/system-prompt/**",
+        "extensions/taiji/host-bridge/src/system-prompt/**",
         "packages/runtime/src/**"
       ],
       "authority": [
@@ -1482,7 +1482,7 @@
     },
     {
       "id": "C-proc-09",
-      "summary": "runtime 子进程 env 出站契约：进程创建点的子 env 必须经 buildOutboundChildEnv 构建（deny 清单当前 3 项：TAIJI_AGENT_PACKAGED / TAIJI_RUNTIME_TOKEN / TAIJI_ENGINE_RAW_MIRROR，成员由测试锁定；raw mirror 只剥 task pi 侧，引擎进程自身合法读取）；与 ENV_WHITELIST_PREFIXES 入站准入正交共存——入站白名单管「外部环境哪些准许进来」，出站契约管「自身变量哪些允许跟随 spawn 出去」（设计文档 §3.5 D2）；B2 main→runtime 产品内部边界走 composeChildEnvBase 基座、不出 deny 兜底，deny 由下游对外边界承担",
+      "summary": "runtime 子进程 env 出站契约：进程创建点的子 env 必须经 buildOutboundChildEnv 构建（deny 清单当前 3 项：TAIJI_AGENT_PACKAGED / TAIJI_RUNTIME_TOKEN / TAIJI_RUNTIME_ID，成员由测试锁定）；与 ENV_WHITELIST_PREFIXES 入站准入正交共存——入站白名单管「外部环境哪些准许进来」，出站契约管「自身变量哪些允许跟随 spawn 出去」（设计文档 §3.5 D2）；B2 main→runtime 产品内部边界走 composeChildEnvBase 基座、不出 deny 兜底，deny 由下游对外边界承担",
       "scope": [
         "packages/shared/src/spawn-env-contract.ts",
         "packages/runtime/src/infra/spawn-env.ts",
@@ -1492,7 +1492,6 @@
         "packages/runtime/src/infra/shell-runner.ts",
         "packages/runtime/src/infra/git-executor.ts",
         "packages/runtime/src/services/terminal/terminal-service.ts",
-        "packages/runtime/src/infra/subagent-control/control-server.ts",
         "packages/runtime/src/services/plugin-service/plugin-host-process.ts"
       ],
       "authority": [
@@ -1527,135 +1526,6 @@
         {
           "type": "machine",
           "hook": "check-doc-symbol-drift.mjs"
-        }
-      ]
-    },
-    {
-      "id": "C-ext-13",
-      "summary": "subagent 引擎抽象依赖方向单向：上层→中立类型/EnginePort，adapter→公共降级层；runtime 永不 import adapter 运行时件（launcher/preparer/parser 与 EnginePort 实例），例外仅无状态 reader 模块与中立制品（record+运行日志）",
-      "scope": [
-        "extensions/universal/subagent-workflow/**",
-        "packages/runtime/**"
-      ],
-      "authority": [
-        "architecture/subagent-engine-protocolization.md#31-目标架构"
-      ],
-      "dimensions": [
-        "arch-boundary"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-arch-boundary"
-        }
-      ]
-    },
-    {
-      "id": "C-ext-14",
-      "summary": "schema 校验 native/emulated 硬分流：capabilities.schemaEnforcement=native 的引擎保持原生链路（pi env 注入为唯一权威），禁止 import schema-emulation 二次校验；ajv 只许出现在 emulated 路径（structured-output 方案 A 历史教训）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/execution/engine/**"
-      ],
-      "authority": [
-        "architecture/subagent-engine-protocolization.md#351-d7-引擎-sdk-包新增解决三处互斥"
-      ],
-      "dimensions": [
-        "business-logic",
-        "arch-boundary"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-business-logic"
-        }
-      ]
-    },
-    {
-      "id": "C-ext-15",
-      "summary": "引擎数据目录布局（<dataDir>/engines/<engineId>/<分组 key>/）须经 engine/paths.ts 同源推导（SDK paths SSOT）；[引擎运行日志退役] 原运行日志路径推导已删，池时代分组 key 'shared'（SDK SHARED_POOL_KEY）仅用于 zcode read 旧相对 dbPath 锚定兼容；extension 写侧与 runtime 校验侧禁自拼字符串；record.engine 缺省按 pi 推算（存量 record 零迁移）",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/execution/engine/**",
-        "packages/runtime/src/services/session/**"
-      ],
-      "authority": [
-        "../packages/subagent-engine-sdk/src/paths.ts",
-        "architecture/subagent-engine-protocolization.md#351-d7-引擎-sdk-包新增解决三处互斥"
-      ],
-      "dimensions": [
-        "arch-boundary",
-        "data-governance"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-arch-boundary"
-        }
-      ]
-    },
-    {
-      "id": "C-ext-16",
-      "summary": "chat 域缺省引擎路径字节级守护：pi 缺省路由下 record.engine 恒 undefined（entry 序列化不增键），显式 engine:'pi' 亦剥离；引擎归属缺省映射只发生在读侧/渲染侧（D5）；兜底路径（engineFallback）是唯一允许 entry 增 engine 系字段的 pi 形态",
-      "scope": [
-        "extensions/universal/subagent-workflow/src/execution/subagent-service.ts",
-        "extensions/universal/subagent-workflow/src/execution/__tests__/chat-engine-routing.test.ts"
-      ],
-      "authority": [
-        "../packages/subagent-core/src/execution/engine/routing.ts"
-      ],
-      "dimensions": [
-        "compatibility",
-        "data-governance"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-arch-boundary"
-        }
-      ]
-    },
-    {
-      "id": "C-ext-17",
-      "summary": "非 pi 引擎分支终止链三路径全覆盖：spawn 子进程注册 session-runner spawnedChildren 记账（shutdown 收割兜底）、record AbortController 的 signal wire 到 RunContext.signal（用户 cancel 经 kill-chain 两级）、会话级联挂 dispose() 既有编排（abortRunningControllers → markAllSpawnedChildrenDead）——不留孤儿进程",
-      "scope": [
-        "packages/subagent-core/src/execution/subagent-service.ts",
-        "packages/subagent-core/src/execution/engine/host/spawned-children.ts",
-        "packages/subagent-core/src/execution/engine/port.ts"
-      ],
-      "authority": [
-        "../packages/subagent-core/src/execution/engine/routing.ts"
-      ],
-      "dimensions": [
-        "lifecycle",
-        "process-safety"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-business-logic"
-        }
-      ]
-    },
-    {
-      "id": "C-ext-18",
-      "summary": "引擎 icon 资产纪律：品牌 icon 复制入仓 packages/renderer/src/assets/icons/engine/（禁外部路径引用/symlink）、统一 currentColor 单色（禁硬编码品牌色）、引擎→icon 映射只经 ENGINE_ICON_REGISTRY 单点扩展（新引擎加一行，未知 id 防御回中性圆点）",
-      "scope": [
-        "packages/renderer/src/assets/icons/engine/**",
-        "packages/renderer/src/constants/engine-icons.ts",
-        "packages/renderer/src/components/panel/tray/TrayNativePanel.vue",
-        "packages/renderer/src/composables/panel/useSubagentTabData.ts",
-        "packages/renderer/src/components/panel/SubagentTab.vue"
-      ],
-      "authority": [
-        "../packages/subagent-core/src/execution/engine/routing.ts"
-      ],
-      "dimensions": [
-        "ui-consistency",
-        "extensibility"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-electron-build"
         }
       ]
     },
@@ -1734,8 +1604,31 @@
       ]
     },
     {
+      "id": "C-ext-17",
+      "summary": "pi 子进程终止链不留孤儿进程：task pi 由 pi 宿主进程内的 runner spawn 并纳入 active-children/spawned-children 记账，取消经 AbortSignal 与 kill-chain 终止 task pi 进程 pid（宿主退出靠 stdin EOF 自退；task pi 自行拉起的 detached 孙代不在终止链内），宿主/session 退出与 dispose 级联收割全部活跃子进程——单引擎 pi 下终止语义不得因多引擎层删除而退化",
+      "scope": [
+        "packages/subagent-core/src/execution/pi/runner/active-children.ts",
+        "packages/subagent-core/src/execution/pi/process/kill-chain.ts",
+        "packages/subagent-core/src/execution/pi/runner/spawn-runner.ts",
+        "packages/subagent-core/src/execution/subagent-service.ts"
+      ],
+      "authority": [
+        "../packages/subagent-core/src/execution/pi/process/kill-chain.ts"
+      ],
+      "dimensions": [
+        "lifecycle",
+        "process-safety"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-business-logic"
+        }
+      ]
+    },
+    {
       "id": "C-ext-19",
-      "summary": "结果语义通知必须走确认式送达（extensions/shared/delivery-port 的 port.deliver——受理前投递日志落 session entry + 幂等键 + details-id 送达凭据 + session_start 差集重放，at-least-once），禁止新建依赖 pi 内存队列（steer/nextTurn/followUp）的 at-most-once 通道；交互式注入仅限非结果语义。scheduler 到期触发注入已改判（2026-09-14 用户裁决，权威源 scheduler-steer-direct-dispatch.md 裁决记录）：投递模型被 steer 直投 + 受理即记账重构，scheduler 触发按「提醒语义非结果语义」处置，at-least-once 降级为受理后 at-most-once 属设计已接受代价（busy 打断/abort 丢轮/无合批三代价四要素登记于该设计 §5），pi-boundary-reliability 附录 B 的 scheduler 账本化迁移待办随之逐条处理完毕（2026-09-15）。生效口径：新代码即禁、存量经白名单逐文件定性与 g4-allow 行级豁免；G4（check_subagent_channels.py）按方案 B 实装（port 为唯一合法 custom 注入点）：规则 1 扫描 extensions/ 全部 .ts、deliverAs 词表含 followUp、白名单 11 条逐文件定性（shared/delivery-port 等）；deliverAs 变量传参形态不在检查射程（goal/plan 等经参数传递的注入由端口迁移波次收敛）。scheduler 改判（提醒语义）保持——结果语义义务仅当其未来承载结果语义通知时重新评估",
+      "summary": "结果语义通知必须走确认式送达（extensions/universal/notify/src/delivery-port 的 port.deliver——受理前投递日志落 session entry + 幂等键 + details-id 送达凭据 + session_start 差集重放，at-least-once），禁止新建依赖 pi 内存队列（steer/nextTurn/followUp）的 at-most-once 通道；交互式注入仅限非结果语义。scheduler 到期触发注入已改判（2026-09-14 用户裁决，权威源 scheduler-steer-direct-dispatch.md 裁决记录）：投递模型被 steer 直投 + 受理即记账重构，scheduler 触发按「提醒语义非结果语义」处置，at-least-once 降级为受理后 at-most-once 属设计已接受代价（busy 打断/abort 丢轮/无合批三代价四要素登记于该设计 §5），pi-boundary-reliability 附录 B 的 scheduler 账本化迁移待办随之逐条处理完毕（2026-09-15）。生效口径：新代码即禁、存量经白名单逐文件定性与 g4-allow 行级豁免；G4（check_subagent_channels.py）按方案 B 实装（port 为唯一合法 custom 注入点）：规则 1 扫描 extensions/ 全部 .ts、deliverAs 词表含 followUp、白名单 11 条逐文件定性（shared/delivery-port 等）；deliverAs 变量传参形态不在检查射程（goal/plan 等经参数传递的注入由端口迁移波次收敛）。scheduler 改判（提醒语义）保持——结果语义义务仅当其未来承载结果语义通知时重新评估",
       "scope": [
         "extensions/**",
         "packages/session-delivery/**"
@@ -1752,27 +1645,6 @@
         {
           "type": "machine",
           "hook": "check_subagent_channels.py"
-        }
-      ]
-    },
-    {
-      "id": "C-ext-20",
-      "summary": "zcode 引擎单一 app-server 形态（2026-09 用户拍板）：禁 CLI spawn 链回归（zcode --json 单轮与 probe 冒烟/protocol-drift 降级已删，漂移直接报错）；共享宿主 HOME 不动（禁 HOME 池化回归，spawn env 不覆写 HOME，db/plugins/MCP 继承宿主 HOME）；会话库隔离（spawn env 覆写 ZCODE_SESSION_DB_PATH 并清空别名键 ZCODE_SESSION_DB，会话落独立库 <engineDataDir>/engines/zcode/session-db/db.sqlite，不进 ZCode GUI 侧边栏、不落 engines/zcode/shared/ 池目录；poolKey 协议范围已随池抽象降级整体退役，运行日志固定分组 'shared'，磁盘布局不变）；handle.dbPath 与两条读取链（session-view-service ①级 + EnginePort.read）一律按 zcodeDbPathAllowlist(dataDir) 白名单集合成员判定放行（隔离库 + 宿主库存量兼容锚点），禁止还原为宿主路径单值比较",
-      "scope": [
-        "packages/zcode-subagent-cli/**",
-        "packages/runtime/src/services/session/**"
-      ],
-      "authority": [
-        "architecture/zcode-session-db-isolation.md",
-        "architecture/zcode-engine-appserver-resident.md",
-        "../AGENTS.md"
-      ],
-      "dimensions": [
-        "arch-boundary"
-      ],
-      "enforcement": [
-        {
-          "type": "none"
         }
       ]
     },
@@ -1805,7 +1677,7 @@
         "extensions/universal/subagent-workflow/**"
       ],
       "authority": [
-        "../packages/pi-subagent-cli/src/spawn-runner.ts"
+        "../packages/subagent-core/src/execution/pi/runner/spawn-runner.ts"
       ],
       "dimensions": [
         "data-governance"
@@ -1935,7 +1807,7 @@
     },
     {
       "id": "C-proc-11",
-      "summary": "npm 发布范围一致性：dist 发布包 files 白名单 ↔ 构建产出双向对齐——files 条目须磁盘存在且非空（幽灵条目拦截，npm pack 对幽灵条目静默跳过）、包内顶层 dist* 产物目录须被 files 覆盖（漏声明方向反向覆盖），由 check-publish-surface.mjs 在发布门（release workflow publish 前）与 CI PR invariants 双点强制（刻意不挂 pre-commit：dist 产物被 gitignore，干净 checkout 必红）；新增产物档须同批挂 workflow 构建步骤 + files 白名单条目 + 检查覆盖（三者缺一不可）；自包含档命名约定 dist.bundle 且须内联全部运行时依赖（静态 require 探针，裸名外部说明符红）；非发布用途构建目录禁用 dist 前缀（否则反向覆盖检查误红，改名即可）；非 workspace 包机制上不经 changeset 发布线（changesets 按 workspace 发现包），防手滑 npm publish 一律 private:true",
+      "summary": "npm 发布范围一致性：dist 发布包 files 白名单 ↔ 构建产出双向对齐——files 条目须磁盘存在且非空（幽灵条目拦截，npm pack 对幽灵条目静默跳过）、包内顶层 dist* 产物目录须被 files 覆盖（漏声明方向反向覆盖），由 check-publish-surface.mjs 在发布门（release workflow publish 前）与 CI PR invariants 双点强制（刻意不挂 pre-commit：dist 产物被 gitignore，干净 checkout 必红）；新增产物档须同批挂 workflow 构建步骤 + files 白名单条目 + 检查覆盖（三者缺一不可）；自包含档命名约定 dist.bundle 且须内联全部运行时依赖（静态 require 探针，裸名外部说明符红）；非发布用途构建目录禁用 dist 前缀（否则反向覆盖检查误红，改名即可）；非 workspace 包机制上不经 changeset 发布线（changesets 按 workspace 发现包），防手滑 npm publish 一律 private:true；publishConfig 指针（main/types/exports）须命中非空产物文件",
       "scope": [
         "packages/**",
         ".github/workflows/release-npm.yml",
@@ -1980,35 +1852,6 @@
       ]
     },
     {
-      "id": "C-proc-12",
-      "summary": "引擎协议边界：引擎子进程 env 由 SDK buildEngineChildEnv 三层契约统一构建（L0 基础设施注入 / L1 deny+显式剥除 / L2 manifest 前缀放行，次序写死先过滤后注入；L0∩L1=∅ 由测试断言）、任务子进程 spawn 必经 SDK spawnEngineChild（detached:false 硬编码、子进程 stdin 恒自有 pipe 不继承引擎 fd）、引擎侧自灭以 stdio EOF 为主判据（未 ack 反向请求 30s 计时为辅，已 ack 的 askUser/executeAndAwait 排除）；ENGINE_ENV_PREFIXES/ENGINE_ENV_DENY_LIST 以 shared constants.ts 为 SSOT、SDK env.ts 镜像逐项相等；检查 SCAN_ROOTS 覆盖 SDK、两引擎 CLI 包与 packages/subagent-core/src（W11 收尾批落地；迁移期临时豁免已清零，现存 6 条 core 侧永久类豁免——pid-file/reaper/pi-engine/session-runner×2/worker-host 的只读探测/kill/Worker 场景，EXEMPT_CALLSITES 逐条附理由）",
-      "scope": [
-        "packages/subagent-engine-sdk/src/**",
-        "packages/zcode-subagent-cli/**",
-        "packages/pi-subagent-cli/**",
-        "packages/shared/src/constants.ts",
-        ".githooks/check_spawn_env_boundary.py",
-        ".githooks/check_env_whitelist_sync.py"
-      ],
-      "authority": [
-        "../packages/subagent-engine-sdk/src/env.ts",
-        "../docs/architecture/env-propagation-boundary.md"
-      ],
-      "dimensions": [
-        "arch-boundary"
-      ],
-      "enforcement": [
-        {
-          "type": "machine",
-          "hook": "check_spawn_env_boundary.py"
-        },
-        {
-          "type": "machine",
-          "hook": "check_env_whitelist_sync.py"
-        }
-      ]
-    },
-    {
       "id": "C-pi-15",
       "summary": "mutation 类 RPC reply 强制含生效值字段（XxxMutationReply 命名约定）：shared 协议类型层编译期必需 + runtime 契约测试（mutation-reply-contract.test.ts）枚举全部 mutation RPC 逐一断言，新增 mutation 不入清单即红。乐观/回执裁决标准：后端可变换请求值的 mutation（pi 钳制/pattern 换模）禁乐观写、回执生效值唯一写 store 路径；后端原样存储的 mutation（preset CRUD 等 runtime 自有数据）允许乐观写 + reply 权威覆盖 + 失败回滚——C-pi-13 人肉纪律的机器化（裁决标准与新 mutation 接入检查单见 ADR-0065）",
       "scope": [
@@ -2022,30 +1865,6 @@
         "adr/decisions.md#ADR-0065"
       ],
       "dimensions": [
-        "business-logic"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-business-logic"
-        }
-      ]
-    },
-    {
-      "id": "C-pi-16",
-      "summary": "引擎任务子进程生命周期上报契约（引擎协议 v1.x 反向通道）：任务子进程 spawn 时上报 host/childSpawned、退出/被杀/崩溃时上报 host/childStateChanged，payload {pid, subagentId, state: running|exited, killed 必含（类型层 required）, exitCode?, signal?}。宿主双依赖：①core 镜像 recordStateChanged（置死镜像项——hasLiveProcessHandle/isResumable/收割判据源）②SR-4 dialog 取消（notifyChildProcessExited 摘除该 pid 挂起 dialog，否则占串行位至 30min 队列超时）。缺失后果 = 镜像活态残留（单写者判据失真）+ dialog 假占位。引擎自身崩溃前的末次上报为尽力而为（已由宿主崩溃分诊兜底）",
-      "scope": [
-        "packages/subagent-engine-sdk/src/protocol/**",
-        "packages/pi-subagent-cli/src/**",
-        "packages/subagent-core/src/execution/engine/client/mirror.ts",
-        "packages/subagent-core/src/execution/ui/dialog-queue.ts"
-      ],
-      "authority": [
-        "../docs/architecture/subagent-engine-protocolization.md",
-        "../docs/architecture/subagent-chat-run-unification.md"
-      ],
-      "dimensions": [
-        "arch-boundary",
         "business-logic"
       ],
       "enforcement": [
@@ -2080,13 +1899,11 @@
     },
     {
       "id": "C-proc-13",
-      "summary": "引擎协议 v1.x 续聊语义与轮次活性权威（2026-09-11 随 H1 chat 域统一进 run 域逐段改写）：①协议范围——chat 域独立协议范围已退役：第 9 反向通道 host/roundLifecycle 通道族与 interact 控制范围方法整族删除（反向通道现为 5 条——host/poolResolved、host/permission 与 host/handleReady 后续亦退役、正向方法 9 个，方法/通道全集有测试断言）；续聊轮统一为「新 run + resume 锚点」——RunParams.resume{subagentId, resume:ResumeAnchor} 为唯一会话形态键（原 chat 键经双键过渡后随 U6 读写两端同批退役，不存在「写新读旧」窗口），pi 以 --session 续写原 session 文件承载上下文；每轮续聊一次进程冷启（spawn+重放）为已接受代价，无进程保活；manifest conversation 位保留、语义收窄为 resume 能力位（fork 门控 OR 借位照常、conversation:true 派发同步拒分支已随 modeless 波 5 派发参数删除退役——unsupported 引擎 start 从即拒放宽为放行 + message 续聊拒（chat-turns 引擎轴），mismatch/discovery/stub 不动；SP-5 one-shot→chatMode 升级双写点——进程内热升级与跨重启 revive 冷升级——均前置该 gate，unsupported 引擎拒绝升级并指引 fork/重派）；协议演进按演进政策三条执行（ADR-0071）：增量以可选载荷向后兼容、major 当前恒 1（删除类变更走 major bump 区间平移，政策③），且新增须过新增门槛（消费方 + 降级路径 + 能力位绑定三件齐，无消费方不进协议）；A 型同形改名默认「新增新键 + 旧键 deprecated 双读 + major 清除」，B 型机制替换同批合法（对端同仓 + ADR 登记）；对端独立节奏出现时删除一律走 major——minor 协商触发条件三条见 ADR-0071，条件不到不加协商位。②轮次活性权威在 core 编排层：W4 轮次活性监督器（三态判定：该等/该唤醒/该放弃）已于 2026-09-28 整机清理（生产不可达断线死机器裁决）——轮等待链无自动守护（剩余保护 = 用户显式任务预算的既有 watchdog env 通道），对话容器治理者=用户；chatMode 续聊轮活性 = 每轮 run 应答驱动（Continuation onRunSettled → settleTurnSuccess 轮终簿记承载；无进展自动回收的两段式守护——中段无进展检测 + 收尾段 settle 交棒——已删：引擎活着但事件不达的轮不再自动回收，需人工停止或用户显式任务预算兜底，簿记原语 noteTurnSettledFromProtocol 一并退役）；轮末 = Continuation 轮终簿记 settleTurnToIdle（成功/失败两形态均保持 running-resumable，容器不被轮终态化短路；崩溃后等待用户再 message 即 resume）；注销发射点按域分明（2026-09-11 随 H2 W5 回写，原五语义平铺枚举退役）：record 域（subagent record 级注册）注销单点 = record 终态化（正常/失败/gc 均经终态化落地；workflow origin 成功经 D7 closed/gc 终态化）+ chatMode 轮末 idle（承载=Continuation 簿记）+ 对账 sweep 补发，进程退出本身永远不是注销理由；run 域（workflow run 级注册，type=workflow）= 注册/注销对 lifecycle ↔ pump，配对保留于 run 域（H2 D5：拆散会致 run 级注册永久残留——pending-notifications 未知 id 归 process 档永不 TTL 自愈）；注册对账 sweep 以 appendEntry 为权威落盘+尽力 emit（判据=终态集∪已离场/不存在；H2 后「run 已 done + record 恒 running」对账组合已由 D7 即终态化消除，判据不变）。③pending 注册表后台类型（subagent/workflow）恒 process 档——禁回翻 session 档（1h TTL 与跨 session 补注销会静默清除长任务注册=检查失明，2026-09-08 事故放大器）；读侧消费（countActiveFromEntries/subagent-workflow 后代判定/registry rebuild+工具派生视图/goal 检查口径）一律按 sessionId≠当前 session 过滤，新消费口必须传基准；chat 长驻消亡后 goal 拦截范围对对话容器的活跃性覆盖从「整个对话期」收窄为「轮在途期」（轮间主 agent 可自由结束 session，容器可续无时限）。④goal continuation 双维度熔断——总次数正交封顶（PI_GOAL_CONTINUATION_CAP，计数只随实发递增且随 state 持久化，任何工具活动不得重置）+ 无进展退避（恢复清退避不清总数）；defer 通知按 pending 集合变化去重。⑤runtime abort RPC 无墙钟超时（abort RPC 超时三级阶梯与 abort-liveness.ts 监督器已随 ADR-0122 整体删除；pi-stall-detection U2/D2① 停止升级链在 dispatcher.abort 的 await 层施加有界升级窗 ABORT_UPGRADE_WINDOW_MS（10s）——runtime 侧包装、非 RPC 墙钟，AX3 不变）：窗内 abort 回执即达走既有成功/显式失败路径（显式失败 → catch → 广播终态收尾：occupancy 复位 idle + stopped 终态 + error 广播）；窗满未回执（pi 卡死形态下协作式请求已证不可达）自动升级 forceQuitSession 直杀 pi 完成停止意图（AX4 停止意图有界完成，PI 卡死形态从无限悬挂变有界收敛）——升级分型：用户停止 abort_timeout（升级后恢复归用户显式重开）、机器路径 convergence/stall_auto/agent 一律 probe_stall_auto_quit（convergence/stall_auto 升级后进窄化自动恢复，agent 归显式重开）；右键强制退出（session.forceQuit → forceQuitSession）降为可选通道、非唯一处置（幂等 join 防与升级链双杀）；subagent 续聊轮打断不经此面——Continuation 触发在途 run 的 abort 信号（RunContext.signal→引擎 cancel 链），进程退出即收敛、record 不终态化；【2026-09-13 永久会话模型回写】②段轮活性骨架现行有效，注销发射点与终态词汇已随新模型部分演进——record 域「终态化注销」收窄为 workflow-origin D7 例外族，非 workflow record 的注销 = 终态写点 settleOut 补发 + 轮次 settle 簿记（architecture/subagent-permanent-session-model.md §3.2.5/§3.2.7，原语清单见 C-data-20）；u7a in-flight 相位帧推送链三生产挂点已随 U5 重接线闭账——settleTurnSuccess（成功收尾 → armIdleKeepalive + 推 inFlight=0，失败轮不翻保活）/ dispatchTurnGuarded 同步段（派发 → executing，首轮/续轮/drain 单入口）/ disposeAllRecords 尾部单推（绝对计数）",
+      "summary": "chat 续聊与 run 域活性权威（编号保持 ②③④⑤ 供外部文档引用；原 ① 协议段——引擎协议 v1.x 协议范围 / RunParams.resume 协议键 / manifest 能力位 / 演进政策三条——已随多引擎抽象与引擎包删除整体退役，不再约束任何现役机制；pi 续聊现形态 = pi runner 以 --session 续写原 session 文件承载上下文，每轮续聊一次进程冷启（spawn+重放）为已接受代价，无进程保活）：②轮次活性权威在 core 编排层：W4 轮次活性监督器（三态判定：该等/该唤醒/该放弃）已于 2026-09-28 整机清理（生产不可达断线死机器裁决）——轮等待链无自动守护（剩余保护 = 用户显式任务预算的既有 watchdog env 通道），对话容器治理者=用户；chatMode 续聊轮活性 = 每轮 run 应答驱动（Continuation onRunSettled → settleTurnSuccess 轮终簿记承载；无进展自动回收的两段式守护——中段无进展检测 + 收尾段 settle 交棒——已删：引擎活着但事件不达的轮不再自动回收，需人工停止或用户显式任务预算兜底，簿记原语 noteTurnSettledFromProtocol 一并退役）；轮末 = Continuation 轮终簿记 settleTurnToIdle（成功/失败两形态均保持 running-resumable，容器不被轮终态化短路；崩溃后等待用户再 message 即 resume）；注销发射点按域分明（2026-09-11 随 H2 W5 回写，原五语义平铺枚举退役）：record 域（subagent record 级注册）注销单点 = record 终态化（正常/失败/gc 均经终态化落地；workflow origin 成功经 D7 closed/gc 终态化）+ chatMode 轮末 idle（承载=Continuation 簿记）+ 对账 sweep 补发，进程退出本身永远不是注销理由；run 域（workflow run 级注册，type=workflow）= 注册/注销对 lifecycle ↔ pump，配对保留于 run 域（H2 D5：拆散会致 run 级注册永久残留——pending-notifications 未知 id 归 process 档永不 TTL 自愈）；注册对账 sweep 以 appendEntry 为权威落盘+尽力 emit（判据=终态集∪已离场/不存在；H2 后「run 已 done + record 恒 running」对账组合已由 D7 即终态化消除，判据不变）。③pending 注册表后台类型（subagent/workflow）恒 process 档——禁回翻 session 档（1h TTL 与跨 session 补注销会静默清除长任务注册=检查失明，2026-09-08 事故放大器）；读侧消费（countActiveFromEntries/subagent-workflow 后代判定/registry rebuild+工具派生视图/goal 检查口径）一律按 sessionId≠当前 session 过滤，新消费口必须传基准；chat 长驻消亡后 goal 拦截范围对对话容器的活跃性覆盖从「整个对话期」收窄为「轮在途期」（轮间主 agent 可自由结束 session，容器可续无时限）。④goal continuation 双维度熔断——总次数正交封顶（PI_GOAL_CONTINUATION_CAP，计数只随实发递增且随 state 持久化，任何工具活动不得重置）+ 无进展退避（恢复清退避不清总数）；defer 通知按 pending 集合变化去重。⑤runtime abort RPC 无墙钟超时（abort RPC 超时三级阶梯与 abort-liveness.ts 监督器已随 ADR-0122 整体删除；pi-stall-detection U2/D2① 停止升级链在 dispatcher.abort 的 await 层施加有界升级窗 ABORT_UPGRADE_WINDOW_MS（10s）——runtime 侧包装、非 RPC 墙钟，AX3 不变）：窗内 abort 回执即达走既有成功/显式失败路径（显式失败 → catch → 广播终态收尾：occupancy 复位 idle + stopped 终态 + error 广播）；窗满未回执（pi 卡死形态下协作式请求已证不可达）自动升级 forceQuitSession 直杀 pi 完成停止意图（AX4 停止意图有界完成，PI 卡死形态从无限悬挂变有界收敛）——升级分型：用户停止 abort_timeout（升级后恢复归用户显式重开）、机器路径 convergence/stall_auto/agent 一律 probe_stall_auto_quit（convergence/stall_auto 升级后进窄化自动恢复，agent 归显式重开）；右键强制退出（session.forceQuit → forceQuitSession）降为可选通道、非唯一处置（幂等 join 防与升级链双杀）；subagent 续聊轮打断不经此面——Continuation 触发在途 run 的 abort 信号（RunContext.signal→引擎 cancel 链），进程退出即收敛、record 不终态化；【2026-09-13 永久会话模型回写】②段轮活性骨架现行有效，注销发射点与终态词汇已随新模型部分演进——record 域「终态化注销」收窄为 workflow-origin D7 例外族，非 workflow record 的注销 = 终态写点 settleOut 补发 + 轮次 settle 簿记（architecture/subagent-permanent-session-model.md §3.2.5/§3.2.7，原语清单见 C-data-20）；u7a in-flight 相位帧推送链三生产挂点已随 U5 重接线闭账——settleTurnSuccess（成功收尾 → armIdleKeepalive + 推 inFlight=0，失败轮不翻保活）/ dispatchTurnGuarded 同步段（派发 → executing，首轮/续轮/drain 单入口）/ disposeAllRecords 尾部单推（绝对计数）",
       "scope": [
-        "packages/subagent-engine-sdk/src/protocol/**",
-        "packages/pi-subagent-cli/src/**",
         "packages/subagent-core/src/execution/**",
         "extensions/universal/goal/src/**",
-        "extensions/universal/pending-notifications/src/**",
+        "extensions/universal/notify/src/**",
         "packages/runtime/src/services/session/message-dispatcher.ts",
         "packages/runtime/src/infra/pi/rpc-client.ts"
       ],
@@ -2209,13 +2026,14 @@
     },
     {
       "id": "C-ext-21",
-      "summary": "rename-session 的 isSubagentSession 靠嗅探 sessionDir 含 <sep>subagents<sep> 段识别 subagent 会话并跳过重命名，与 subagent-core path-encoding.ts getSubagentSessionDir 的布局互为跨包隐式契约——session-store-layout-inversion（ADR-0151）后布局 = <dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/（分区键 mainSessionId，旧 encodeCwd 层消除），嗅探规则「含 <sep>subagents<sep> 段」对新布局同构命中无需形态分支；改任一端路径形态另一端必同步（改 path-encoding 布局须核对 llm.ts 嗅探仍同构命中；改嗅探须核对实际布局）；三模式入口（turn_end / message_end / rename_session 工具）均复用该检查",
+      "summary": "rename-session 的 isSubagentSession 靠嗅探 sessionDir 含 <sep>subagents<sep> 段识别 subagent 会话并跳过重命名，与 shared 单源谓词 isSubagentSessionFilePath（packages/shared/src/session-store-paths.ts，路径含 subagents/sessions 连续段；runtime 扫描侧同调）及 subagent-core path-encoding.ts getSubagentSessionDir 的布局互为跨包隐式契约——session-store-layout-inversion（ADR-0151）后布局 = <dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/（分区键 mainSessionId，旧 encodeCwd 层消除），嗅探规则「含 <sep>subagents<sep> 段」对新布局同构命中无需形态分支；改任一端路径形态另一端必同步（改布局须同步 shared 谓词与 llm.ts 嗅探；改名/改嗅探须核对实际布局）；三模式入口（turn_end / message_end / rename_session 工具）均复用该检查",
       "scope": [
+        "packages/shared/src/session-store-paths.ts",
         "packages/subagent-core/src/execution/assembly/path-encoding.ts",
-        "extensions/universal/rename-session/**"
+        "extensions/universal/session/src/rename/**"
       ],
       "authority": [
-        "../extensions/universal/rename-session/src/llm.ts"
+        "../extensions/universal/session/src/rename/llm.ts"
       ],
       "dimensions": [
         "arch-boundary"
@@ -2385,14 +2203,13 @@
     },
     {
       "id": "C-pi-17",
-      "summary": "extension 异步回调 stale ctx 检查：跨 session 生命周期存活的异步回调（compact 的 onComplete/onError、timer tick、延迟回调）禁止裸调捕获的 pi/ctx——必须经 ext-guards guardStaleCtx 包裹（前置代际检查 isCtxStale 主判 + pi stale 错误文案 'stale after session replacement' 兜底分诊；stale 静默降级走 onStale 观测，非 stale 原样上抛不吞真实 bug）；接入包须在 ext-guards/docs/stale-ctx-audit.md 登记「stale 静默语义」判定（stale 静默意味着什么 + 用户出路）。文案是 pi 语义断言（PS-30），随 pi 版本门禁自动重验，文案变更时检查退化为全部上抛（有痕，门禁报红）；【2026-09-12 恢复登记】原 C-pi-15 被 dev-0.9.17 合并对侧重写顶出（该号现被 mutation reply 约束占用），改登 C-pi-16；【2026-09-13 合并改号】原编号 C-pi-16 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
+      "summary": "extension 异步回调 stale ctx 检查：跨 session 生命周期存活的异步回调（compact 的 onComplete/onError、timer tick、延迟回调）禁止裸调捕获的 pi/ctx——必须经 pi-ext-kit/guards guardStaleCtx 包裹（前置代际检查 isCtxStale 主判 + pi stale 错误文案 'stale after session replacement' 兜底分诊；stale 静默降级走 onStale 观测，非 stale 原样上抛不吞真实 bug）；接入包须在 extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md 登记「stale 静默语义」判定（stale 静默意味着什么 + 用户出路）。文案是 pi 语义断言（PS-30），随 pi 版本门禁自动重验，文案变更时检查退化为全部上抛（有痕，门禁报红）；【2026-09-12 恢复登记】原 C-pi-15 被 dev-0.9.17 合并对侧重写顶出（该号现被 mutation reply 约束占用），改登 C-pi-16；【2026-09-13 合并改号】原编号 C-pi-16 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
       "scope": [
-        "extensions/shared/ext-guards/**",
+        "extensions/shared/ext-kit/src/guards/**",
         "extensions/universal/smart-context/**",
-        "extensions/universal/plan/**",
-        "extensions/universal/provider-live-sync/**",
-        "extensions/universal/scheduler/**",
-        "extensions/universal/structured-output/**",
+        "extensions/universal/goal/**",
+        "extensions/universal/provider/**",
+        "extensions/universal/base-tools/**",
         "extensions/universal/subagent-workflow/**",
         "docs/pi-semantics.json",
         "docs/architecture/crash-forensics-and-watchdog.md"
@@ -2444,28 +2261,6 @@
       ]
     },
     {
-      "id": "C-data-22",
-      "summary": "zcode 隔离会话库条目 TTL 引擎侧 sweep（永久会话模型 §3.2.6 风险登记②执行锚，2026-09-13 U6 落地）：万物可续聊后 zcode 隔离库（<engineDataDir>/engines/zcode/session-db/db.sqlite）成为单调累积写侧（每 subagent 每轮追加、reopen 再开新 sessionId 继续追加），条目 TTL 30 天（ZCODE_SESSION_TTL_MS；pi 侧 transcript 回收自 2026-10-12 起归删主会话级联〔ADR-0133〕，无独立 TTL，两域不再有「同窗」绑定），且 TTL 通道与「zcode 万物可续聊」能力同发布单元（通道未落地不得发布该能力）；通道选型 = 引擎侧 sweep（zcode-subagent-cli session-db-maintenance.ts maybeSweepExpiredZcodeSessions）而非宿主侧清库——库写者是 app-server 常驻进程、引擎包持有其生命周期，写并发语义单点（busy_timeout 兜锁窗），宿主直写 sqlite 与会话库隔离方向（zcodeDbPathAllowlist 白名单化收紧）相悖；判龄 = session.time_updated ?? time_created（非数值保守保留——删错锚的代价（锚失效降级 reopen 丢历史）高于漏删）；活跃豁免 keepSessionIds = appserverRuntime.activeSessions 快照；节流 = 进程级 24h（ZCODE_SESSION_SWEEP_INTERVAL_MS）+ 运行时建立后 defer 50ms（ZCODE_SESSION_SWEEP_DEFER_MS）让位首 run 的 create；删除序先子表后 session（sqlite 默认 foreign_keys=0、engine 声明 CASCADE 不生效，不显式删子表留孤儿行；session_task_link 双向处置、workflow_* 父键置 NULL），每库单事务收尾 wal_checkpoint(PASSIVE)；fail-soft：任何失败（db 缺失 / node:sqlite 不可用 / 锁超时 / schema 漂移抛错）warn 留痕返回 {swept:0}，不拖垮 run 主链路；条目被清 = 锚失效 → 宿主侧自动 reopen 降级（同 id 带历史重开），无需人工恢复",
-      "scope": [
-        "packages/zcode-subagent-cli/src/session-db-maintenance.ts",
-        "packages/zcode-subagent-cli/src/zcode-engine.ts",
-        "packages/zcode-subagent-cli/src/constants.ts"
-      ],
-      "authority": [
-        "architecture/subagent-permanent-session-model.md#326-zcode-transcript-锚ref-锚"
-      ],
-      "dimensions": [
-        "data-governance",
-        "error-handling"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-data-governance"
-        }
-      ]
-    },
-    {
       "id": "C-build-09",
       "summary": "pi tee 单文件有界（crash-forensics D7）：createPiStreamWriter size 轮转与主日志共用 MAX_FILE_BYTES（TAIJI_LOG_MAX_BYTES env 单旋钮，默认 50MB）——达阈值 end 旧流等待 flush → zlib gzip 归档 <file>.1.gz（单代，tmp→rename 原子覆盖，gzip/IO 失败 best-effort 保留原文件，无时间兜底（ADR-0122））→ 新流截断续写原路径，轮转窗口行入队回放防丢、openPiStreams 注册表引用随轮转更新（退出 flush 走新流）；段文件必须保持 pi- 前缀（架构 D6③ 不变量：否则旋段逃出 cleanExpiredLogs 7 天清理白名单，变成新的无清理写侧）；[推翻登记] logger.ts 旧注释裁决「不轮转：单 session 事件量可控」被 198MB 实测证伪 [HISTORICAL]；字节计数起点 = writer 创建时 0（跨重启打开时预滚未实现，reattach 重开同 date 大文件最坏约 2× 阈值才轮转——登记接受，跨重启 size 封顶属后续独立工作）；【2026-09-13 合并改号】原编号 C-build-08 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
       "scope": [
@@ -2507,9 +2302,9 @@
     },
     {
       "id": "C-build-10",
-      "summary": "thinking 档位词表跟随检查（ext-simplify-17 D5 + ext-simplify-18 D6 扩大范围）：scripts/check-thinking-levels.mjs 在 pre-commit 按路径触发（llm-shared resolve.ts / pi-rpc types.ts / subagent-core model-ref.ts / pnpm-lock.yaml / 脚本自身），从 pi-ai dist types.d.ts 递归展开 ModelThinkingLevel 联合成员与 llm-shared THINKING_LEVELS + pi-rpc THINKING_LEVELS + subagent-core THINKING_ORDER 三副本双向比对，不一致非零退出（pi 版本 bump 引起联合变化时红灯指向副本同步）；subagent-core THINKING_ORDER 为 T3 比对面（ext-simplify-18 D6：成员集合一致性，不判低→高顺序——顺序语义由 subagent-core 自身测试锚定）",
+      "summary": "thinking 档位词表跟随检查（ext-simplify-17 D5 + ext-simplify-18 D6 扩大范围）：scripts/check-thinking-levels.mjs 在 pre-commit 按路径触发（ext-kit llm resolve.ts / pi-rpc types.ts / subagent-core model-ref.ts / pnpm-lock.yaml / 脚本自身），从 pi-ai dist types.d.ts 递归展开 ModelThinkingLevel 联合成员与 ext-kit llm THINKING_LEVELS + pi-rpc THINKING_LEVELS + subagent-core THINKING_ORDER 三副本双向比对，不一致非零退出（pi 版本 bump 引起联合变化时红灯指向副本同步）；subagent-core THINKING_ORDER 为 T3 比对面（ext-simplify-18 D6：成员集合一致性，不判低→高顺序——顺序语义由 subagent-core 自身测试锚定）",
       "scope": [
-        "extensions/shared/llm-shared/src/resolve.ts",
+        "extensions/shared/ext-kit/src/llm/resolve.ts",
         "packages/pi-rpc/src/types.ts",
         "scripts/check-thinking-levels.mjs",
         "packages/subagent-core/src/shared/model-ref.ts"
@@ -2777,21 +2572,17 @@
     },
     {
       "id": "C-ext-23",
-      "summary": "session 替换/恢复非破坏语义四支柱（workflow 域重做 next 现行形态）：① session_shutdown 处理必须按 reason 分支——reload 保活只作废 pi 绑定跳过破坏性终止，非 reload 才广播 abort + interruptRunningRuns(shutdown) 收尾；② 引擎装配槽同进程 factory 重跑（含 pi reload 重求值整个模块图）必须复用同一 WorkflowEngine 实例（进程槽键 GLOBAL_SLOT_KEYS.workflowNextAssembly）——引擎与运行日志单写者一一对应，第二实例会让旧引擎在途 run 变成不可中止且 seq 相撞的僵尸；③ host-ui-endpoint 槽的 EngineClient 消费点必须现读（不得构造期固化）；④ session_start 生命周期必须先判定 workflow runs 目录可用性——不可读显式上报（fail-visible，不阻塞会话启动），reload 活体接管跳过崩溃收编（崩溃残留查询只读，首个变更 op 事务内收编）。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即支柱锁定落点：装配 reload 幂等 / session_start 探活 / 引擎注册幂等 / 槽现读路由；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
+      "summary": "session 替换/恢复非破坏语义三支柱（workflow 域重做 next 现行形态；原支柱③ host-ui-endpoint 槽 EngineClient 现读已随多引擎抽象退役删除）：① session_shutdown 处理必须按 reason 分支——reload 保活只作废 pi 绑定跳过破坏性终止，非 reload 才广播 abort + interruptRunningRuns(shutdown) 收尾；② 引擎装配槽同进程 factory 重跑（含 pi reload 重求值整个模块图）必须复用同一 WorkflowEngine 实例（进程槽键 GLOBAL_SLOT_KEYS.workflowNextAssembly）——引擎与运行日志单写者一一对应，第二实例会让旧引擎在途 run 变成不可中止且 seq 相撞的僵尸；③ session_start 生命周期必须先判定 workflow runs 目录可用性——不可读显式上报（fail-visible，不阻塞会话启动），reload 活体接管跳过崩溃收编（崩溃残留查询只读，首个变更 op 事务内收编）。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即支柱锁定落点：装配 reload 幂等 / session_start 探活；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
       "scope": [
         "extensions/universal/subagent-workflow/src/workflow/assembly-slot.ts",
         "extensions/universal/subagent-workflow/src/workflow/assembly.ts",
         "extensions/universal/subagent-workflow/src/workflow/lifecycle.ts",
-        "extensions/universal/subagent-workflow/src/session-lifecycle.ts",
-        "packages/subagent-core/src/execution/engine/registry.ts",
-        "packages/subagent-core/src/execution/engine/client/reverse-router.ts"
+        "extensions/universal/subagent-workflow/src/session-lifecycle.ts"
       ],
       "authority": [
         "../extensions/universal/subagent-workflow/src/workflow/__tests__/assembly-slot.test.ts",
         "../extensions/universal/subagent-workflow/src/workflow/__tests__/lifecycle.test.ts",
-        "../extensions/universal/subagent-workflow/src/__tests__/session-lifecycle-merged.test.ts",
-        "../packages/subagent-core/src/execution/engine/__tests__/registry.test.ts",
-        "../packages/subagent-core/src/execution/engine/client/__tests__/engine-client.test.ts"
+        "../extensions/universal/subagent-workflow/src/__tests__/session-lifecycle-merged.test.ts"
       ],
       "dimensions": [
         "extension-api",
@@ -2862,71 +2653,6 @@
       ],
       "authority": [
         "STANDARDS.md#11-错误处理策略裁决契约"
-      ],
-      "dimensions": [
-        "business-logic",
-        "arch-boundary"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-business-logic"
-        }
-      ]
-    },
-    {
-      "id": "C-proc-22",
-      "summary": "引擎协议判据 6——wire 可选键三分类（advisory/degradable/behavior）与行为键必配门：behavior 键（引擎静默忽略会改变任务语义）必须绑定能力位并在宿主派发前预检（先例 resume↔conversation gate、forkSource），degradable 键缺省最弱档 + 判据 5 能力位双向回指 + 预检豁免（先例 streamMode↔eventGranularity），advisory 直接 additive；判别式「旧引擎静默忽略此键，宿主会发现吗？该降级是设计内吗？」（三案例归档唯一：resume→behavior、streamMode→degradable、description→advisory）。执行方式 = review（新 wire 可选键按判别式分类并核对能力门绑定/双向回指）+ 检查锚点（测试文件路径）= packages/subagent-core/src/execution/engine/__tests__/common/capability-gate.test.ts（behavior 键派发前预检既有回归）、packages/subagent-engine-sdk/src/__tests__/contract-closure.test.ts（能力位类型范围必填断言）；条文权威 = ADR-0071 与 engine-protocol.ts 头注判据 6",
-      "scope": [
-        "packages/subagent-engine-sdk/src/protocol/**",
-        "packages/subagent-core/src/execution/engine/**"
-      ],
-      "authority": [
-        "adr/decisions.md#ADR-0071",
-        "../packages/subagent-engine-sdk/src/protocol/engine-protocol.ts"
-      ],
-      "dimensions": [
-        "business-logic"
-      ],
-      "enforcement": [
-        {
-          "type": "review",
-          "agent": "review-business-logic"
-        }
-      ]
-    },
-    {
-      "id": "C-proc-23",
-      "summary": "引擎协议四张词表锁——事件/方法/通道/能力位键集四张词表统一为常量 SSOT 派生或键集互锁：AgentEvent ⟷ AGENT_EVENT_TYPE_NAMES、ProtocolMethod ⟷ PROTOCOL_METHODS、ReverseChannel ⟷ REVERSE_CHANNELS 双向 AssertMutuallyAssignable（编译期锁），keyof CONSERVATIVE_CAPABILITIES ⟷ keyof EngineCapabilities（11=11）与 keyof CAPABILITY_ENUMS ⟷ Exclude<keyof EngineCapabilities,'maxTurns'>（10=10）键集互等；union/schema enum/manifest 两表任一处漏同步即 typecheck 红（堵 schema enum 静默缺值与缺键 undefined 透传 + gate 字面值判据放行洞）。执行方式 = 编译期断言（落在测试文件内随 typecheck 生效）+ 检查锚点（测试文件路径）= packages/subagent-engine-sdk/src/__tests__/contract-closure.test.ts、packages/subagent-engine-sdk/src/__tests__/protocol.test.ts、packages/subagent-engine-sdk/src/__tests__/protocol-schema.test.ts、packages/subagent-core/src/execution/engine/client/__tests__/protocol-closure.test.ts；条文权威 = ADR-0071（根因 why）与 engine-protocol.ts 头注",
-      "scope": [
-        "packages/subagent-engine-sdk/src/**",
-        "packages/subagent-core/src/execution/engine/**"
-      ],
-      "authority": [
-        "adr/decisions.md#ADR-0071",
-        "../packages/subagent-engine-sdk/src/protocol/contract-types.ts"
-      ],
-      "dimensions": [
-        "arch-boundary"
-      ],
-      "enforcement": [
-        {
-          "type": "machine",
-          "hook": "install-hooks.sh §subagent-engine-sdk + subagent-core typecheck（任一包 staged 命中即触发，SDK 与 core 双侧各跑 tsc --noEmit——SDK 侧 C3/C4/C2 + core 侧本约束镜像锚点 protocol-closure.test.ts）+ ci.yml typecheck job 双侧步骤"
-        }
-      ]
-    },
-    {
-      "id": "C-proc-24",
-      "summary": "引擎协议未知成员宽容语义四行（运行时成文契约，与编译期词表锁互补）：①未知 event.type → 旧宿主 reducer default no-op 安全落空（词表成员带 noop-safe 论证标记）；②未知正向 method → 引擎回 error 帧 engine_method_unsupported（engine_ 前缀透传逻辑新码，旧宿主收到不崩；引擎实装义务绑定下一引擎适配层立项随批带上 + conformance 用例，当前无消费方不实装）；③未知 host/* 反向通道 → 宿主回 {unsupported:true}（由 askUser 语境泛化到全通道），发送方引擎走自身降级路径；④未知可选键 → advisory 忽略、behavior 键必有门（判据 6），不存在无门依赖。执行方式 = review（四行与词表头注、engine-development-guide.md 引擎义务条目成文核对）+ 检查锚点（测试文件路径）= packages/subagent-core/src/execution/engine/__tests__/conformance/protocol-blackbox.test.ts（未知 method 错误码原样透传既有断言）、packages/subagent-engine-sdk/src/__tests__/protocol-schema.test.ts（事件词表/enum 枚举形态）；条文权威 = ADR-0071。触发形态双登记（「新引擎适配层立项」双保险）：① select-constraints 按 scope 代码/文档 diff 命中——SDK src 全域（引擎侧应答 helper 实装面）+ protocol + conformance + engine-adaptation 六引擎映射文档（立项期与实装期两侧 diff 均加载本约束）；② 立项 tech-design 必读 engine-development-guide.md §2.1 未知 method 应答义务条目（无代码 diff 阶段的传导主通道，指南精确路径已在 scope）",
-      "scope": [
-        "packages/subagent-engine-sdk/src/**",
-        "packages/subagent-core/src/execution/engine/__tests__/conformance/**",
-        "docs/extensions/subagents/engine-development-guide.md",
-        "docs/architecture/engine-adaptation/**"
-      ],
-      "authority": [
-        "adr/decisions.md#ADR-0071"
       ],
       "dimensions": [
         "business-logic",
@@ -3034,14 +2760,14 @@
     },
     {
       "id": "C-ext-25",
-      "summary": "schema 跨进程只经 wire task.schema 单字段传输：env 预编码形态 schemaEnv 已退役（H1），env 由引擎宿主从 task.schema 派生（pi spawn-args 逐项构造）；resolver 产出侧负断言锁防回流（agent-opts-resolver-schema-prompt.test.ts「schemaEnv 键重现即回归」）；native 直传/emulated 仿真由 schemaEnforcement 能力位分流（D1 终态决策）",
+      "summary": "schema 仅经 PI_WORKFLOW_SCHEMA（SCHEMA_ENV_VAR）单键传递且由当次 task.schema 派生：构造子进程 env 时必须先删除宿主继承的 SCHEMA_ENV_VAR（child-env.ts 防父任务 schema 串味），再由 spawn-args 经 stringifySchemaCached 写入当次 schema，缺 schema 时显式删键；禁止恢复多引擎旧 schemaEnv 预编码键或其它旁路 env 键传 schema",
       "scope": [
-        "packages/subagent-core/src/execution/assembly/**",
-        "packages/subagent-engine-sdk/src/protocol/**",
-        "packages/pi-subagent-cli/src/**"
+        "packages/subagent-core/src/execution/pi/runner/child-env.ts",
+        "packages/subagent-core/src/execution/pi/runner/spawn-args.ts",
+        "packages/subagent-core/src/shared/schema-jsonify.ts"
       ],
       "authority": [
-        "adr/decisions.md#adr-0075-workflow-域四支柱平移与-schema-通道终态2026-09-21"
+        "../packages/subagent-core/src/execution/pi/runner/spawn-args.ts"
       ],
       "dimensions": [
         "extension-api",
@@ -3078,7 +2804,7 @@
     },
     {
       "id": "C-ext-27",
-      "summary": "extensions 生产码消费 @zhushanwen/subagent-core 只允许主 barrel（裸名 import）与 core package.json exports 登记的子入口（./engine/paths、./engine/engine-discovery-scan、./workflows/*），深路径 import/export-from（含 import type）一律禁止——深路径在 taiji bundle（esbuild exports 解析）/ npm dist（ERR_PACKAGE_PATH_NOT_EXPORTED）/ pi jiti 三形态全部断裂。白名单动态读 core exports（唯一权威源，core 新增子入口自动放行）。tsc 对生产码深路径不拦（extensions/tsconfig.json 的 paths 通配是 fallow 静态分析依赖、优先于 exports 解析），防线只在 ESLint。测试/bench/mocks 文件的深路径是 u-2c 已裁决设计（测试消费符号不塞 barrel，PR #198），经 vitest alias + tsconfig paths 双轨解析，不受本约束管辖；断链信号 = extensions:typecheck 红，修复 = 改 specifier",
+      "summary": "extensions 生产码消费 @zhushanwen/subagent-core 只允许主 barrel（裸名 import）与 core package.json exports 登记的子入口（./workflow、./workflows/*），深路径 import/export-from（含 import type）一律禁止——深路径在 taiji bundle（esbuild exports 解析）/ npm dist（ERR_PACKAGE_PATH_NOT_EXPORTED）/ pi jiti 三形态全部断裂。白名单动态读 core exports（唯一权威源，core 新增子入口自动放行）。tsc 对生产码深路径不拦（extensions/tsconfig.json 的 paths 通配是 fallow 静态分析依赖、优先于 exports 解析），防线只在 ESLint。测试/bench/mocks 文件的深路径是 u-2c 已裁决设计（测试消费符号不塞 barrel，PR #198），经 vitest alias + tsconfig paths 双轨解析，不受本约束管辖；断链信号 = extensions:typecheck 红，修复 = 改 specifier",
       "scope": [
         "extensions/**"
       ],
@@ -3307,7 +3033,7 @@
     },
     {
       "id": "C-ext-30",
-      "summary": "命令/技能获取统一走 @zhushanwen/pi-exec-skills 共享包（extensions/shared/exec-skills/，ADR-0096）：detectExecSkills 自研扫描直读磁盘 = 发现（技能热装即时可见），resolveSkills = 执行门禁（pi.getCommands 过滤 source==='skill' 确认 pi 实际认得）；禁止各扩展自扫 skill 目录或直用 pi 注册表快照（getCommands 启动加载集，reload 才刷新）形成第二实现。机器执行点 = check-extension-dependencies.mjs 依赖登记双向校验——反向：包 package.json dependencies/peerDependencies 声明的 @zhushanwen/* / @taiji/* 包必须登记进 extension-dependencies.json 该条目 dependsOn，漏登记即红（含 extensions/shared/ 库的条目存在性）；正向：dependsOn 引用的 workspace 内包必须可解析，悬空引用即红；pi bump 的目录/overrides 语义漂移由 pi-semantics PS-67 探针族重验兜住",
+      "summary": "命令/技能获取统一走 exec-skills（W3 起收编为 pi-goal 包内子目录 extensions/universal/goal/src/plan/exec-skills/，ADR-0096）：detectExecSkills 自研扫描直读磁盘 = 发现（技能热装即时可见），resolveSkills = 执行门禁（pi.getCommands 过滤 source==='skill' 确认 pi 实际认得）；禁止各扩展自扫 skill 目录或直用 pi 注册表快照（getCommands 启动加载集，reload 才刷新）形成第二实现。机器执行点 = check-extension-dependencies.mjs 依赖登记双向校验——反向：包 package.json dependencies/peerDependencies 声明的 @zhushanwen/* / @taiji/* 包必须登记进 extension-dependencies.json 该条目 dependsOn，漏登记即红（含 extensions/shared/ 库的条目存在性）；正向：dependsOn 引用的 workspace 内包必须可解析，悬空引用即红；pi bump 的目录/overrides 语义漂移由 pi-semantics PS-67 探针族重验兜住",
       "scope": [
         "extensions/**"
       ],
@@ -3378,7 +3104,7 @@
     },
     {
       "id": "C-ext-32",
-      "summary": "注册表注入调用点白名单 = provider-live-sync / provider-aggregation（原「模型可见性投喂单点」语义）：provider-live-sync 的实例桥（src/instances-bridge.ts）是唯一允许写 pi 注册表常驻 provider 条目的执行点，语义 = 把 taiji 的 provider 实例定义（provider-instances.json，凭据 / 实例 id / 模型启停）注册进 pi；provider-aggregation 的 registerVirtualModel 是路由执行入口（aggregation 命名空间），非可见性投喂。新开注入点 = 制造第二写入方，且 pi 的 extension 层是映射替换语义（注入集即最终可见集合），会静默覆盖 models.json 的同名 provider 定义。机器执行点 = check_register_allowlist.py 调用点白名单（包粒度，扫描面 = 本仓 extensions/）。豁免（provider-plugin-access D7，载体 ADR-0164「形态修订（provider-plugin-access D6/D7）」/ ADR-0166 D6-D7）：羊毛 pi 扩展 pi-wool-<family>（独立仓 tai-ji-plugin，不在本仓扫描面 → 该豁免是文档登记、无机器兜底）自行 registerProvider 注册自有 provider（providerId = wool-<family>），数据源 = models.json 条目（上游目录由 taiji 插件经 providers.write 的 models 字段写回）；豁免边界 = 不得注册 wool-<family> 之外的 provider、不得自行写 models.json 或 taiji 目录缓存（写入只经 providers.write 写策略链）。豁免边界（provider-aggregation）：本条豁免只覆盖 aggregation 命名空间的路由虚拟模型——不得注册该命名空间之外的 provider 或物理模型条目，不得写 taiji 目录缓存 / models.json（路由期物理端点只经 ctx.modelRegistry 读，不落盘）。补充（2026-11-21 G-extra）：taiji 附加段内置 provider（快照 taijiExtra 标记，如 opendesign）不在 pi-ai 上游 catalog / pi.dev 远程目录内——远程目录刷新对其跳过（404 否定信号会永久失效 overlay、杀死可见性，2026-11-21 route-3 故障根因）；其执行可见性由 pi 注册表条目承载（runtime 写路径播种 models.json 实例〔pi 原生加载源〕+ 实例桥注册 provider-instances.json 实例），不经远程目录 overlay 投喂。[HISTORICAL] 原语义「taiji 目录缓存 → pi 注册表」的目录投喂通道（src/catalog-bridge.ts）已删除（2026-12-13）：pi 自身的内置 provider 由 withRemoteCatalog 合并 pi.dev 目录（RPC 启动后台刷新 + models-store.json 落盘），注入反而挤掉用户在 models.json 给内置 provider 手写的自定义模型（映射替换语义），且刷新救不回来。",
+      "summary": "注册表注入调用点白名单 = @zhushanwen/pi-provider（extensions/universal/provider/，W6 四合包；原「模型可见性投喂单点」语义）：包内 live-sync 实例桥（src/live-sync/instances-bridge.ts）是唯一允许写 pi 注册表常驻 provider 条目的执行点，语义 = 把 taiji 的 provider 实例定义（provider-instances.json，凭据 / 实例 id / 模型启停）注册进 pi；包内 aggregation 的 registerVirtualModel（src/aggregation/index.ts）是路由执行入口（aggregation 命名空间），非可见性投喂。新开注入点 = 制造第二写入方，且 pi 的 extension 层是映射替换语义（注入集即最终可见集合），会静默覆盖 models.json 的同名 provider 定义。机器执行点 = check_register_allowlist.py 调用点白名单（包粒度，扫描面 = 本仓 extensions/）。豁免（provider-plugin-access D7，载体 ADR-0164「形态修订（provider-plugin-access D6/D7）」/ ADR-0166 D6-D7）：羊毛 pi 扩展 pi-wool-<family>（独立仓 tai-ji-plugin，不在本仓扫描面 → 该豁免是文档登记、无机器兜底）自行 registerProvider 注册自有 provider（providerId = wool-<family>），数据源 = models.json 条目（上游目录由 taiji 插件经 providers.write 的 models 字段写回）；豁免边界 = 不得注册 wool-<family> 之外的 provider、不得自行写 models.json 或 taiji 目录缓存（写入只经 providers.write 写策略链）。豁免边界（provider-aggregation）：本条豁免只覆盖 aggregation 命名空间的路由虚拟模型——不得注册该命名空间之外的 provider 或物理模型条目，不得写 taiji 目录缓存 / models.json（路由期物理端点只经 ctx.modelRegistry 读，不落盘）。补充（2026-11-21 G-extra）：taiji 附加段内置 provider（快照 taijiExtra 标记，如 opendesign）不在 pi-ai 上游 catalog / pi.dev 远程目录内——远程目录刷新对其跳过（404 否定信号会永久失效 overlay、杀死可见性，2026-11-21 route-3 故障根因）；其执行可见性由 pi 注册表条目承载（runtime 写路径播种 models.json 实例〔pi 原生加载源〕+ 实例桥注册 provider-instances.json 实例），不经远程目录 overlay 投喂。[HISTORICAL] 原语义「taiji 目录缓存 → pi 注册表」的目录投喂通道（src/catalog-bridge.ts）已删除（2026-12-13）：pi 自身的内置 provider 由 withRemoteCatalog 合并 pi.dev 目录（RPC 启动后台刷新 + models-store.json 落盘），注入反而挤掉用户在 models.json 给内置 provider 手写的自定义模型（映射替换语义），且刷新救不回来。",
       "scope": [
         "extensions/**"
       ],
@@ -3403,10 +3129,9 @@
     },
     {
       "id": "C-state-20",
-      "summary": "进程级全局槽键（Symbol.for + globalThis 单例）单一归属：subagent 体系三包（packages/subagent-core / packages/subagent-engine-sdk / extensions/universal/subagent-workflow）内 `Symbol.for(\"<字面量>\")` 只允许出现在两处声明文件——core `src/shared/global-slots.ts`（前缀 @zhushanwen/subagent-core.<槽名>，含壳侧托管槽）与 SDK `src/global-slots.ts`（前缀 @zhushanwen/subagent-engine-sdk.<槽名>，SDK 不得 import core 故保留自有前缀）；其余源码必须写 Symbol.for(<常量>)。键串跨两文件唯一。判据 scripts/check-global-slot-keys.mjs（含注释行豁免与 fixture 单测）。改键不破坏跨进程语义（槽为运行时单例，重启即重建），但 dev 热重载期间新旧代码各自成槽，需整进程重启收敛。",
+      "summary": "进程级全局槽键（Symbol.for + globalThis 单例）单一归属：subagent 体系两包（packages/subagent-core / extensions/universal/subagent-workflow）内 `Symbol.for(\"<字面量>\")` 只允许出现在一处声明文件——core `src/shared/global-slots.ts`（前缀 @zhushanwen/subagent-core.<槽名>，含壳侧托管槽；SDK 声明文件已随多引擎抽象退役删除）；其余源码必须写 Symbol.for(<常量>)。键串全局唯一。判据 scripts/check-global-slot-keys.mjs（含注释行豁免与 fixture 单测）。改键不破坏跨进程语义（槽为运行时单例，重启即重建），但 dev 热重载期间新旧代码各自成槽，需整进程重启收敛。",
       "scope": [
         "packages/subagent-core/src/**",
-        "packages/subagent-engine-sdk/src/**",
         "extensions/universal/subagent-workflow/src/**"
       ],
       "authority": [
@@ -3778,9 +3503,9 @@
     },
     {
       "id": "C-data-30",
-      "summary": "消息身份 = runtime 生成单形态 messageId（裸 UUID，isMessageId 形态门禁）；user entry 文本尾 marker（shared message-identity 单源：markerLiteral / extractMessageId / stripMarkers，legacy u- 形态只读兼容）跨 pi 边界，会话文件谁都不剥；显示剥离（core apply-entry-convert）与 LLM context 过滤（host-internals marker-context-filter 窄镜像常量）统一消费单源；重载按 marker 提取（event-interpreter live key / entry-tree-builder extractMessageId），零全文比对零 custom entry 映射；全仓禁止手写标记正则（quota-watch / skill-notice-publisher 消费共享常量或窄镜像）",
+      "summary": "消息身份 = runtime 生成单形态 messageId（裸 UUID，isMessageId 形态门禁）；user entry 文本尾 marker（shared message-identity 单源：markerLiteral / extractMessageId / stripMarkers，legacy u- 形态只读兼容）跨 pi 边界，会话文件谁都不剥；显示剥离（core apply-entry-convert）与 LLM context 过滤（host-bridge internals marker-context-filter 窄镜像常量）统一消费单源；重载按 marker 提取（event-interpreter live key / entry-tree-builder extractMessageId），零全文比对零 custom entry 映射；全仓禁止手写标记正则（quota-watch / skill-notice-publisher 消费共享常量或窄镜像）",
       "scope": [
-        "extensions/taiji/host-internals/src/**",
+        "extensions/taiji/host-bridge/src/internals/**",
         "packages/runtime/src/services/session/tail-reader.ts",
         "packages/runtime/src/services/session/tail-reader-frame.ts",
         "packages/runtime/src/infra/pi/entry-tree-builder.ts",

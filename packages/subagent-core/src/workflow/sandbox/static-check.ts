@@ -23,7 +23,15 @@
  * 不做别名追踪（`const f = fs; f.writeFile(...)` 不拦），不猜动态拼接的模块名。
  */
 
-import * as acorn from "acorn";
+// acorn 仅在真正解析脚本时才需要（227KB）：顶层静态 import 会把它带进每个消费
+// static-check 的启动期静态图（bundle 产物文本变大，jiti 冷缓存 Babel 转换开销
+// 随之变大）。checkScriptStatic 本就由 async 调用方（engine.start 前置预检）消费，
+// 改函数内动态 import 后 esbuild 把它拆到独立 chunk，只在首次检查时加载；类型
+// 用 import type（零运行时代价）。WORKFLOW_FACADE_NAMES 已拆至 ./facade-names.ts
+// （启动期消费方经它引用名单，不再静态连带本文件/acorn）。
+import type * as acorn from "acorn";
+
+import { WORKFLOW_FACADE_NAMES } from "./facade-names.ts";
 
 /** 违规规则词表（SSOT；B3/B4 对账与文案消费以此为准）。 */
 export const SCRIPT_STATIC_RULE_IDS = [
@@ -44,23 +52,9 @@ export type ScriptStaticRuleId = (typeof SCRIPT_STATIC_RULE_IDS)[number];
 type ScriptViolationRuleId = Exclude<ScriptStaticRuleId, "parse_error">;
 
 /**
- * 沙箱 facade 允许名单（脚本顶层可见的宿主注入标识符唯一权威清单）。
- * 静态检查不因这些名字报违规；worker 形参表与文档对账以此为锚。
- * 读通道（fs/os/path）是 worker 注入的只读冻结 facade——不存在 Node `require`
- * 与 `process` 通道；读类允许（设计 §6.4），写/执行仍被 effect_required 拦。
+ * 沙箱 facade 允许名单唯一权威 = ./facade-names.ts（WORKFLOW_FACADE_NAMES）；
+ * 本文件只消费（process_access 文案、facade_shadow 集合），不再本地定义。
  */
-export const WORKFLOW_FACADE_NAMES = [
-  "$ARGS",
-  "$CTX",
-  "agent",
-  "effect",
-  "phase",
-  "log",
-  "signal",
-  "fs",
-  "os",
-  "path",
-] as const;
 
 /** 单条违规项。 */
 export type ScriptStaticViolation = {
@@ -231,8 +225,19 @@ const EFFECT_REQUIRED_BARE_CALLS: readonly string[] = [
 /**
  * 静态检查入口：返回全部违规项（空数组 = 通过）。
  * 源码不可解析时返回单条 `parse_error` 违规（不抛异常）。
+ *
+ * async 形态：acorn 经函数内动态 import 懒加载（见顶部 import 注释），加载失败
+ * 与解析失败同通道——产出单条 parse_error 违规，绝不向调用方抛异常（fail-visible
+ * 语义与同步时代一致）。
  */
-export function checkScriptStatic(source: string): ScriptStaticViolation[] {
+export async function checkScriptStatic(source: string): Promise<ScriptStaticViolation[]> {
+  let acorn: typeof import("acorn");
+  try {
+    acorn = await import("acorn");
+  } catch (error) {
+    return [parseErrorViolation(error)];
+  }
+  acornModule = acorn;
   let program: acorn.Program;
   try {
     // workflow 脚本跑在 AsyncFunction 体：顶层 return / await 合法（module 源类型给 await，
@@ -544,8 +549,24 @@ function normalizeGlobalPath(path: string): string {
 
 // ── 位置与解析失败 ───────────────────────────────────────────────────────────
 
+/**
+ * acorn 模块槽（动态 import 的注入通道）：checkScriptStatic 每次加载成功后刷新。
+ * 不是跨调用语义状态——不变量：violationAt 只在 checkScriptStatic 的同步段
+ * （await import 成功之后、函数返回之前）被调用，读取点槽必非空；并发调用安全
+ * （ESM import 缓存保证重复加载返回同一模块实例，槽值恒同）。非空收敛由
+ * requireAcorn() 显式承载（不可达路径 fail-visible，不用非空断言）。
+ */
+let acornModule: typeof import("acorn") | undefined;
+
+function requireAcorn(): typeof import("acorn") {
+  if (acornModule === undefined) {
+    throw new Error("acorn not loaded: violationAt must only run inside checkScriptStatic (after dynamic import)");
+  }
+  return acornModule;
+}
+
 function violationAt(ruleId: ScriptViolationRuleId, api: string, offset: number, source: string): ScriptStaticViolation {
-  const position = acorn.getLineInfo(source, offset);
+  const position = requireAcorn().getLineInfo(source, offset);
   return {
     ruleId,
     line: position.line,

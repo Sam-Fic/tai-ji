@@ -21,7 +21,7 @@
 
 import { type Component, Container, type SelectItem, SelectList, type SelectListTheme, truncateToWidth } from "@earendil-works/pi-tui";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { parseModelRef } from "@zhushanwen/pi-llm-shared";
+import { parseModelRef } from "@zhushanwen/pi-ext-kit/llm";
 
 import type { ResolvedModelEntry } from "./classifier/model-resolver.js";
 import { DEFAULT_SELECT_THEME } from "./select-theme.js";

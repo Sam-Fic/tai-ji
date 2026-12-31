@@ -30,8 +30,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { TAIJI_NAV_COMMAND } from '@taiji/shared'
+import { ChannelRpcError } from '@zhushanwen/extension-protocol/host-bridge'
 import { MessageDispatcher } from '../message-dispatcher.js'
-import { RevokeOrchestrator } from '../revoke-orchestrator.js'
+import { RevokeOrchestrator, type RevokeOrchestratorDeps } from '../revoke-orchestrator.js'
+import { isStaleNavigateRejection } from '../nav-bridge-rejection.js'
 import {
   createSessionDeliveryRegistry,
   type SessionDeliveryDeps,
@@ -644,6 +646,8 @@ interface HarnessOptions {
    * 缺省 undefined = 树不变（模拟 command 抛错 / nav 无效果形态）。
    */
   rewind?: { target: string; parent: string | null }
+  /** Host Bridge 直发端口替身（缺省不注入 = 纯命令链形态）；用于桥接拒绝 → 命令链回退用例。 */
+  callPiBridge?: RevokeOrchestratorDeps['callPiBridge']
 }
 
 function makeRevokeHarness(opts: HarnessOptions = {}) {
@@ -711,6 +715,7 @@ function makeRevokeHarness(opts: HarnessOptions = {}) {
     notifyEntryInvalidation: (sid: string) => signalSpy(sid),
     registry: () => registry,
     sendSystemCommand: (sid, commandLine, requireCommand) => dispatcher.sendSystemCommand(sid, commandLine, requireCommand),
+    ...(opts.callPiBridge !== undefined ? { callPiBridge: opts.callPiBridge } : {}),
   })
 
   const revoke = (targetId: string) => orchestrator.revokeMessage(SID, targetId)
@@ -750,6 +755,21 @@ function standardTree(): { entries: unknown[]; leafId: string } {
   }
 }
 
+describe('isStaleNavigateRejection 判定面', () => {
+  it('非对象 / 缺 code / 缺标记 → false；method_unavailable + stale 标记 → true', () => {
+    expect(isStaleNavigateRejection(null)).toBe(false)
+    expect(isStaleNavigateRejection('stale after session replacement')).toBe(false)
+    expect(isStaleNavigateRejection({ code: 'internal_error', message: 'stale after session replacement' })).toBe(false)
+    expect(isStaleNavigateRejection({ code: 'method_unavailable', message: 'nav failed' })).toBe(false)
+    expect(
+      isStaleNavigateRejection({
+        code: 'method_unavailable',
+        message: 'navigateTree unavailable: command ctx stale after session replacement or reload',
+      }),
+    ).toBe(true)
+  })
+})
+
 describe('U4 撤回编排：happy path（⑧ 信令不污染 + ⑥ 前置）', () => {
   it('entryId 直用形态：revoked:true + transcript 原文（含裸标记 raw 不剥）+ prompt 只收命令串 + 无内核条目', async () => {
     const h = makeRevokeHarness({ rewind: { target: 'e2', parent: 'e1' } })
@@ -765,6 +785,50 @@ describe('U4 撤回编排：happy path（⑧ 信令不污染 + ⑥ 前置）', (
     expect(h.registry.entries(SID)?.active ?? []).toHaveLength(0)
     // 派生态失效触达且后置⑤（时序契约见「派生态失效时序」用例）
     expect(h.invalidateSpy).toHaveBeenCalledWith(SID)
+  })
+
+  it('MF-1-3 桥接 navigate_tree 抛 stale command ctx 拒绝（副作用前）→ 回退 /__taiji_nav__ 命令链，撤回成功', async () => {
+    const callPiBridge = vi.fn(async () => {
+      throw new ChannelRpcError({
+        code: 'method_unavailable',
+        message: 'navigateTree unavailable: command ctx stale after session replacement or reload',
+        method: 'session.navigate_tree',
+        requestId: 'r-1',
+        outcome: 'answered',
+      })
+    })
+    const h = makeRevokeHarness({ rewind: { target: 'e2', parent: 'e1' }, callPiBridge })
+    const t = standardTree()
+    h.setTree(t.entries, t.leafId)
+
+    const reply = await h.revoke('e2')
+
+    expect(callPiBridge).toHaveBeenCalledWith(SID, 'session.navigate_tree', { entryId: 'e2' })
+    expect(reply).toEqual({ sessionId: SID, revoked: true, content: `帮我写个排序\n<!--taiji:msg:${UUID_A}-->` })
+    expect(h.promptCalls).toEqual([`/${TAIJI_NAV_COMMAND} e2`])
+  })
+
+  it('MF-1-3 桥接 navigate_tree 非 stale 失败（已发帧后）→ 不回退命令链，nav-failed', async () => {
+    const callPiBridge = vi.fn(async () => {
+      throw new ChannelRpcError({
+        code: 'internal_error',
+        message: 'navigateTree threw mid-way',
+        method: 'session.navigate_tree',
+        requestId: 'r-2',
+        outcome: 'answered',
+      })
+    })
+    const h = makeRevokeHarness({ callPiBridge })
+    const t = standardTree()
+    h.setTree(t.entries, t.leafId)
+
+    const reply = await h.revoke('e2')
+
+    expect(reply).toEqual({ sessionId: SID, revoked: false, error: 'nav-failed' })
+    expect(h.promptCalls).toEqual([])
+    // hold 已释放（nav-failed 提前 return 也走 finally）
+    expect(h.registry.beginRevokeHold(SID)).toBe(true)
+    h.registry.endRevokeHold(SID)
   })
 
   it('u- 形态 targetId（legacy wire 词形，剥前缀）→ 标记末尾锚定位成功', async () => {

@@ -22,7 +22,7 @@ import { homedir, tmpdir } from 'node:os'
 import { atomicReplaceDirSync } from '../utils/atomic-replace-dir.js'
 import { ensureDir } from '../utils/fs-utils.js'
 import type { ExtensionInfo } from '@taiji/shared'
-import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions } from '@taiji/shared'
+import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions, extensionFeatureDeclarationsOf, formatExtensionFeatureKey, migrateDisabledKeys, normalizeDisabledKey } from '@taiji/shared'
 import semver from 'semver'
 import type { IInstaller, IExtensionResolver, DiscoveredExtension } from './ports/installer.js'
 import { resolveExtensions, dedupeLoadedExtensions, readPkgMeta, type ResolvedExtension } from './extension-filter.js'
@@ -48,6 +48,10 @@ const DISCOVERY_TEMP_PREFIX = 'ext-scan-'
 // eslint-disable-next-line no-magic-numbers
 const ORPHAN_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000 // 24 hours
 const ALLOWED_GIT_PREFIXES = ['https://', 'ssh://', 'git@'] as const
+
+/** 模型路由扩展包名 + 子开关（W6 合包：provider-aggregation → @zhushanwen/pi-provider#routes）。 */
+const ROUTE_EXTENSION_NAME = '@zhushanwen/pi-provider'
+const ROUTE_FEATURE_ID = 'routes'
 
 // ── Error classes ─────────────────────────────────────────────────
 
@@ -223,11 +227,11 @@ export class ExtensionService {
   }
 
   /**
-   * 模型路由扩展（provider-aggregation）是否被禁用（U3/D9 禁用态分型 + 默认模型裁定共用）。
+   * 模型路由子系统是否被禁用（U3/D9 禁用态分型 + 默认模型裁定共用）。
    *
-   * 与 pi 进程装载态一致的判据：路由扩展是 tier=feature 的 builtin 包（mandatory-extensions
-   * SSOT 登记，u-pi-extension 交付），extension-filter 对该层扩展的 loadable = !disabled.has
-   * （resolveExtension :86-88 同款判定），disabled key 形态 = `npm:<包名>`。禁用状态落
+   * W6 起模型路由是 @zhushanwen/pi-provider（infrastructure）的 routes 子开关：整包键对
+   * infrastructure 恒不生效，禁用语义落在子键 `npm:@zhushanwen/pi-provider#routes`（旧键
+   * npm:@zhushanwen/pi-provider-aggregation 经 shared 别名归一命中同一子键）。禁用状态落
    * disabled-packages.json（IExtensionSettings port，同步可读）。preset 过滤是会话级装载
    * 旋钮（按会话 preset 二次筛选），不在本判定——设计 D9 禁用态分型只点名扩展禁用态。
    *
@@ -235,11 +239,18 @@ export class ExtensionService {
    * findValidDefaultModel 路由可用性注入（D9 ③）。
    */
   isRouteExtensionDisabled(): boolean {
-    // 包名锚点 = impl-plan U2 定形的扩展包名（@zhushanwen/pi-provider-aggregation，
-    // extensions/universal/provider-aggregation）；禁用 key 命名空间 = settings/npm 源的
-    // `npm:` 前缀（extension-filter resolveExtension :85 同款）。
-    const ROUTE_EXTENSION_NAME = '@zhushanwen/pi-provider-aggregation'
-    return this.extSettings.getDisabled().includes(`npm:${ROUTE_EXTENSION_NAME}`)
+    // W6 合包后模型路由 = @zhushanwen/pi-provider 的 routes 子开关（infrastructure 包整包
+    // 禁用不生效，禁用语义落在子键 `npm:@zhushanwen/pi-provider#routes`）。旧键
+    // npm:@zhushanwen/pi-provider-aggregation 经 shared 别名表归一（extension-aliases.ts，
+    // 目标包已声明 routes 才归一）到同一子键——与 spawn 快照 / extension-filter 共用同一
+    // 归一入口，单一判据。
+    const present = new Set(mandatoryExtensions.map((entry) => entry.name))
+    const featureDeclared = (pkg: string, feature: string): boolean =>
+      extensionFeatureDeclarationsOf(pkg).some((decl) => decl.id === feature)
+    const routeKey = formatExtensionFeatureKey(ROUTE_EXTENSION_NAME, ROUTE_FEATURE_ID)
+    return [...this.extSettings.getDisabled()].some(
+      (key) => normalizeDisabledKey(key, present, featureDeclared) === routeKey,
+    )
   }
 
   /**
@@ -330,6 +341,8 @@ export class ExtensionService {
         source: isUserInstalled ? 'user-installed' : ext.source === 'discovery' ? 'discovery' : 'built-in',
         autoUpgrade: isAutoUpgrade,
         ...(tools && { tools }),
+        // W0 子开关派生视图：仅声明了 features 的 builtin 包携带（未声明时字段省略）
+        ...(resolved.features.length > 0 && { features: resolved.features }),
       })
     }
 
@@ -555,7 +568,51 @@ export class ExtensionService {
     }
     // #2：disabled key 按 source 命名空间隔离（discovery 扩展用 'discovery:' 前缀，避免与 npm 扩展串扰）
     const disabledKey = source === 'discovery' ? `discovery:${name}` : `npm:${name}`
+    // 写路径迁移：旧包名键（目标包在场时）先归一替换为新键（只读归一 + 写路径迁移，不做启动批量改写）
+    await this.migrateLegacyDisabledKeys(new Set(extensions.map(e => e.name)))
     await this.extSettings.setEnabled(disabledKey, enabled)
+  }
+
+  /**
+   * 切换某个包的子开关（`npm:<pkg>#<featureId>` 键，W0）。
+   * 校验 featureId 在该包的 mandatory-extensions.json 声明内（未声明 → unknown_feature 显式错误）；
+   * 只写子键，不触整包键（整包禁用与子开关正交；infrastructure 包整包仍不可禁，子开关可关）。
+   */
+  async toggleExtensionFeature(name: string, featureId: string, enabled: boolean): Promise<void> {
+    const declared = extensionFeatureDeclarationsOf(name).some((f) => f.id === featureId)
+    if (!declared) {
+      throw new ExtensionInstallError(
+        'unknown_feature',
+        `Unknown extension feature: ${name}#${featureId}`,
+        'The feature id is not declared in mandatory-extensions.json features.',
+      )
+    }
+    const extensions = await this.scanExtensions()
+    // 写路径迁移（PR-B2 决策①）：旧包名键在 toggle 时替换为新键（目标包在场才归一）
+    await this.migrateLegacyDisabledKeys(new Set(extensions.map(e => e.name)))
+    await this.extSettings.setEnabled(formatExtensionFeatureKey(name, featureId), enabled)
+  }
+
+  /**
+   * 旧 disabled 键写路径迁移（别名表按目标包在场 gating）：把清单里的旧包名键替换为
+   * `npm:<new>` / `npm:<new>#<feature>`（保序去重，未知键原样保留）。幂等：无旧键时无写盘。
+   */
+  private async migrateLegacyDisabledKeys(present: ReadonlySet<string>): Promise<void> {
+    const current = this.extSettings.getDisabled()
+    const featureDeclared = (pkg: string, feature: string): boolean =>
+      extensionFeatureDeclarationsOf(pkg).some((d) => d.id === feature)
+    const { next, changed } = migrateDisabledKeys(current, present, featureDeclared)
+    if (!changed) return
+    const nextSet = new Set(next)
+    const currentSet = new Set(current)
+    // 先加新键、后删旧键（失败窗口仍保持禁用 = fail-closed：中途失败最多短暂留两份禁用
+    // 记录，下次 toggle 幂等收敛；反过来「先删后加」中途失败会丢禁用事实 → fail-open）。
+    for (const key of next) {
+      if (!currentSet.has(key)) await this.extSettings.setEnabled(key, false)
+    }
+    for (const key of current) {
+      if (!nextSet.has(key)) await this.extSettings.setEnabled(key, true)
+    }
   }
 
   /**

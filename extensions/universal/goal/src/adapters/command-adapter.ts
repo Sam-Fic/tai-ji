@@ -24,12 +24,10 @@ import {
 	OBJECTIVE_TRUNCATE_KEEP,
 	SECONDS_PER_MINUTE,
 } from "../constants";
-import { checkBudgetOnResume } from "../engine/budget";
 import { isActiveStatus, isTerminalStatus, transitionStatus } from "../engine/goal";
-import type { BudgetConfig } from "../engine/types";
 import { objectiveUpdatedPrompt } from "../projection/prompts";
 import { updateWidget } from "../projection/widget";
-import { finalizeAndPersist, persistState, tickState, type ServicePorts } from "../service";
+import { finalizeAndPersist, persistState } from "../service";
 import type { GoalHistoryEntry } from "../ports";
 import type { GoalSession } from "../session";
 import { clearGoalSession } from "../session";
@@ -64,7 +62,7 @@ export async function handleGoalCommand(
 		case "update":
 			return handleUpdate(pi, session, parsed.objective, parsed.criteria, ctx);
 		case "set":
-			return handleSet(pi, session, parsed.objective ?? "", parsed.budget, ctx);
+			return handleSet(pi, session, parsed.objective ?? "", ctx);
 	}
 }
 
@@ -76,10 +74,6 @@ function handleStatus(session: GoalSession, ctx: ExtensionContext): void {
 		return;
 	}
 	const state = session.state;
-	// 回归修复：active goal 显示实时耗时（tick 累加当前运行段后再读）
-	if (isActiveStatus(state.status)) {
-		tickState(state);
-	}
 	const lines: Array<string | null> = [
 		state.slug ? `Slug: ${state.slug}` : null,
 		`Objective: ${state.objective}`,
@@ -92,8 +86,6 @@ function handleStatus(session: GoalSession, ctx: ExtensionContext): void {
 		//（生效谓词 deriveNoAskEffective，与拦截点同口径）
 		`No-ask: ${deriveNoAskEffective(state.status, state.noAsk) ? "on" : "off"}`,
 		`Turn: ${state.currentTurnIndex}`,
-		`Time elapsed: ${formatDuration(state.timeUsedSeconds)}`,
-		state.budget.tokenBudget ? `Token: ${state.tokensUsed}/${state.budget.tokenBudget}` : null,
 		`Goal ID: ${state.goalId}`,
 	];
 	ctx.ui.notify(lines.filter(Boolean).join("\n"), "info");
@@ -105,10 +97,7 @@ function handleStatus(session: GoalSession, ctx: ExtensionContext): void {
  * FR-3: active → paused（用户叫停续跑）。
  *
  * 对称设计（与 blocked 行为对称）：两者都是非终态「停止」状态，区别只在触发主体
- * （paused = 用户，blocked = agent）。都不续跑、不 budget 检查、不注入 context。
- *
- * 先 tickState 捕获最后运行段（status 仍 active 才累加），再 transitionStatus。
- * 复用 handleReportBlocked 的 tick-before-transition 模式（见 goal-control-adapter.ts）。
+ * （paused = 用户，blocked = agent）。都不续跑、不注入 context。
  */
 function handlePause(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionContext): void {
 	if (!session.state) {
@@ -123,8 +112,6 @@ function handlePause(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionConte
 		);
 		return;
 	}
-	// 先 tickState 累加当前运行段（此时 status 仍为 active）
-	tickState(state);
 	state.status = transitionStatus(state.status, "paused");
 
 	const ports = buildPorts(pi, ctx);
@@ -137,33 +124,20 @@ function handlePause(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionConte
 
 /**
  * resume 核心序列（单一实现）：paused/blocked → active 转移 + 新激活周期重置
- * （计时重开、defer 去重锚清零）+ budget 重检。预算耗尽时走 finalizeAndPersist 转
- * budget_limited 终态（FR-8.7 写 history）并返回 false，由调用方决定各自的 notify /
- * 后续分支。
+ * （defer 去重锚清零）。纯状态变更不 persist——由调用方决定持久化时机
+ *（handleResume / no-ask 分支 2 经 enterManaged 合并快照，避免中间态快照）。
  *
  * 前置契约：session.state 存在且 status 为 paused/blocked（调用方检查）。
- *
- * @returns true 已激活；false 预算耗尽已转终态
  */
-export function resumeToActiveState(session: GoalSession, ports: ServicePorts): boolean {
+export function resumeToActiveState(session: GoalSession): void {
 	const state = session.state!;
 	state.status = transitionStatus(state.status, "active");
 	// resume = 新激活周期：defer 去重锚清零（每个等待 episode 的首次 defer 都通知一次）
-	state.timeStartedAt = Date.now();
 	state.lastDeferredPendingIds = [];
 	// 无进展计数归零（thresholds 枝）：resume 是用户显式的恢复意图，必须至少再给
 	// 一轮完整 continuation——硬阈值 blocked（计数=3）残留会让 resume 后首个零
 	// toolCall 轮立即重新 blocked（无升级文案直接停发），resume 失去「恢复」语义。
 	state.noProgressTurns = 0;
-
-	// FR-8.3 G-014: resume 时 budget 重检（仅 token 维度）
-	if (checkBudgetOnResume(state)) {
-		// FR-8.7: 走 finalizeAndPersist 写 history（含 tick + transition + history + appendState），
-		// 勿用 transitionStatus + persistState（不写 history，goal 会从 /goal history 凭空消失）
-		finalizeAndPersist(state, "budget_limited", ports);
-		return false;
-	}
-	return true;
 }
 
 function handleResume(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionContext): void {
@@ -176,20 +150,13 @@ function handleResume(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionCont
 		ctx.ui.notify(`Goal is in terminal state (${state.status}), cannot resume.`, "warning");
 		return;
 	}
-	// FR-3: resume 支持 paused→active 和 blocked→active（两者对称，都做 budget 重检 + 触发 AI）
+	// FR-3: resume 支持 paused→active 和 blocked→active（两者对称，都触发 AI）
 	if (state.status !== "paused" && state.status !== "blocked") {
 		ctx.ui.notify("Goal is not paused or blocked, no need to resume.", "info");
 		return;
 	}
 	const ports = buildPorts(pi, ctx);
-	if (!resumeToActiveState(session, ports)) {
-		updateWidget(session, ports.ui);
-		ctx.ui.notify(
-			"Token budget exhausted, cannot resume. Use /goal clear to reset.",
-			"warning",
-		);
-		return;
-	}
+	resumeToActiveState(session);
 	persistState(session, ports);
 	updateWidget(session, ports.ui);
 
@@ -207,8 +174,8 @@ function handleResume(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionCont
 // ── /goal history ─────────────────────────────────────
 
 /**
- * 把秒数格式化为 `${mins}m${secs}s`（始终带秒，与 widget formatMinutes 区分——
- * 后者 secs=0 时省略秒）。history/status 行用此格式保持时间精度。
+ * 把秒数格式化为 `${mins}m${secs}s`（始终带秒）。history 旧 entry 耗时显示用
+ *（D50：新 entry 不再携带 elapsedSeconds）。
  */
 export function formatDuration(seconds: number): string {
 	const mins = Math.floor(seconds / SECONDS_PER_MINUTE);
@@ -218,8 +185,11 @@ export function formatDuration(seconds: number): string {
 
 /**
  * 渲染单条 goal-history entry 为 2 行（标题行 + 详情行）。纯函数：
- * icon 映射（complete→✓/cancelled→✗/budget_limited→⊗/else→?）+
+ * icon 映射（complete→✓/cancelled→✗/else→?）+
  * title（slug 优先，fallback objective 截断到 OBJECTIVE_DISPLAY_LIMIT）+ 耗时。
+ *
+ * D50：预算族退役后新 entry 不再携带 elapsedSeconds（仅旧 entry 显示耗时）；
+ * 旧 legacy 状态（budget_limited/time_limited）icon 落 ? 分支，状态文本原样展示。
  */
 export function formatHistoryEntry(entry: GoalHistoryEntry, index: number): string[] {
 	const icon =
@@ -227,18 +197,13 @@ export function formatHistoryEntry(entry: GoalHistoryEntry, index: number): stri
 			? "✓"
 			: entry.status === "cancelled"
 				? "✗"
-				: entry.status === "budget_limited"
-					? "⊗"
-					// 旧 history entry（npm 0.7.x 时间预算格式）状态展示回归：保留 ⏱ 图标
-					: entry.status === "time_limited"
-						? "⏱"
-						: "?";
+				: "?";
 	const title = entry.slug ?? (entry.objective.length > OBJECTIVE_DISPLAY_LIMIT
 		? `${entry.objective.slice(0, OBJECTIVE_TRUNCATE_KEEP)}...`
 		: entry.objective);
 	return [
 		`${index + 1}. ${icon} ${title}`,
-		`   ${formatDuration(entry.elapsedSeconds)} | ${entry.status}`,
+		`   ${entry.elapsedSeconds !== undefined ? `${formatDuration(entry.elapsedSeconds)} | ` : ""}${entry.status}`,
 	];
 }
 
@@ -290,8 +255,7 @@ function handleClear(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionConte
 // ── /goal update（重塑）──────────────────────────────
 
 /**
- * FR-8.4 G-002：重塑（reset）。重置 objective/budget flags/
- * currentTurnIndex，保留 goalId。
+ * FR-8.4 G-002：重塑（reset）。重置 objective/currentTurnIndex，保留 goalId。
  * active 状态下向 AI 注入 objective-updated steering。
  */
 function handleUpdate(
@@ -321,10 +285,7 @@ function handleUpdate(
 	// FR-8.4 G-002: 重塑（重置，保留 goalId）
 	state.objective = newObjective;
 	state.currentTurnIndex = 0;
-	state.budgetLimitSteeringSent = false;
-	state.tokenWarning70Sent = false;
-	state.tokenWarning90Sent = false;
-	// 重塑 = 新激活周期，defer 去重锚与 budget flag 同类（cycle-scoped 记账）一并重置
+	// 重塑 = 新激活周期，defer 去重锚一并重置（cycle-scoped 记账）
 	state.lastDeferredPendingIds = [];
 	// GAP-6: update 是重塑，旧 slug 已不匹配新 objective → 置空（widget fallback objective 截断）
 	state.slug = undefined;
@@ -354,22 +315,19 @@ function handleUpdate(
  * 而是发 custom message（followUp）引导 AI 调 goal_control create（slug 由 AI 生成）。
  *
  * 这样 goal 创建的唯一路径是 goal_control toolcall（统一入口），
- * slug/objective/budget 都由 AI 在 toolcall 时决定。
+ * slug/objective 都由 AI 在 toolcall 时决定。
  *
  * D25 检查仍在此处预检：非终态旧 goal（active/paused/blocked）→ 拒绝，
  * 提示 /goal resume 或 /goal clear（避免 AI 在已有未完成 goal 时重复创建）。
- *
- * budget flag（--tokens）写入消息体，让 AI 原样传给 create。
  */
 function handleSet(
 	pi: ExtensionAPI,
 	session: GoalSession,
 	objective: string,
-	budgetOverrides: Partial<BudgetConfig> | undefined,
 	ctx: ExtensionContext,
 ): void {
 	if (!objective || !objective.trim()) {
-		ctx.ui.notify("Usage: /goal <objective> [--tokens N]", "warning");
+		ctx.ui.notify("Usage: /goal <objective>", "warning");
 		return;
 	}
 
@@ -384,24 +342,13 @@ function handleSet(
 		return;
 	}
 
-	// budget 校验（非法值在此拦截，不进入消息体）
-	if (budgetOverrides?.tokenBudget !== undefined && budgetOverrides.tokenBudget <= 0) {
-		ctx.ui.notify("Token budget must be greater than 0.", "warning");
-		return;
-	}
-
-	// 构造引导 AI 创建 goal 的消息（含 objective + 可选 budget）
-	const budgetHints: string[] = [];
-	if (budgetOverrides?.tokenBudget) budgetHints.push(`tokenBudget: ${budgetOverrides.tokenBudget}`);
-	const budgetLine = budgetHints.length > 0 ? `\nBudget: ${budgetHints.join(", ")}` : "";
-
+	// 构造引导 AI 创建 goal 的消息
 	const message =
 		`Start a new goal. Call goal_control(action="create") with:\n` +
 		`- slug: a short kebab-case identifier you generate for this goal\n` +
 		`- objective: restate the REAL objective in your own words — what actually needs to be achieved (think about the true intent, don't just echo the text below)\n` +
 		`- successCriteria: concrete, checkable conditions that prove the objective is achieved (e.g. 'tests pass', 'file X exists', 'command Y outputs Z')\n` +
-		(budgetHints.length > 0 ? `- pass through the budget values below as-is\n` : "") +
-		`\nRaw objective from user: ${objective.trim()}${budgetLine}`;
+		`\nRaw objective from user: ${objective.trim()}`;
 
 	ctx.ui.notify(`Requesting goal start: ${objective.trim()}`, "info");
 	// FR-8.12: 触发 AI（custom message + followUp，非 streaming 时开轮）—— AI 消化后调 goal_control create

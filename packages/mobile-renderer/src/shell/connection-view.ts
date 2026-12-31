@@ -15,8 +15,9 @@
 //   ① core getState（watch）：connected 覆盖一切（退出 token-input / failed，置
 //      hasConnectedOnce，收尾 submitting）；token-input 粘滞——除 connected 外的
 //      中间态（connecting/reconnecting/failed）均不覆盖 token-input（重试连接期间
-//      保持输入视图，auth 结果落地时才切换）；其余映射 failed → failed（终态）、
-//      其他 → connecting
+//      保持输入视图，auth 结果落地时才切换）；failed → failed（终态），但升级改位
+//      （upgradeInFlight，upgrade-reconnect 断线退避重连循环拥有）在场时 failed →
+//      connecting（断线恢复中，重连循环接管，不落 failed 终态）；其他 → connecting
 //   ② onAuthRejected（ws-client，经 notifyAuthRejected）：仅「提交中」的拒绝才写
 //      tokenSubmit.error='invalid'（用户刚提交的 token 被拒；非提交路径的拒绝如
 //      storage 失效凭据，不误报错误）
@@ -41,6 +42,7 @@ import {
   resetAuthRejectionSuppression,
 } from '@taiji/core'
 import type { ConnectionCredentialController } from '../platform/connection-profile'
+import { upgradeInFlight } from './upgrade-reconnect'
 
 /**
  * 移动壳连接装配 UI 态（模块级响应式；App.vue 多视图消费）：
@@ -150,6 +152,10 @@ export function setupConnectionView(controller: ConnectionCredentialController):
     // failed 迁移沿快照关闭事实（ws-client onclose 先记 lastCloseCode 再置态，watch
     // 读到的必是本次关闭的码；连接发起时 ws-client 已清零，无陈旧码泄漏）
     if (s === 'failed') failedCloseCode.value = getLastCloseCode()
+    if (s === 'failed' && upgradeInFlight.value) {
+      shellConnectionState.value = 'connecting'
+      return
+    }
     shellConnectionState.value = s === 'failed' ? 'failed' : 'connecting'
   })
 }
