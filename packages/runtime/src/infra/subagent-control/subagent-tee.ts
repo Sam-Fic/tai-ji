@@ -54,6 +54,7 @@ import { toErrorMessage } from '../../utils/errors.js'
 import { translate } from '../pi/event-adapter.js'
 import type { PiEvent } from '../pi/pi-protocol.js'
 import type { PiTranslatedEvent } from '../../services/session/types.js'
+import { PI_EVENT } from '../pi/pi-protocol.js'
 
 /** 连续失败放弃阈值（§4.3：如 ≥50）。 */
 export const TEE_MAX_CONSECUTIVE_FAILURES = 50
@@ -265,15 +266,29 @@ export class SubagentTee {
         // [subagent-live-stream-resync] 复位中：只认 assistant message_start 边界（翻译层对
         // user/system/toolResult 的 message_start 产 noop——event-adapter handleMessageStart，
         // 故「可见的 message_start」恒为 assistant 消息开始）。空洞后唯一无猜测的复位边界。
-        const boundarySeen = translated.some(
-          (ev) => ev.kind === 'message' && ev.message.type === 'message.message_start',
-        )
-        if (!boundarySeen) {
+        // [review BL-2/DG-2] 尾段空洞：assistant message_end 也是自包含 entry（不依赖帧累积
+        // 状态），作为第二个退出边界一并消费；run/turn 收尾（agent_end/turn_end，pi 侧
+        // NULL_EVENTS 翻译为空）则是无下一 message_start 时最后的强制退出点——否则
+        // _resyncing 永不清位、第二条 resync 帧永不发出，末条消息在已打开 drawer 静默缺失。
+        const boundarySeen = translated.some((ev) => {
+          if (ev.kind !== 'message') return false
+          if (ev.message.type === 'message.message_start') return true
+          if (ev.message.type !== 'message.message_end') return false
+          const entry = (ev.message.payload as { entry?: unknown }).entry as PiMessageEntry | undefined
+          return entry?.message?.role === 'assistant'
+        })
+        const runEnded = event.type === PI_EVENT.agentEnd || event.type === PI_EVENT.turnEnd
+        if (!boundarySeen && !runEnded) {
           // 跳过不是翻译失败：成功 translate 后主动丢弃，不向放弃阈值累积。
           this.consecutiveFailures = 0
           return
         }
         this._resyncing = false
+        if (!boundarySeen && runEnded) {
+          logger.warn(
+            `[subagent-tee] resync exited at run end without message boundary subagentId=${this.opts.subagentId} event=${event.type}`,
+          )
+        }
         // [resync 退出边界补拉] 首次 resync 帧到达瞬间前端就发起第一次历史重拉，早于空洞后
         // assistant entry 落盘（pi 在 message_end 才写 JSONL）——那段 entry 的 message_end 在
         // resyncing 期已被跳过。退出边界补发一条同区间 resync 帧，让前端在落盘后再拉一次

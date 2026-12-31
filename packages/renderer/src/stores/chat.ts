@@ -31,7 +31,6 @@ import { createChatStore, setGapHistoryRefreshPort } from '@taiji/core'
 import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat'
 import { extractMainSessionId } from '@taiji/shared'
 import { session as sessionApi, chat as chatApi } from '@/api'
-import { useSubagentStore } from './subagent'
 import '@/composables/features/chat/viewed-vids-linkage'
 import { setupBtwReplayWatch } from './btw-replay'
 
@@ -45,16 +44,15 @@ export const useChatStore = defineStore('chat', () => {
     subagentStreamPull: (virtualId, subagentId) =>
       sessionApi.getSubagentStreamState(extractMainSessionId(virtualId), subagentId),
     // [subagent-live-stream-resync] subagent 历史重拉执行器：seq 空洞 resync 帧到达时经此
-    // 重拉全量历史（fetchAndInject → session.getSubagentHistory → seedSubagentHistory 按
-    // message id 去重合并，已到达的 live entry 不丢）。与 useSubagentTabData.loadSubagentVirtual
-    // Partition 是同一调用链（fetchAndInject 单点）——跨 store 编排经注入回调（subagent store
-    // 不 import chat store；此处 chat store 装配点惰性取 subagent store 的拉取动作，单向无环）。
-    subagentHistoryResync: (virtualId, subagentId) =>
-      useSubagentStore().fetchAndInject(
-        extractMainSessionId(virtualId),
-        subagentId,
-        (id, msgs) => store.seedSubagentHistory(id, msgs),
-      ),
+    // 重拉全量历史（session.getSubagentHistory → seedSubagentHistory 按稳定身份合并，已到达的
+    // live entry 不丢）。直调 sessionApi 不 import subagent store——stores 间禁止互相 import
+    // （review AB-2），与上方 subagentStreamPull 同款零依赖形态；拉取口径与 subagent store 的
+    // fetchAndInject 等价（空历史不写分区）。
+    subagentHistoryResync: async (virtualId, subagentId) => {
+      const history = await sessionApi.getSubagentHistory(extractMainSessionId(virtualId), subagentId)
+      if (history.length > 0) store.seedSubagentHistory(virtualId, history)
+      return history
+    },
   })
   // [chat-log filelog F05] ordinal 订阅 gap 兜底端口：resubscribeAll 的 subscribe reply 缺
   // 快照段（gap=true 且无 pathVersion）时由本编排拉一次 session.history 整体替换——这是

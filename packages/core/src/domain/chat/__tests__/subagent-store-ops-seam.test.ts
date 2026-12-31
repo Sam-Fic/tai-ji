@@ -270,3 +270,56 @@ describe('store 级 stream ops 接缝（装配面触达）', () => {
     }
   })
 })
+
+describe('[review DG-1/BL-1] resync 历史重拉合并语义', () => {
+  function idlessAssistantEntry(text: string): PiEntry {
+    return {
+      type: 'message',
+      parentId: null,
+      timestamp: '2026-08-25T00:00:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text }], timestamp: 3000 },
+    } as PiEntry
+  }
+
+  it('BL-1：重拉种子保留在途 streaming 气泡，后续 delta 续写同一实体', () => {
+    const { store, dispose } = makeStore()
+    try {
+      store.seedSubagentHistory(VID, [userMsg('u1')])
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 0, '正在流')
+      // 第二次重拉（退出边界帧触发）回来时 streaming 气泡已在场：不得被整表替换抹掉
+      store.seedSubagentHistory(VID, [userMsg('u1'), assistantMsg('a1')])
+      const after = store.getMessages(VID)
+      expect(after.map((m) => m.status)).toEqual(['complete', 'complete', 'streaming'])
+      expect(after[2]!.content).toBe('正在流')
+      store.applySubagentStreamChunk(VID, 'bg-1', 1, 1, '续写')
+      expect(store.getMessages(VID)[2]!.content).toBe('正在流续写')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('DG-1：live entry 无 id（派生 e<N>）与历史 uuid 按内容签名去重，不重复插入', () => {
+    const { store, dispose } = makeStore()
+    try {
+      store.seedSubagentHistory(VID, [userMsg('u1')])
+      store.applySubagentEntries(VID, [idlessAssistantEntry('同一段产出')])
+      expect(store.getMessages(VID)).toHaveLength(2)
+      store.seedSubagentHistory(VID, [userMsg('u1'), assistantMsg('pi-a1', { content: '同一段产出' })])
+      const buffered = store.testInternals._entryStatesForTest.get(VID)!.state.messages
+      expect(buffered.map((m) => m.id)).toEqual(['u1', 'pi-a1'])
+    } finally {
+      dispose()
+    }
+  })
+
+  it('DG-1：重拉种子后迟到的无 id live entry 不重复插入（签名判重）', () => {
+    const { store, dispose } = makeStore()
+    try {
+      store.seedSubagentHistory(VID, [userMsg('u1'), assistantMsg('pi-a1', { content: '已落盘' })])
+      store.applySubagentEntries(VID, [idlessAssistantEntry('已落盘')])
+      expect(store.getMessages(VID).map((m) => m.id)).toEqual(['u1', 'pi-a1'])
+    } finally {
+      dispose()
+    }
+  })
+})

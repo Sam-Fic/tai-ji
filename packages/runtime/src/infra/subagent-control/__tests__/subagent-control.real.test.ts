@@ -1589,16 +1589,16 @@ describe('SubagentMirrorHub：seq 空洞 → resync 收敛（不降级，subagen
     // 磁盘镜像是证据面：空洞帧照写（逐帧字节不丢）
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toHaveLength(3)
 
-    // live 恢复边界：resyncing 期 message_end/user/toolResult 全跳过，下一个 assistant
-    // message_start 退出 resyncing（并在退出边界补发一条同区间 resync 帧），后续 delta 照常
-    // 产 chunk（msgSeq 保留接续 = 2）
+    // live 恢复边界（review BL-2/DG-2）：assistant message_end 是自包含 entry，作为第二个
+    // 退出边界——退出 resyncing、消费本 entry（入 live），并补发同区间 resync 帧
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 4, piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '前' }] } })), 'utf8'))
-    expect(published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')).toHaveLength(0)
-    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
-    // 退出边界补发第二条 resync 帧（同区间：让前端补拉首次重拉后才落盘的 entry）
+    expect(published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')).toHaveLength(1)
     const resyncAfterExit = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
     expect(resyncAfterExit).toHaveLength(2)
     expect(resyncAfterExit[1].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 2, gapToSeq: 2 })
+    // 已退出 resyncing：下一条 assistant message_start 正常消费（msgSeq 递进接续）→ 后续 delta 产 chunk
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(2)
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 6, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '恢复' } })), 'utf8'))
     const chunks = published.filter((p) => p.msg.type === 'subagent.stream_chunk')
     expect(chunks).toHaveLength(2)
@@ -1644,16 +1644,32 @@ describe('SubagentMirrorHub：seq 空洞 → resync 收敛（不降级，subagen
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '前半' } })), 'utf8'))
     // 空洞（丢 seq 2）落在 assistant 流中段：resync 帧 1 到达时前端立刻重拉，但该消息尚未落盘
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '后半' } })), 'utf8'))
-    // 消息结束（pi 在 message_end 才写 JSONL）——resyncing 期该 entry 被 tee 跳过（不入 live）
+    // 消息结束（pi 在 message_end 才写 JSONL）——assistant message_end 即第二个退出边界
+    //（review BL-2/DG-2）：退出 resyncing + 消费该 entry（入 live）+ 补发同区间 resync 帧
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 4, piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '前半后半' }] } })), 'utf8'))
-    expect(published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')).toHaveLength(0)
-    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(1)
-    // 下一条 assistant message_start = resync 退出边界：补发同区间 resync 帧（此时 entry 已落盘，
-    // 前端第二次历史重拉可补齐该消息；两次帧共用 trailing 去重合并为在途 + 一次补跑）
+    expect(published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')).toHaveLength(1)
+    let resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
+    expect(resyncFrames).toHaveLength(2)
+    expect(resyncFrames[1].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 2, gapToSeq: 2 })
+    // 已退出 resyncing：后续 assistant message_start 正常消费（msgSeq 递进）
     hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: true, msgSeq: 2, lastDeltaSeq: -1, lines: [''] })
+  })
+
+  it('尾段空洞（末条 assistant 消息内，无后续 message_start）→ turn_end/agent_end 强制退出 resync 并补发 resync 帧', () => {
+    const { hub, published } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, piLine({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '前半' } })), 'utf8'))
+    // 空洞（丢 seq 2）后 run 直接收尾：无 message_end、无下一条 message_start
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, piLine({ type: 'turn_end' })), 'utf8'))
     const resyncFrames = published.filter((p) => p.msg.type === 'session.subagentStreamResync')
     expect(resyncFrames).toHaveLength(2)
     expect(resyncFrames[1].msg.payload).toEqual({ sessionId: MAIN_SID, subagentId: REC, gapFromSeq: 2, gapToSeq: 2 })
+    // 退出后不再 resyncing：agent_end 之后的下一轮 message_start 正常恢复 live（不再发 resync 帧）
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 4, piLine({ type: 'agent_end' })), 'utf8'))
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 5, piLine({ type: 'message_start', message: { role: 'assistant', content: [] } })), 'utf8'))
+    expect(published.filter((p) => p.msg.type === 'session.subagentStreamResync')).toHaveLength(2)
     expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: true, msgSeq: 2, lastDeltaSeq: -1, lines: [''] })
   })
 
