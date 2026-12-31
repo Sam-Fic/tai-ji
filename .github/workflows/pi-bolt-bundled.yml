@@ -68,11 +68,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      # pnpm/action-setup 必须在 setup-node 之前：setup-node 的 cache: pnpm 依赖
+      # PATH 上已有 pnpm（否则报 Unable to locate executable file: pnpm）。
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-      - uses: pnpm/action-setup@v4
       - name: Install dependencies
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
