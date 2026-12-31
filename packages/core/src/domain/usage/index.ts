@@ -9,3 +9,4 @@
 export * from './usage-analysis-math'
 export * from './stats-compare'
 export * from './stats-behavior'
+export * from './stats-model-timeline'

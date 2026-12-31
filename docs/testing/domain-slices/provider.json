@@ -100,7 +100,6 @@
     "packages/runtime/src/services/__tests__/provider-catalog-discovery.real.test.ts",
     "packages/runtime/src/services/__tests__/provider-catalog-discovery.test.ts",
     "packages/runtime/src/services/__tests__/provider-model-refresh.test.ts",
-    "packages/runtime/src/transport/__tests__/provider-model-refresh-handler.test.ts",
     "packages/shared/src/__tests__/provider-catalog-discovery.test.ts",
     "packages/runtime/src/services/__tests__/config-service-discovery-wiring.test.ts"
   ],
