@@ -38,6 +38,9 @@ export type SubagentBinding = {
 
 export type Binding = MainBinding | SubagentBinding
 
+/** 票据熵字节数（randomBytes）：hex 展开 64 字符，防碰撞与伪造。 */
+const TICKET_RANDOM_BYTES = 32
+
 export type ChildBootstrapRequest = {
   parentProcessInstanceId: string
   rootSessionId?: string
@@ -75,7 +78,7 @@ export class PrincipalRegistry {
       kind: 'main',
       processInstanceId,
       runtimeEpoch: this.runtimeEpoch,
-      ticket: randomBytes(32).toString('hex'),
+      ticket: randomBytes(TICKET_RANDOM_BYTES).toString('hex'),
       resolveSessionId,
     }
     this.bindings.set(processInstanceId, binding)
@@ -117,7 +120,7 @@ export class PrincipalRegistry {
       kind: 'subagent',
       processInstanceId,
       runtimeEpoch: this.runtimeEpoch,
-      ticket: randomBytes(32).toString('hex'),
+      ticket: randomBytes(TICKET_RANDOM_BYTES).toString('hex'),
       rootProcessInstanceId,
       parentProcessInstanceId: parent.processInstanceId,
       rootSessionId,

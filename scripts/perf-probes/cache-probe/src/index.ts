@@ -25,88 +25,88 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 /** 错误消息归一（探针自包含：脱离 workspace 包解析，W2 移出 extensions 后内联，语义同 pi-ext-kit/guards）。 */
 function toErrorMessage(e: unknown): string {
-	return e instanceof Error ? e.message : String(e);
+  return e instanceof Error ? e.message : String(e);
 }
 
 import {
-	buildProbeEntry,
-	computePendingFingerprint,
-	extractSystem,
-	hashOf,
-	SCHEMA_VERSION,
-	sentToolsOf,
-	type Fingerprints,
-	type PendingFingerprint,
+  buildProbeEntry,
+  computePendingFingerprint,
+  extractSystem,
+  hashOf,
+  SCHEMA_VERSION,
+  sentToolsOf,
+  type Fingerprints,
+  type PendingFingerprint,
 } from "./fingerprint";
 
 const CUSTOM_TYPE = "cache-probe";
 
 function stderr(msg: string): void {
-	// stderr 已销毁（EPIPE）时错误走流 error 事件而非同步 throw，无需兜底 catch
-	process.stderr.write(`[cache-probe] ${msg}\n`);
+  // stderr 已销毁（EPIPE）时错误走流 error 事件而非同步 throw，无需兜底 catch
+  process.stderr.write(`[cache-probe] ${msg}\n`);
 }
 
 export default function (pi: ExtensionAPI): void {
-	let seq = 0;
-	let needsBaseline = true; // 初始 true 兜底 extension 加载晚于 session_start 的情况
-	let startReason: string | null = null;
-	let last: Fingerprints | null = null;
-	let pending: PendingFingerprint | null = null;
+  let seq = 0;
+  let needsBaseline = true; // 初始 true 兜底 extension 加载晚于 session_start 的情况
+  let startReason: string | null = null;
+  let last: Fingerprints | null = null;
+  let pending: PendingFingerprint | null = null;
 
-	pi.on("session_start", (event) => {
-		needsBaseline = true;
-		startReason = event?.reason ?? null;
-		last = null;
-		pending = null;
-	});
+  pi.on("session_start", (event) => {
+    needsBaseline = true;
+    startReason = event?.reason ?? null;
+    last = null;
+    pending = null;
+  });
 
-	pi.on("before_agent_start", (event) => {
-		seq += 1;
-		try {
-			// 输入侧 7 hash 计算在 fingerprint.ts 纯函数层（handler 只做编排与 fail-safe）
-			pending = computePendingFingerprint(event?.systemPromptOptions, pi.getAllTools());
-		} catch (err) {
-			stderr(`before_agent_start failed: ${toErrorMessage(err)}`);
-			pending = null;
-			try {
-				pi.appendEntry(CUSTOM_TYPE, { v: SCHEMA_VERSION, seq, error: toErrorMessage(err) });
-			} catch (appendErr) {
-				stderr(`appendEntry failed: ${toErrorMessage(appendErr)}`);
-			}
-			needsBaseline = true;
-		}
-	});
+  pi.on("before_agent_start", (event) => {
+    seq += 1;
+    try {
+      // 输入侧 7 hash 计算在 fingerprint.ts 纯函数层（handler 只做编排与 fail-safe）
+      pending = computePendingFingerprint(event?.systemPromptOptions, pi.getAllTools());
+    } catch (err) {
+      stderr(`before_agent_start failed: ${toErrorMessage(err)}`);
+      pending = null;
+      try {
+        pi.appendEntry(CUSTOM_TYPE, { v: SCHEMA_VERSION, seq, error: toErrorMessage(err) });
+      } catch (appendErr) {
+        stderr(`appendEntry failed: ${toErrorMessage(appendErr)}`);
+      }
+      needsBaseline = true;
+    }
+  });
 
-	pi.on("before_provider_request", (event) => {
-		if (!pending) return; // turn 首笔已被消费，或本 turn 无 before_agent_start 上下文
-		const { cwd, parts } = pending;
-		pending = null;
-		try {
-			const payload = event?.payload;
-			const system = extractSystem(payload);
-			const cur: Fingerprints = {
-				...parts,
-				spFull: system === null ? "no-system" : hashOf(system),
-				toolsSent: sentToolsOf(payload) === null ? "no-tools" : hashOf(sentToolsOf(payload)),
-			};
-			const entry = buildProbeEntry(cur, last, { seq, needsBaseline, startReason, cwd });
-			if (entry) pi.appendEntry(CUSTOM_TYPE, entry);
-			last = cur;
-			needsBaseline = false;
-		} catch (err) {
-			const msg = toErrorMessage(err);
-			stderr(`before_provider_request failed: ${msg}`);
-			try {
-				pi.appendEntry(CUSTOM_TYPE, { v: SCHEMA_VERSION, seq, error: msg });
-			} catch (appendErr) {
-				stderr(`appendEntry failed: ${toErrorMessage(appendErr)}`);
-			}
-			needsBaseline = true;
-		}
-	});
+  pi.on("before_provider_request", (event) => {
+    if (!pending) return; // turn 首笔已被消费，或本 turn 无 before_agent_start 上下文
+    const { cwd, parts } = pending;
+    pending = null;
+    try {
+      const payload = event?.payload;
+      const system = extractSystem(payload);
+      const cur: Fingerprints = {
+        ...parts,
+        spFull: system === null ? "no-system" : hashOf(system),
+        toolsSent: sentToolsOf(payload) === null ? "no-tools" : hashOf(sentToolsOf(payload)),
+      };
+      const entry = buildProbeEntry(cur, last, { seq, needsBaseline, startReason, cwd });
+      if (entry) pi.appendEntry(CUSTOM_TYPE, entry);
+      last = cur;
+      needsBaseline = false;
+    } catch (err) {
+      const msg = toErrorMessage(err);
+      stderr(`before_provider_request failed: ${msg}`);
+      try {
+        pi.appendEntry(CUSTOM_TYPE, { v: SCHEMA_VERSION, seq, error: msg });
+      } catch (appendErr) {
+        stderr(`appendEntry failed: ${toErrorMessage(appendErr)}`);
+      }
+      needsBaseline = true;
+    }
+  });
 
-	// turn 内没有任何 provider 请求（用户取消等）则丢弃 pending，防跨 turn 污染
-	pi.on("agent_end", () => {
-		pending = null;
-	});
+  // turn 内没有任何 provider 请求（用户取消等）则丢弃 pending，防跨 turn 污染
+  pi.on("agent_end", () => {
+    pending = null;
+  });
 }

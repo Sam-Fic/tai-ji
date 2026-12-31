@@ -56,7 +56,7 @@
  * Usage: node scripts/bundle-extensions.mjs
  */
 import { build } from "esbuild";
-import { readFile, writeFile, copyFile, cp, mkdir, stat, rm, chmod, readdir } from "node:fs/promises";
+import { readFile, writeFile, copyFile, cp, mkdir, stat, rm, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,9 +87,6 @@ const STAGED_ROOT = join(REPO_ROOT, "apps/electron/resources/extensions/@zhushan
  * 拷贝，chunk 随目录自然入包，无需单独登记。
  */
 const SHARED_CHUNK_DIR = "_shared";
-
-
-const PACKAGES_DIR = join(REPO_ROOT, "packages");
 
 /**
  * pi 运行时 virtualModules — external（pi 进程注入，staged 不自带）。

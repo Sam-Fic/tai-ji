@@ -81,7 +81,7 @@ export default defineConfig({
   },
   // 打包后验证：检查产物存在 + 体积合理（不执行模块，避免启动 runtime）
   onSuccess: async () => {
-    const { existsSync, statSync, readFileSync } = await import('node:fs')
+    const { existsSync, statSync } = await import('node:fs')
     const path = await import('node:path')
 
     // 验证主 bundle（与 outDir 一致：../../apps/electron/dist/runtime）

@@ -1911,6 +1911,7 @@ async function main(): Promise<void> {
       const { entries } = readRegistryEntriesWithStatus(registryPath)
       if (entries.some((e) => isActiveBackgroundTaskState(e.state))) return true
     } catch (e) {
+      // 降级策略：held 探针读失败按无 held 处理（不伪造 held），不阻断归档判定
       console.warn('[archive] held probe: background task registry read failed', sessionId, e)
     }
     const sessionFile =

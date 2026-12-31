@@ -73,6 +73,7 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
     try {
       channel.send(frame)
     } catch (err) {
+      // 降级策略：桥未就绪/已关闭时发送失败静默降级，不阻断更新主流程（结果经 RESULT 帧或超时路径可见）
       console.warn('[b1-bridge] send failed:', toErrorMessage(err))
     }
   }

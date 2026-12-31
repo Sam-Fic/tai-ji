@@ -118,8 +118,9 @@ export class ExtensionTimeoutManager {
     for (const listener of [...set]) {
       try {
         listener(sessionId)
-      } catch {
-        // listener 异常隔离（不影响其他订阅者与摘除主链）
+      } catch (e) {
+        // listener 异常隔离（不影响其他订阅者与摘除主链），失败可见不静默
+        console.warn('[extension-timeout] settled listener failed:', sessionId, e)
       }
     }
     if (set.size === 0) this.settledListeners.delete(sessionId)

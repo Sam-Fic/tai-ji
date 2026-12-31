@@ -256,6 +256,7 @@ export class ProcessManager implements IProcessManager {
       try {
         this.hooks?.onClientDestroyed?.(client)
       } catch (e) {
+        // 降级策略：撤销钩子失败不阻断意外退出收敛链（票据/binding 残留可由下次 attach 覆盖）
         console.warn('[process-manager] onClientDestroyed hook failed on unexpected exit:', toErrorMessage(e))
       }
       // 命名消歧：this.exitCallbacks 是 ProcessManager 的 Set<(sessionId, code, stderr) => void>

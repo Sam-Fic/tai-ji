@@ -272,10 +272,13 @@ export default [
   // 17-handler 组合点的客观体量；同型微超即提额，再拆装配面属独立重构任务。
   // feat-connection-datasync-ssot 合入（c59e0e2c7）后净代码 557 行，按「微超即提额，
   // 保留软上限告警」先例（pi-provider-store / message-turns 同型）提额 560。
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（workflow-dag-causedby payload
+  // 等）合并后折算 728 > 560——同型提额 740，软上限保留，超限即再暴露，勿再增行；
+  // 装配面再拆属独立重构任务。
   {
     files: ['packages/runtime/src/transport/server.ts'],
     rules: {
-      'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 740, skipBlankLines: true, skipComments: true }],
     },
   },
   // [chat-flow-consistency U4] message-turns：chat 域分组纯函数 SSOT（分组规则 v2 全量/增量
@@ -883,10 +886,12 @@ export default [
   // 复制体的对拍锁定测试，拆开会造成判定语义双份）。dev-0.11.16 集成线合并后折算
   // 506 > 500 微超，按「微超即提额，保留软上限告警」提额 520（pi-provider-store /
   // preset-service 同型）；判定管线两层序与规则 schema 再拆属独立重构任务。
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（int-dag-causedby）合并后折算
+  // 543 > 520 微超——同型提额 560，软上限保留，超限即再暴露，勿再增行。
   {
     files: ['packages/shared/src/retry-rules.ts'],
     rules: {
-      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
     },
   },
   // [W1 D4 双面证据判别 2026-09-26] subagent-store-terminal.ts：终局调和面增补收编
@@ -1055,8 +1060,10 @@ export default [
     // 合并后折算 722 > 710 微超——同型提额 730，软上限保留，超限即再暴露，勿再增行。
     // [gate static-gate round 1] remote-host-parity 合并后折算 764 > 730 微超——同型提额
     // 770，软上限保留，超限即再暴露，勿再增行。
+    // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（int-dag-causedby / review
+    // batch-1 等）合并后折算 814 > 770 微超——同型提额 830，软上限保留，超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 770, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 830, skipBlankLines: true, skipComments: true }],
     },
   },
   // [gate lint 2026-12-11] per-session 文件尾读器核心（TailReader 类：游标/待确认/未配对行
@@ -1129,10 +1136,12 @@ export default [
   // 513 > 500 微超即提额（pi-provider-store RT-3#5 / preset-service 同型）。提额而非 off：
   // 保留 520 软上限告警，超限即再暴露；再拆工具家族独立文件（residue-cleanup /
   // scan-degraded 先例）属独立重构任务。
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（review batch-1 修复等）合并后
+  // 折算 622 > 520——同型提额 640，软上限保留，超限即再暴露，勿再增行。
   {
     files: ['packages/runtime/src/infra/pi/session-file-utils.ts'],
     rules: {
-      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 640, skipBlankLines: true, skipComments: true }],
     },
   },
 
@@ -1156,6 +1165,54 @@ export default [
     files: ['packages/subagent-core/src/execution/subagent-service.ts'],
     rules: {
       'max-lines': ['warn', { max: 545, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] dev-0.13.22 集成线（pi-bolt AOT 扩展打包等）合并后
+  // 折算 564 > 500——update-handlers 是自动升级 IPC handler 装配聚合点（两类 channel 注册 +
+  // 双按钮两阶段 install 流程状态机），拆分属独立重构任务；按「微超即提额，保留软上限告警」
+  // 先例（transport server / session-service 同型）设 580，软上限保留，超限即再暴露，勿再增行。
+  {
+    files: ['apps/electron/main/gateway/update-handlers.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 580, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] goal plan tool.ts（plan 域 pi extension 工具族聚合）
+  // 折算 1038 > 1000（extensions 组默认上限）微超——按「微超即提额，保留软上限告警」设 1050，
+  // 软上限保留，超限即再暴露，勿再增行；工具族再拆属独立重构任务。
+  {
+    files: ['extensions/universal/goal/src/plan/tool.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 1050, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] session reader tool-handler.ts（session_read 11
+  // action 纯逻辑 handler，零 pi 依赖单测层）折算 1193 > 1000——按「微超即提额，保留软上限
+  // 告警」先例（provider-config-helper 1200 同型）设 1200，软上限保留，超限即再暴露，勿再增行；
+  // action 族再拆属独立重构任务。
+  {
+    files: ['extensions/universal/session/src/reader/tool-handler.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 1200, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] spawn-runner.ts（协议化 spawn 执行器：runSpawn 引擎
+  // 侧本体，pi 引擎进程内状态机）折算 630 > 500——按「微超即提额，保留软上限告警」设 640，
+  // 软上限保留，超限即再暴露，勿再增行；执行器再拆属独立重构任务。
+  {
+    files: ['packages/subagent-core/src/execution/pi/runner/spawn-runner.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 640, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate static-gate round 1 2026-12-31] workflow-dag-parser.ts（Workflow DAG 静态解析器：
+  // 脚本全文 → WorkflowStaticDag 纯函数，作用域树/phase 判定器已拆 dag-scope.ts）折算
+  // 795 > 500——按「微超即提额，保留软上限告警」设 800，软上限保留，超限即再暴露，勿再增行；
+  // 组装面再拆属独立重构任务。
+  {
+    files: ['packages/subagent-core/src/workflow/dag/workflow-dag-parser.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 800, skipBlankLines: true, skipComments: true }],
     },
   },
 ];

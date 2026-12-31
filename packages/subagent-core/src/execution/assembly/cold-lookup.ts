@@ -19,8 +19,6 @@
 
 import * as fs from "node:fs";
 
-import { getLogger } from "../../core/logger.ts";
-
 import { findForeignLiveInstance } from "../persistence/alive-store.ts";
 import { createSubagentState } from "../persistence/subagent-execution.ts";
 import type { StatusFilter } from "../persistence/subagent-store.ts";
@@ -28,8 +26,6 @@ import type { TranscriptRef } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import type { SubagentView } from "./types.ts";
 import { ReopenDeniedError } from "../domain/subagent-types.ts";
-
-const logger = getLogger("subagents");
 
 /** SP-2 冷路径按 id 查 record 的 collectRecords 扫描上限（全扫兜底的容量 cap）。
  *  原定义于 subagent-service.ts，随冷查链搬移；Service.lookupRecordAnyState

@@ -34,11 +34,6 @@ import type {
 import { abandonedTurnMarkFromDiskMark } from "./subagent-events.ts";
 import type { SubagentEventAnchor, SubagentEventFoldState, SubagentModelOverrideEvent } from "./subagent-events.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
-// [U7 / §3.2.6] transcriptAnchorOf（cold-lookup 导出接口）：record →
-// transcript 锚的派生单点（显式 transcriptRef 优先 / pi sessionFile 载体）——settleSession/markResumed 的锚分派消费它，与
-// isAnchorResolvable / Continuation resumeAnchor 同源防三处判据漂移。cold-lookup 对
-// subagent-store 族是 type-only import 的部分照旧，此处运行时引用同源。
-import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
 import {
   type IdentityHeaderRecon,
   type ReconstructedRecord,
@@ -375,16 +370,20 @@ function isPlainObjectShape(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** ns→ms 换算常量：bigint 版供 mtimeNs 整除/取余（大数不丢尾位）；number 版供余数折算小数 ms。 */
+export const NS_PER_MS = 1_000_000;
+export const NS_PER_MS_BIGINT = 1_000_000n;
+
 export function statStamp(p: string): Stamp | null {
   try {
     const s = fs.statSync(p, { bigint: true });
     // mtimeMs 与 manifest-store / sessions-index 的 number statSync().mtimeMs 逐位对齐：
     // Node number stat = 整数 ms + 余数 ns/1e6（先拆再除避免大数除法丢尾位精度），Bun number stat 截断为整数 ms。
     // 新鲜度主比较用 mtimeNs；mtimeMs 仅供 SidecarMatrix / manifest.eventsStamp / index mtimeMs 数值契约。
-    const wholeMs = Number(s.mtimeNs / 1_000_000n);
+    const wholeMs = Number(s.mtimeNs / NS_PER_MS_BIGINT);
     const mtimeMs = process.versions.bun !== undefined
       ? wholeMs
-      : wholeMs + Number(s.mtimeNs % 1_000_000n) / 1_000_000;
+      : wholeMs + Number(s.mtimeNs % NS_PER_MS_BIGINT) / NS_PER_MS;
     return { mtimeMs, mtimeNs: s.mtimeNs, size: Number(s.size) };
   } catch {
     return null;

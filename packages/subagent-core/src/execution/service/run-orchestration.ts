@@ -68,7 +68,6 @@ import { notifyGateAllowsDelivery } from "../notify/notifier.ts";
 import type { ExecutionNestingContext } from "../pi/process/nesting-guard.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
 import { settlementFactsOf } from "../domain/subagent-model.ts";
-import { getLogger } from "../../core/logger.ts";
 import type { AgentOutcome } from "../pi/types.ts";
 import type { PiRunnerPort } from "../pi/port.ts";
 import { buildSpawnRunParams, buildSpawnRunCallbacks, toAgentOutcome, executeOptionsToRunTask, type PiRunContext } from "../pi/runner/run-task.ts";
@@ -97,8 +96,6 @@ import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 import type { SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
 import type { SubagentTurnExpectation, SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
-
-const logger = getLogger("subagents");
 
 /**
  * SubagentTurnSettlementOutcome 两分支的同构可选字段透传（[§3.3.1 P6] 接管三态 / usage 快照 /

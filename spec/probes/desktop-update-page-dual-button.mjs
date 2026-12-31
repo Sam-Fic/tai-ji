@@ -4,7 +4,7 @@ register()
 import { register as registerHook } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { transform as esbuildTransform } from 'esbuild'
 import { parse, compileScript } from 'vue/compiler-sfc'
 import { check, checkEq, finish, repoRoot } from './_assert.mjs'

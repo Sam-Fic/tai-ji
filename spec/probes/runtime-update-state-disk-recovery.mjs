@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { check, checkEq, finish, stripComments, read } from './_assert.mjs'
+import { check, checkEq, finish, stripComments } from './_assert.mjs'
 
 const { isUpdateStatusSnapshot } = await import('../../packages/shared/src/index.ts')
 const { createUpdateState } = await import('../../packages/runtime/src/services/update/state/update-state.ts')

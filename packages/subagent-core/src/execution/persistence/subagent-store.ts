@@ -154,6 +154,7 @@ import {
   sameStamp,
   stateMarkerFromFold,
   statStamp,
+  NS_PER_MS_BIGINT,
   terminalManifestRecord,
   v2PairToRecord,
 } from "./subagent-store-rebuild.ts";
@@ -2254,9 +2255,9 @@ export class SubagentStore {
       out[base] = cached.negative
         ? { jsonl: cached.jsonl.mtimeNs.toString() }
         : {
-            jsonl: cached.jsonl.mtimeNs.toString(),
-            ...(cached.events !== null ? { events: cached.events.mtimeNs.toString() } : {}),
-          };
+          jsonl: cached.jsonl.mtimeNs.toString(),
+          ...(cached.events !== null ? { events: cached.events.mtimeNs.toString() } : {}),
+        };
     }
     return out;
   }
@@ -2373,7 +2374,7 @@ function indexHitEventsStamp(nsHit: IndexNanosecondStamp, hit: SessionsIndexEntr
   if (nsHit.events === undefined) return null;
   if (hit.eventsSize === undefined) return null;
   const hitEventsNs = BigInt(nsHit.events);
-  return { mtimeNs: hitEventsNs, mtimeMs: Number(hitEventsNs / 1_000_000n), size: hit.eventsSize };
+  return { mtimeNs: hitEventsNs, mtimeMs: Number(hitEventsNs / NS_PER_MS_BIGINT), size: hit.eventsSize };
 }
 
 /** 索引 receipt → 终态落定 marker（无落定条目 = 在途中断，不投影）。 */

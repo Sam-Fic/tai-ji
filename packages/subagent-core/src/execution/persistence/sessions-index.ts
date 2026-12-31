@@ -431,8 +431,11 @@ export async function saveIndex(indexDir: string, data: SessionsIndexData): Prom
     try {
       const st = fs.statSync(path.join(indexDir, "sessions", path.basename(key)), { bigint: true });
       mtimeNs[key] = { jsonl: st.mtimeNs.toString() };
-    } catch {
-      // 文件不存在或无 stat 权限：不写水印，下次 loadIndex 按缺水印重扫
+    } catch (e) {
+      // 文件不存在或无 stat 权限：不写水印，下次 loadIndex 按缺水印重扫（best-effort 补齐）
+      logger.warn("[subagents] sessions-index mtime stat failed", {
+        detail: { entry: path.basename(key), error: e instanceof Error ? e.message : String(e) },
+      });
     }
   }
   const file: SessionsIndexFile = {

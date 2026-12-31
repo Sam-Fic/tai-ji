@@ -59,6 +59,9 @@ export function extensionFeatureLabelKey(pkgName: string, featureId: string): st
  * - `npm:<pkg>` → `{ source: 'npm', pkg, feature: undefined }`
  * - `discovery:<name>` → `{ source: 'discovery', pkg: name }`（discovery 命名空间不参与子键）
  */
+/** npm: 键 `pkg#feature` 最多一段 # 分隔 → 段数上限；多段 = 形态非法。 */
+const NPM_KEY_MAX_SEGMENTS = 2
+
 export function parseExtensionFeatureKey(key: string): ParsedExtensionKey | null {
   if (typeof key !== 'string') return null
   if (key.startsWith('discovery:')) {
@@ -70,7 +73,7 @@ export function parseExtensionFeatureKey(key: string): ParsedExtensionKey | null
   const body = key.slice('npm:'.length)
   if (!body) return null
   const parts = body.split('#')
-  if (parts.length > 2) return null
+  if (parts.length > NPM_KEY_MAX_SEGMENTS) return null
   const pkg = parts[0]
   if (!pkg) return null
   if (parts.length === 1) return { source: 'npm', pkg }

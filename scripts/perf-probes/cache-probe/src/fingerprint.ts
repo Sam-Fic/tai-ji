@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 
 /** 判断 value 是否为非 null、非数组的 object（探针自包含：脱离 workspace 包解析，W2 移出 extensions 后内联）。 */
 function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** 指纹 hash 长度（hex 字符数）。 */
@@ -48,15 +48,15 @@ export interface ProbeEntryData {
 
 /** 递归 sort keys 的稳定序列化（undefined 归一为 null，防 key 顺序抖动产生假变化）。 */
 function stableStringify(value: unknown): string {
-	if (value === undefined) return "null";
-	if (value === null || typeof value !== "object") return JSON.stringify(value);
-	if (Array.isArray(value)) return "[" + value.map(stableStringify).join(",") + "]";
-	const keys = Object.keys(value).sort();
-	return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableStringify((value as Record<string, unknown>)[k])).join(",") + "}";
+  if (value === undefined) return "null";
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(stableStringify).join(",") + "]";
+  const keys = Object.keys(value).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableStringify((value as Record<string, unknown>)[k])).join(",") + "}";
 }
 
 export function hashOf(value: unknown): string {
-	return createHash("sha256").update(stableStringify(value)).digest("hex").slice(0, HASH_LEN);
+  return createHash("sha256").update(stableStringify(value)).digest("hex").slice(0, HASH_LEN);
 }
 
 /**
@@ -73,30 +73,30 @@ export function hashOf(value: unknown): string {
  * 恢复可观测（cache-probe 审计候选 1 车道 C）。
  */
 export function extractSystem(payload: unknown): unknown | null {
-	if (!isRecord(payload)) return null;
-	const system = payload["system"];
-	if (Array.isArray(system)) return system;
-	const messages = payload["messages"];
-	if (Array.isArray(messages)) {
-		const sys = messages.filter(
-			(m): m is Record<string, unknown> =>
-				isRecord(m) && (m["role"] === "system" || m["role"] === "developer"),
-		);
-		if (sys.length > 0) return sys;
-	}
-	return null;
+  if (!isRecord(payload)) return null;
+  const system = payload["system"];
+  if (Array.isArray(system)) return system;
+  const messages = payload["messages"];
+  if (Array.isArray(messages)) {
+    const sys = messages.filter(
+      (m): m is Record<string, unknown> =>
+        isRecord(m) && (m["role"] === "system" || m["role"] === "developer"),
+    );
+    if (sys.length > 0) return sys;
+  }
+  return null;
 }
 
 /** 从 provider payload 提取最终发送的 tools 数组；缺失返回 null。 */
 export function sentToolsOf(payload: unknown): unknown[] | null {
-	if (!isRecord(payload)) return null;
-	const tools = payload["tools"];
-	return Array.isArray(tools) ? tools : null;
+  if (!isRecord(payload)) return null;
+  const tools = payload["tools"];
+  return Array.isArray(tools) ? tools : null;
 }
 
 function diffFingerprints(cur: Fingerprints, last: Fingerprints | null): FingerprintKey[] {
-	if (last === null) return [];
-	return (Object.keys(cur) as FingerprintKey[]).filter((k) => last[k] !== cur[k]);
+  if (last === null) return [];
+  return (Object.keys(cur) as FingerprintKey[]).filter((k) => last[k] !== cur[k]);
 }
 
 /** systemPromptOptions 的结构子集（探针只读这些字段；宽松类型避免纯函数层耦合 SDK）。 */
@@ -119,13 +119,13 @@ export interface PendingFingerprint {
 
 /** getAllTools 注册表条目归一（非对象/缺字段归 null，形态稳定后参与 toolsReg hash）。 */
 function normalizeTool(t: unknown): { name: unknown; description: unknown; parameters: unknown; promptGuidelines: unknown } {
-	if (!isRecord(t)) return { name: null, description: null, parameters: null, promptGuidelines: null };
-	return {
-		name: t["name"] ?? null,
-		description: t["description"] ?? null,
-		parameters: t["parameters"] ?? null,
-		promptGuidelines: t["promptGuidelines"] ?? null,
-	};
+  if (!isRecord(t)) return { name: null, description: null, parameters: null, promptGuidelines: null };
+  return {
+    name: t["name"] ?? null,
+    description: t["description"] ?? null,
+    parameters: t["parameters"] ?? null,
+    promptGuidelines: t["promptGuidelines"] ?? null,
+  };
 }
 
 /**
@@ -133,22 +133,22 @@ function normalizeTool(t: unknown): { name: unknown; description: unknown; param
  * null 容忍语义与 turn 侧一致：缺省字段归一为 null 再 hash，防 undefined/null 抖动产生假变化。
  */
 export function computePendingFingerprint(
-	o: SystemPromptOptionsLike | null | undefined,
-	tools: readonly unknown[] | null | undefined,
+  o: SystemPromptOptionsLike | null | undefined,
+  tools: readonly unknown[] | null | undefined,
 ): PendingFingerprint {
-	const opts = o ?? {};
-	return {
-		cwd: opts.cwd ?? null,
-		parts: {
-			contextFiles: hashOf(opts.contextFiles ?? null),
-			skills: hashOf(opts.skills ?? null),
-			toolsList: hashOf([opts.selectedTools ?? null, opts.toolSnippets ?? null]),
-			append: hashOf(opts.appendSystemPrompt ?? null),
-			guidelines: hashOf(opts.promptGuidelines ?? null),
-			customPrompt: hashOf(opts.customPrompt ?? null),
-			toolsReg: hashOf((tools ?? []).map(normalizeTool)),
-		},
-	};
+  const opts = o ?? {};
+  return {
+    cwd: opts.cwd ?? null,
+    parts: {
+      contextFiles: hashOf(opts.contextFiles ?? null),
+      skills: hashOf(opts.skills ?? null),
+      toolsList: hashOf([opts.selectedTools ?? null, opts.toolSnippets ?? null]),
+      append: hashOf(opts.appendSystemPrompt ?? null),
+      guidelines: hashOf(opts.promptGuidelines ?? null),
+      customPrompt: hashOf(opts.customPrompt ?? null),
+      toolsReg: hashOf((tools ?? []).map(normalizeTool)),
+    },
+  };
 }
 
 /**
@@ -157,24 +157,24 @@ export function computePendingFingerprint(
  * 变化事实由 changed 体现，诊断回溯最近 baseline）。
  */
 export function buildProbeEntry(
-	cur: Fingerprints,
-	last: Fingerprints | null,
-	meta: { seq: number; needsBaseline: boolean; startReason: string | null; cwd: string | null },
+  cur: Fingerprints,
+  last: Fingerprints | null,
+  meta: { seq: number; needsBaseline: boolean; startReason: string | null; cwd: string | null },
 ): ProbeEntryData | null {
-	if (meta.needsBaseline || last === null) {
-		return {
-			v: SCHEMA_VERSION,
-			seq: meta.seq,
-			baseline: true,
-			startReason: meta.startReason ?? undefined,
-			cwd: meta.cwd ?? undefined,
-			changed: ["*"],
-			h: cur,
-		};
-	}
-	const changed = diffFingerprints(cur, last);
-	if (changed.length === 0) return null;
-	const delta: Partial<Fingerprints> = {};
-	for (const k of changed) delta[k] = cur[k];
-	return { v: SCHEMA_VERSION, seq: meta.seq, changed, h: delta };
+  if (meta.needsBaseline || last === null) {
+    return {
+      v: SCHEMA_VERSION,
+      seq: meta.seq,
+      baseline: true,
+      startReason: meta.startReason ?? undefined,
+      cwd: meta.cwd ?? undefined,
+      changed: ["*"],
+      h: cur,
+    };
+  }
+  const changed = diffFingerprints(cur, last);
+  if (changed.length === 0) return null;
+  const delta: Partial<Fingerprints> = {};
+  for (const k of changed) delta[k] = cur[k];
+  return { v: SCHEMA_VERSION, seq: meta.seq, changed, h: delta };
 }

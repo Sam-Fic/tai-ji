@@ -134,7 +134,6 @@ try {
   {
     let checkCount = 0
     let downloadCount = 0
-    let skippedDownload = 0
     const progressFrames = []
     const timer = createManualTimer()
     const state = createUpdateState({ currentVersion: '0.10.0', updateDir })
@@ -143,7 +142,6 @@ try {
     const silentDownload = async (rel) => {
       const existing = await readPreloadedUpdate(rel, updateDir)
       if (existing) {
-        skippedDownload++
         return
       }
       downloadCount++

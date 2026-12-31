@@ -30,6 +30,9 @@ import { OutboundQueue } from './outbound-queue'
 import { PrincipalRegistry, type Binding } from './principal-registry'
 import type { MethodRouter } from './method-router'
 
+/** IPC unix domain socket 文件权限：owner 读写（防同机其他用户经 socket 直连桥）。 */
+const IPC_ENDPOINT_FILE_MODE = 0o600
+
 export type BridgeConnection = {
   connectionId: string
   processInstanceId: string
@@ -125,7 +128,7 @@ export class HostBridgeServer {
         srv.removeListener('error', reject)
         if (ipc.leavesFileResidue) {
           try {
-            fs.chmodSync(this.address, 0o600)
+            fs.chmodSync(this.address, IPC_ENDPOINT_FILE_MODE)
           } catch (err) {
             this.onLog('host-bridge chmod failed', { error: String(err) })
           }
@@ -147,8 +150,9 @@ export class HostBridgeServer {
     if (getIpcEndpoint().leavesFileResidue && fs.existsSync(this.address)) {
       try {
         fs.unlinkSync(this.address)
-      } catch {
-        // 已删或权限问题：下次启动探活清理
+      } catch (err) {
+        // 已删或权限问题：下次启动探活清理（best-effort，不阻断关闭流程）
+        console.warn('[host-bridge] ipc endpoint residue cleanup failed:', err)
       }
     }
   }
@@ -249,8 +253,9 @@ export class HostBridgeServer {
   private sendRaw(socket: net.Socket, frame: BridgeFrame): void {
     try {
       socket.write(encodeBridgeFrame(frame) + '\n')
-    } catch {
-      // 写失败由 close 事件结算
+    } catch (err) {
+      // 写失败由 close 事件结算（best-effort：不在写路径上抛，避免中断帧循环）
+      console.warn('[host-bridge] frame send failed:', err)
     }
   }
 

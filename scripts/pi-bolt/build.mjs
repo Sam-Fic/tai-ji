@@ -179,11 +179,6 @@ function checkPlatform(opts) {
 
 // ---- bash >= 4.4 ------------------------------------------------------------
 
-function bashVersion(bash) {
-  const res = run(bash, ['-c', 'echo $BASH_VERSION'], { allowFailure: true })
-  return (res.stdout ?? '').trim()
-}
-
 function versionAtLeast(v, major, minor) {
   const m = v.match(/^(\d+)\.(\d+)/)
   if (!m) return false

@@ -53,7 +53,7 @@ async function tick() {
 }
 
 const core = await import('@taiji/core')
-const { armUpgradeInFlight, disarmUpgradeInFlight, upgradeInFlight, reconnectAttempts, resetUpgradeReconnectForTest, setupUpgradeReconnect } = await import(
+const { armUpgradeInFlight, disarmUpgradeInFlight, upgradeInFlight, reconnectAttempts, setupUpgradeReconnect } = await import(
   '../../packages/mobile-renderer/src/shell/upgrade-reconnect.ts'
 )
 

@@ -41,7 +41,7 @@ import type { ExecutionNestingContext } from "../pi/process/nesting-guard.ts";
 import { joinModelRef, splitModelRef } from "../../shared/model-ref.ts";
 import type { ManifestStore } from "../persistence/manifest-store.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
-import type { AgentConfig, ModelInfo, ResolvedModel } from "../assembly/model-resolver.ts";
+import type { AgentConfig, ModelInfo } from "../assembly/model-resolver.ts";
 import type { SubagentStore, StatusFilter } from "../persistence/subagent-store.ts";
 // [R6/D-R3-2] 跨进程身份 env 名 ENV_SELF_SUBAGENT_ID 归位常量叶子文件
 // service-constants.ts（原 SSOT 在 session-baselines.ts，R3 时的聚合间单向 import

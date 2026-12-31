@@ -112,10 +112,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** 进度百分比上界（percent ∈ [0, PROGRESS_PERCENT_MAX]）。 */
+const PROGRESS_PERCENT_MAX = 100
+
 export function isUpdateProgress(value: unknown): value is UpdateProgress {
   if (!isPlainObject(value)) return false
   const { percent, bytes } = value
-  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > 100) return false
+  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > PROGRESS_PERCENT_MAX) return false
   if (bytes !== undefined && (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0)) return false
   return true
 }

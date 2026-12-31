@@ -8,11 +8,6 @@ import { check, checkEq, finish, read, repoRoot } from './_assert.mjs'
 
 const stubUrl = (code) => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 
-const probeCore = {
-  state: null,
-  statusQueue: [],
-}
-
 const STUBS = {
   vue: stubUrl([
     'export function ref(v) { return { value: v } }',

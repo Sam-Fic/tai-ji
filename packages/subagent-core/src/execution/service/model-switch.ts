@@ -26,7 +26,6 @@
 // EnginePort.setModel 协议转发，见 subagent-service.setModel 装配段）。
 
 import type { ModelRef } from "../pi/types.ts";
-import type { SetModelForwardOutcome } from "../pi/runner/control-responses.ts";
 
 import { toErrorMessage } from "../../core/error-message.ts";
 import { getLogger } from "../../core/logger.ts";
