@@ -178,9 +178,9 @@ function sweepStaleInstallers(keepFilePath: string, updateDirParam?: string): vo
 
     const keepResolved = path.resolve(keepFilePath)
     const updateDirPrefix = path.resolve(updateDir) + path.sep
-    // 降序截尾即超限集合（越靠后越老），reverse 得「最老优先」删除顺序
-    const stale = [...candidates].sort(byVersionDesc).slice(PRELOADED_INSTALLER_KEEP_COUNT)
-    for (const info of [...stale].reverse()) {
+    // 降序截尾即超限集合（越靠后越老），reverse 得「最老优先」删除顺序（candidates / stale 均为本函数局部新建数组）
+    const stale = candidates.sort(byVersionDesc).slice(PRELOADED_INSTALLER_KEEP_COUNT)
+    for (const info of stale.reverse()) {
       const resolved = path.resolve(path.join(updateDir, info.name))
       if (!resolved.startsWith(updateDirPrefix)) {
         console.warn(`[preloaded-update] sweep skip installer outside UPDATE_DIR: ${resolved}`)

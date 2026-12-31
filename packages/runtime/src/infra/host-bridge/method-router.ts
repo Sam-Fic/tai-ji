@@ -120,14 +120,10 @@ export class MethodRouter {
       // 在途合并：settle 后解除缓存（成功不跨请求缓存——重试须真实重放，幂等由业务
       // 侧自持键空间判重；失败更不缓存，否则同键重试永远拿到同一失败）。finally 持有
       // promise 引用到 settle，无泄漏窗口。
-      void promise.then(
-        () => {
-          if (this.idempotency.get(key) === promise) this.idempotency.delete(key)
-        },
-        () => {
-          if (this.idempotency.get(key) === promise) this.idempotency.delete(key)
-        },
-      )
+      const release = (): void => {
+        if (this.idempotency.get(key) === promise) this.idempotency.delete(key)
+      }
+      void promise.then(release, release)
       return promise
     }
     return this.runHandler(method, handle, params, ctx)

@@ -384,12 +384,8 @@ function formatBlockHeader(e: Entry, kinds: ReadKind[], recoveredIds: Set<string
   const bits: string[] = [kinds.join('+')]
   const time = formatHMS(e.timestamp)
   if (time !== '') bits.push(time)
-  if (kinds.includes('error')) {
-    const msg = e.message
-    const omitted = recoveredIds.has(e.id)
-    const status =
-      msg?.role === 'assistant' ? (omitted ? 'status=omitted_recovered' : 'status=active_error') : undefined
-    if (status !== undefined) bits.push(status)
+  if (kinds.includes('error') && e.message?.role === 'assistant') {
+    bits.push(`status=${errorStatus(e, recoveredIds)}`)
   }
   return `[${e.id}] ${bits.join(' ')}`
 }

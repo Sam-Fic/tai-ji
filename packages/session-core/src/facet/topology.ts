@@ -58,15 +58,13 @@ function relationKeyOf(relation: SessionRelation): string {
 }
 
 /** 关系登记（(kind, from, to) 去重；重复登记仅降级补 dangling 标记，不重复出边）。 */
-function pushRelation(out: SessionRelation[], seen: Set<string>, relation: SessionRelation): void {
+function pushRelation(out: SessionRelation[], relation: SessionRelation): void {
   const key = relationKeyOf(relation)
   const existing = out.find((r) => relationKeyOf(r) === key)
   if (existing !== undefined) {
     if (relation.dangling === true) existing.dangling = true
     return
   }
-  if (seen.has(key)) return
-  seen.add(key)
   out.push(relation)
 }
 
@@ -75,7 +73,6 @@ function deriveForkRelations(
   input: TopologyInput,
   byId: Map<string, TopologySession>,
   out: SessionRelation[],
-  seen: Set<string>,
 ): void {
   for (const session of input.sessions) {
     if (session.origin.kind !== 'fork') continue
@@ -83,7 +80,7 @@ function deriveForkRelations(
     if (typeof sourceId !== 'string' || sourceId.length === 0) continue
     const source = byId.get(sourceId)
     const dangling = source === undefined || !source.exists || !session.exists
-    pushRelation(out, seen, {
+    pushRelation(out, {
       kind: 'fork',
       from: endpointOf(source, sourceId),
       to: endpointOf(session, session.id),
@@ -97,7 +94,6 @@ function deriveWorkflowCallRelations(
   input: TopologyInput,
   byId: Map<string, TopologySession>,
   out: SessionRelation[],
-  seen: Set<string>,
 ): void {
   for (const run of input.workflowRuns) {
     const fromSession = byId.get(run.mainSessionId)
@@ -108,7 +104,7 @@ function deriveWorkflowCallRelations(
       const toSession = byId.get(sub.sessionId)
       const dangling =
         fromSession === undefined || !fromSession.exists || toSession === undefined || !toSession.exists
-      pushRelation(out, seen, {
+      pushRelation(out, {
         kind: 'workflowCall',
         from: endpointOf(fromSession, run.mainSessionId),
         to: endpointOf(toSession, sub.sessionId),
@@ -120,9 +116,8 @@ function deriveWorkflowCallRelations(
 
 export function deriveSessionRelations(input: TopologyInput): SessionRelation[] {
   const byId = new Map(input.sessions.map((s) => [s.id, s]))
-  const seen = new Set<string>()
   const out: SessionRelation[] = []
-  deriveForkRelations(input, byId, out, seen)
-  deriveWorkflowCallRelations(input, byId, out, seen)
+  deriveForkRelations(input, byId, out)
+  deriveWorkflowCallRelations(input, byId, out)
   return out
 }

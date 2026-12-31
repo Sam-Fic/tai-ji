@@ -74,26 +74,23 @@ export function createUpdateState(deps: UpdateStateDeps): UpdateStateApi {
   const progressListeners = new Set<UpdateProgressListener>()
   const errorListeners = new Set<UpdateErrorListener>()
 
-  function emitProgress(frame: { phase: UpdateStage; progress: UpdateProgress }): void {
-    for (const listener of [...progressListeners]) {
+  function emitTo<T>(listeners: ReadonlySet<(value: T) => void>, value: T, label: string): void {
+    for (const listener of [...listeners]) {
       try {
-        listener(frame)
+        listener(value)
       } catch (err) {
         // 单 listener 异常不中断其余监听者与状态机主链
-        console.warn('[update-state] progress listener failed:', err)
+        console.warn(`[update-state] ${label} listener failed:`, err)
       }
     }
   }
 
+  function emitProgress(frame: { phase: UpdateStage; progress: UpdateProgress }): void {
+    emitTo(progressListeners, frame, 'progress')
+  }
+
   function emitError(errorInfo: UpdateErrorInfo): void {
-    for (const listener of [...errorListeners]) {
-      try {
-        listener(errorInfo)
-      } catch (err) {
-        // 单 listener 异常不中断其余监听者与状态机主链
-        console.warn('[update-state] error listener failed:', err)
-      }
-    }
+    emitTo(errorListeners, errorInfo, 'error')
   }
 
   function baseSnapshot(): UpdateStatusSnapshotBase {

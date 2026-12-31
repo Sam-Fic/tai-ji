@@ -132,8 +132,22 @@ function messageTimestampOf(body: Record<string, unknown>, entry: TranscriptEntr
   return typeof body.timestamp === 'number' ? body.timestamp : toMs(entry.timestamp)
 }
 
+/** 系统记录载荷的字段源：message body 与 entry 顶层同名同读（compaction / branchSummary / custom 共用构建器）。 */
+interface SystemPayloadSource {
+  command?: unknown
+  output?: unknown
+  exitCode?: unknown
+  cancelled?: unknown
+  summary?: unknown
+  tokensBefore?: unknown
+  customType?: unknown
+  content?: unknown
+  display?: unknown
+  details?: unknown
+}
+
 /** message(bashExecution) → userBash 系统记录载荷。 */
-function userBashPayloadOf(body: Record<string, unknown>): SystemRecordPayload {
+function userBashPayloadOf(body: SystemPayloadSource): SystemRecordPayload {
   return {
     recordKind: 'userBash',
     command: strOrEmpty(body.command),
@@ -143,8 +157,8 @@ function userBashPayloadOf(body: Record<string, unknown>): SystemRecordPayload {
   }
 }
 
-/** message(compactionSummary) → compaction 系统记录载荷。 */
-function compactionPayloadOf(body: Record<string, unknown>): SystemRecordPayload {
+/** message(compactionSummary) / entry(compaction) → compaction 系统记录载荷。 */
+function compactionPayloadOf(body: SystemPayloadSource): SystemRecordPayload {
   return {
     recordKind: 'compaction',
     summary: strOrEmpty(body.summary),
@@ -152,16 +166,16 @@ function compactionPayloadOf(body: Record<string, unknown>): SystemRecordPayload
   }
 }
 
-/** message(branchSummary) → branchSummary 系统记录载荷。 */
-function branchSummaryPayloadOf(body: Record<string, unknown>): SystemRecordPayload {
+/** message(branchSummary) / entry(branch_summary) → branchSummary 系统记录载荷。 */
+function branchSummaryPayloadOf(body: SystemPayloadSource): SystemRecordPayload {
   return {
     recordKind: 'branchSummary',
     summary: strOrEmpty(body.summary),
   }
 }
 
-/** message(custom) → custom 系统记录载荷。 */
-function customPayloadOf(body: Record<string, unknown>): SystemRecordPayload {
+/** message(custom) / entry(custom_message) → custom 系统记录载荷。 */
+function customPayloadOf(body: SystemPayloadSource): SystemRecordPayload {
   return {
     recordKind: 'custom',
     customType: strOrEmpty(body.customType),
@@ -175,38 +189,23 @@ function customPayloadOf(body: Record<string, unknown>): SystemRecordPayload {
  * message 特殊 role → 系统记录载荷查表（Map：普通对象表会被 `constructor` 这类
  * role 命中原型属性，产生假记录）。未登记 role（toolResult / system / 未知）→ undefined。
  */
-const MESSAGE_SYSTEM_PAYLOAD_BUILDERS = new Map<string, (body: Record<string, unknown>) => SystemRecordPayload>([
+const MESSAGE_SYSTEM_PAYLOAD_BUILDERS = new Map<string, (body: SystemPayloadSource) => SystemRecordPayload>([
   ['bashExecution', userBashPayloadOf],
   ['compactionSummary', compactionPayloadOf],
   ['branchSummary', branchSummaryPayloadOf],
   ['custom', customPayloadOf],
 ])
 
+/** entry.type → 系统记录载荷构建器（与 message 侧共用同一构建器，字段同名同读）。 */
+const ENTRY_SYSTEM_PAYLOAD_BUILDERS = new Map<string, (source: SystemPayloadSource) => SystemRecordPayload>([
+  ['compaction', compactionPayloadOf],
+  ['branch_summary', branchSummaryPayloadOf],
+  ['custom_message', customPayloadOf],
+])
+
 /** 非 message 条 → 系统记录载荷（compaction / branch_summary / custom_message；其余 undefined）。 */
 function entrySystemPayloadOf(entry: TranscriptEntryLike): SystemRecordPayload | undefined {
-  switch (entry.type) {
-    case 'compaction':
-      return {
-        recordKind: 'compaction',
-        summary: strOrEmpty(entry.summary),
-        ...(typeof entry.tokensBefore === 'number' ? { tokensBefore: entry.tokensBefore } : {}),
-      }
-    case 'branch_summary':
-      return {
-        recordKind: 'branchSummary',
-        summary: strOrEmpty(entry.summary),
-      }
-    case 'custom_message':
-      return {
-        recordKind: 'custom',
-        customType: strOrEmpty(entry.customType),
-        content: strOrEmpty(entry.content),
-        ...(typeof entry.display === 'boolean' ? { display: entry.display } : {}),
-        ...(entry.details !== undefined ? { details: entry.details } : {}),
-      }
-    default:
-      return undefined
-  }
+  return ENTRY_SYSTEM_PAYLOAD_BUILDERS.get(entry.type)?.(entry)
 }
 
 /** model_change 条 → 模型基线更新与 modelSwitch 记录决策（record undefined = 不出行）。 */
