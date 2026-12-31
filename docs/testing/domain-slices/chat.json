@@ -215,7 +215,6 @@
     "packages/session-delivery/tests/**",
     "packages/shared/src/__tests__/local-file-url.test.ts",
     "packages/shared/src/__tests__/message-identity.test.ts",
-    "packages/shared/src/__tests__/message-metadata.test.ts",
     "packages/shared/src/__tests__/message.test.ts",
     "packages/shared/src/__tests__/protocol-create-idempotency.test.ts",
     "packages/shared/src/__tests__/protocol-history-cache-ready.test.ts",

@@ -92,3 +92,42 @@ describe('isMessageId（wire 层 fail-closed）', () => {
     expect(isMessageId('')).toBe(false)
   })
 })
+
+// ======== 来源：message-metadata.test.ts（2026-12 并簇，test-growth 文件数棘轮恢复动作）========
+// segmentsEntryMessageId 身份解析（读侧单点：先 messageId 后旧键只读回落）。同目录零 mock
+// 同域并簇：两文件同属 message 身份/标记契约（marker 形态 + entry 身份解析）。
+// 重名顶层常量处置：本节 UUID 改名 SEGMENTS_UUID（与上方形态常量节的 UUID 值不同，禁共享）。
+
+import { segmentsEntryMessageId, type SegmentsMetadataEntry } from '../message-metadata.js'
+
+const SEGMENTS_UUID = '3c9f1a02-8b44-4d1e-a6f0-52c7e8b9d301'
+
+function segmentsEntry(overrides: Partial<SegmentsMetadataEntry>): SegmentsMetadataEntry {
+  return { segments: [], timestamp: 0, ...overrides }
+}
+
+describe('segmentsEntryMessageId', () => {
+  it('messageId 优先（写入只写本键的新形态）', () => {
+    expect(
+      segmentsEntryMessageId(
+        segmentsEntry({ messageId: SEGMENTS_UUID, deferEntryId: 'legacy-defer', clientUuid: 'u-legacy' }),
+      ),
+    ).toBe(SEGMENTS_UUID)
+  })
+
+  it('messageId 缺席 → deferEntryId 直通（裸 uuid）', () => {
+    expect(segmentsEntryMessageId(segmentsEntry({ deferEntryId: SEGMENTS_UUID, clientUuid: 'u-old' }))).toBe(SEGMENTS_UUID)
+  })
+
+  it('两键皆缺 → clientUuid `u-` 前缀剥壳归一裸 uuid 空间', () => {
+    expect(segmentsEntryMessageId(segmentsEntry({ clientUuid: `u-${SEGMENTS_UUID}` }))).toBe(SEGMENTS_UUID)
+  })
+
+  it('clientUuid 无 `u-` 前缀原样返回（不伪造剥壳）', () => {
+    expect(segmentsEntryMessageId(segmentsEntry({ clientUuid: 'raw-id' }))).toBe('raw-id')
+  })
+
+  it('三键皆缺 → null（无身份可解析）', () => {
+    expect(segmentsEntryMessageId(segmentsEntry({}))).toBeNull()
+  })
+})

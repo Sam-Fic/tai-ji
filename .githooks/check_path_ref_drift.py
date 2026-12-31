@@ -299,6 +299,15 @@ PATH_REF_EXEMPT = {
      "packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts"): "retirement-guard",
     ("extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts",
      "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts"): "retirement-guard",
+    # update-domain 测试并簇（test-growth 棘轮恢复，2026-12）：spec/layers.mjs 为 tree-plant
+    # root 冻结基线（禁改），writes/tests 授权清单登记保留原样属预期——同表既有
+    # update-migration-delete-target / retirement-guard 先例。合并去向：core update-domain
+    # 节 → transport/api/__tests__/request.test.ts；shared update-b1-ipc →
+    # shared/src/__tests__/update-domain.test.ts。
+    ("packages/core/src/transport/api/__tests__/update-domain.test.ts",
+     "spec/layers.mjs"): "tree-plant-frozen-baseline",
+    ("packages/shared/src/__tests__/update-b1-ipc.test.ts",
+     "spec/layers.mjs"): "tree-plant-frozen-baseline",
 }
 
 SCAN_PATHSPEC = [
