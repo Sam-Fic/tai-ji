@@ -12,7 +12,7 @@
  * 依赖方向（单向不变）：gateway 层（update-handlers）→ update 层（本模块）→ @taiji/shared。
  * 本模块只依赖 @taiji/shared（getDataDir + IProxyConfig）+ node:fs/node:path
  * + ../utils/atomic-write-json（main 叶子工具，不依赖 electron 运行时）
- * + 动态 require electron（safeStorage），不静态依赖 electron。
+ * + 不依赖 electron（runtime 是纯 Node 子进程，safeStorage 恒不可用 → 明文 base64 降级）。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -54,55 +54,14 @@ export function getProxyConfigPath(): string {
 }
 
 /**
- * 获取 Electron safeStorage API（运行时动态 require，不引入静态依赖）。
- *
- * 返回 safeStorage 或 null（环境无 electron / app 未 ready / 无此 API）。
- * 保留 orchestrator 原有的动态 require 模式：本模块属 update 纯逻辑层，
- * safeStorage 是 electron API，用 require 避免把 electron 变成静态硬依赖；
- * 测试环境未 mock electron 时返回 null，由调用方降级处理。
- */
-function getSafeStorage(): {
-  isEncryptionAvailable: () => boolean
-  encryptString: (plain: string) => Buffer
-  decryptString: (b: Buffer) => string
-} | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports -- update 纯逻辑层需规避静态依赖 electron；safeStorage 仅运行时可用，require 失败时返回 null 降级
-    const electron = require('electron') as {
-      safeStorage?: {
-        isEncryptionAvailable: () => boolean
-        encryptString: (plain: string) => Buffer
-        decryptString: (b: Buffer) => string
-      }
-    }
-    const ss = electron.safeStorage
-    if (
-      ss &&
-      typeof ss.isEncryptionAvailable === 'function' &&
-      typeof ss.encryptString === 'function' &&
-      typeof ss.decryptString === 'function'
-    ) {
-      return ss
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-/**
  * 加密代理凭证为 base64 字符串（写盘前调用）。
  *
- * - safeStorage 可用 → encryptString 后转 base64
- * - safeStorage 不可用 → 明文 base64（warn 提示，文件系统权限仍提供基础保护）
- *
- * 两种形态都用 base64 外壳，落盘结构一致，便于解密侧统一处理。
+ * runtime 是纯 Node 子进程（不加载 Electron，safeStorage 恒不可用）→ 一律明文 base64
+ * （warn 提示，文件系统权限 0600 提供基础保护）。不做 `require('electron')` 探测：
+ * 在无 Electron dist 的环境（CI 设 ELECTRON_SKIP_BINARY_DOWNLOAD=1）require electron
+ * 会触发其安装脚本的下载尝试，把调用方阻塞到秒级。
  */
 export function encryptCredential(plain: string): string {
-  const ss = getSafeStorage()
-  if (ss && ss.isEncryptionAvailable()) {
-    return ss.encryptString(plain).toString('base64')
-  }
   console.warn('[proxy] safeStorage unavailable, storing credential as plain base64')
   return Buffer.from(plain, 'utf-8').toString('base64')
 }
@@ -110,24 +69,10 @@ export function encryptCredential(plain: string): string {
 /**
  * 解密代理凭证（读取时调用）。**B-1 修复核心：读侧降级对称**。
  *
- * - safeStorage 可用 → 先尝试 decryptString；**失败时降级为明文 base64 解码**
- *   （关键：兼容历史「safeStorage 不可用时写入的明文 base64」凭证，避免 drift 后丢凭证）
- * - safeStorage 不可用 → 明文 base64 解码
- *
- * 这样无论凭证是在 safeStorage 可用还是不可用环境下写入的，都能正确还原，
- * 消除原 orchestrator 侧缺明文降级导致的「写读不对称 → 代理 407 → 下载失败」。
+ * 无 safeStorage 可用 → 明文 base64 解码；不可解码密文（控制字符）抛错，
+ * 由调用方（withCredential）捕获降级为无凭证直连形态。
  */
 export function decryptCredential(enc: string): string {
-  const ss = getSafeStorage()
-  if (ss && ss.isEncryptionAvailable()) {
-    try {
-      return ss.decryptString(Buffer.from(enc, 'base64'))
-    } catch {
-      // 降级：可能是历史「safeStorage 不可用时写入的明文 base64」凭证，
-      // safeStorage 后来变可用后 decryptString 解不了 → 按明文 base64 解码兜底。
-      return Buffer.from(enc, 'base64').toString('utf-8')
-    }
-  }
   const decoded = Buffer.from(enc, 'base64').toString('utf-8')
   if (!isPlausibleCredentialText(decoded)) {
     throw new Error('credential decrypt unavailable: safeStorage-encrypted credential cannot be decoded in this process')
