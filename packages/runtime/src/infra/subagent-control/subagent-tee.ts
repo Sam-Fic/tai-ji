@@ -271,6 +271,38 @@ export class SubagentTee {
     })
   }
 
+  /**
+   * resync 态门禁（review BL-2/DG-2）：非退出边界返回 false（调用方丢弃本事件）；退出边界
+   * 清位并补发一条同区间 resync 帧后返回 true。run 收尾（agent_end/turn_end，翻译为空）
+   * 无 message 边界时强制退出（warn 留痕）。
+   */
+  private tryExitResync(translated: PiTranslatedEvent[], eventType: string): boolean {
+    const boundarySeen = this.isResyncExitBoundary(translated)
+    const runEnded = eventType === PI_EVENT.agentEnd || eventType === PI_EVENT.turnEnd
+    if (!boundarySeen && !runEnded) return false
+    this._resyncing = false
+    if (!boundarySeen) {
+      logger.warn(
+        `[subagent-tee] resync exited at run end without message boundary subagentId=${this.opts.subagentId} event=${eventType}`,
+      )
+    }
+    // [resync 退出边界补拉] 首次 resync 帧到达瞬间前端就发起第一次历史重拉，早于空洞后
+    // assistant entry 落盘（pi 在 message_end 才写 JSONL）——那段 entry 的 message_end 在
+    // resyncing 期已被跳过。退出边界补发一条同区间 resync 帧，让前端在落盘后再拉一次
+    // 补齐（与首次 resync 帧共用前端 Trailing 去重：连续两次合并为在途一轮 + settle 后
+    // 补跑一次）。只在此发一次——mirror 的 gap 检测只对 seq 帧生效，不会因本帧再触发。
+    this.opts.publish(this.opts.mainSessionId, {
+      type: 'session.subagentStreamResync',
+      payload: {
+        sessionId: this.opts.mainSessionId,
+        subagentId: this.opts.subagentId,
+        gapFromSeq: this._resyncGapFromSeq,
+        gapToSeq: this._resyncGapToSeq,
+      },
+    })
+    return true
+  }
+
   private handleLine(line: string): void {
     // W1 同款隔离边界：单事件（单行）失败只丢弃本事件。JSON.parse 失败（坏字节/半行）、
     // translate 抛错、entry 形态异常、publish 抛错都落这里——后续事件照常。
@@ -282,34 +314,10 @@ export class SubagentTee {
       const state = this.state!
       const entries: Array<PiEntry | PiToolCallEntryForm> = []
       const translated = translate(event, this.virtualId)
-      if (this._resyncing) {
-        const boundarySeen = this.isResyncExitBoundary(translated)
-        const runEnded = event.type === PI_EVENT.agentEnd || event.type === PI_EVENT.turnEnd
-        if (!boundarySeen && !runEnded) {
-          // 跳过不是翻译失败：成功 translate 后主动丢弃，不向放弃阈值累积。
-          this.consecutiveFailures = 0
-          return
-        }
-        this._resyncing = false
-        if (!boundarySeen && runEnded) {
-          logger.warn(
-            `[subagent-tee] resync exited at run end without message boundary subagentId=${this.opts.subagentId} event=${event.type}`,
-          )
-        }
-        // [resync 退出边界补拉] 首次 resync 帧到达瞬间前端就发起第一次历史重拉，早于空洞后
-        // assistant entry 落盘（pi 在 message_end 才写 JSONL）——那段 entry 的 message_end 在
-        // resyncing 期已被跳过。退出边界补发一条同区间 resync 帧，让前端在落盘后再拉一次
-        // 补齐（与首次 resync 帧共用前端 Trailing 去重：连续两次合并为在途一轮 + settle 后
-        // 补跑一次）。只在此发一次——mirror 的 gap 检测只对 seq 帧生效，不会因本帧再触发。
-        this.opts.publish(this.opts.mainSessionId, {
-          type: 'session.subagentStreamResync',
-          payload: {
-            sessionId: this.opts.mainSessionId,
-            subagentId: this.opts.subagentId,
-            gapFromSeq: this._resyncGapFromSeq,
-            gapToSeq: this._resyncGapToSeq,
-          },
-        })
+      if (this._resyncing && !this.tryExitResync(translated, event.type)) {
+        // 跳过不是翻译失败：成功 translate 后主动丢弃，不向放弃阈值累积。
+        this.consecutiveFailures = 0
+        return
       }
       for (const ev of translated) {
         this.consumeEvent(ev, state, entries)
