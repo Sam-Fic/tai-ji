@@ -28,6 +28,9 @@ export type UpdateErrorListener = (error: UpdateErrorInfo) => void
 
 const AUTO_CHECKABLE_PHASES: readonly UpdatePhase[] = ['idle', 'available', 'error']
 
+/** 有活动在跑的相态集合：活动期磁盘事实不落 error、不收敛相态（运行态优先）。 */
+const ACTIVITY_PHASES: readonly UpdatePhase[] = ['downloading', 'checking', 'replacing', 'restarting']
+
 const DISK_CORRUPT_ERROR_CODE = 'UPDATE_DISK_FACT_CORRUPT'
 const DISK_CORRUPT_SUGGESTION = '请检查数据目录 update/ 下该文件的读取权限，删除损坏文件后重试检查更新'
 
@@ -137,66 +140,40 @@ export function createUpdateState(deps: UpdateStateDeps): UpdateStateApi {
     emitError(errorInfo)
   }
 
-  async function refreshFromDisk(): Promise<void> {
-    const activityInProgress = phase === 'downloading' || phase === 'checking' || phase === 'replacing' || phase === 'restarting'
-
-    const resultFact = readUpdateResult(updateDir)
-    if (resultFact.kind === 'corrupt') {
-      if (!activityInProgress) {
-        applyDiskError(`update-result.json is unreadable (${resultFact.reason})`)
-      }
-      return
-    }
-
-    const pendingFact = readPendingRelease(currentVersion, updateDir)
-    if (pendingFact.kind === 'corrupt') {
-      if (!activityInProgress) {
-        applyDiskError(`pending-update.json is unreadable (${pendingFact.reason})`)
-      }
-      return
-    }
-    const pendingRelease = pendingFact.kind === 'ok' ? pendingFact.value : null
-
-    let diskPreloadedVersion: string | null = null
-    try {
-      const preloaded = await readPreloadedUpdateRaw(currentVersion, updateDir)
-      diskPreloadedVersion = preloaded ? preloaded.release.version : null
-    } catch (err) {
-      if (!activityInProgress) {
-        applyDiskError(`preloaded-update.json is unreadable (${err instanceof Error ? err.message : String(err)})`)
-        return
-      }
-    }
-
-    preloadedVersion = diskPreloadedVersion
-    latestRelease = pendingRelease
-
+  /** corrupt 事实处理：活动期静默忽略（运行态优先于磁盘事实），否则落 error 态。 */
+  function reportCorruptionIfIdle(activityInProgress: boolean, reason: string): void {
     if (activityInProgress) return
+    applyDiskError(reason)
+  }
 
-    if (resultFact.kind === 'ok') {
-      const result = resultFact.value
-      if (result.status === 'replacing') {
-        adoptDiskPhase('replacing')
-        return
-      }
-      if (result.status === 'failed') {
-        const rawError = typeof result.error === 'string' ? result.error : undefined
-        adoptDiskPhase('error')
-        error = {
-          message: rawError ? `update to ${String(result.version ?? '')} failed: ${rawError}` : `update to ${String(result.version ?? '')} failed`,
-          errorCode: rawError,
-        }
-        emitError(error)
-        return
-      }
-      if (result.status === 'rolled-back') {
-        adoptDiskPhase('error')
-        error = { message: `update to ${String(result.version ?? '')} was rolled back` }
-        emitError(error)
-        return
-      }
+  /** result.json 状态落态（replacing / failed / rolled-back 各自落相态与 error）。
+   * 返回 true = 状态已终态消费（不再做 idle 收敛）；false = done / no-op 等待收敛。 */
+  function applyUpdateResultStatus(result: { status: string; error?: unknown; version?: unknown }): boolean {
+    if (result.status === 'replacing') {
+      adoptDiskPhase('replacing')
+      return true
     }
+    if (result.status === 'failed') {
+      const rawError = typeof result.error === 'string' ? result.error : undefined
+      adoptDiskPhase('error')
+      error = {
+        message: rawError ? `update to ${String(result.version ?? '')} failed: ${rawError}` : `update to ${String(result.version ?? '')} failed`,
+        errorCode: rawError,
+      }
+      emitError(error)
+      return true
+    }
+    if (result.status === 'rolled-back') {
+      adoptDiskPhase('error')
+      error = { message: `update to ${String(result.version ?? '')} was rolled back` }
+      emitError(error)
+      return true
+    }
+    return false
+  }
 
+  /** 无活动态收敛：preloaded > pending > idle 优先序落相态。 */
+  function adoptIdleConvergence(pendingRelease: LatestReleaseInfo | null, diskPreloadedVersion: string | null): void {
     if (diskPreloadedVersion !== null) {
       adoptDiskPhase('downloaded')
       return
@@ -206,6 +183,41 @@ export function createUpdateState(deps: UpdateStateDeps): UpdateStateApi {
       return
     }
     adoptDiskPhase('idle')
+  }
+
+  async function refreshFromDisk(): Promise<void> {
+    const activityInProgress = ACTIVITY_PHASES.includes(phase)
+
+    const resultFact = readUpdateResult(updateDir)
+    if (resultFact.kind === 'corrupt') {
+      reportCorruptionIfIdle(activityInProgress, `update-result.json is unreadable (${resultFact.reason})`)
+      return
+    }
+
+    const pendingFact = readPendingRelease(currentVersion, updateDir)
+    if (pendingFact.kind === 'corrupt') {
+      reportCorruptionIfIdle(activityInProgress, `pending-update.json is unreadable (${pendingFact.reason})`)
+      return
+    }
+    const pendingRelease = pendingFact.kind === 'ok' ? pendingFact.value : null
+
+    let diskPreloadedVersion: string | null = null
+    try {
+      const preloaded = await readPreloadedUpdateRaw(currentVersion, updateDir)
+      diskPreloadedVersion = preloaded ? preloaded.release.version : null
+    } catch (err) {
+      reportCorruptionIfIdle(activityInProgress, `preloaded-update.json is unreadable (${err instanceof Error ? err.message : String(err)})`)
+      if (!activityInProgress) return
+    }
+
+    preloadedVersion = diskPreloadedVersion
+    latestRelease = pendingRelease
+
+    if (activityInProgress) return
+
+    if (resultFact.kind === 'ok' && applyUpdateResultStatus(resultFact.value)) return
+
+    adoptIdleConvergence(pendingRelease, diskPreloadedVersion)
   }
 
   function canAutoCheck(): boolean {

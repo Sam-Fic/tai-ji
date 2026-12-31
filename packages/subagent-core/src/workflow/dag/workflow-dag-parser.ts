@@ -211,6 +211,43 @@ interface InnerDispatchTarget { // oe-exempt:20261230:framework:workflow-dag 解
   nameExpr?: AcornNode;
 }
 
+/** agent/effect 直呼派发目标收集（缺名字实参记 nameExpr undefined，模板不可静态确定）。 */
+function directDispatchTarget(n: AcornNode, params: ReadonlyMap<string, AcornNode>): InnerDispatchTarget | undefined {
+  if (isGlobalCall(n, "agent")) {
+    const first = (n.arguments as AcornNode[])[0];
+    const nameNode = first != null && first.type === "ObjectExpression" ? objectPropValue(first, ["name"]) : undefined;
+    return { kind: "agent", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) };
+  }
+  if (isGlobalCall(n, "effect")) {
+    const nameNode = (n.arguments as AcornNode[])[0];
+    return { kind: "effect", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) };
+  }
+  return undefined;
+}
+
+/**
+ * 委托调用展开（嵌套委托的派发事实归并到最外层调用点；环防御 = 已展开 helper 名集
+ * 一次性展开）。名字表达式逐层代入形参实参。
+ */
+function expandDelegatedCall(
+  call: AcornNode,
+  params: ReadonlyMap<string, AcornNode>,
+  dispatchHelpers: ReadonlyMap<string, AcornNode>,
+  visited: ReadonlySet<string>,
+  out: InnerDispatchTarget[],
+): void {
+  const callee = call.callee as AcornNode;
+  const calleeName = callee.type === "Identifier" && typeof callee.name === "string" ? callee.name : undefined;
+  if (calleeName == null || !dispatchHelpers.has(calleeName) || visited.has(calleeName)) return;
+  const innerFn = dispatchHelpers.get(calleeName) as AcornNode;
+  const innerParams = paramSubstitutions(innerFn, call);
+  const composed = new Map<string, AcornNode>();
+  for (const [param, argExpr] of innerParams) composed.set(param, substituteParamRefs(argExpr, params));
+  const nextVisited = new Set(visited);
+  nextVisited.add(calleeName);
+  out.push(...collectInnerDispatchTargets(innerFn, composed, dispatchHelpers, nextVisited));
+}
+
 function collectInnerDispatchTargets(
   fnNode: AcornNode,
   params: ReadonlyMap<string, AcornNode>,
@@ -222,25 +259,11 @@ function collectInnerDispatchTargets(
   if (body == null) return out;
   const walk = (n: AcornNode): void => {
     if (isAnyFunction(n)) return;
-    if (isGlobalCall(n, "agent")) {
-      const first = (n.arguments as AcornNode[])[0];
-      const nameNode = first != null && first.type === "ObjectExpression" ? objectPropValue(first, ["name"]) : undefined;
-      out.push({ kind: "agent", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) });
-    } else if (isGlobalCall(n, "effect")) {
-      const nameNode = (n.arguments as AcornNode[])[0];
-      out.push({ kind: "effect", ...(nameNode !== undefined ? { nameExpr: substituteParamRefs(nameNode, params) } : {}) });
+    const direct = directDispatchTarget(n, params);
+    if (direct !== undefined) {
+      out.push(direct);
     } else if (n.type === "CallExpression") {
-      const callee = n.callee as AcornNode;
-      const calleeName = callee.type === "Identifier" && typeof callee.name === "string" ? callee.name : undefined;
-      if (calleeName != null && dispatchHelpers.has(calleeName) && !visited.has(calleeName)) {
-        const innerFn = dispatchHelpers.get(calleeName) as AcornNode;
-        const innerParams = paramSubstitutions(innerFn, n);
-        const composed = new Map<string, AcornNode>();
-        for (const [param, argExpr] of innerParams) composed.set(param, substituteParamRefs(argExpr, params));
-        const nextVisited = new Set(visited);
-        nextVisited.add(calleeName);
-        out.push(...collectInnerDispatchTargets(innerFn, composed, dispatchHelpers, nextVisited));
-      }
+      expandDelegatedCall(n, params, dispatchHelpers, visited, out);
     }
     for (const child of childNodes(n)) walk(child);
   };

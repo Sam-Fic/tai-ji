@@ -44,31 +44,46 @@ export type CompiledBundleInfo = {
  * - 不缓存：每次 spawn 一次小文件读取（createSession 频率低），换取零缓存失效问题
  *   （二进制被替换后新会话即时反映新产物）与无状态测试。
  */
-export function readCompiledBundleInfo(piPath: string): CompiledBundleInfo | undefined {
+/** build-info.json 的结构化切片（逐字段 unknown 守卫）。 */
+type BuildInfoShape = {
+  mode?: unknown
+  plugins?: unknown
+  piVersion?: unknown
+  piBoltVersion?: unknown
+}
+
+function isNonEmptyStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.length > 0 && v.every((p): p is string => typeof p === 'string')
+}
+
+/** 可选字符串字段守卫：缺省合法，在场必须 string（null 等其它形态不合法）。 */
+function isOptionalString(v: unknown): v is string | undefined {
+  return v === undefined || typeof v === 'string'
+}
+
+/** 读 piPath 同目录的 build-info.json（缺失/不可解析/裸 'pi' 均返回 undefined）。 */
+function readBuildInfoRaw(piPath: string): unknown {
   if (piPath.length === 0 || piPath === 'pi') return undefined
   const dir = dirname(piPath)
   if (dir.length === 0) return undefined
-  let raw: unknown
   try {
-    raw = JSON.parse(readFileSync(join(dir, 'build-info.json'), 'utf-8'))
+    return JSON.parse(readFileSync(join(dir, 'build-info.json'), 'utf-8'))
   } catch {
     return undefined
   }
+}
+
+export function readCompiledBundleInfo(piPath: string): CompiledBundleInfo | undefined {
+  const raw = readBuildInfoRaw(piPath)
   if (raw === null || typeof raw !== 'object') return undefined
-  const shape = raw as {
-    mode?: unknown
-    plugins?: unknown
-    piVersion?: unknown
-    piBoltVersion?: unknown
-  }
+  const shape = raw as BuildInfoShape
   if (shape.mode !== 'bundle') return undefined
-  if (!Array.isArray(shape.plugins) || shape.plugins.length === 0) return undefined
-  if (!shape.plugins.every((p): p is string => typeof p === 'string')) return undefined
-  if (shape.piVersion !== undefined && typeof shape.piVersion !== 'string') return undefined
-  if (shape.piBoltVersion !== undefined && typeof shape.piBoltVersion !== 'string') return undefined
+  if (!isNonEmptyStringArray(shape.plugins)) return undefined
+  if (!isOptionalString(shape.piVersion) || !isOptionalString(shape.piBoltVersion)) return undefined
+  const plugins: string[] = shape.plugins
   return {
     mode: 'bundle',
-    plugins: [...shape.plugins],
+    plugins: [...plugins],
     ...(shape.piVersion !== undefined ? { piVersion: shape.piVersion } : {}),
     ...(shape.piBoltVersion !== undefined ? { piBoltVersion: shape.piBoltVersion } : {}),
   }

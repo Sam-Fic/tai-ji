@@ -43,35 +43,49 @@ function isMessageRole(v: unknown): v is SessionMessageRole {
   return (SESSION_MESSAGE_ROLES as readonly string[]).includes(v as string)
 }
 
+const isString = (v: unknown): v is string => typeof v === 'string'
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
+const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string'
+const isNumberOrNull = (v: unknown): v is number | null => v === null || typeof v === 'number'
+
 /**
- * 归一化 message 字段：role 经值检查收窄。message 不存在（或非对象）时返回
- * undefined，entry 照常产出（message 缺省）；message 存在但 role 不在词表时抛
- * UnknownMessageRoleError（fail-fast，不静默丢 message）。
- *
- * 可选字段逐类型守卫拷贝（非白名单字段不保留——读到的就是接口声明的）：
+ * message 可选字段拷贝表（源 key → 收窄校验）：可选字段逐类型守卫拷贝，白名单外
+ * 字段不保留——读到的就是接口声明的。词表与字段语义：
  * - assistant 侧：stopReason/errorMessage（error/aborted 判定与错误全文展示用）
  * - toolResult 侧：isError（失败标志，types:['error'] 筛选依据）
  * - bashExecution 侧：command/output/exitCode/cancelled/excludeFromContext
  * - custom 消息侧：customType（message 内字段）
+ */
+const MESSAGE_FIELD_COPIERS: Readonly<Record<string, (v: unknown) => boolean>> = {
+  toolCalls: (v) => Array.isArray(v),
+  toolName: isString,
+  toolCallId: isString,
+  stopReason: isString,
+  errorMessage: isString,
+  isError: isBool,
+  command: isString,
+  output: isStringOrNull,
+  exitCode: isNumberOrNull,
+  customType: isString,
+  model: isString,
+  cancelled: isBool,
+  excludeFromContext: isBool,
+}
+
+/**
+ * 归一化 message 字段：role 经值检查收窄。message 不存在（或非对象）时返回
+ * undefined，entry 照常产出（message 缺省）；message 存在但 role 不在词表时抛
+ * UnknownMessageRoleError（fail-fast，不静默丢 message）。
  */
 function parseEntryMessage(raw: unknown, line: number): Entry['message'] | undefined {
   if (raw === null || typeof raw !== 'object') return undefined
   const m = raw as Record<string, unknown>
   if (!isMessageRole(m.role)) throw new UnknownMessageRoleError(line, m.role)
   const message: NonNullable<Entry['message']> = { role: m.role, content: m.content }
-  if (Array.isArray(m.toolCalls)) message.toolCalls = m.toolCalls
-  if (typeof m.toolName === 'string') message.toolName = m.toolName
-  if (typeof m.toolCallId === 'string') message.toolCallId = m.toolCallId
-  if (typeof m.stopReason === 'string') message.stopReason = m.stopReason
-  if (typeof m.errorMessage === 'string') message.errorMessage = m.errorMessage
-  if (typeof m.isError === 'boolean') message.isError = m.isError
-  if (typeof m.command === 'string') message.command = m.command
-  if (typeof m.output === 'string' || m.output === null) message.output = m.output
-  if (typeof m.exitCode === 'number' || m.exitCode === null) message.exitCode = m.exitCode
-  if (typeof m.customType === 'string') message.customType = m.customType
-  if (typeof m.model === 'string') message.model = m.model
-  if (typeof m.cancelled === 'boolean') message.cancelled = m.cancelled
-  if (typeof m.excludeFromContext === 'boolean') message.excludeFromContext = m.excludeFromContext
+  for (const [key, accept] of Object.entries(MESSAGE_FIELD_COPIERS)) {
+    const value = m[key]
+    if (value !== undefined && accept(value)) (message as Record<string, unknown>)[key] = value
+  }
   return message
 }
 

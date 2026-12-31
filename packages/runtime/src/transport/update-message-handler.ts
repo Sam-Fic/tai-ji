@@ -42,78 +42,79 @@ export class UpdateMessageHandler {
     this.broadcastReceipt(payload)
   }
 
+  /**
+   * download/install 共同前置门（target 解析 + 相态门禁）：失败已回错误帧并返回 null，
+   * 调用方直接收束。label 同时派生相态事件 / busy 错误码 / 提示文案。
+   */
+  private resolveActionGate(
+    ws: WsType,
+    id: string | undefined,
+    facility: UpdateOrchestratorApi,
+    label: 'download' | 'install',
+  ): { version: string } | null {
+    const snapshot = facility.getSnapshot()
+    const target = requireActionTarget(snapshot)
+    if (!target.ok) {
+      this.ctx.sendError(ws, target.code, target.message, id)
+      return null
+    }
+    const event = label === 'download' ? 'downloadStart' : 'installStart'
+    if (applyUpdatePhaseTransition(snapshot.phase, event) === null) {
+      const busyCode = label === 'download' ? 'UPDATE_DOWNLOAD_BUSY' : 'UPDATE_INSTALL_BUSY'
+      this.ctx.sendError(ws, busyCode, `${label} not allowed from phase ${snapshot.phase}`, id)
+      return null
+    }
+    return { version: target.version }
+  }
+
+  /** 异步受理的后台失败上报（受理帧已回，后续失败走 sendError 通道）。 */
+  private reportPendingFailure(pending: Promise<unknown>, ws: WsType, id: string | undefined): void {
+    pending.catch((err: unknown) => {
+      this.ctx.sendError(ws, errorCodeOf(err), toErrorMessage(err), id)
+    })
+  }
+
   async handleUpdateMessage(msg: ClientMessage, ws: WsType): Promise<void> {
+    const facility = this.facility
+    if (facility === null) {
+      // 未装配仅对本 handler 名下四类消息回 unwired；其余类型静默（外层路由不达）
+      if ((this.handles as readonly string[]).includes(msg.type)) this.sendUnwired(ws, msg.id)
+      return
+    }
     switch (msg.type) {
       case 'update.status': {
-        if (!this.facility) {
-          this.sendUnwired(ws, msg.id)
-          return
-        }
-        this.ctx.reply(ws, msg.id, 'update.status', this.facility.getSnapshot())
+        this.ctx.reply(ws, msg.id, 'update.status', facility.getSnapshot())
         return
       }
       case 'update.check': {
-        if (!this.facility) {
-          this.sendUnwired(ws, msg.id)
-          return
-        }
         try {
           const force = isUpdateCheckRequestPayload(msg.payload) ? msg.payload.force : undefined
-          await this.facility.check(force !== undefined ? { force } : undefined)
-          this.ctx.reply(ws, msg.id, 'update.check', this.facility.getSnapshot())
+          await facility.check(force !== undefined ? { force } : undefined)
+          this.ctx.reply(ws, msg.id, 'update.check', facility.getSnapshot())
         } catch (err) {
           this.ctx.sendError(ws, errorCodeOf(err), toErrorMessage(err), msg.id)
         }
         return
       }
       case 'update.download': {
-        if (!this.facility) {
-          this.sendUnwired(ws, msg.id)
-          return
-        }
-        const snapshot = this.facility.getSnapshot()
-        const target = requireActionTarget(snapshot)
-        if (!target.ok) {
-          this.ctx.sendError(ws, target.code, target.message, msg.id)
-          return
-        }
-        if (applyUpdatePhaseTransition(snapshot.phase, 'downloadStart') === null) {
-          this.ctx.sendError(ws, 'UPDATE_DOWNLOAD_BUSY', `download not allowed from phase ${snapshot.phase}`, msg.id)
-          return
-        }
-        const pending = this.facility.download()
-        pending.catch((err: unknown) => {
-          this.ctx.sendError(ws, errorCodeOf(err), toErrorMessage(err), msg.id)
-        })
-        this.ctx.reply(ws, msg.id, 'update.download', { accepted: true, version: target.version })
+        const gate = this.resolveActionGate(ws, msg.id, facility, 'download')
+        if (!gate) return
+        this.reportPendingFailure(facility.download(), ws, msg.id)
+        this.ctx.reply(ws, msg.id, 'update.download', { accepted: true, version: gate.version })
         return
       }
       case 'update.install': {
-        if (!this.facility) {
-          this.sendUnwired(ws, msg.id)
-          return
-        }
-        const snapshot = this.facility.getSnapshot()
-        const target = requireActionTarget(snapshot)
-        if (!target.ok) {
-          this.ctx.sendError(ws, target.code, target.message, msg.id)
-          return
-        }
-        if (applyUpdatePhaseTransition(snapshot.phase, 'installStart') === null) {
-          this.ctx.sendError(ws, 'UPDATE_INSTALL_BUSY', `install not allowed from phase ${snapshot.phase}`, msg.id)
-          return
-        }
-        const pending = this.facility.install()
-        pending.catch((err: unknown) => {
-          this.ctx.sendError(ws, errorCodeOf(err), toErrorMessage(err), msg.id)
-        })
+        const gate = this.resolveActionGate(ws, msg.id, facility, 'install')
+        if (!gate) return
+        const pending = facility.install()
+        this.reportPendingFailure(pending, ws, msg.id)
         void pending.then(
           (settlement) => {
-            this.broadcastInstallReceipt(settlement, target.version)
+            this.broadcastInstallReceipt(settlement, gate.version)
           },
           () => undefined,
         )
-        this.ctx.reply(ws, msg.id, 'update.install', { accepted: true, version: target.version })
+        this.ctx.reply(ws, msg.id, 'update.install', { accepted: true, version: gate.version })
         return
       }
     }

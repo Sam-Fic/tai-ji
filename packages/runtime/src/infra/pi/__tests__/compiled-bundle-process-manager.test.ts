@@ -37,12 +37,7 @@ vi.mock('../holder-process.js', () => ({
   findHolderInstance: vi.fn(),
   listHolderInstances: vi.fn(async () => []),
 }))
-vi.mock('../../subagent-control/control-server.js', () => ({ getControlSpawnEnv: () => ({}) }))
 vi.mock('../discovery-store.js', () => ({ getDiscoveryAgentDirsSpawnEnv: () => ({}) }))
-vi.mock('../../../services/session/engine-roots.js', () => ({
-  getEngineRootsSpawnEnv: () => ({}),
-  ensureRuntimeEngineRootsEnv: () => false,
-}))
 vi.mock('../pi-paths.js', () => ({ getConfigDir: () => join(tmpdir(), 'pi-compiled-bundle-pm-config') }))
 vi.mock('../../../utils/runtime-env.js', () => ({ isPackaged: () => false }))
 

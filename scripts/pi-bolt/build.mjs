@@ -521,14 +521,37 @@ function postBuildChecks({ out, mode, pluginNames, piVersion, runtimeBun, work, 
 // ---- main -------------------------------------------------------------------
 
 let repoRoot = ''
-async function main() {
-  const opts = parseArgs(process.argv.slice(2))
-  if (opts.help) { usage(); return }
-  repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+/** CLI 参数校验（fail-fast：mode 词表 + --out 必填；--help 已在调用方短路）。 */
+function validateArgsOrDie(opts) {
   if (opts.mode !== 'base' && opts.mode !== 'bundle') {
     die(`first argument must be "base" or "bundle", got: ${opts.mode ?? '(none)'}`, 'run with --help for usage')
   }
   if (!opts.out) die('--out <dir> is required')
+}
+
+/**
+ * 破坏性守卫：build-pi.sh 会 rm -rf --out，目标路径包含受保护树（repo/work/源码树/
+ * bundle-agent）即拒绝。protections = [label, path] 列表，label 进错误文案。
+ */
+function assertOutNotContained(out, protections, hint) {
+  for (const [label, p] of protections) {
+    if (pathContains(out, p)) die(`--out ${out} would contain the ${label} (${p})`, hint)
+  }
+}
+
+/** bundle 模式的 AOT 装配准备（base 模式无 manifest 返回 null）。 */
+function prepareBundleManifest(opts, ctx) {
+  if (opts.mode !== 'bundle') return null
+  const manifest = prepareBundle({ work: ctx.work, extensionsOverride: opts.extensions, runtimeBun: ctx.runtimeBun, piBoltSrc: ctx.piBoltSrc, logsDir: ctx.logsDir })
+  assertOutNotContained(ctx.out, [['work bundle-agent tree', manifest.bundleAgent]], 'pick another --out')
+  return manifest
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  if (opts.help) { usage(); return }
+  repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  validateArgsOrDie(opts)
   const platform = checkPlatform(opts)
   const out = resolve(opts.out)
   const work = resolve(opts.work ?? join(repoRoot, '.run', 'pi-bolt'))
@@ -537,9 +560,7 @@ async function main() {
 
   // Guard the destructive side of build-pi.sh (it rm -rf's --out): refuse target paths that
   // contain the repo, the work cache, or either source tree.
-  for (const [label, p] of [['repo root', repoRoot], ['work cache', work]]) {
-    if (pathContains(out, p)) die(`--out ${out} would contain the ${label} (${p})`, 'pick an --out outside it (build-pi.sh wipes the directory)')
-  }
+  assertOutNotContained(out, [['repo root', repoRoot], ['work cache', work]], 'pick an --out outside it (build-pi.sh wipes the directory)')
 
   const piVersion = await resolvePiVersion(opts, repoRoot)
   log(`Pi version: ${piVersion}${opts['pi-version'] ? ' (--pi-version)' : ' (default anchor: packages/shared/src/pi-distribution.ts)'}`)
@@ -551,14 +572,10 @@ async function main() {
   const bash = findBash()
   const piBoltSrc = ensurePiBoltSrc({ work, override: opts['pi-bolt-src'], logsDir, patchFile })
   const piSource = ensurePiSource({ work, override: opts['pi-source'], piVersion, logsDir })
-  if (pathContains(out, piSource)) die(`--out ${out} would contain the Pi source tree`, 'pick another --out')
+  assertOutNotContained(out, [['Pi source tree', piSource]], 'pick another --out')
   const runtimeBun = ensureRuntime({ work, override: opts.runtime, piBoltSrc, bash, logsDir })
 
-  let manifest = null
-  if (opts.mode === 'bundle') {
-    manifest = prepareBundle({ work, extensionsOverride: opts.extensions, runtimeBun, piBoltSrc, logsDir })
-    if (pathContains(out, manifest.bundleAgent)) die(`--out ${out} would contain the work bundle-agent tree`, 'pick another --out')
-  }
+  const manifest = prepareBundleManifest(opts, { work, out, runtimeBun, piBoltSrc, logsDir })
 
   runBuildPi({ bash, piBoltSrc, piSource, out, runtimeBun, work, logsDir, mode: opts.mode, manifestFile: manifest?.manifestFile })
 

@@ -83,7 +83,6 @@
     "packages/renderer/src/components/panel/__tests__/SubagentTab.bundle.test.ts",
     "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-modules-bundle.test.ts",
     "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-dag.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/scheduler-pane.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/workflow-next.real.test.ts",

@@ -149,6 +149,16 @@ interface SourceAttemptFailure { // oe-exempt:20261228:framework:迁移域数据
  *
  * 按 SourceOrder 逐源检测最新可用版本，1h 缓存 + per-source 限流退避。
  */
+/**
+ * 单源评估结果（检查循环内聚的中间产物，outcome 分派归循环体）。
+ * no-new-version / winner 携带 tag：latestTags 诊断登记在防御拦截与胜出时均写入。
+ */
+type SourceEvaluation =
+  | { outcome: 'backoff' }
+  | { outcome: 'failed'; errorCode: string }
+  | { outcome: 'no-new-version'; tag: string }
+  | { outcome: 'winner'; tag: string; info: LatestReleaseInfo }
+
 export class ReleaseChecker {
   /** 缓存条目；null 表示无缓存（首次或上次 fetch 失败）；info=null 为负缓存（全部源确认无新版） */
   private cachedResult: CacheEntry | null = null
@@ -191,6 +201,57 @@ export class ReleaseChecker {
     return fetchReleaseByTagFromSource(source, tag)
   }
 
+    /**
+   * 单源完整判定（fetch + 三重防御 + 版本比较 + manifest 填充，§4.2③④）：
+   * - 退避窗口内 → backoff（零请求，分派归调用方循环）
+   * - fetch 抛 ReleaseFetchError → failed（rate-limited 额外记 per-source 退避）
+   * - fetch 返回 null（404/非 2xx）→ failed('no-release')
+   * - prerelease / draft 字段拦截或版本比较无新版 → no-new-version
+   * - 首个判定有新版的源 → manifest 填充；失败计 failed('manifest-failed')
+   */
+  private async evaluateSourceForCheck(
+    source: UpdateSource,
+    currentVersion: string,
+    proxyUrl: string | undefined,
+  ): Promise<SourceEvaluation> {
+    if (Date.now() < (this.backoffUntil.get(source) ?? 0)) return { outcome: 'backoff' }
+
+    let release: SourceRelease | null = null
+    try {
+      release = await fetchSourceRelease(source)
+    } catch (err) {
+      // 可归类失败：rate-limited 记 per-source 退避；其余（network/bad-shape）记该源失败
+      if (err instanceof ReleaseFetchError && err.kind === 'rate-limited') {
+        this.recordRateLimitBackoff(source, 'latest')
+      }
+      return { outcome: 'failed', errorCode: err instanceof ReleaseFetchError ? err.kind : 'network' }
+    }
+    if (!release) {
+      // null 收尾：404/非 2xx（该源无响应数据）→「未确认」桶（不写全局负缓存），试次源
+      return { outcome: 'failed', errorCode: 'no-release' }
+    }
+
+    // 三重 prerelease 防御 b：prerelease/draft 字段拦截（循环内 per-source 生效，
+    // §4.2③④「被防御拦截 → 记该源无新版」；fetchSourceRelease 返回完整产物不做拦截，
+    // 拦截归 checker——偏差登记「防御 b 前移适配层」合并回本判定）
+    if (release.prerelease || release.draft) return { outcome: 'no-new-version', tag: release.tag_name }
+
+    // 防御 c + 版本比较（循环内 per-source 生效）：「该源无新版」不写全局负缓存
+    const strippedVersion = release.tag_name.startsWith('v') ? release.tag_name.slice(1) : release.tag_name
+    if (this.isNoNewerVersion(strippedVersion, currentVersion)) {
+      return { outcome: 'no-new-version', tag: release.tag_name }
+    }
+
+    // 首个判定有新版的源为胜出候选 → 组装 + manifest 填充（§4.2⑤）
+    const filled = await this.fillManifestForWinner(source, release, proxyUrl)
+    if (!filled) {
+      // GitCode 路径 manifest 是 sha256/size 唯一来源：URL 缺失/fetch 失败/解析失败/
+      // 目标资产缺失均计「该源失败」→ 回循环试次源（D2；GitHub 路径失败在此前已不阻塞返回）
+      return { outcome: 'failed', errorCode: 'manifest-failed' }
+    }
+    return { outcome: 'winner', tag: release.tag_name, info: filled }
+  }
+
   /**
    * 检测最新可用版本（多源编排，§4.2①-⑥）。
    *
@@ -209,63 +270,25 @@ export class ReleaseChecker {
     const pref = getUpdateSettings().updateSource ?? 'auto'
     const order = await this.resolveSourceOrderFn(pref)
 
-    // 3. 逐源完整判定（§4.2③④）
+    // 3. 逐源完整判定（§4.2③④，单源评估收在 evaluateSourceForCheck）
     const noNewVersionSources: UpdateSource[] = []
     const failedSources: SourceAttemptFailure[] = []
     const latestTags: Partial<Record<UpdateSource, string>> = {}
     let winner: { source: UpdateSource; info: LatestReleaseInfo } | null = null
 
     for (const source of order) {
-      // 退避短路：窗口内零请求（per-source 化的现状单源退避语义）
-      if (Date.now() < (this.backoffUntil.get(source) ?? 0)) continue
-
-      let release: SourceRelease | null = null
-      try {
-        release = await fetchSourceRelease(source)
-      } catch (err) {
-        // 可归类失败：rate-limited 记 per-source 退避；其余（network/bad-shape）记该源失败
-        if (err instanceof ReleaseFetchError && err.kind === 'rate-limited') {
-          this.recordRateLimitBackoff(source, 'latest')
-          failedSources.push({ source, errorCode: err.kind })
-        } else {
-          failedSources.push({
-            source,
-            errorCode: err instanceof ReleaseFetchError ? err.kind : 'network',
-          })
-        }
+      const evaluation = await this.evaluateSourceForCheck(source, currentVersion, opts?.proxyUrl)
+      if (evaluation.outcome === 'backoff') continue
+      if (evaluation.outcome === 'failed') {
+        failedSources.push({ source, errorCode: evaluation.errorCode })
         continue
       }
-      if (!release) {
-        // null 收尾：404/非 2xx（该源无响应数据）→「未确认」桶（不写全局负缓存），试次源
-        failedSources.push({ source, errorCode: 'no-release' })
-        continue
-      }
-      latestTags[source] = release.tag_name
-
-      // 三重 prerelease 防御 b：prerelease/draft 字段拦截（循环内 per-source 生效，
-      // §4.2③④「被防御拦截 → 记该源无新版」；fetchSourceRelease 返回完整产物不做拦截，
-      // 拦截归 checker——偏差登记「防御 b 前移适配层」合并回本循环）
-      if (release.prerelease || release.draft) {
+      latestTags[source] = evaluation.tag
+      if (evaluation.outcome === 'no-new-version') {
         noNewVersionSources.push(source)
         continue
       }
-
-      // 防御 c + 版本比较（循环内 per-source 生效）：「该源无新版」不写全局负缓存
-      const strippedVersion = release.tag_name.startsWith('v') ? release.tag_name.slice(1) : release.tag_name
-      if (this.isNoNewerVersion(strippedVersion, currentVersion)) {
-        noNewVersionSources.push(source)
-        continue
-      }
-
-      // 首个判定有新版的源为胜出候选 → 组装 + manifest 填充（§4.2⑤）
-      const filled = await this.fillManifestForWinner(source, release, opts?.proxyUrl)
-      if (!filled) {
-        // GitCode 路径 manifest 是 sha256/size 唯一来源：URL 缺失/fetch 失败/解析失败/
-        // 目标资产缺失均计「该源失败」→ 回循环试次源（D2；GitHub 路径失败在此前已不阻塞返回）
-        failedSources.push({ source, errorCode: 'manifest-failed' })
-        continue
-      }
-      winner = { source, info: filled }
+      winner = { source, info: evaluation.info }
       break
     }
 

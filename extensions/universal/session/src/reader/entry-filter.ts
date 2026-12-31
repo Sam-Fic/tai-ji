@@ -218,39 +218,28 @@ export function collectRecoveredOmittedIds(entries: Entry[]): Set<string> {
 // kind 判别（单一事实源）与节文本提取
 // ---------------------------------------------------------------------------
 
+/**
+ * kind 判别表（单一事实源）：每个 kind 一个谓词，Record 键覆盖 ReadKind 全集
+ * （缺键即类型错误，与旧 switch 的 never 穷尽检查同构）。
+ */
+const KIND_PREDICATES: Record<ReadKind, (e: Entry) => boolean> = {
+  user: (e) => e.message?.role === 'user',
+  assistant: (e) => e.message?.role === 'assistant',
+  error: (e) =>
+    (e.message?.role === 'assistant' && e.message.stopReason === 'error') ||
+    (e.message?.role === 'toolResult' && e.message.isError === true),
+  thinking: (e) => e.message !== undefined && thinkingText(e.message.content) !== '',
+  toolcall: (e) => e.message?.role === 'assistant' && extractToolCalls(e).length > 0,
+  toolresult: (e) => e.message?.role === 'toolResult',
+  bash: (e) => e.message?.role === 'bashExecution',
+  notice: (e) => e.type === 'custom_message',
+  custom: (e) => e.type === 'custom',
+  compaction: (e) => e.type === 'compaction',
+}
+
 /** 该 entry 是否可能命中该 kind（与请求集合求交前的谓词层）。 */
 function entryHasKind(e: Entry, kind: ReadKind): boolean {
-  const msg = e.message
-  switch (kind) {
-    case 'user':
-      return msg?.role === 'user'
-    case 'assistant':
-      return msg?.role === 'assistant'
-    case 'error':
-      return (
-        (msg?.role === 'assistant' && msg.stopReason === 'error') ||
-        (msg?.role === 'toolResult' && msg.isError === true)
-      )
-    case 'thinking':
-      return msg !== undefined && thinkingText(msg.content) !== ''
-    case 'toolcall':
-      return msg?.role === 'assistant' && extractToolCalls(e).length > 0
-    case 'toolresult':
-      return msg?.role === 'toolResult'
-    case 'bash':
-      return msg?.role === 'bashExecution'
-    case 'notice':
-      return e.type === 'custom_message'
-    case 'custom':
-      return e.type === 'custom'
-    case 'compaction':
-      return e.type === 'compaction'
-    default: {
-      const exhaustive: never = kind
-      void exhaustive
-      return false
-    }
-  }
+  return KIND_PREDICATES[kind](e)
 }
 
 /** JSON 序列化（2 空格缩进全文；循环引用等序列化失败降级 String()，不静默丢）。 */
@@ -263,103 +252,121 @@ function jsonFull(v: unknown): string {
 }
 
 /**
- * 单 kind 节文本（返回 undefined = 该 kind 在此 entry 无可展示正文，节省略）。
+ * 单 kind 节渲染表：每个 kind 一个纯函数（返回 undefined = 该 kind 在此 entry 无可
+ * 展示正文，节省略），Record 键覆盖 ReadKind 全集（缺键即类型错误）。
  * 全文原样，不做任何截断（体积保护在 doRead 的无损外置层）。
  */
+type KindSectionRenderer = (e: Entry, recoveredIds: Set<string>) => string | undefined
+
+/** error 节的状态标注：pi 自动恢复省略集内的 entry 是重试链上被省略的中间失败。 */
+function errorStatus(e: Entry, recoveredIds: Set<string>): string {
+  return recoveredIds.has(e.id) ? 'omitted_recovered' : 'active_error'
+}
+
+/** exitCode 段：number / null 都展示（null = 进行中未退出）。 */
+function pushBashExitCode(parts: string[], exitCode: unknown): void {
+  if (typeof exitCode === 'number' || exitCode === null) parts.push(`exitCode=${String(exitCode)}`)
+}
+
+/** output 段：字符串原样；null（无输出）显式占位，不伪造空文本。 */
+function pushBashOutput(parts: string[], output: unknown): void {
+  if (typeof output === 'string' && output !== '') parts.push(output)
+  else if (output === null) parts.push('(no output)')
+}
+
+const KIND_SECTIONS: Record<ReadKind, KindSectionRenderer> = {
+  user: (e) => {
+    const text = textPartsJoined(e.message?.content)
+    return text === '' ? undefined : text
+  },
+  assistant: (e) => {
+    const msg = e.message
+    const parts: string[] = []
+    const text = textPartsJoined(msg?.content)
+    if (text !== '') parts.push(text)
+    if (msg?.stopReason === 'error') parts.push(`[error] ${msg.errorMessage ?? 'Unknown error'}`)
+    if (msg?.stopReason === 'aborted') parts.push('[aborted]')
+    return parts.length > 0 ? parts.join('\n') : undefined
+  },
+  error: (e, recoveredIds) => {
+    const msg = e.message
+    const parts: string[] = []
+    if (msg?.role === 'assistant') {
+      const model = typeof msg.model === 'string' && msg.model !== '' ? ` · model=${msg.model}` : ''
+      parts.push(`status=${errorStatus(e, recoveredIds)}${model}`)
+      parts.push(msg.errorMessage ?? 'Unknown error')
+      const text = textPartsJoined(msg.content)
+      if (text !== '') parts.push(text)
+      return parts.join('\n')
+    }
+    // toolResult isError 分支
+    const text = textPartsJoined(msg?.content)
+    const images = imageBlockCount(msg?.content)
+    parts.push(`tool=${msg?.toolName ?? '?'} isError=true`)
+    if (text !== '') parts.push(text)
+    if (images > 0) parts.push(`[image ×${images}]`)
+    return parts.join('\n')
+  },
+  thinking: (e) => {
+    const text = thinkingText(e.message?.content)
+    return text === '' ? undefined : text
+  },
+  toolcall: (e) => {
+    const calls = extractToolCalls(e)
+    if (calls.length === 0) return undefined
+    const parts: string[] = []
+    for (const tc of calls) {
+      parts.push(`tool ${tc.name} · id=${tc.id}`)
+      parts.push(jsonFull(tc.arguments))
+    }
+    return parts.join('\n')
+  },
+  toolresult: (e) => {
+    const msg = e.message
+    const parts: string[] = [`tool=${msg?.toolName ?? '?'} isError=${msg?.isError === true}`]
+    const text = textPartsJoined(msg?.content)
+    if (text !== '') parts.push(text)
+    const images = imageBlockCount(msg?.content)
+    if (images > 0) parts.push(`[image ×${images}]`)
+    return parts.join('\n')
+  },
+  bash: (e) => {
+    const msg = e.message
+    const parts: string[] = []
+    if (typeof msg?.command === 'string') parts.push(`$ ${msg.command}`)
+    pushBashExitCode(parts, msg?.exitCode)
+    pushBashOutput(parts, msg?.output)
+    if (msg?.cancelled === true) parts.push('[cancelled]')
+    if (msg?.excludeFromContext === true) parts.push('[excluded-from-context]')
+    return parts.length > 0 ? parts.join('\n') : undefined
+  },
+  notice: (e) => {
+    const parts: string[] = [`customType=${e.customType ?? '?'} display=${e.display === true}`]
+    if (typeof e.content === 'string' && e.content !== '') parts.push(e.content)
+    else if (e.content !== undefined && e.content !== null) {
+      const text = textPartsJoined(e.content)
+      parts.push(text !== '' ? text : jsonFull(e.content))
+    }
+    if (e.details !== undefined && e.details !== null) parts.push(`details:\n${jsonFull(e.details)}`)
+    return parts.length > 0 ? parts.join('\n') : undefined
+  },
+  custom: (e) => {
+    const parts: string[] = [`customType=${e.customType ?? '?'}`]
+    if (e.data !== undefined) parts.push(jsonFull(e.data))
+    return parts.join('\n')
+  },
+  compaction: (e) => {
+    const parts: string[] = []
+    if (typeof e.tokensBefore === 'number') parts.push(`tokensBefore=${String(e.tokensBefore)}`)
+    if (typeof e.summary === 'string') parts.push(e.summary)
+    else if (e.summary !== undefined) parts.push(jsonFull(e.summary))
+    return parts.length > 0 ? parts.join('\n') : undefined
+  },
+}
+
+/** 单 kind 节文本（分发到 KIND_SECTIONS 表；undefined = 无可展示正文）。 */
 function kindSection(e: Entry, kind: ReadKind, recoveredIds: Set<string>): string | undefined {
-  const msg = e.message
-  switch (kind) {
-    case 'user': {
-      const text = textPartsJoined(msg?.content)
-      return text === '' ? undefined : text
-    }
-    case 'assistant': {
-      const parts: string[] = []
-      const text = textPartsJoined(msg?.content)
-      if (text !== '') parts.push(text)
-      if (msg?.stopReason === 'error') parts.push(`[error] ${msg.errorMessage ?? 'Unknown error'}`)
-      if (msg?.stopReason === 'aborted') parts.push('[aborted]')
-      return parts.length > 0 ? parts.join('\n') : undefined
-    }
-    case 'error': {
-      const parts: string[] = []
-      if (msg?.role === 'assistant') {
-        const status = recoveredIds.has(e.id) ? 'omitted_recovered' : 'active_error'
-        const model = typeof msg.model === 'string' && msg.model !== '' ? ` · model=${msg.model}` : ''
-        parts.push(`status=${status}${model}`)
-        parts.push(msg.errorMessage ?? 'Unknown error')
-        const text = textPartsJoined(msg.content)
-        if (text !== '') parts.push(text)
-        return parts.join('\n')
-      }
-      // toolResult isError 分支
-      const text = textPartsJoined(msg?.content)
-      const images = imageBlockCount(msg?.content)
-      parts.push(`tool=${msg?.toolName ?? '?'} isError=true`)
-      if (text !== '') parts.push(text)
-      if (images > 0) parts.push(`[image ×${images}]`)
-      return parts.join('\n')
-    }
-    case 'thinking': {
-      const text = thinkingText(msg?.content)
-      return text === '' ? undefined : text
-    }
-    case 'toolcall': {
-      const calls = extractToolCalls(e)
-      if (calls.length === 0) return undefined
-      const parts: string[] = []
-      for (const tc of calls) {
-        parts.push(`tool ${tc.name} · id=${tc.id}`)
-        parts.push(jsonFull(tc.arguments))
-      }
-      return parts.join('\n')
-    }
-    case 'toolresult': {
-      const parts: string[] = [`tool=${msg?.toolName ?? '?'} isError=${msg?.isError === true}`]
-      const text = textPartsJoined(msg?.content)
-      if (text !== '') parts.push(text)
-      const images = imageBlockCount(msg?.content)
-      if (images > 0) parts.push(`[image ×${images}]`)
-      return parts.join('\n')
-    }
-    case 'bash': {
-      const parts: string[] = []
-      if (typeof msg?.command === 'string') parts.push(`$ ${msg.command}`)
-      if (typeof msg?.exitCode === 'number' || msg?.exitCode === null) parts.push(`exitCode=${String(msg.exitCode)}`)
-      if (typeof msg?.output === 'string' && msg.output !== '') parts.push(msg.output)
-      else if (msg?.output === null) parts.push('(no output)')
-      if (msg?.cancelled === true) parts.push('[cancelled]')
-      if (msg?.excludeFromContext === true) parts.push('[excluded-from-context]')
-      return parts.length > 0 ? parts.join('\n') : undefined
-    }
-    case 'notice': {
-      const parts: string[] = [`customType=${e.customType ?? '?'} display=${e.display === true}`]
-      if (typeof e.content === 'string' && e.content !== '') parts.push(e.content)
-      else if (e.content !== undefined && e.content !== null) {
-        const text = textPartsJoined(e.content)
-        parts.push(text !== '' ? text : jsonFull(e.content))
-      }
-      if (e.details !== undefined && e.details !== null) parts.push(`details:\n${jsonFull(e.details)}`)
-      return parts.length > 0 ? parts.join('\n') : undefined
-    }
-    case 'custom': {
-      const parts: string[] = [`customType=${e.customType ?? '?'}`]
-      if (e.data !== undefined) parts.push(jsonFull(e.data))
-      return parts.join('\n')
-    }
-    case 'compaction': {
-      const parts: string[] = []
-      if (typeof e.tokensBefore === 'number') parts.push(`tokensBefore=${String(e.tokensBefore)}`)
-      if (typeof e.summary === 'string') parts.push(e.summary)
-      else if (e.summary !== undefined) parts.push(jsonFull(e.summary))
-      return parts.length > 0 ? parts.join('\n') : undefined
-    }
-    default: {
-      const exhaustive: never = kind
-      void exhaustive
-      return undefined
-    }
-  }
+  return KIND_SECTIONS[kind](e, recoveredIds)
 }
 
 // ---------------------------------------------------------------------------
@@ -391,6 +398,30 @@ function formatBlockHeader(e: Entry, kinds: ReadKind[], recoveredIds: Set<string
 // 主渲染
 // ---------------------------------------------------------------------------
 
+/** 单 entry 的 kind 命中集合：defaultMode = 纯对话只认 user text / assistant text（含标注），
+ * 其余 kind 不命中；显式 types 模式按 KIND_DISPLAY_ORDER 求交。空数组 = 不产出块。 */
+function matchedKinds(e: Entry, defaultMode: boolean, requested: readonly ReadKind[]): ReadKind[] {
+  if (defaultMode) {
+    const isUser = entryHasKind(e, 'user')
+    if (!isUser && !entryHasKind(e, 'assistant')) return []
+    return [isUser ? 'user' : 'assistant']
+  }
+  return KIND_DISPLAY_ORDER.filter((k) => requested.includes(k) && entryHasKind(e, k))
+}
+
+/** 单 entry 块全文（头行 + 各节拼接；keyword 不命中返回 undefined，不产出块）。 */
+function buildBlockText(e: Entry, kinds: ReadKind[], recoveredIds: Set<string>, keyword: string | undefined): string | undefined {
+  const sections: string[] = []
+  for (const k of kinds) {
+    const s = kindSection(e, k, recoveredIds)
+    if (s !== undefined && s !== '') sections.push(s)
+  }
+  if (sections.length === 0) return undefined
+  const text = [formatBlockHeader(e, kinds, recoveredIds), ...sections].join('\n')
+  if (keyword !== undefined && !text.toLowerCase().includes(keyword)) return undefined
+  return text
+}
+
 /**
  * 按参数筛选并渲染 read 块序列。
  *
@@ -420,34 +451,14 @@ export function renderReadBlocks(entries: Entry[], params: ReadFilterParams): Re
   }
   for (let i = range.start; i <= range.end; i++) {
     const e = seq[i]!
-    let kinds: ReadKind[]
-    if (defaultMode) {
-      // 默认纯对话：user text / assistant text（+error/aborted 标注）经 kindSection 的
-      // user/assistant 分支产出；其余 kind 不命中。
-      const isUser = entryHasKind(e, 'user')
-      const isAssistant = entryHasKind(e, 'assistant')
-      if (!isUser && !isAssistant) continue
-      kinds = isUser ? ['user'] : ['assistant']
-    } else {
-      kinds = KIND_DISPLAY_ORDER.filter((k) => requested.includes(k) && entryHasKind(e, k))
-      if (kinds.length === 0) continue
-    }
-
-    const sections: string[] = []
-    for (const k of kinds) {
-      const s = kindSection(e, k, recoveredIds)
-      if (s !== undefined && s !== '') sections.push(s)
-    }
-    if (sections.length === 0) continue
-
+    const kinds = matchedKinds(e, defaultMode, requested)
+    if (kinds.length === 0) continue
+    const text = buildBlockText(e, kinds, recoveredIds, keyword)
+    if (text === undefined) continue
     if (kinds.includes('error')) {
       errorStats.total++
       if (recoveredIds.has(e.id)) errorStats.omitted++
     }
-
-    const header = formatBlockHeader(e, kinds, recoveredIds)
-    const text = [header, ...sections].join('\n')
-    if (keyword !== undefined && !text.toLowerCase().includes(keyword)) continue
     blocks.push({ id: e.id, kinds, text })
   }
 

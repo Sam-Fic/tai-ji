@@ -782,3 +782,143 @@ describe.each(entries)('$name 升级确认对话框', (entry) => {
   })
 })
 })
+
+// ── createRestoreAxis 直接单测（desktop-update 拆分补测：ws / ipc 双通道恢复链全分支）──
+// 生产侧 useAppUpdate 组装时注入 ws（远程路由）或不注入（本机 IPC）；本节绕开控制器直接
+// 构造轴工厂，覆盖 applyFromStatus / 版本比较 / 非 semver 降级 / pending 恢复全分支。
+import { createRestoreAxis } from '@/composables/features/settings/use-app-update-restore'
+import { createUpdateState } from '@/composables/features/settings/use-app-update-state'
+import type { UpdateStatusSnapshot } from '@taiji/shared'
+import type { AppUpdateWsChannel } from '@/composables/features/settings/use-app-update-ws'
+
+function snapshot(overrides: Partial<UpdateStatusSnapshot> = {}): UpdateStatusSnapshot {
+  return {
+    currentVersion: '0.8.0',
+    latestRelease: null,
+    preloadedVersion: null,
+    rateLimited: false,
+    phase: 'idle',
+    error: null,
+    ...overrides,
+  } as UpdateStatusSnapshot
+}
+
+function fakeWs(status: UpdateStatusSnapshot | Error): AppUpdateWsChannel {
+  return {
+    getStatus: () => (status instanceof Error ? Promise.reject(status) : Promise.resolve(status)),
+    check: vi.fn(),
+    download: vi.fn(),
+    install: vi.fn(),
+    onProgress: () => () => {},
+    onError: () => () => {},
+    onReceipt: () => () => {},
+  }
+}
+
+describe('createRestoreAxis（恢复链轴直接单测）', () => {
+  beforeEach(() => {
+    vi.stubGlobal('__APP_VERSION__', '0.8.0')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+
+  it('ws 通道：downloaded 快照 → 恢复成功（latestRelease 回填 + pendingRestored + notes 渲染）', async () => {
+    const release = makeUpdateRelease('0.9.0')
+    const state = createUpdateState()
+    const axis = createRestoreAxis({ state, ipc: { getPreloaded: vi.fn(), getPendingUpdate: vi.fn() }, ws: fakeWs(snapshot({ phase: 'downloaded', latestRelease: release, preloadedVersion: '0.9.0' })) })
+    await expect(axis.restorePreloadedUpdate()).resolves.toBe(true)
+    expect(state.state.latestRelease).toEqual(release)
+    expect(state.state.state).toBe('downloaded')
+    expect(state.flags.pendingRestored).toBe(true)
+    expect(state.state.releaseNotesHtml).not.toBe('')
+  })
+
+  it('ws 通道：available 快照 → restorePreloadedUpdate false 但 pendingRestored 置位', async () => {
+    const release = makeUpdateRelease('0.9.0')
+    const state = createUpdateState()
+    const axis = createRestoreAxis({ state, ipc: { getPreloaded: vi.fn(), getPendingUpdate: vi.fn() }, ws: fakeWs(snapshot({ phase: 'available', latestRelease: release })) })
+    await expect(axis.restorePreloadedUpdate()).resolves.toBe(false)
+    expect(state.flags.pendingRestored).toBe(true)
+    // 快照投影：applier 把 phase=available 应用到 UI 状态机（非 downloaded 故返回 false）
+    expect(state.state.state).toBe('available')
+  })
+
+  it('ws 通道：getStatus 拒绝 → failed；restorePendingUpdate 同通道吞错不抛', async () => {
+    const state = createUpdateState()
+    const axis = createRestoreAxis({ state, ipc: { getPreloaded: vi.fn(), getPendingUpdate: vi.fn() }, ws: fakeWs(new Error('ws down')) })
+    await expect(axis.restorePreloadedUpdate()).resolves.toBe(false)
+    await expect(axis.restorePendingUpdate()).resolves.toBeUndefined()
+    expect(state.flags.pendingRestored).toBe(false)
+  })
+
+  it('ipc 通道：无预下载产物 → false；陈旧产物（current >= preloaded）→ false', async () => {
+    const state = createUpdateState()
+    const axis = createRestoreAxis({
+      state,
+      ipc: { getPreloaded: vi.fn().mockResolvedValue(null), getPendingUpdate: vi.fn() },
+    })
+    await expect(axis.restorePreloadedUpdate()).resolves.toBe(false)
+
+    const stale = createUpdateState()
+    const staleAxis = createRestoreAxis({
+      state: stale,
+      ipc: { getPreloaded: vi.fn().mockResolvedValue({ release: makeUpdateRelease('0.7.0'), filePath: '/tmp/x.zip' }), getPendingUpdate: vi.fn() },
+    })
+    await expect(staleAxis.restorePreloadedUpdate()).resolves.toBe(false)
+    expect(stale.flags.pendingRestored).toBe(false)
+  })
+
+  it('ipc 通道：非 semver 版本比较失败 → 信任产物继续恢复（keep 语义）', async () => {
+    const release = makeUpdateRelease('not-a-semver')
+    const state = createUpdateState()
+    const axis = createRestoreAxis({
+      state,
+      ipc: { getPreloaded: vi.fn().mockResolvedValue({ release, filePath: '/tmp/x.zip' }), getPendingUpdate: vi.fn() },
+    })
+    await expect(axis.restorePreloadedUpdate()).resolves.toBe(true)
+    expect(state.state.state).toBe('downloaded')
+    expect(state.flags.pendingRestored).toBe(true)
+  })
+
+  it('ipc 通道：有效更新产物 → downloaded 恢复；getPreloaded 拒绝 → false', async () => {
+    const release = makeUpdateRelease('0.9.0')
+    const state = createUpdateState()
+    const axis = createRestoreAxis({
+      state,
+      ipc: { getPreloaded: vi.fn().mockResolvedValue({ release, filePath: '/tmp/x.zip' }), getPendingUpdate: vi.fn() },
+    })
+    await expect(axis.restorePreloadedUpdate()).resolves.toBe(true)
+    expect(state.state.latestRelease).toEqual(release)
+    expect(state.state.releaseNotesHtml).not.toBe('')
+
+    const failState = createUpdateState()
+    const failAxis = createRestoreAxis({
+      state: failState,
+      ipc: { getPreloaded: vi.fn().mockRejectedValue(new Error('ipc down')), getPendingUpdate: vi.fn() },
+    })
+    await expect(failAxis.restorePreloadedUpdate()).resolves.toBe(false)
+  })
+
+  it('ipc 通道：pending 恢复 available 提醒 / null no-op / 拒绝吞错', async () => {
+    const release = makeUpdateRelease('0.9.0')
+    const state = createUpdateState()
+    const axis = createRestoreAxis({
+      state,
+      ipc: { getPreloaded: vi.fn(), getPendingUpdate: vi.fn().mockResolvedValue(release) },
+    })
+    await axis.restorePendingUpdate()
+    expect(state.state.state).toBe('available')
+    expect(state.state.latestRelease).toEqual(release)
+    expect(state.flags.pendingRestored).toBe(true)
+
+    const none = createUpdateState()
+    const noneAxis = createRestoreAxis({ state: none, ipc: { getPreloaded: vi.fn(), getPendingUpdate: vi.fn().mockResolvedValue(null) } })
+    await noneAxis.restorePendingUpdate()
+    expect(none.flags.pendingRestored).toBe(false)
+
+    const fail = createUpdateState()
+    const failAxis = createRestoreAxis({ state: fail, ipc: { getPreloaded: vi.fn(), getPendingUpdate: vi.fn().mockRejectedValue(new Error('ipc down')) } })
+    await expect(failAxis.restorePendingUpdate()).resolves.toBeUndefined()
+    expect(fail.flags.pendingRestored).toBe(false)
+  })
+})

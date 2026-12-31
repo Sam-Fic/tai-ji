@@ -97,6 +97,49 @@ fs.mkdirSync(outDir, { recursive: true })
 const compiledVueUrls = new Map()
 let compiledSeq = 0
 
+/** 相对 .vue 依赖 → 递归编译产物路径。 */
+async function resolveRelativeVueDep(spec, filePath) {
+  const depPath = path.resolve(path.dirname(filePath), spec)
+  return compileVue(depPath)
+}
+
+/** @taiji/core/* → core src 真实文件（.ts 优先，缺目录入口回退 index.ts）。 */
+function resolveCoreDep(spec, filePath) {
+  const base = path.join(repoRoot, 'packages/core/src', spec.slice('@taiji/core/'.length))
+  const candidate = fs.existsSync(`${base}.ts`) ? `${base}.ts` : path.join(base, 'index.ts')
+  if (!fs.existsSync(candidate)) throw new Error(`unresolved core import in ${filePath}: ${spec}`)
+  return candidate
+}
+
+/** @/ 别名 → renderer src 候选序（.vue 命中取编译产物，其余取磁盘路径）；全落空报错。 */
+async function resolveAliasDep(spec, filePath) {
+  const base = path.join(repoRoot, 'packages/renderer/src', spec.slice(2))
+  for (const candidate of [`${base}.vue`, `${base}.ts`, path.join(base, 'index.vue'), path.join(base, 'index.ts')]) {
+    if (!fs.existsSync(candidate)) continue
+    return candidate.endsWith('.vue') ? await compileVue(candidate) : candidate
+  }
+  throw new Error(`unresolved alias import in ${filePath}: ${spec}`)
+}
+
+/** 单条 import 说明符 → 重写目标；null = 保持原样（STUBS 命中或非白名单前缀）。 */
+async function rewriteTargetFor(spec, filePath) {
+  if (spec.startsWith('.') && spec.endsWith('.vue')) return resolveRelativeVueDep(spec, filePath)
+  if (spec === '@taiji/shared') return path.join(repoRoot, 'packages/shared/src/index.ts')
+  if (spec.startsWith('@taiji/core/') && !Object.prototype.hasOwnProperty.call(STUBS, spec)) return resolveCoreDep(spec, filePath)
+  if (spec.startsWith('@/') && !Object.prototype.hasOwnProperty.call(STUBS, spec)) return resolveAliasDep(spec, filePath)
+  return null
+}
+
+async function collectDepRewrites(code, filePath) {
+  const depMatches = [...code.matchAll(/from \x27([\w@.][^\x27]*)\x27/g)]
+  const rewrites = new Map()
+  for (const match of depMatches) {
+    const target = await rewriteTargetFor(match[1], filePath)
+    if (target !== null) rewrites.set(match[1], target)
+  }
+  return rewrites
+}
+
 async function compileVue(filePath) {
   const cached = compiledVueUrls.get(filePath)
   if (cached) return cached
@@ -106,37 +149,7 @@ async function compileVue(filePath) {
   const id = `probe${compiledSeq++}`
   const script = compileScript(descriptor, { id, inlineTemplate: true })
   let code = script.content
-  const depMatches = [...code.matchAll(/from \x27([\w@.][^\x27]*)\x27/g)]
-  const rewrites = new Map()
-  for (const match of depMatches) {
-    const spec = match[1]
-    if (spec.startsWith('.') && spec.endsWith('.vue')) {
-      const depPath = path.resolve(path.dirname(filePath), spec)
-      rewrites.set(spec, await compileVue(depPath))
-      continue
-    }
-    if (spec === '@taiji/shared') {
-      rewrites.set(spec, path.join(repoRoot, 'packages/shared/src/index.ts'))
-      continue
-    }
-    if (spec.startsWith('@taiji/core/') && !Object.prototype.hasOwnProperty.call(STUBS, spec)) {
-      const base = path.join(repoRoot, 'packages/core/src', spec.slice('@taiji/core/'.length))
-      const candidate = fs.existsSync(`${base}.ts`) ? `${base}.ts` : path.join(base, 'index.ts')
-      if (!fs.existsSync(candidate)) throw new Error(`unresolved core import in ${filePath}: ${spec}`)
-      rewrites.set(spec, candidate)
-      continue
-    }
-    if (spec.startsWith('@/') && !Object.prototype.hasOwnProperty.call(STUBS, spec)) {
-      const base = path.join(repoRoot, 'packages/renderer/src', spec.slice(2))
-      for (const candidate of [`${base}.vue`, `${base}.ts`, path.join(base, 'index.vue'), path.join(base, 'index.ts')]) {
-        if (!fs.existsSync(candidate)) continue
-        const target = candidate.endsWith('.vue') ? await compileVue(candidate) : candidate
-        rewrites.set(spec, target)
-        break
-      }
-      if (!rewrites.has(spec)) throw new Error(`unresolved alias import in ${filePath}: ${spec}`)
-    }
-  }
+  const rewrites = await collectDepRewrites(code, filePath)
   code = code.replace(/from \x27([\w@.][^\x27]*)\x27/g, (full, spec) => (rewrites.has(spec) ? `from \x27${rewrites.get(spec)}'` : full))
   const out = await esbuildTransform(code, { loader: 'ts', format: 'esm', target: 'es2022' })
   const outPath = path.join(outDir, `${path.basename(filePath, '.vue')}-${compiledSeq++}.mjs`)

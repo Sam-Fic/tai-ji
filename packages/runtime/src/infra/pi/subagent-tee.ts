@@ -316,54 +316,74 @@ export class SubagentTee {
     if (this.state !== null) this.state = freshFrameState(prevMsgSeq)
   }
 
+  /** 单行 → PiEvent（坏字节/半行/非事件对象抛错，由隔离边界捕获）。 */
+  private parsePiEventLine(line: string): PiEvent {
+    const event = JSON.parse(line) as PiEvent
+    if (typeof event !== 'object' || event === null || typeof event.type !== 'string') {
+      throw new Error(`not a pi event object (type=${String((event as { type?: unknown }).type)})`)
+    }
+    return event
+  }
+
+  /** 增量 entries 发布（空集不发布；model 缺省时回退 getModel）。 */
+  private publishAppendedEntries(entries: Array<PiEntry | PiToolCallEntryForm>): void {
+    if (entries.length === 0) return
+    const model = this.lastModel ?? this.opts.getModel?.()
+    this.opts.publish(this.opts.mainSessionId, {
+      type: 'session.subagentEntriesAppended',
+      payload: {
+        sessionId: this.opts.mainSessionId,
+        subagentId: this.opts.subagentId,
+        entries,
+        ...(model !== undefined ? { model } : {}),
+      },
+    })
+  }
+
+  /** 翻译 + resync 门禁 + 事件消费 + 增量发布（happy path）。 */
+  private consumeTranslatedEvent(event: PiEvent, state: TeeFrameState): void {
+    const eventType = (event as unknown as { type: string }).type
+    const entries: Array<PiEntry | PiToolCallEntryForm> = []
+    const translated = translate(event, this.virtualId)
+    if (this._resyncing && !this.tryExitResync(translated, eventType)) {
+      // 跳过不是翻译失败：成功 translate 后主动丢弃，不向放弃阈值累积。
+      this.consecutiveFailures = 0
+      return
+    }
+    for (const ev of translated) {
+      this.consumeEvent(ev, state, entries)
+    }
+    this.publishAppendedEntries(entries)
+  }
+
+  /** 单事件隔离失败上报：字节 tail 截原文保留现场；连续超限进入放弃态。 */
+  private reportIsolatedFailure(line: string, err: unknown): void {
+    this.consecutiveFailures += 1
+    // 字节 tail：截原文而不是序列化异常对象，保留现场
+    const tail = line.length > TEE_LOG_TAIL_BYTES ? `${line.slice(0, TEE_LOG_TAIL_BYTES)}…` : line
+    this.warn(
+      `event dropped (isolated) subagentId=${this.opts.subagentId} consecutive=${this.consecutiveFailures} tail=${tail} ${toErrorMessage(err)}`,
+    )
+    if (this.consecutiveFailures >= TEE_MAX_CONSECUTIVE_FAILURES) {
+      this.enterAbandoned()
+    }
+  }
+
   private handleLine(line: string): void {
     // W1 同款隔离边界：单事件（单行）失败只丢弃本事件。JSON.parse 失败（坏字节/半行）、
     // translate 抛错、entry 形态异常、publish 抛错都落这里——后续事件照常。
     try {
-      const event = JSON.parse(line) as PiEvent
-      if (typeof event !== 'object' || event === null || typeof event.type !== 'string') {
-        throw new Error(`not a pi event object (type=${String((event as { type?: unknown }).type)})`)
-      }
+      const event = this.parsePiEventLine(line)
       const eventType = (event as unknown as { type: string }).type
       if (eventType === 'session') {
         this.beginNewRun()
         return
       }
       if (this.state === null) return
-      const state = this.state
-      const entries: Array<PiEntry | PiToolCallEntryForm> = []
-      const translated = translate(event, this.virtualId)
-      if (this._resyncing && !this.tryExitResync(translated, eventType)) {
-        // 跳过不是翻译失败：成功 translate 后主动丢弃，不向放弃阈值累积。
-        this.consecutiveFailures = 0
-        return
-      }
-      for (const ev of translated) {
-        this.consumeEvent(ev, state, entries)
-      }
-      if (entries.length > 0) {
-        const model = this.lastModel ?? this.opts.getModel?.()
-        this.opts.publish(this.opts.mainSessionId, {
-          type: 'session.subagentEntriesAppended',
-          payload: {
-            sessionId: this.opts.mainSessionId,
-            subagentId: this.opts.subagentId,
-            entries,
-            ...(model !== undefined ? { model } : {}),
-          },
-        })
-      }
+      this.consumeTranslatedEvent(event, this.state)
       this.consecutiveFailures = 0
     } catch (err: unknown) {
-      this.consecutiveFailures += 1
-      // 字节 tail：截原文而不是序列化异常对象，保留现场
-      const tail = line.length > TEE_LOG_TAIL_BYTES ? `${line.slice(0, TEE_LOG_TAIL_BYTES)}…` : line
-      this.warn(
-        `event dropped (isolated) subagentId=${this.opts.subagentId} consecutive=${this.consecutiveFailures} tail=${tail} ${toErrorMessage(err)}`,
-      )
-      if (this.consecutiveFailures >= TEE_MAX_CONSECUTIVE_FAILURES) {
-        this.enterAbandoned()
-      }
+      this.reportIsolatedFailure(line, err)
     }
   }
 

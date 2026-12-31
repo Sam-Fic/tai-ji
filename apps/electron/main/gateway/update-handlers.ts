@@ -59,6 +59,7 @@ import {
   isB1UpdateProgressFrame,
   isB1UpdateResultFrame,
 } from '@taiji/shared'
+import type { B1UpdateResultFrame } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { UpdateError } from '../update/types.js'
 import type { UpdateErrorInfo } from '../update/types.js'
@@ -515,52 +516,64 @@ let b1ListenerUnsubscribe: (() => void) | null = null
 let channelClearedUnsubscribe: (() => void) | null = null
 let runtimeReadyUnsubscribe: (() => void) | null = null
 
+/** requestId 抽取（非 string → 空串 = 无效）。 */
+function b1RequestIdOf(frame: { requestId?: unknown }): string {
+  return typeof frame.requestId === 'string' ? frame.requestId : ''
+}
+
+/** check 结果帧收尾：无在途请求登记丢弃；success 回值 / failure 重建 errorCode/suggestion 后拒绝。 */
+function settleCheckResult(frame: B1UpdateResultFrame & { action: 'check' }): void {
+  const requestId = b1RequestIdOf(frame)
+  const pending = requestId !== '' ? pendingCheckResolvers.get(requestId) : undefined
+  if (!pending) {
+    console.warn(`[update:check] result frame without matching pending request (requestId=${requestId || '-'}, outcome=${frame.outcome}) — dropped`)
+    return
+  }
+  pendingCheckResolvers.delete(requestId)
+  if (frame.outcome === 'success') {
+    pending.resolve(frame.checkResult)
+    return
+  }
+  const err = new Error(frame.error.message)
+  if (frame.error.errorCode !== undefined) (err as Error & { errorCode?: string }).errorCode = frame.error.errorCode
+  if (frame.error.suggestion !== undefined) (err as Error & { suggestion?: string }).suggestion = frame.error.suggestion
+  pending.reject(err)
+}
+
+/** download 结果帧收尾：无在途请求登记丢弃；success 回 downloaded / failure 原样回传 error。 */
+function settleDownloadResult(frame: B1UpdateResultFrame & { action: 'download' }): void {
+  const requestId = b1RequestIdOf(frame)
+  const pending = requestId !== '' ? pendingDownloadSettlers.get(requestId) : undefined
+  if (!pending) {
+    console.warn(`[update:download] result frame without matching pending request (requestId=${requestId || '-'}, outcome=${frame.outcome}) — dropped`)
+    return
+  }
+  pendingDownloadSettlers.delete(requestId)
+  if (frame.outcome === 'success') {
+    pending.resolve({ downloaded: true })
+    return
+  }
+  pending.reject(frame.error)
+}
+
+/** B1 update 帧分派（install / progress / check·download 结果帧；未知帧静默）。 */
+function dispatchB1UpdateFrame(frame: unknown, deps: IpcHandlerDeps, compatibleRestartHandler: CompatibleRestartHandler): void {
+  if (isB1UpdateInstallRequest(frame)) {
+    void runInstallForRuntime(deps, compatibleRestartHandler)
+    return
+  }
+  if (isB1UpdateProgressFrame(frame)) {
+    pushProgress(deps, frame.phase, frame.progress.percent)
+    return
+  }
+  if (isB1UpdateResultFrame(frame) && frame.action === 'check') return settleCheckResult(frame)
+  if (isB1UpdateResultFrame(frame) && frame.action === 'download') return settleDownloadResult(frame)
+}
+
 function registerB1FrameListener(deps: IpcHandlerDeps, compatibleRestartHandler: CompatibleRestartHandler): void {
   b1ListenerUnsubscribe?.()
   b1ListenerUnsubscribe = onB1Frame((frame) => {
-    if (isB1UpdateInstallRequest(frame)) {
-      void runInstallForRuntime(deps, compatibleRestartHandler)
-      return
-    }
-    if (isB1UpdateProgressFrame(frame)) {
-      pushProgress(deps, frame.phase, frame.progress.percent)
-      return
-    }
-    if (isB1UpdateResultFrame(frame)) {
-      if (frame.action === 'check') {
-        const requestId = typeof frame.requestId === 'string' ? frame.requestId : ''
-        const pending = requestId !== '' ? pendingCheckResolvers.get(requestId) : undefined
-        if (!pending) {
-          console.warn(`[update:check] result frame without matching pending request (requestId=${requestId || '-'}, outcome=${frame.outcome}) — dropped`)
-          return
-        }
-        pendingCheckResolvers.delete(requestId)
-        if (frame.outcome === 'success') {
-          pending.resolve(frame.checkResult)
-          return
-        }
-        const err = new Error(frame.error.message)
-        if (frame.error.errorCode !== undefined) (err as Error & { errorCode?: string }).errorCode = frame.error.errorCode
-        if (frame.error.suggestion !== undefined) (err as Error & { suggestion?: string }).suggestion = frame.error.suggestion
-        pending.reject(err)
-        return
-      }
-      if (frame.action === 'download') {
-        const requestId = typeof frame.requestId === 'string' ? frame.requestId : ''
-        const pending = requestId !== '' ? pendingDownloadSettlers.get(requestId) : undefined
-        if (!pending) {
-          console.warn(`[update:download] result frame without matching pending request (requestId=${requestId || '-'}, outcome=${frame.outcome}) — dropped`)
-          return
-        }
-        pendingDownloadSettlers.delete(requestId)
-        if (frame.outcome === 'success') {
-          pending.resolve({ downloaded: true })
-          return
-        }
-        pending.reject(frame.error)
-        return
-      }
-    }
+    dispatchB1UpdateFrame(frame, deps, compatibleRestartHandler)
   })
 }
 

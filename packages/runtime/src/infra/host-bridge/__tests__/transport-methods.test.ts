@@ -552,13 +552,15 @@ describe('host-bridge subagent.raw_stdout wiring', () => {
       onSubagentRawStdout: (sid, payload, pid) => hub.feed(sid, payload, pid),
     })
     await fullBridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-mk2', mainSessionId: 'main-mk2', lines: [], degraded: true }, rawStdoutCtx({ ownerSessionId: 'main-mk2' }))
+    // 端口契约（services/ports/subagent-stream.ts）：丢批标记帧走 resync 收敛，getStreamState
+    // 不产生 degraded 标注（degraded 仅 tee 放弃态出现）。
     expect(hub.getStreamStateByRecord('main-mk2', 'rec-mk2')).toEqual({
       found: false,
       msgSeq: 0,
       lastDeltaSeq: 0,
       lines: [],
-      degraded: true,
     })
+    expect(hub.getStreamStateByRecord('main-mk2', 'rec-mk2')?.degraded).toBeUndefined()
     await fullBridge.router.dispatch('subagent.raw_stdout', { subagentId: 'rec-mk2', mainSessionId: 'main-mk2', lines: [], end: true }, rawStdoutCtx({ ownerSessionId: 'main-mk2' }))
     expect(hub.getStreamStateByRecord('main-mk2', 'rec-mk2')).toBeUndefined()
     expect(hub.recordCount).toBe(0)

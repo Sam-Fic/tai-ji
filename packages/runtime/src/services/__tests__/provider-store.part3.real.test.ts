@@ -960,6 +960,13 @@ function msg_m2(type: string, payload: Record<string, unknown> = {}, id = 'msg-1
 
 const GENERATED_AT = (builtinData as { catalogGeneratedAt?: number }).catalogGeneratedAt ?? 0
 
+// 快照 zai 打底模型 id 从生成快照派生（不写死具体 id）：快照随 pi catalog 重生成会换代
+// （glm-5.2 → glm-5.3 家族即一例），写死会让 overlay 用例与快照内容耦合失效；
+// 派生为 undefined 时用例红，指向快照本身退化。
+const zaiSnapshotBaseline = (
+  (builtinData as { providers?: Array<{ id: string; models: Array<{ id: string }> }> }).providers ?? []
+).find(p => p.id === 'zai')?.models[0]?.id
+
 
 let dataDir: string
 
@@ -1648,10 +1655,12 @@ afterAll(() => {
   for (const d of overlayDirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 describe('catalog 聚合 ⊕ 远程 overlay', () => {
-  it('overlay 新 id 追加到快照模型之后（glm-5.3 场景）', () => {
+  it('overlay 新 id 追加到快照模型之后', () => {
     writeOwnCache({
       zai: {
-        models: [{ id: 'glm-5.3', name: 'GLM-5.3' }],
+        // 新 id 用快照外合成 id（'glm-overlay-new'，同族先例 'glm-my-alias'）：真实 id 会随
+        // 快照重生成进出快照集合，进出会翻转本用例测的「追加」语义
+        models: [{ id: 'glm-overlay-new', name: 'GLM Overlay New' }],
         checkedAt: 1,
         lastModified: GENERATED_AT + 1000,
       },
@@ -1660,26 +1669,29 @@ describe('catalog 聚合 ⊕ 远程 overlay', () => {
     const zai = svc.listProviders().find(p => p.id === 'zai')
     expect(zai).toBeDefined()
     const ids = zai!.models.map(m => m.id)
-    expect(ids).toContain('glm-5.3')
+    expect(ids).toContain('glm-overlay-new')
     // 快照打底模型仍在（overlay 只追加/覆盖，不替换整个列表）
-    expect(ids).toContain('glm-5.2')
+    expect(zaiSnapshotBaseline).toBeDefined()
+    expect(ids).toContain(zaiSnapshotBaseline)
   })
 
   it('overlay 同 id 覆盖快照版本（contextWindow 取 overlay 值）', () => {
+    expect(zaiSnapshotBaseline).toBeDefined()
+    // 同 id 覆盖要求 overlay id 在快照内：用派生的快照打底 id，不写死具体模型 id
     writeOwnCache({
       zai: {
-        models: [{ id: 'glm-5.2', name: 'GLM-5.2 (remote)', contextWindow: 999999 }],
+        models: [{ id: zaiSnapshotBaseline, name: 'GLM (remote)', contextWindow: 999999 }],
         checkedAt: 1,
         lastModified: GENERATED_AT + 1000,
       },
     })
     const svc = makeService({ authIds: ['zai'] })
     const zai = svc.listProviders().find(p => p.id === 'zai')!
-    const m = zai.models.find(x => x.id === 'glm-5.2')
-    expect(m?.name).toBe('GLM-5.2 (remote)')
+    const m = zai.models.find(x => x.id === zaiSnapshotBaseline)
+    expect(m?.name).toBe('GLM (remote)')
     expect(m?.contextWindow).toBe(999999)
     // 同 id 覆盖后仍标 builtin 源（合并点在 builtin 集合内部，override 边界不变）
-    expect(zai.models.find(x => x.id === 'glm-5.2')?.source).toBe('builtin')
+    expect(zai.models.find(x => x.id === zaiSnapshotBaseline)?.source).toBe('builtin')
   })
 
   it('override 用户定义最高优先：override 同 id 模型不被 overlay 改写', () => {

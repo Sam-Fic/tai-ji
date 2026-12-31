@@ -100,41 +100,67 @@ export function createB1UpdateBridge(deps: { channel: B1Channel | null }): B1Upd
     }
   }
 
+  // ---- 帧分派器（有序短路：命中即消费返回 true，handleFrame 只做序编排） ----
+
+  function dispatchCheckRequest(frame: unknown): boolean {
+    if (!isB1UpdateCheckRequest(frame)) return false
+    void runCheckDelegate(frame.requestId, delegates?.handleCheckRequest(frame.proxyUrl, frame.force))
+    return true
+  }
+
+  function dispatchDownloadRequest(frame: unknown): boolean {
+    if (!isB1UpdateDownloadRequest(frame)) return false
+    void runDownloadDelegate(frame.requestId, delegates?.handleDownloadRequest(frame.version, frame.proxyUrl))
+    return true
+  }
+
+  function dispatchInstallAccepted(frame: unknown): boolean {
+    if (!isB1UpdateInstallAccepted(frame)) return false
+    for (const listener of [...acceptedListeners]) listener(frame)
+    return true
+  }
+
+  function dispatchResultFrame(frame: unknown): boolean {
+    if (!isB1UpdateResultFrame(frame)) return false
+    if (frame.action === 'install') {
+      for (const listener of [...installResultListeners]) listener(frame as B1UpdateResultFrame & { action: 'install' })
+      return true
+    }
+    console.warn(`[b1-bridge] direction-drift result frame (action=${frame.action}) from main, dropped`)
+    return true
+  }
+
+  function dispatchProxyHint(frame: unknown): boolean {
+    if (!isB1UpdateProxyHint(frame)) return false
+    for (const listener of [...proxyHintListeners]) listener(frame)
+    return true
+  }
+
+  /** 已知 B1 词汇但方向漂移的帧：登记后丢弃（drift 不静默）。 */
+  function dispatchDirectionDriftFrame(frame: unknown): boolean {
+    if (!isB1UpdateMessage(frame)) return false
+    console.warn(`[b1-bridge] direction-drift ${frame.type} frame from main, dropped`)
+    return true
+  }
+
+  /** 形残 download 请求（version 缺失）：回 failure RESULT 帧（带可用的 requestId）。 */
+  function dispatchMalformedDownload(frame: unknown): void {
+    if (!(isPlainRecord(frame) && frame.type === B1_UPDATE_DOWNLOAD_REQUEST_TYPE)) {
+      console.warn('[b1-bridge] non-B1 frame from main, dropped')
+      return
+    }
+    const badRequestId = typeof frame.requestId === 'string' && frame.requestId.length > 0 ? frame.requestId : undefined
+    safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'malformed b1.update.download request (version missing)' } satisfies UpdateErrorInfo, ...(badRequestId !== undefined ? { requestId: badRequestId } : {}) })
+  }
+
   function handleFrame(frame: unknown): void {
-    if (isB1UpdateCheckRequest(frame)) {
-      void runCheckDelegate(frame.requestId, delegates?.handleCheckRequest(frame.proxyUrl, frame.force))
-      return
-    }
-    if (isB1UpdateDownloadRequest(frame)) {
-      void runDownloadDelegate(frame.requestId, delegates?.handleDownloadRequest(frame.version, frame.proxyUrl))
-      return
-    }
-    if (isB1UpdateInstallAccepted(frame)) {
-      for (const listener of [...acceptedListeners]) listener(frame)
-      return
-    }
-    if (isB1UpdateResultFrame(frame)) {
-      if (frame.action === 'install') {
-        for (const listener of [...installResultListeners]) listener(frame as B1UpdateResultFrame & { action: 'install' })
-        return
-      }
-      console.warn(`[b1-bridge] direction-drift result frame (action=${frame.action}) from main, dropped`)
-      return
-    }
-    if (isB1UpdateProxyHint(frame)) {
-      for (const listener of [...proxyHintListeners]) listener(frame)
-      return
-    }
-    if (isB1UpdateMessage(frame)) {
-      console.warn(`[b1-bridge] direction-drift ${frame.type} frame from main, dropped`)
-      return
-    }
-    if (isPlainRecord(frame) && frame.type === B1_UPDATE_DOWNLOAD_REQUEST_TYPE) {
-      const badRequestId = typeof frame.requestId === 'string' && frame.requestId.length > 0 ? frame.requestId : undefined
-      safeSend({ type: B1_UPDATE_RESULT_TYPE, action: 'download', outcome: 'failure', checkResult: null, resultRef: null, error: { message: 'malformed b1.update.download request (version missing)' } satisfies UpdateErrorInfo, ...(badRequestId !== undefined ? { requestId: badRequestId } : {}) })
-      return
-    }
-    console.warn('[b1-bridge] non-B1 frame from main, dropped')
+    if (dispatchCheckRequest(frame)) return
+    if (dispatchDownloadRequest(frame)) return
+    if (dispatchInstallAccepted(frame)) return
+    if (dispatchResultFrame(frame)) return
+    if (dispatchProxyHint(frame)) return
+    if (dispatchDirectionDriftFrame(frame)) return
+    dispatchMalformedDownload(frame)
   }
 
   return {

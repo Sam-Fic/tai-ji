@@ -2707,6 +2707,55 @@ test('T6 composer 密度聚合与锚点保护、模型弹层规格与交互、�
 const T7_STREAM_UNIT = 'stream-probe-frame '
 const T7_STREAM_TAIL_MARK = 'STREAM-FULLY-DONE'
 
+/** readSubagents 闭包工厂（RPC 往返 + 兜底空数组；rpcSeq 会话内递增）。 */
+function makeSubagentsReader(port: number, sessionId: string): () => Promise<Array<Record<string, unknown>>> {
+  let rpcSeq = 0
+  return async () => {
+    const id = `t7-subs-${++rpcSeq}`
+    const reply = await wsRoundTrip(port, { type: 'session.getSubagents', id, payload: { sessionId } }, id, 10_000)
+    return (reply.payload?.subagents as Array<Record<string, unknown>> | undefined) ?? []
+  }
+}
+
+function countNonEmptyStreamChunks(events: WsFrame[]): number {
+  return events.filter(
+    (e) => e.type === 'subagent.stream_chunk' && typeof e.payload?.delta === 'string' && (e.payload.delta as string).length > 0,
+  ).length
+}
+
+/** stdout tee 实时转发帧断言（虚拟会话 id 形态 + 抽帧时子代理仍在途）。 */
+async function expectStreamChunkFrames(listen: DrawerListen | undefined, readSubagents: () => Promise<Array<Record<string, unknown>>>): Promise<void> {
+  const chunkFrames = (listen?.events ?? []).filter((e) => e.type === 'subagent.stream_chunk')
+  expect(String(chunkFrames[0]?.payload?.sessionId), 'stream_chunk 应挂在 subagent: 虚拟会话 id').toMatch(/^subagent:/)
+  expect((await readSubagents()).find((r) => r.slug === 't7-stream')?.status, '抽帧时子代理应仍在途').toBe('running')
+}
+
+/**
+ * 实时性核心观察窗（条件轮询 + deadline，非盲等）：首标记已渲染而尾哨未到 = 全文到达前
+ * 已有分帧内容上屏；随后尾哨到达 = run 收敛全文完整。
+ */
+async function pollPartialStreamObservation(page: Page, liveStream: Locator): Promise<void> {
+  let sawPartial = false
+  const partialDeadline = Date.now() + 30_000
+  for (;;) {
+    const text = await liveStream.innerText().catch(() => '')
+    const hasFull = text.includes(T7_STREAM_TAIL_MARK)
+    if (!hasFull && text.includes(T7_STREAM_UNIT.trim())) sawPartial = true
+    if (hasFull || Date.now() > partialDeadline) break
+    await page.waitForTimeout(150)
+  }
+  expect(sawPartial, '全文到达前应至少观测到一次部分文本（实时分帧，非 turn 末一次性上屏）').toBe(true)
+}
+
+/** 收敛终态遥测断言：entriesAppended 至少 1 帧、主会话 id、无降级 / resync 广播。 */
+function expectCleanStreamTelemetry(listen: DrawerListen | undefined, sessionId: string): void {
+  const appended = (listen?.events ?? []).filter((e) => e.type === 'session.subagentEntriesAppended')
+  expect(appended.length, '消息终态应推 session.subagentEntriesAppended').toBeGreaterThan(0)
+  expect(String(appended[0]?.payload?.sessionId), 'entriesAppended.sessionId 应为主会话 id').toBe(sessionId)
+  expect((listen?.events ?? []).filter((e) => e.type === 'session.subagentStreamDegraded').length, '正常收敛不应产生 tee 放弃降级广播').toBe(0)
+  expect((listen?.events ?? []).filter((e) => e.type === 'session.subagentStreamResync').length, '正常收敛不应产生 resync 重同步广播').toBe(0)
+}
+
 test('T7 子代理实时流：running 期间 WS 分帧到达、drawer 部分文本先于全文、无降级标记', async () => {
   test.setTimeout(180_000)
   const cwd = makeTempDir('taiji-drawer-t7cwd-')
@@ -2735,24 +2784,13 @@ test('T7 子代理实时流：running 期间 WS 分帧到达、drawer 部分文�
     // 主轮（toolCall 派发 + 收尾文本）先行收敛；子代理 faux 流窗口 ≈30s 仍开放
     await sendMessage(port, sessionId, listen.events, '派发子代理', 't7-m1')
 
-    let rpcSeq = 0
-    const readSubagents = async (): Promise<Array<Record<string, unknown>>> => {
-      const id = `t7-subs-${++rpcSeq}`
-      const reply = await wsRoundTrip(port, { type: 'session.getSubagents', id, payload: { sessionId } }, id, 10_000)
-      return (reply.payload?.subagents as Array<Record<string, unknown>> | undefined) ?? []
-    }
+    const readSubagents = makeSubagentsReader(port, sessionId)
     // running 判定先落定，后续帧/中间态断言全部处于子代理在途窗口内
     await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't7-stream')?.status, { timeout: 30_000 }).toBe('running')
 
     // stdout tee 实时转发：running 期间必有非空 delta 的 stream_chunk（非 turn 末合成）
-    const chunkCount = (): number =>
-      (listen?.events ?? []).filter(
-        (e) => e.type === 'subagent.stream_chunk' && typeof e.payload?.delta === 'string' && (e.payload.delta as string).length > 0,
-      ).length
-    await expect.poll(chunkCount, { timeout: 30_000 }).toBeGreaterThan(0)
-    const chunkFrames = (listen?.events ?? []).filter((e) => e.type === 'subagent.stream_chunk')
-    expect(String(chunkFrames[0]?.payload?.sessionId), 'stream_chunk 应挂在 subagent: 虚拟会话 id').toMatch(/^subagent:/)
-    expect((await readSubagents()).find((r) => r.slug === 't7-stream')?.status, '抽帧时子代理应仍在途').toBe('running')
+    await expect.poll(() => countNonEmptyStreamChunks(listen?.events ?? []), { timeout: 30_000 }).toBeGreaterThan(0)
+    await expectStreamChunkFrames(listen, readSubagents)
 
     // drawer 实时分帧：展开过程聚合 → 子代理块 → 子代理 tab message-stream
     await expandTurnAggregate(page, '1')
@@ -2763,27 +2801,13 @@ test('T7 子代理实时流：running 期间 WS 分帧到达、drawer 部分文�
     const liveStream = page.getByTestId('drawer-subagent-tab').getByTestId('message-stream')
     await expect(liveStream).toBeVisible({ timeout: 10_000 })
 
-    // 实时性核心断言（条件轮询 + deadline，非盲等）：首标记已渲染而尾哨未到 = 全文到达前
-    // 已有分帧内容上屏；随后尾哨到达 = run 收敛全文完整
-    let sawPartial = false
-    const partialDeadline = Date.now() + 30_000
-    for (;;) {
-      const text = await liveStream.innerText().catch(() => '')
-      const hasFull = text.includes(T7_STREAM_TAIL_MARK)
-      if (!hasFull && text.includes(T7_STREAM_UNIT.trim())) sawPartial = true
-      if (hasFull || Date.now() > partialDeadline) break
-      await page.waitForTimeout(150)
-    }
-    expect(sawPartial, '全文到达前应至少观测到一次部分文本（实时分帧，非 turn 末一次性上屏）').toBe(true)
+    // 实时性核心断言（条件轮询 + deadline，非盲等）+ 收敛尾哨
+    await pollPartialStreamObservation(page, liveStream)
     await expect(liveStream).toContainText(T7_STREAM_TAIL_MARK, { timeout: 30_000 })
 
     // 收敛终态：子代理 idle、主会话侧消息终态 entriesAppended 至少 1 帧、无降级标记
     await expect.poll(async () => (await readSubagents()).find((r) => r.slug === 't7-stream')?.status, { timeout: 30_000 }).toBe('idle')
-    const appended = (listen?.events ?? []).filter((e) => e.type === 'session.subagentEntriesAppended')
-    expect(appended.length, '消息终态应推 session.subagentEntriesAppended').toBeGreaterThan(0)
-    expect(String(appended[0]?.payload?.sessionId), 'entriesAppended.sessionId 应为主会话 id').toBe(sessionId)
-    expect((listen?.events ?? []).filter((e) => e.type === 'session.subagentStreamDegraded').length, '正常收敛不应产生 tee 放弃降级广播').toBe(0)
-    expect((listen?.events ?? []).filter((e) => e.type === 'session.subagentStreamResync').length, '正常收敛不应产生 resync 重同步广播').toBe(0)
+    expectCleanStreamTelemetry(listen, sessionId)
   } finally {
     await killRunningBackgroundTasks(port, sessionIdForCleanup, 't7')
     listen?.ws.close()
