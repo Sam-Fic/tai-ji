@@ -226,4 +226,98 @@ describe('Host Bridge wiring (bootstrap + child bootstrap)', () => {
     // 只发一帧（无双发/回退重发）
     expect(runtime.isMainReady('main-session-1')).toBe(true)
   })
+
+  it('bootstrap dispatch 失败 → onLog 留痕且不阻塞返回 processInstanceId；onLog 转发链可见', async () => {
+    const onLog = vi.fn()
+    const failingRuntime = createHostBridgeRuntime({
+      dataDir,
+      resolveSessionIdOf: () => 'main-session-1',
+      onSubagentRawStdout: () => {},
+      onLog,
+    })
+    try {
+      await failingRuntime.start()
+      const target: BootstrapTarget = {
+        getCommands: async () => [{ name: HOST_BRIDGE_BOOTSTRAP_COMMAND }],
+        prompt: async () => {
+          throw new Error('prompt pipe closed')
+        },
+      }
+      const pid = failingRuntime.attachMain(target)
+      expect(pid).not.toBe('')
+      await vi.waitFor(
+        () => expect(onLog).toHaveBeenCalledWith('host-bridge bootstrap dispatch failed', { processInstanceId: pid, error: 'prompt pipe closed' }),
+        { interval: 1 },
+      )
+      // 失败不阻塞：登记仍然在册（attach 语义返回 pid）
+      expect(failingRuntime.processInstanceIdOf(target)).toBe(pid)
+    } finally {
+      await failingRuntime.stop()
+    }
+  })
+
+  it('detachMain 摘登记并撤销主体票据；registerMethod 透传 MethodRouter；会话反查 miss 返回 undefined', async () => {
+    await runtime.start()
+    let bootstrapArg = ''
+    let markPrompted: () => void = () => {}
+    const prompted = new Promise<void>((res) => { markPrompted = res })
+    const mainTarget = fakeMain((text) => { bootstrapArg = text.slice(text.indexOf(' ') + 1); markPrompted() })
+    runtime.attachMain(mainTarget)
+    await prompted
+    const payload = decodeBootstrapArg(bootstrapArg)
+    const mainSocket = await connectRaw(payload.address)
+    sockets.push(mainSocket.socket)
+    mainSocket.send({ v: HOST_BRIDGE_PROTOCOL_VERSION, type: 'hello', connectionId: 'c-detach', runtimeEpoch: payload.runtimeEpoch, processInstanceId: payload.processInstanceId, ticket: payload.ticket })
+    await mainSocket.next()
+    const pid = runtime.processInstanceIdOf(mainTarget)
+    expect(pid).toBeDefined()
+
+    // registerMethod 透传：注册的方法可经同一 router dispatch（返回反登记闭包）
+    const unregister = runtime.registerMethod('echo.wiring', { handle: async () => ({ via: 'wiring' }) })
+    expect(runtime.router.has('echo.wiring')).toBe(true)
+    unregister()
+    expect(runtime.router.has('echo.wiring')).toBe(false)
+
+    // 会话反查：命中 / 未知会话 miss
+    expect(runtime.mainProcessInstanceIdForSession('main-session-1')).toBe(pid)
+    expect(runtime.mainProcessInstanceIdForSession('other-session')).toBeUndefined()
+
+    // detachMain：摘登记 + 撤销主体（连接被关）
+    runtime.detachMain(mainTarget)
+    expect(runtime.processInstanceIdOf(mainTarget)).toBeUndefined()
+    expect(runtime.mainProcessInstanceIdForSession('main-session-1')).toBeUndefined()
+    await new Promise<void>((resolve) => mainSocket.socket.once('close', resolve))
+
+    // 撤销后 callPiForSession 走 not_connected reject（无连接可路由）
+    await expect(runtime.callPiForSession('main-session-1', 'models.refresh', {})).rejects.toMatchObject({
+      code: 'not_connected',
+      outcome: 'not_sent',
+    })
+  })
+
+  it('resolveIdentity：main 主体派生 owner/caller = 当前会话 id；identity 经 dispatch 注入 handler ctx', async () => {
+    await runtime.start()
+    let bootstrapArg = ''
+    let markPrompted: () => void = () => {}
+    const prompted = new Promise<void>((res) => { markPrompted = res })
+    runtime.attachMain(fakeMain((text) => { bootstrapArg = text.slice(text.indexOf(' ') + 1); markPrompted() }))
+    await prompted
+    const payload = decodeBootstrapArg(bootstrapArg)
+    const mainSocket = await connectRaw(payload.address)
+    sockets.push(mainSocket.socket)
+    mainSocket.send({ v: HOST_BRIDGE_PROTOCOL_VERSION, type: 'hello', connectionId: 'c-identity', runtimeEpoch: payload.runtimeEpoch, processInstanceId: payload.processInstanceId, ticket: payload.ticket })
+    await mainSocket.next()
+
+    let seen: { owner: string; caller: string; processInstanceId: string } | undefined
+    runtime.router.register('identity.probe', {
+      handle: async (_params, ctx) => {
+        seen = { owner: ctx.ownerSessionId, caller: ctx.callerSessionId, processInstanceId: ctx.processInstanceId }
+        return {}
+      },
+    })
+    mainSocket.send({ v: HOST_BRIDGE_PROTOCOL_VERSION, type: 'call', id: 'id-1', method: 'identity.probe', params: {} })
+    const result = await mainSocket.next()
+    expect(result).toMatchObject({ type: 'result', id: 'id-1', ok: true })
+    expect(seen).toEqual({ owner: 'main-session-1', caller: 'main-session-1', processInstanceId: payload.processInstanceId })
+  })
 })

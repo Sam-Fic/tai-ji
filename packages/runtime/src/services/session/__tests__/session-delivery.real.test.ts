@@ -22,6 +22,8 @@ import type { IPiEngine, IProcessManager, PiBashResult } from '../../ports/pi-en
 import type { WorkspaceService } from '../../workspace/workspace-service.js'
 import { MessageDispatcher } from '../message-dispatcher.js'
 import { createDiskDeliveryStoreForSession, createSessionDeliveryRegistry } from '../session-delivery-registry.js'
+import type { SessionDeliveryDeps } from '../session-delivery-registry.js'
+import type { DeliveryHandleV2, DeliveryMessage } from '@zhushanwen/session-delivery'
 import type { IDispatcherSessionOps } from '../session-internal.js'
 import type { IManagedSessionView } from '../types.js'
 import { flushDelivery } from '../../../../test/helpers/flush-delivery.js'
@@ -1118,3 +1120,108 @@ describe("AB-01 跨包键空间契约：runtime 写侧 sessionId 键 ↔ 扩展�
     expect(countUnsettledDeliveriesFor(SESSION_ID)).toBe(0);
   });
 });
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：custom 出站的 Host Bridge 直发通道
+// （C1 命令式控制：session.inject_custom_message 反向方法；compaction busy 延期分类）
+// ======================================================================
+
+describe('session-delivery custom 出站 bridge 直发（C1）', () => {
+  const SID = 'sid-custom-bridge'
+
+  function makeBridgeRegistry(callPiBridge: SessionDeliveryDeps['callPiBridge']) {
+    const client = {
+      prompt: vi.fn(async () => ({})),
+      steer: vi.fn(async () => ({})),
+      touchActivity: vi.fn(),
+    } as unknown as IPiEngine
+    const session = {
+      id: SID,
+      cwd: '/test',
+      occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false },
+    } as IManagedSessionView
+    const svc = {
+      ensureActive: vi.fn(async () => client),
+      getSession: vi.fn((sid: string) => ({ ...session, id: sid })),
+    }
+    const registry = createSessionDeliveryRegistry({
+      getSession: (sid) => svc.getSession(sid),
+      ensureActive: svc.ensureActive as SessionDeliveryDeps['ensureActive'],
+      subscribeAgentSettled: () => () => {},
+      recordWorkspace: vi.fn(),
+      getMessageBus: () => ({ publish: vi.fn() }) as unknown as IMessageBus,
+      outboxStore: memOutboxStore(),
+      callPiBridge,
+    })
+    return { registry, ensureActive: svc.ensureActive as ReturnType<typeof vi.fn> }
+  }
+
+  function customMessage(): DeliveryMessage {
+    return {
+      payload: {
+        kind: 'custom',
+        customType: 'agent-cross-session-send',
+        content: 'cross-send body',
+        display: false,
+        details: { kind: 'agent-cross-session-send', deliveryId: 'dlv-1' },
+      },
+    }
+  }
+
+  it('bridge ok:true → 受理（accepted:true）且反向方法带上 content/details/deliverAs', async () => {
+    const callPiBridge = vi.fn(async (): Promise<{ ok: true; value: { accepted: true } }> => ({ ok: true, value: { accepted: true } }))
+    const { registry, ensureActive } = makeBridgeRegistry(callPiBridge as unknown as SessionDeliveryDeps['callPiBridge'])
+    const handle = registry.getOrCreateDelivery(SID)
+    handle.send(customMessage())
+    await registry.flushOutbox(SID)
+    expect(ensureActive).toHaveBeenCalledWith(SID)
+    expect(callPiBridge).toHaveBeenCalledWith(SID, 'session.inject_custom_message', expect.objectContaining({
+      content: 'cross-send body',
+      deliverAs: 'steer',
+    }))
+    // 受理回执锚定：details.deliveryId → onDispatchAccepted 通道（组合根 claims 锚点）
+  })
+
+  it('bridge 抛 compaction busy → 延期（deferred compaction-wait，留守不报错）', async () => {
+    const callPiBridge = vi.fn(async (): Promise<{ ok: true; value: unknown }> => {
+      throw new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.')
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { registry } = makeBridgeRegistry(callPiBridge)
+      const handle = registry.getOrCreateDelivery(SID)
+      handle.send(customMessage())
+      const receipt = await registry.flushOutbox(SID)
+      void receipt
+      // busy 延期不产首败：条目留守内核 active（等 compaction_end 边沿重投），无 lastError
+      const active = registry.entries(SID)?.active ?? []
+      const customEntry = active.find((e) => e.payload.kind === 'custom' && e.payload.content === 'cross-send body')
+      expect(customEntry).toBeDefined()
+      expect(customEntry?.attempted ?? false).toBe(false)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('bridge 已发帧后失败（非 busy）→ 明确失败不回退（禁止双发）', async () => {
+    const callPiBridge = vi.fn(async (): Promise<{ ok: true; value: unknown }> => {
+      throw Object.assign(new Error('pi method not registered'), { code: 'method_unavailable' })
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { registry } = makeBridgeRegistry(callPiBridge)
+      const handle = registry.getOrCreateDelivery(SID)
+      handle.send(customMessage())
+      await registry.flushOutbox(SID)
+      // 首败上报：条目留守内核 active（retained pending，retry same id），attempted + lastError 落档
+      const active = registry.entries(SID)?.active ?? []
+      const failed = active.find((e) => e.payload.kind === 'custom' && e.payload.content === 'cross-send body')
+      // 首败语义的可观察面：条目留守（非 delivered/cancelled 终态）且失败可见（lastError 落档或 attempted 置真）
+      expect(failed).toBeDefined()
+      expect(['pending', 'dispatching']).toContain(failed?.state)
+      expect(failed?.attempted === true || (failed?.lastError ?? '').length > 0).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

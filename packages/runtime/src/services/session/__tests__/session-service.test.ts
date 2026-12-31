@@ -1066,3 +1066,52 @@ describe('plan abort bridge 直发路径（PlanModeBar 退出入口）', () => {
     expect(planAborted).not.toHaveBeenCalled()
   })
 })
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：getSubagentModel 内存投影透传 / bg reconcile 旧链失败留痕
+// ======================================================================
+
+describe('getSubagentModel 投影透传（subagent-model-switch U6 查询面）', () => {
+  it('空投影 → undefined 缺省形态（无覆盖 = 合法回执非错误）', () => {
+    const svc = makeRealService()
+    expect(svc.getSubagentModel('s-any', 'sa-1')).toBeUndefined()
+  })
+})
+
+describe('bg reconcile 旧链失败留痕（端口未实装 + prompt 拒绝）', () => {
+  it('callPiBridge 缺席 + prompt reject → 单行 warn 不炸 getCommands（fire-and-forget 语义）', async () => {
+    const prompt = vi.fn(async () => {
+      throw new Error('stdin pipe closed')
+    })
+    const client = {
+      getCommands: vi.fn(async () => [{ name: 'x' }]),
+      prompt,
+    }
+    const pm = {
+      onSessionExit: vi.fn(),
+      getClient: vi.fn(() => client as unknown as IPiEngine),
+    } as unknown as IProcessManager
+    const broker = { send: vi.fn(), broadcast: vi.fn(), sendError: vi.fn() } as unknown as IMessageBroker
+    const svc = new SessionService(
+      pm,
+      broker,
+      vi.fn(),
+      '/project-root',
+      {} as unknown as IExtensionService,
+      {} as unknown as IConfigStore,
+      {} as unknown as ISessionStore,
+      {} as unknown as ConstructorParameters<typeof SessionService>[7],
+      {} as unknown as WorkspaceService,
+    )
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(svc.getCommands('s-bg-legacy-fail')).resolves.toEqual([{ name: 'x' }])
+      await vi.waitFor(
+        () => expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('bg reconcile trigger failed'), expect.any(Error)),
+        { interval: 1 },
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

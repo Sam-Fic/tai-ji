@@ -11,7 +11,7 @@
  * - clearPreloadedUpdate 删除登记
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -143,5 +143,120 @@ describe('preloaded-update', () => {
     expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
     // 幂等：再清一次不抛
     expect(() => clearPreloadedUpdate(updateDir)).not.toThrow()
+  })
+})
+
+describe('preloaded-update 失效分支补充（读侧清除策略 + 写侧 best-effort）', () => {
+  let updateDir: string
+
+  beforeEach(() => {
+    updateDir = mkdtempSync(join(tmpdir(), 'rtu-preloaded2-'))
+  })
+
+  afterEach(() => {
+    rmSync(updateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  function seedFixture(): string {
+    const filePath = join(updateDir, ASSET_NAME)
+    writeFileSync(filePath, BYTES)
+    writePreloadedUpdate(makeRelease('0.11.0'), filePath, updateDir)
+    return filePath
+  }
+
+  it('writePreloadedUpdate：release 无平台 asset（assets 空）→ 不写登记', () => {
+    const release = { ...makeRelease('0.11.0'), assets: {} }
+    writePreloadedUpdate(release, join(updateDir, 'whatever'), updateDir)
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('writePreloadedUpdate：登记落盘失败（目录只读）→ warn 不抛，已下载文件不受影响', () => {
+    const filePath = join(updateDir, ASSET_NAME)
+    writeFileSync(filePath, BYTES)
+    chmodSync(updateDir, 0o555)
+    try {
+      expect(() => writePreloadedUpdate(makeRelease('0.11.0'), filePath, updateDir)).not.toThrow()
+      expect(existsSync(filePath)).toBe(true)
+    } finally {
+      chmodSync(updateDir, 0o755)
+    }
+  })
+
+  it('readPreloadedUpdate：损坏 JSON → null 且登记清除', async () => {
+    writeFileSync(join(updateDir, PRELOADED_FILE), '{broken json')
+    await expect(readPreloadedUpdate(makeRelease('0.11.0'), updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdate：非法 schema（缺字段）→ null 且登记清除', async () => {
+    writeFileSync(join(updateDir, PRELOADED_FILE), JSON.stringify({ version: '0.11.0' }))
+    await expect(readPreloadedUpdate(makeRelease('0.11.0'), updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdate：assetName 与平台 asset 不匹配（同版本 asset 变更）→ null 且登记清除', async () => {
+    seedFixture()
+    const renamed = makeRelease('0.11.0', 'TaiJi-0.11.0-mac-arm64-renamed.dmg')
+    await expect(readPreloadedUpdate(renamed, updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdate：文件被改大小（size 完整性失配）→ null 且登记清除', async () => {
+    const filePath = seedFixture()
+    writeFileSync(filePath, Buffer.concat([BYTES, Buffer.alloc(128, 0x11)]))
+    await expect(readPreloadedUpdate(makeRelease('0.11.0'), updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdateRaw：损坏 JSON → null 且登记清除', async () => {
+    writeFileSync(join(updateDir, PRELOADED_FILE), 'not json at all')
+    await expect(readPreloadedUpdateRaw('0.10.0', updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdateRaw：非法 schema（旧格式无 release 字段）→ null 且登记清除', async () => {
+    writeFileSync(join(updateDir, PRELOADED_FILE), JSON.stringify({ version: '0.11.0', assetName: ASSET_NAME, filePath: '/tmp/x', downloadedAt: '', size: 1 }))
+    await expect(readPreloadedUpdateRaw('0.10.0', updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdateRaw：size 完整性失配 → null 且登记清除', async () => {
+    const filePath = seedFixture()
+    writeFileSync(filePath, Buffer.concat([BYTES, Buffer.alloc(64, 0x22)]))
+    await expect(readPreloadedUpdateRaw('0.10.0', updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdateRaw：sha256 完整性失配 → null 且登记清除', async () => {
+    const filePath = seedFixture()
+    const tampered = Buffer.from(BYTES)
+    tampered[10] = tampered[10] ^ 0xff
+    writeFileSync(filePath, tampered)
+    await expect(readPreloadedUpdateRaw('0.10.0', updateDir)).resolves.toBeNull()
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
+  })
+
+  it('readPreloadedUpdateRaw：登记 release.version 非 semver（比较器抛错）→ 保守保留产物', async () => {
+    const filePath = join(updateDir, ASSET_NAME)
+    writeFileSync(filePath, BYTES)
+    writePreloadedUpdate(makeRelease('0.11.0'), filePath, updateDir)
+    const raw = JSON.parse(readFileSync(join(updateDir, PRELOADED_FILE), 'utf-8')) as { release: { version: string } }
+    raw.release.version = 'not-a-semver'
+    writeFileSync(join(updateDir, PRELOADED_FILE), JSON.stringify(raw))
+    const result = await readPreloadedUpdateRaw('0.10.0', updateDir)
+    expect(result?.filePath).toBe(filePath)
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(true)
+  })
+
+  it('clearPreloadedUpdate：删除失败（目录只读）→ warn 不抛，恢复权限后可再清', () => {
+    seedFixture()
+    chmodSync(updateDir, 0o555)
+    try {
+      expect(() => clearPreloadedUpdate(updateDir)).not.toThrow()
+    } finally {
+      chmodSync(updateDir, 0o755)
+    }
+    clearPreloadedUpdate(updateDir)
+    expect(existsSync(join(updateDir, PRELOADED_FILE))).toBe(false)
   })
 })

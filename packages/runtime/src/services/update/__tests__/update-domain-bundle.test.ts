@@ -1,3 +1,4 @@
+/** @real-impl src/infra/logger.ts, src/infra/stream-end-await.ts, src/services/update/download/atomic-write-json.ts, src/services/update/download/curl-download.ts, src/services/update/download/download-asset.ts, src/services/update/download/error-log.ts, src/services/update/download/hash.ts, src/services/update/download/proxy-config.ts, src/services/update/download/upgrade-fetch.ts, src/services/update/net/update-settings.ts, src/services/update/pi/pi-runtime-cache.ts, src/services/update/pi/read-regular-file.ts, src/services/update/preloaded/preloaded-update.ts, src/services/update/state/autocheck.ts, src/services/update/state/disk-facts.ts, src/utils/fs-utils.ts, src/utils/stat-or-null.ts */
 /**
  * update 域默认档 bundle：autocheck / b1-bridge / check-sources / update-orchestrator /
  * transport update-message-handler 五个测试文件并簇（用例与断言逐字保留，仅共享 helper 去重）。
@@ -8,7 +9,7 @@
  * 语义与分文件等价。release-checker.test.ts 保持独立：其 vi.mock('../net/source-resolver.js')
  * 是文件级作用域，与本文件内 check-sources 节测真实 resolver 的用例互斥，不可同文件。
  */
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   B1UpdateInstallAccepted,
   B1UpdateResultFrame,
@@ -20,6 +21,7 @@ import type {
   UpdateProgressFrame,
   UpdateStatusSnapshot,
 } from '@taiji/shared'
+import type { CompatManifest } from '@taiji/shared'
 import {
   B1_UPDATE_CHECK_REQUEST_TYPE,
   B1_UPDATE_DOWNLOAD_REQUEST_TYPE,
@@ -30,9 +32,10 @@ import {
   isB1UpdateResultFrame,
 } from '@taiji/shared'
 import { ReleaseFetchError, normalizeSourceRelease } from '../net/release-sources.js'
+import { buildLatestReleaseInfo, needsManifest, parseManifestAssets } from '../check/compat-ingest.js'
 import { getLastProbeOutcome, resetSourceOrderCacheForTest, resolveSourceOrder } from '../net/source-resolver.js'
 import { validateRelease } from '../net/validate-release.js'
-import { createB1UpdateBridge, type B1Channel, type B1UpdateDelegates } from '../b1-bridge.js'
+import { channelFromProcess, createB1UpdateBridge, type B1Channel, type B1UpdateDelegates } from '../b1-bridge.js'
 import { createUpdateState, type CheckOutcome, type UpdateStateApi } from '../state/update-state.js'
 import { AUTO_CHECK_FIRST_DELAY_MS, AUTO_CHECK_INTERVAL_MS, createUpdateAutoCheck, type AutoCheckTimer } from '../state/autocheck.js'
 import { createUpdateOrchestrator, UpdateActionError, type InstallSettlement, type UpdateCheckerPort, type UpdateOrchestratorDeps, type UpdateOrchestratorApi } from '../orchestrator.js'
@@ -1617,5 +1620,776 @@ describe('UpdateMessageHandler 分发（统一升级域 l2 RPC 门面）', () =>
     await expect(handler.handleUpdateMessage(msgOf('update.unknown' as ClientMessage['type']), TEST_WS)).resolves.toBeUndefined()
     expect(replies).toHaveLength(0)
     expect(errors).toHaveLength(0)
+  })
+})
+
+// ── 边缘分支补充（channelFromProcess / orchestrator 收终防御 / compat-ingest 解析）──
+
+describe('b1-bridge channelFromProcess（Node IPC 通道包装）', () => {
+  it('connected/send/onMessage/onDisconnect 透传 proc；send 缺失（已断连子进程形态）可选链不炸', () => {
+    const sent: unknown[] = []
+    const messageListeners: Array<(frame: unknown) => void> = []
+    const disconnectListeners: Array<() => void> = []
+    const proc = {
+      connected: true,
+      send: (frame: unknown) => { sent.push(frame) },
+      on: (event: string, listener: (arg: unknown) => void) => {
+        if (event === 'message') messageListeners.push(listener as (frame: unknown) => void)
+        if (event === 'disconnect') disconnectListeners.push(listener as () => void)
+      },
+    } as unknown as Pick<NodeJS.Process, 'send' | 'on' | 'connected'>
+
+    const channel = channelFromProcess(proc)
+    expect(channel.connected()).toBe(true)
+    channel.send({ type: 'probe' })
+    expect(sent).toEqual([{ type: 'probe' }])
+
+    const seen: unknown[] = []
+    channel.onMessage((frame) => seen.push(frame))
+    let disconnected = 0
+    channel.onDisconnect(() => { disconnected++ })
+    // proc 侧事件到达 → 包装通道 listener 收到
+    messageListeners[0]({ type: 'probe2' })
+    expect(seen).toEqual([{ type: 'probe2' }])
+    disconnectListeners[0]()
+    expect(disconnected).toBe(1)
+
+    // proc.send 缺失（子进程断连后 IPC 形态）→ connected false + send no-op
+    const disconnectedChannel = channelFromProcess({ connected: false, send: undefined, on: proc.on } as unknown as Pick<NodeJS.Process, 'send' | 'on' | 'connected'>)
+    expect(disconnectedChannel.connected()).toBe(false)
+    expect(() => disconnectedChannel.send({ type: 'probe3' })).not.toThrow()
+    expect(sent).toEqual([{ type: 'probe' }])
+  })
+})
+
+describe('update orchestrator 边缘分支补充', () => {
+  it('请求版本经缓存未命中 → force 重查匹配版本走完整下载链（resolveTargetRelease force 分支）', async () => {
+    let checkerCalls = 0
+    const { orchestrator, state } = makeFixture({
+      checker: makeChecker({
+        checkForLatestRelease: async () => {
+          checkerCalls++
+          return checkerCalls === 1 ? null : makeRelease('9.9.9')
+        },
+      }),
+    })
+    await orchestrator.download({ version: '9.9.9' })
+    expect(checkerCalls).toBe(2)
+    expect(state.getSnapshot().phase).toBe('downloaded')
+  })
+
+  it('release 无本机平台 asset → UPDATE_UNSUPPORTED_PLATFORM 且状态机不动', async () => {
+    const noAssetRelease = { ...makeRelease('9.9.9'), assets: {} }
+    const { orchestrator, state } = makeFixture({
+      checker: makeChecker({ checkForLatestRelease: async () => noAssetRelease }),
+    })
+    await expectActionError(orchestrator.download({ version: '9.9.9' }), 'UPDATE_UNSUPPORTED_PLATFORM')
+    expect(state.getSnapshot().phase).toBe('idle')
+  })
+
+  it('install 收终时状态机拒绝转移（settlement 已记录形态）→ 不崩不重复推进，回执照常收终', async () => {
+    const innerState = createUpdateState({ currentVersion: CURRENT_VERSION, updateDir: 'unused-dir' })
+    const state: UpdateStateApi = {
+      ...innerState,
+      // installReplaced 拒绝转移：finishInstallPhase 只登记 warn 不改相态，settlement 照常返回
+      transition(event: Parameters<UpdateStateApi['transition']>[0]) {
+        if (event === 'installReplaced') return false
+        return innerState.transition(event)
+      },
+    }
+    const { orchestrator, channel } = makeFixture({ state })
+    primeDownloaded(state)
+    const pending = orchestrator.install()
+    channel.emitMessage(acceptedFrame(false))
+    channel.emitMessage(installSuccessFrame({ kind: 'preloaded-json', path: '/tmp/preloaded-update.json' }))
+    const settlement = await pending
+    expect(settlement).toMatchObject({ kind: 'receipt', outcome: 'success' })
+    // installReplaced 被拒 → 相态停 replacing，不重复推进
+    expect(state.getSnapshot().phase).toBe('replacing')
+  })
+
+  it('refreshFromDisk 出口透传状态域恢复链', async () => {
+    const { orchestrator, calls } = makeFixture()
+    await orchestrator.refreshFromDisk()
+    expect(calls.refreshFromDisk).toBe(1)
+  })
+
+  it('beginDownload 首次被拒（快照 idle 形态）→ idle 恢复链：重检落状态机再下载成功', async () => {
+    const innerState = createUpdateState({ currentVersion: CURRENT_VERSION, updateDir: 'unused-dir' })
+    let beginDownloadCalls = 0
+    const state: UpdateStateApi = {
+      ...innerState,
+      getSnapshot: () => {
+        if (beginDownloadCalls === 0) {
+          // 显式 idle 快照形状（UpdateStatusSnapshotBase + { phase: 'idle', error: null }）
+          return { currentVersion: CURRENT_VERSION, latestRelease: null, preloadedVersion: null, rateLimited: false, phase: 'idle' as const, error: null }
+        }
+        return innerState.getSnapshot()
+      },
+      beginDownload: () => {
+        beginDownloadCalls++
+        if (beginDownloadCalls === 1) return false
+        return innerState.beginDownload()
+      },
+    }
+    const { orchestrator } = makeFixture({
+      state,
+      checker: makeChecker({ checkForLatestRelease: async () => makeRelease('9.9.9') }),
+    })
+    await orchestrator.download({ version: '9.9.9' })
+    expect(beginDownloadCalls).toBe(2)
+    expect(state.getSnapshot().phase).toBe('downloaded')
+  })
+})
+
+describe('b1-bridge delegate 无 errorCode 抛错形态', () => {
+  it('委托抛普通 Error（无 errorCode 属性）→ failure result 帧只带 message 不带 errorCode', async () => {
+    const channel = createFakeChannel()
+    const bridge = createB1UpdateBridge({ channel })
+    bridge.registerDelegates({
+      handleCheckRequest: async () => { throw new Error('plain failure without code') },
+      handleDownloadRequest: async () => ({ resultRef: { kind: 'preloaded-json', path: '/tmp/x' } }),
+    })
+    bridge.start()
+    channel.emitMessage({ type: B1_UPDATE_CHECK_REQUEST_TYPE, requestId: 'req-plain-err' })
+    await flushAsync()
+    const frame = channel.sent.find((f) => (f as { outcome?: string }).outcome === 'failure') as { type: string; action: string; outcome: string; error: { message: string; errorCode?: string }; requestId?: string }
+    expect(frame).toBeDefined()
+    expect(frame.action).toBe('check')
+    expect(frame.error.message).toBe('plain failure without code')
+    expect(frame.error.errorCode).toBeUndefined()
+    expect(frame.requestId).toBe('req-plain-err')
+  })
+})
+
+describe('compat-ingest（digest 提取 / manifest 解析 / needsManifest）', () => {
+  /** CompatManifest 完整 schema 夹具（parseManifestAssets 对 compat 只透传不校验）；piVersion 可选（无参 = 无锚点形态）。 */
+  function compatFixture(piVersion?: string): CompatManifest {
+    return piVersion === undefined
+      ? { schemaVersion: 1, canonicalVersion: 1, generatedBy: 'fixture', fromRange: 0, entries: [] }
+      : { schemaVersion: 1, canonicalVersion: 1, generatedBy: 'fixture', fromRange: 0, entries: [], piVersion }
+  }
+
+  it('buildLatestReleaseInfo digest 三形态：sha256: 前缀 / 裸 64hex / 非法或缺失 → undefined', () => {
+    const hex64 = 'a'.repeat(64)
+    const infoWith = (digest?: string) => buildLatestReleaseInfo('github', normalizeSourceRelease('github', {
+      tag_name: 'v0.14.0',
+      assets: [{ name: 'TaiJi-0.14.0-mac-arm64.dmg', browser_download_url: githubAssetUrl, ...(digest !== undefined ? { digest } : {}) }],
+    }))
+    expect(infoWith(`sha256:${hex64}`).assets.macArm64Dmg).toMatchObject({ sha256: hex64 })
+    expect(infoWith(hex64).assets.macArm64Dmg).toMatchObject({ sha256: hex64 })
+    expect(infoWith('sha256:nothex').assets.macArm64Dmg?.sha256).toBeUndefined()
+    expect(infoWith().assets.macArm64Dmg?.sha256).toBeUndefined()
+  })
+
+  it('parseManifestAssets：非法 JSON 抛错、assets 缺失或全非法 sha → null、size 非有限数 → undefined', () => {
+    expect(() => parseManifestAssets('{broken')).toThrow()
+    expect(() => parseManifestAssets(undefined)).toThrow()
+    expect(parseManifestAssets('{}')).toBeNull()
+    expect(parseManifestAssets(JSON.stringify({ assets: { 'a.dmg': { sha256: 'nothex' } } }))).toBeNull()
+    const parsed = parseManifestAssets(JSON.stringify({ assets: { 'a.dmg': { sha256: 'a'.repeat(64), size: Number.NaN } } }))
+    expect(parsed?.assets.get('a.dmg')).toEqual({ sha256: 'a'.repeat(64), size: undefined })
+  })
+
+  it('parseManifestAssets 顶层 pi 锚点：compat 缺失时现状丢弃（产品问题，报告登记）；compat 在场时合并/原样', () => {
+    // [产品问题登记] release.yml 产物形态顶层只有 piVersion/piAssets（无 compat 键），
+    // withPiAnchor 对非对象 compat 早退返回 undefined → 顶层锚点丢弃。修复归属实现层。
+    const topOnly = parseManifestAssets(JSON.stringify({ piVersion: '1.12.0', piAssets: {}, assets: { 'a.dmg': { sha256: 'a'.repeat(64) } } }))
+    expect(topOnly?.compat).toBeUndefined()
+
+    const compatWithAnchor = parseManifestAssets(JSON.stringify({
+      compat: compatFixture('1.12.0'),
+      assets: { 'a.dmg': { sha256: 'a'.repeat(64) } },
+    }))
+    expect(compatWithAnchor?.compat?.piVersion).toBe('1.12.0')
+
+    const compatPlain = parseManifestAssets(JSON.stringify({
+      compat: compatFixture('1.12.0'),
+      piVersion: '2.0.0',
+      assets: { 'a.dmg': { sha256: 'a'.repeat(64) } },
+    }))
+    expect(compatPlain?.compat?.piVersion).toBe('1.12.0')
+
+    // compat 不是对象（数组形态）→ 原样透传（损坏判定归消费侧 isManifest）
+    const compatArray = parseManifestAssets(JSON.stringify({
+      compat: ['broken'],
+      assets: { 'a.dmg': { sha256: 'a'.repeat(64) } },
+    }))
+    expect(compatArray?.compat).toEqual(['broken'])
+
+    // compat 对象在场但两侧都无锚点 → 原样返回
+    const bothAbsent = parseManifestAssets(JSON.stringify({
+      compat: compatFixture(),
+      assets: { 'a.dmg': { sha256: 'a'.repeat(64) } },
+    }))
+    expect(bothAbsent?.compat?.piVersion).toBeUndefined()
+
+    // compat 对象在场且无锚点 + 顶层锚点 → 合并归一（唯一归一点语义）
+    const merged = parseManifestAssets(JSON.stringify({
+      compat: compatFixture(),
+      piVersion: '2.0.0',
+      piAssets: {},
+      assets: { 'a.dmg': { sha256: 'a'.repeat(64) } },
+    }))
+    expect(merged?.compat?.piVersion).toBe('2.0.0')
+  })
+
+  it('needsManifest：compat 缺失恒 true；compat 在场且目标 sha256 齐全 → false', () => {
+    const hex64 = 'a'.repeat(64)
+    expect(needsManifest({ compat: undefined }, [{ sha256: hex64 }])).toBe(true)
+    expect(needsManifest({ compat: compatFixture('1.0.0') }, [{ sha256: hex64 }])).toBe(false)
+    expect(needsManifest({ compat: compatFixture('1.0.0') }, [{ sha256: undefined }])).toBe(true)
+  })
+})
+
+// ── 下载/网络栈补盖（net-errors / types / pick-platform / validate / 双源决策 / release-sources fetch）──
+//
+// 并入同域宿主说明：本节用例按「零真 IO、注入 probe、网络层模块 mock」形态追加到本 bundle
+// （默认档零真进程/真 IO 纪律）。新增三个文件级模块 mock（spread actual 只换行为函数）：
+// upgradeFetch（probe / release fetch 可控）、proxy-config（代理短路可控）、update-settings
+//（registry pref 缺省路径免真实数据目录读）。存量 describe 不触这些函数，行为不变。
+
+import type { UpgradeFetchOptions, UpgradeFetchResult } from '../download/upgrade-fetch.js'
+import { CurlFetchError } from '../download/upgrade-fetch.js'
+import {
+  classifyNetError,
+  classifyProxyUnreachable,
+  extractNetErrorCode,
+  extractRawCause,
+  getNodeErrnoCode,
+  isPrivateHost,
+} from '../download/net-errors.js'
+import {
+  UPDATE_ERROR_MESSAGES,
+  UpdateError,
+  UpdateIntegrityError,
+  UpdateUnsupportedError,
+} from '../download/types.js'
+import type { UpdateErrorCode } from '../download/types.js'
+import { macDmgAssetKeyForArch, pickPlatformAsset, pickPlatformAssetName, resolvePlatformAssetKey } from '../download/pick-platform-asset.js'
+import { resolveDownloadOrder } from '../net/source-resolver.js'
+import { REGISTRY_BASES, resolveRegistryOrder, type RegistryProbeRequest } from '../net/registry-sources.js'
+import { fetchLatestRelease, fetchReleaseByTag, fetchSourceRelease } from '../net/release-sources.js'
+
+const netStub = vi.hoisted(() => ({
+  upgradeFetchImpl: null as null | ((url: string, opts: UpgradeFetchOptions) => UpgradeFetchResult | Promise<UpgradeFetchResult>),
+  proxyUrl: undefined as string | undefined,
+}))
+
+vi.mock('../download/upgrade-fetch.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../download/upgrade-fetch.js')>()
+  return {
+    ...actual,
+    upgradeFetch: (url: string, opts: UpgradeFetchOptions): Promise<UpgradeFetchResult> =>
+      netStub.upgradeFetchImpl
+        ? Promise.resolve(netStub.upgradeFetchImpl(url, opts))
+        : actual.upgradeFetch(url, opts),
+  }
+})
+
+vi.mock('../download/proxy-config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../download/proxy-config.js')>()
+  return {
+    ...actual,
+    readProxyConfig: () => (netStub.proxyUrl !== undefined ? { mode: 'manual' as const, httpsProxy: netStub.proxyUrl } : { mode: 'disabled' as const }),
+    resolveProxyUrl: () => netStub.proxyUrl,
+  }
+})
+
+vi.mock('../net/update-settings.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../net/update-settings.js')>()
+  return { ...actual, getUpdateSettings: () => ({ ...actual.DEFAULT_UPDATE_SETTINGS }) }
+})
+
+function errWithCode(code: string, message = 'net down'): Error {
+  return Object.assign(new Error(message), { code })
+}
+
+const PROBE_URLS = { primary: 'https://primary.example', mirror: 'https://mirror.example' }
+const OK_RESULT: UpgradeFetchResult = { ok: true, status: 200, headers: {}, bodyText: '', usedEngine: 'undici' }
+
+describe('update 网络错误分类（net-errors 纯逻辑）', () => {
+  it('extractNetErrorCode：direct code / cause 链下钻 / message 前缀 / 环防护 / 非 Error / 双缺', () => {
+    expect(extractNetErrorCode(errWithCode('EHOSTUNREACH'))).toBe('EHOSTUNREACH')
+    expect(extractNetErrorCode(new Error('fetch failed', { cause: errWithCode('ECONNREFUSED') }))).toBe('ECONNREFUSED')
+    // message 前缀匹配只作用于 cause 链上的层（顶层 message 不参与，实现口径）
+    expect(extractNetErrorCode(new Error('ECONNRESET something went wrong'))).toBeUndefined()
+    expect(extractNetErrorCode(new Error('outer wrap', { cause: new Error('ECONNRESET something went wrong') }))).toBe('ECONNRESET')
+    const a: Error & { cause?: unknown } = new Error('a')
+    const b: Error & { cause?: unknown } = new Error('b')
+    a.cause = b
+    b.cause = a
+    expect(extractNetErrorCode(a)).toBeUndefined()
+    expect(extractNetErrorCode('not an error')).toBeUndefined()
+    expect(extractNetErrorCode(new Error('plain'))).toBeUndefined()
+  })
+
+  it('getNodeErrnoCode：direct code / 一层 cause.code / 非 Error / 双缺（与 extractNetErrorCode 的口径差异）', () => {
+    expect(getNodeErrnoCode(errWithCode('ENOSPC'))).toBe('ENOSPC')
+    expect(getNodeErrnoCode(new Error('wrap', { cause: errWithCode('EACCES') }))).toBe('EACCES')
+    expect(getNodeErrnoCode('x')).toBeUndefined()
+    expect(getNodeErrnoCode(new Error('plain'))).toBeUndefined()
+  })
+
+  it('extractRawCause：最内层 cause message / 顶层无 cause undefined / 环防护 / 非 Error', () => {
+    const top = new Error('top', { cause: new Error('mid', { cause: new Error('root cause') }) })
+    expect(extractRawCause(top)).toBe('root cause')
+    expect(extractRawCause(new Error('only'))).toBeUndefined()
+    const a: Error & { cause?: unknown } = new Error('a')
+    const b: Error & { cause?: unknown } = new Error('b')
+    a.cause = b
+    b.cause = a
+    expect(extractRawCause(a)).toBeUndefined()
+    expect(extractRawCause('str')).toBeUndefined()
+  })
+
+  it('isPrivateHost：RFC1918 + loopback + IPv6 ULA 命中；域名形态/公网/畸形 IPv4 不误判', () => {
+    expect(isPrivateHost('127.0.0.1')).toBe(true)
+    expect(isPrivateHost('10.0.0.1')).toBe(true)
+    expect(isPrivateHost('172.16.0.1')).toBe(true)
+    expect(isPrivateHost('172.31.255.255')).toBe(true)
+    expect(isPrivateHost('192.168.1.1')).toBe(true)
+    expect(isPrivateHost('::1')).toBe(true)
+    expect(isPrivateHost('0:0:0:0:0:0:0:1')).toBe(true)
+    expect(isPrivateHost('[::1]')).toBe(true)
+    expect(isPrivateHost('fd12::1')).toBe(true)
+    expect(isPrivateHost('fc00::1')).toBe(true)
+    expect(isPrivateHost('172.15.0.1')).toBe(false)
+    expect(isPrivateHost('172.32.0.1')).toBe(false)
+    expect(isPrivateHost('fcbarcelona.com')).toBe(false)
+    expect(isPrivateHost('fd-server.example.com')).toBe(false)
+    expect(isPrivateHost('8.8.8.8')).toBe(false)
+    expect(isPrivateHost('999.1.1.1')).toBe(false)
+    expect(isPrivateHost('10.0.0')).toBe(false)
+    expect(isPrivateHost('example.com')).toBe(false)
+  })
+
+  it('classifyProxyUnreachable：darwin + EHOSTUNREACH + 私网代理命中本地网络权限场景；其余条件短路 false', () => {
+    const unreachable = errWithCode('EHOSTUNREACH')
+    // 非 darwin 平台恒 false（文档化平台短路），两平台断言均为真实行为
+    expect(classifyProxyUnreachable(unreachable, 'http://192.168.1.2:7890')).toBe(process.platform === 'darwin')
+    expect(classifyProxyUnreachable(errWithCode('ECONNREFUSED'), 'http://192.168.1.2:7890')).toBe(false)
+    expect(classifyProxyUnreachable(unreachable, undefined)).toBe(false)
+    expect(classifyProxyUnreachable(unreachable, 'http://8.8.8.8:7890')).toBe(false)
+    // 非法代理 URL → hostname 提取失败（undefined）→ false
+    expect(classifyProxyUnreachable(unreachable, '::not a url::')).toBe(false)
+  })
+
+  it('classifyNetError：磁盘满（errno 与文案双通道）/ AbortError / aborted 文案 → 对应错误码', () => {
+    expect(classifyNetError(errWithCode('ENOSPC'), 'downloading')).toMatchObject({ errorCode: 'UPDATE_DISK_SPACE', stage: 'downloading' })
+    expect(classifyNetError(new Error('not enough disk space on device'), 'downloading').errorCode).toBe('UPDATE_DISK_SPACE')
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+    expect(classifyNetError(abort, 'downloading').errorCode).toBe('UPDATE_NETWORK_TIMEOUT')
+    expect(classifyNetError(new Error('request aborted by user'), 'downloading').errorCode).toBe('UPDATE_NETWORK_TIMEOUT')
+  })
+
+  it('classifyNetError：407 三形态 + Proxy Authentication → UPDATE_PROXY_ERROR', () => {
+    for (const msg of ['407 Proxy Authentication Required', 'proxy responded with 407', '(407) auth required', 'Proxy Authentication Required']) {
+      expect(classifyNetError(new Error(msg), 'downloading').errorCode).toBe('UPDATE_PROXY_ERROR')
+    }
+  })
+
+  it('classifyNetError：EHOSTUNREACH 非私网代理 → 通用网络失败（码保留在文案）；私网代理按平台精确断言', () => {
+    const err = classifyNetError(errWithCode('EHOSTUNREACH'), 'downloading', 'http://8.8.8.8:7890')
+    expect(err.errorCode).toBe('UPDATE_NETWORK_FAILED')
+    expect(err.message).toContain('EHOSTUNREACH')
+
+    const privateErr = classifyNetError(errWithCode('EHOSTUNREACH'), 'downloading', 'http://192.168.1.2:7890')
+    expect(privateErr.errorCode).toBe(process.platform === 'darwin' ? 'UPDATE_PROXY_UNREACHABLE' : 'UPDATE_NETWORK_FAILED')
+  })
+
+  it('classifyNetError：常见 errno 码 → UPDATE_NETWORK_FAILED 带码；非 Error 兑底 String()', () => {
+    for (const code of ['ECONNREFUSED', 'ENOTFOUND', 'ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED']) {
+      expect(classifyNetError(errWithCode(code), 'downloading').message).toBe(`network connection failed: ${code}`)
+    }
+    expect(classifyNetError('plain string failure', 'downloading').message).toBe('download failed: plain string failure')
+  })
+})
+
+describe('update 错误类型体系（types）', () => {
+  it('toUserFriendly：映射表全量码可查，message/suggestion 出映射表，stage 以构造为准', () => {
+    for (const code of Object.keys(UPDATE_ERROR_MESSAGES) as UpdateErrorCode[]) {
+      const info = new UpdateError('raw diagnostic', 'replacing', code).toUserFriendly()
+      expect(info.code).toBe(code)
+      expect(info.message).toBe(UPDATE_ERROR_MESSAGES[code].message)
+      expect(info.suggestion).toBe(UPDATE_ERROR_MESSAGES[code].suggestion)
+      expect(info.stage).toBe('replacing')
+    }
+  })
+
+  it('toUserFriendly：message 携带 errno 码补 (CODE) 后缀；映射表已含码不重复拼接', () => {
+    expect(new UpdateError('network connection failed (ETIMEDOUT)', 'downloading', 'UPDATE_NETWORK_FAILED').toUserFriendly().message).toBe('网络连接失败 (ETIMEDOUT)')
+    expect(new UpdateError('无法连接代理 (EHOSTUNREACH)', 'downloading', 'UPDATE_PROXY_UNREACHABLE').toUserFriendly().message).toBe('无法连接代理 (EHOSTUNREACH)')
+  })
+
+  it('toUserFriendly：errorCode 缺省 → 回退基础信息（code 兑底 UPDATE_INTEGRITY_FAILED）', () => {
+    expect(new UpdateError('raw message only', 'downloading').toUserFriendly()).toEqual({
+      code: 'UPDATE_INTEGRITY_FAILED',
+      message: 'raw message only',
+      stage: 'downloading',
+      suggestion: '请重试或联系技术支持',
+    })
+  })
+
+  it('UpdateIntegrityError：缺省码 UPDATE_INTEGRITY_FAILED，可显式指定 sha256 mismatch', () => {
+    const err = new UpdateIntegrityError('sha mismatch')
+    expect(err).toMatchObject({ name: 'UpdateIntegrityError', errorCode: 'UPDATE_INTEGRITY_FAILED', stage: 'downloading' })
+    expect(new UpdateIntegrityError('sha mismatch', 'UPDATE_SHA256_MISMATCH').errorCode).toBe('UPDATE_SHA256_MISMATCH')
+  })
+
+  it('UpdateUnsupportedError：fallbackUrl + UPDATE_UNSUPPORTED_PLATFORM + replacing 阶段', () => {
+    const err = new UpdateUnsupportedError('deb unsupported', 'https://example.com/releases')
+    expect(err).toMatchObject({
+      name: 'UpdateUnsupportedError',
+      fallbackUrl: 'https://example.com/releases',
+      errorCode: 'UPDATE_UNSUPPORTED_PLATFORM',
+      stage: 'replacing',
+    })
+  })
+})
+
+describe('pick-platform-asset 平台×架构分流', () => {
+  it('resolvePlatformAssetKey 决策表（显式注入平台与架构）', () => {
+    expect(resolvePlatformAssetKey('darwin', 'arm64')).toBe('macArm64Dmg')
+    expect(resolvePlatformAssetKey('darwin', 'x64')).toBe('macX64Dmg')
+    expect(resolvePlatformAssetKey('win32', 'x64')).toBe('winX64Exe')
+    expect(resolvePlatformAssetKey('linux', 'x64')).toBe('linuxX64AppImage')
+    expect(resolvePlatformAssetKey('sunos', 'x64')).toBeUndefined()
+  })
+
+  it('macDmgAssetKeyForArch 与 resolvePlatformAssetKey 同源分流', () => {
+    expect(macDmgAssetKeyForArch('arm64')).toBe('macArm64Dmg')
+    expect(macDmgAssetKeyForArch('x64')).toBe('macX64Dmg')
+  })
+
+  it('pickPlatformAsset / pickPlatformAssetName：按当前进程平台取对应槽位（接线一致性）', () => {
+    const release = {
+      version: '0.14.0', tagName: 'v0.14.0', releaseNotes: '', publishedAt: '', htmlUrl: '',
+      assets: {
+        macArm64Dmg: { name: 'arm.dmg', downloadUrl: 'u1' },
+        macX64Dmg: { name: 'x64.dmg', downloadUrl: 'u2' },
+        winX64Exe: { name: 'win.exe', downloadUrl: 'u3' },
+        linuxX64AppImage: { name: 'linux.AppImage', downloadUrl: 'u4' },
+      },
+    } as LatestReleaseInfo
+    const key = resolvePlatformAssetKey()
+    expect(pickPlatformAsset(release)).toBe(key === undefined ? undefined : release.assets[key])
+    expect(pickPlatformAssetName(release)).toBe(key === undefined ? undefined : release.assets[key]?.name)
+  })
+
+  it('validateRelease：downloadUrl 非法（URL 构造失败）→ invalid download url', () => {
+    const base = { version: '0.14.0', tagName: 'v0.14.0', releaseNotes: '', publishedAt: '', htmlUrl: '', assets: {} }
+    expect(() => validateRelease({
+      ...base,
+      assets: { macArm64Dmg: { name: 'x.dmg', downloadUrl: '::not-a-url::' } },
+    })).toThrow(/invalid download url/)
+  })
+})
+
+describe('resolveDownloadOrder 双源唯一决策表', () => {
+  it('显式偏好不经探测直出（probe 零调用）', async () => {
+    const probe = async () => {
+      throw new Error('显式偏好路径零探测')
+    }
+    expect(await resolveDownloadOrder('github', 'http://proxy:1', probe, PROBE_URLS)).toEqual({
+      order: ['primary', 'mirror'], primaryReachable: true, mirrorReachable: false, via: 'preference',
+    })
+    expect(await resolveDownloadOrder('gitcode', undefined, probe, PROBE_URLS)).toEqual({
+      order: ['mirror', 'primary'], primaryReachable: false, mirrorReachable: true, via: 'preference',
+    })
+  })
+
+  it('auto + 代理 → primary 前置（代理短路），跳过探测', async () => {
+    let probeCalls = 0
+    const decision = await resolveDownloadOrder('auto', 'http://proxy:1', async () => {
+      probeCalls += 1
+      return true
+    }, PROBE_URLS)
+    expect(decision).toEqual({ order: ['primary', 'mirror'], primaryReachable: true, mirrorReachable: false, via: 'proxy-short-circuit' })
+    expect(probeCalls).toBe(0)
+  })
+
+  it('auto 探测：双可达 primary 前置（tie-break）；双不可达回退 primary 前置（不比现状差）', async () => {
+    const both = await resolveDownloadOrder('auto', undefined, async () => true, PROBE_URLS)
+    expect(both).toEqual({ order: ['primary', 'mirror'], primaryReachable: true, mirrorReachable: true, via: 'probe' })
+    const none = await resolveDownloadOrder('auto', undefined, async () => false, PROBE_URLS)
+    expect(none).toEqual({ order: ['primary', 'mirror'], primaryReachable: false, mirrorReachable: false, via: 'probe' })
+  })
+
+  it('auto 探测：仅 mirror 可达 → mirror 前置；probe reject 视为不可达（allSettled 收集）', async () => {
+    const mirrorOnly = await resolveDownloadOrder('auto', undefined, async (url) => url.includes('mirror'), PROBE_URLS)
+    expect(mirrorOnly).toEqual({ order: ['mirror', 'primary'], primaryReachable: false, mirrorReachable: true, via: 'probe' })
+
+    const primaryCrashed = await resolveDownloadOrder('auto', undefined, async (url) => {
+      if (url.includes('primary')) throw new Error('probe crashed')
+      return true
+    }, PROBE_URLS)
+    expect(primaryCrashed).toMatchObject({ order: ['mirror', 'primary'], primaryReachable: false, mirrorReachable: true, via: 'probe' })
+  })
+})
+
+describe('resolveSourceOrder auto 探测路径 + 探测详情观测', () => {
+  beforeEach(() => {
+    netStub.upgradeFetchImpl = null
+    netStub.proxyUrl = undefined
+    resetSourceOrderCacheForTest()
+  })
+
+  afterEach(() => {
+    netStub.upgradeFetchImpl = null
+    netStub.proxyUrl = undefined
+    resetSourceOrderCacheForTest()
+  })
+
+  it('auto + 代理 → 代理短路 github 前置，零网络；探测详情记 proxy-short-circuit 且 gitcode 不捏造值', async () => {
+    netStub.proxyUrl = 'http://proxy:1'
+    netStub.upgradeFetchImpl = () => {
+      throw new Error('代理短路路径不应触达网络')
+    }
+    await expect(resolveSourceOrder('auto')).resolves.toEqual(['github', 'gitcode'])
+    const outcome = getLastProbeOutcome()
+    expect(outcome?.via).toBe('proxy-short-circuit')
+    expect(outcome?.results.github).toEqual({ reachable: true })
+    expect(outcome?.results.gitcode).toBeUndefined()
+    expect(typeof outcome?.decidedAt).toBe('number')
+  })
+
+  it('auto + 无代理探测：双可达 → github 前置 + via probe；详情为深拷贝（调用方突变不回写）', async () => {
+    netStub.upgradeFetchImpl = () => ({ ...OK_RESULT })
+    await expect(resolveSourceOrder('auto')).resolves.toEqual(['github', 'gitcode'])
+    const outcome = getLastProbeOutcome()
+    expect(outcome?.via).toBe('probe')
+    expect(outcome?.results.github).toEqual({ reachable: true })
+    expect(outcome?.results.gitcode).toEqual({ reachable: true })
+    outcome!.results.github!.reachable = false
+    expect(getLastProbeOutcome()?.results.github).toEqual({ reachable: true })
+  })
+
+  it('auto + 无代理探测：均不可达 → 回退 github 前置', async () => {
+    netStub.upgradeFetchImpl = () => {
+      throw new Error('network down')
+    }
+    await expect(resolveSourceOrder('auto')).resolves.toEqual(['github', 'gitcode'])
+    expect(getLastProbeOutcome()?.results.github).toEqual({ reachable: false })
+    expect(getLastProbeOutcome()?.results.gitcode).toEqual({ reachable: false })
+  })
+
+  it('探测对携带 HTTP 状态的 CurlFetchError 判可达（curl 引擎 -f 语义等价）；仅 mirror 可达 → gitcode 前置', async () => {
+    netStub.upgradeFetchImpl = (url) => url.includes('github')
+      ? { ...OK_RESULT }
+      : Promise.reject(new CurlFetchError({ kind: 'http-error', exitCode: 22, httpStatusCode: 403 }))
+    await expect(resolveSourceOrder('auto')).resolves.toEqual(['github', 'gitcode'])
+    expect(getLastProbeOutcome()?.results.gitcode).toEqual({ reachable: true })
+
+    netStub.upgradeFetchImpl = (url) => url.includes('github')
+      ? Promise.reject(new Error('down'))
+      : { ...OK_RESULT }
+    await expect(resolveSourceOrder('auto')).resolves.toEqual(['gitcode', 'github'])
+  })
+
+  it('显式偏好决策后探测详情归零（非探测决策不残留旧记录）', async () => {
+    netStub.upgradeFetchImpl = () => ({ ...OK_RESULT })
+    await resolveSourceOrder('auto')
+    expect(getLastProbeOutcome()).not.toBeNull()
+    await expect(resolveSourceOrder('github')).resolves.toEqual(['github', 'gitcode'])
+    expect(getLastProbeOutcome()).toBeNull()
+  })
+})
+
+describe('resolveRegistryOrder registry 双源决策', () => {
+  beforeEach(() => {
+    netStub.upgradeFetchImpl = null
+    netStub.proxyUrl = undefined
+  })
+
+  afterEach(() => {
+    netStub.upgradeFetchImpl = null
+    netStub.proxyUrl = undefined
+  })
+
+  it('auto + 注入 probe：映射 npmjs/npmmirror；probe 收到 GET + Range 头 + tgz 路径', async () => {
+    const seen: RegistryProbeRequest[] = []
+    const order = await resolveRegistryOrder('darwin', 'arm64', async (req) => {
+      seen.push(req)
+      return { status: 200 }
+    }, '', 'auto')
+    expect(order).toEqual(['npmjs', 'npmmirror'])
+    expect(seen).toHaveLength(2)
+    expect(seen[0].method).toBe('GET')
+    expect(seen[0].headers).toEqual({ Range: 'bytes=0-0' })
+    expect(seen[0].url).toBe(`${REGISTRY_BASES.npmjs}/@zhushanwen/pi-binary-darwin-arm64/-/pi-binary-darwin-arm64-0.0.0.tgz`)
+    expect(seen[1].url).toBe(`${REGISTRY_BASES.npmmirror}/@zhushanwen/pi-binary-darwin-arm64/-/pi-binary-darwin-arm64-0.0.0.tgz`)
+  })
+
+  it('显式偏好零探测直出；gitcode 偏好 → npmmirror 前置；自定义 probeUrls 透传', async () => {
+    const probe = async () => {
+      throw new Error('显式偏好路径零探测')
+    }
+    expect(await resolveRegistryOrder('darwin', 'arm64', probe, 'http://proxy:1', 'github')).toEqual(['npmjs', 'npmmirror'])
+    expect(await resolveRegistryOrder('linux', 'x64', probe, undefined, 'gitcode', { primary: 'https://reg-a.example', mirror: 'https://reg-b.example' })).toEqual(['npmmirror', 'npmjs'])
+  })
+
+  it('auto + 注入 probe：primary 可达 mirror 不可达 → npmjs 前置；反之 npmmirror', async () => {
+    const a = await resolveRegistryOrder('darwin', 'arm64', async (req) => ({ status: req.url.includes('npmjs') ? 200 : 0 }), '', 'auto')
+    expect(a).toEqual(['npmjs', 'npmmirror'])
+    const b = await resolveRegistryOrder('darwin', 'arm64', async (req) => ({ status: req.url.includes('npmjs') ? 0 : 200 }), '', 'auto')
+    expect(b).toEqual(['npmmirror', 'npmjs'])
+  })
+
+  it('pref 缺省读 settings（mock 默认 auto）→ 走探测决策', async () => {
+    const order = await resolveRegistryOrder('darwin', 'arm64', async () => ({ status: 200 }), '', undefined)
+    expect(order).toEqual(['npmjs', 'npmmirror'])
+  })
+
+  it('defaultProbe：upgradeFetch 参数契约 + status>0 可达 / CurlFetchError 重建状态码 / 普通 Error → 0 不可达', async () => {
+    let capturedOpts: UpgradeFetchOptions | undefined
+    let capturedUrl = ''
+    netStub.upgradeFetchImpl = (url, opts) => {
+      capturedUrl = url
+      capturedOpts = opts
+      return { ...OK_RESULT }
+    }
+    expect(await resolveRegistryOrder('darwin', 'arm64', undefined, '', 'auto')).toEqual(['npmjs', 'npmmirror'])
+    expect(capturedUrl).toContain('/@zhushanwen/pi-binary-darwin-arm64/-/pi-binary-darwin-arm64-0.0.0.tgz')
+    expect(capturedOpts).toMatchObject({ method: 'GET', headers: { Range: 'bytes=0-0' }, timeoutMs: 3_000, disableFlagPersistence: true })
+
+    // curl 引擎收到 HTTP 状态（exit 22）= 链路通：defaultProbe 以 httpStatusCode 重建，404 仍判可达
+    netStub.upgradeFetchImpl = () => {
+      throw new CurlFetchError({ kind: 'http-error', exitCode: 22, httpStatusCode: 404 })
+    }
+    expect(await resolveRegistryOrder('darwin', 'arm64', undefined, '', 'auto')).toEqual(['npmjs', 'npmmirror'])
+
+    // 无状态码的网络失败 → status 0 → 不可达 → 回退 npmjs 前置
+    netStub.upgradeFetchImpl = () => {
+      throw new Error('plain network failure')
+    }
+    expect(await resolveRegistryOrder('darwin', 'arm64', undefined, '', 'auto')).toEqual(['npmjs', 'npmmirror'])
+  })
+})
+
+describe('release-sources fetch 管线（status 分流 / 限流归类 / 通道降级）', () => {
+  beforeEach(() => {
+    netStub.upgradeFetchImpl = null
+    netStub.proxyUrl = undefined
+  })
+
+  afterEach(() => {
+    netStub.upgradeFetchImpl = null
+    netStub.proxyUrl = undefined
+  })
+
+  it('fetchSourceRelease github 200：端点/headers/timeout 契约 + normalize 产物', async () => {
+    let capturedUrl = ''
+    let capturedOpts: UpgradeFetchOptions | undefined
+    netStub.upgradeFetchImpl = (url, opts) => {
+      capturedUrl = url
+      capturedOpts = opts
+      return { ...OK_RESULT, bodyText: JSON.stringify(githubRaw()) }
+    }
+    const release = await fetchSourceRelease('github')
+    expect(release?.tag_name).toBe('v0.14.0')
+    expect(capturedUrl).toBe('https://api.github.com/repos/zhushanwen321/tai-ji/releases/latest')
+    expect(capturedOpts?.headers).toMatchObject({ Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' })
+    expect(capturedOpts?.timeoutMs).toBe(10_000)
+  })
+
+  it('非 2xx（404）→ null；github 403 → rate-limited 可归类；gitcode 403 → null（不限流语义）', async () => {
+    netStub.upgradeFetchImpl = () => ({ ...OK_RESULT, ok: false, status: 404 })
+    expect(await fetchSourceRelease('github')).toBeNull()
+
+    netStub.upgradeFetchImpl = () => ({ ...OK_RESULT, ok: false, status: 403 })
+    const err = await fetchSourceRelease('github').then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(ReleaseFetchError)
+    expect(err).toMatchObject({ kind: 'rate-limited', source: 'github', httpStatus: 403 })
+
+    netStub.upgradeFetchImpl = () => ({ ...OK_RESULT, ok: false, status: 403 })
+    expect(await fetchSourceRelease('gitcode')).toBeNull()
+  })
+
+  it('curl 引擎 HTTP 状态形态：github 403 重建限流；其他状态 → null 收尾（不触发通道重试）', async () => {
+    netStub.upgradeFetchImpl = () => {
+      throw new CurlFetchError({ kind: 'http-error', exitCode: 22, httpStatusCode: 403 })
+    }
+    await expect(fetchSourceRelease('github')).rejects.toMatchObject({ kind: 'rate-limited', httpStatus: 403 })
+
+    netStub.upgradeFetchImpl = () => {
+      throw new CurlFetchError({ kind: 'http-error', exitCode: 22, httpStatusCode: 500 })
+    }
+    expect(await fetchSourceRelease('github')).toBeNull()
+  })
+
+  it('网络错误：无代理 → network 桶上抛；代理在场 → 降直连重试一次成功（第二次无代理 URL）', async () => {
+    netStub.upgradeFetchImpl = () => {
+      throw new Error('boom')
+    }
+    const err = await fetchSourceRelease('github').then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(ReleaseFetchError)
+    expect(err).toMatchObject({ kind: 'network', source: 'github' })
+
+    const proxyUrls: Array<string | undefined> = []
+    netStub.proxyUrl = 'http://proxy:1'
+    netStub.upgradeFetchImpl = (_url, opts) => {
+      proxyUrls.push(opts.proxyUrl)
+      if (proxyUrls.length === 1) throw new Error('proxy channel down')
+      return { ...OK_RESULT, bodyText: JSON.stringify(githubRaw()) }
+    }
+    const release = await fetchSourceRelease('github')
+    expect(release?.tag_name).toBe('v0.14.0')
+    expect(proxyUrls).toEqual(['http://proxy:1', undefined])
+  })
+
+  it('代理在场 + 限流（429）→ 可归类错误直通，不做通道重试', async () => {
+    let calls = 0
+    netStub.proxyUrl = 'http://proxy:1'
+    netStub.upgradeFetchImpl = () => {
+      calls += 1
+      return { ...OK_RESULT, ok: false, status: 429 }
+    }
+    await expect(fetchSourceRelease('github')).rejects.toMatchObject({ kind: 'rate-limited', httpStatus: 429 })
+    expect(calls).toBe(1)
+  })
+
+  it('非法 JSON → network 桶（与网络失败同桶语义）', async () => {
+    netStub.upgradeFetchImpl = () => ({ ...OK_RESULT, bodyText: '{ nope' })
+    await expect(fetchSourceRelease('github')).rejects.toMatchObject({ kind: 'network' })
+  })
+
+  it('fetchLatestRelease：stable → LatestReleaseInfo（digest 裸 64hex 亦收录）；prerelease → null', async () => {
+    netStub.upgradeFetchImpl = () => ({
+      ...OK_RESULT,
+      bodyText: JSON.stringify({
+        ...githubRaw(),
+        assets: [{ name: 'TaiJi-0.14.0-mac-arm64.dmg', browser_download_url: githubAssetUrl, digest: 'b'.repeat(64) }],
+      }),
+    })
+    const info = await fetchLatestRelease('github')
+    expect(info?.version).toBe('0.14.0')
+    expect(info?.source).toBe('github')
+    expect(info?.assets.macArm64Dmg?.sha256).toBe('b'.repeat(64))
+
+    netStub.upgradeFetchImpl = () => ({
+      ...OK_RESULT,
+      bodyText: JSON.stringify({ ...githubRaw(), prerelease: true }),
+    })
+    expect(await fetchLatestRelease('github')).toBeNull()
+  })
+
+  it('fetchReleaseByTag gitcode：by-tag 端点 encodeURIComponent + 页面链接拼接 + published_at 空', async () => {
+    let capturedUrl = ''
+    netStub.upgradeFetchImpl = (url) => {
+      capturedUrl = url
+      return { ...OK_RESULT, bodyText: JSON.stringify({ tag_name: 'v1 2', prerelease: false, attach_files: [] }) }
+    }
+    const info = await fetchReleaseByTag('gitcode', 'v1 2')
+    expect(capturedUrl).toBe('https://api.gitcode.com/api/v5/repos/qq_18433817/tai-ji/releases/tags/v1%202')
+    expect(info?.htmlUrl).toBe('https://gitcode.com/qq_18433817/tai-ji/releases/v1 2')
+    expect(info?.publishedAt).toBe('')
+    expect(info?.version).toBe('1 2')
   })
 })

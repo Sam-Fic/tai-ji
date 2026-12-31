@@ -1021,6 +1021,18 @@ describe('context_edit 贯通持久化重放链（方案 A reload 侧）', () =>
     expect(entryIds[2]).toBe('ce-1')
   })
 
+  it('liftHistoryToEntries：非对象历史条目 warn + 跳过（index 对齐 entryIds 水位，不炸整批）', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const entries = liftHistoryToEntries([42, null, 'str', ...baseEntries.slice(0, 2)], ['e0', 'e1', 'e2', 'e3', 'e4'])
+      // 非对象条目跳过后，合法条目照常 lift（entryIds 按原 index 对齐水位）
+      expect(entries.length).toBe(2)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('skipping non-object history item at index 0'))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
   it('liftHistoryToEntries：contextEdit 伪角色还原为专用 context_edit entry', () => {
     const { messages, entryIds } = mapSessionEntries(baseEntries)
     const entries = liftHistoryToEntries(messages, entryIds)

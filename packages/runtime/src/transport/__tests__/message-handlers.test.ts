@@ -14,7 +14,7 @@ import { ProviderMessageHandler } from '../provider-message-handler.js'
 import { SessionManagerHandler } from '../session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../session-manager-handler.js'
 import { deliverRespondTargets, settleClaimsOnDeath } from '../session-manager-handler.js'
-import { evictSendIdempotencyEntries, sendIdempotent } from '../session-manager-query-helpers.js'
+import { evictSendIdempotencyEntries, sendIdempotent, rethrowSessionManagerActionError } from '../session-manager-query-helpers.js'
 import { createSessionDeliveryRegistry, type SessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
 import type { DeliveryHandleV2 } from '@zhushanwen/session-delivery'
 import { createClaimLedger, type ClaimLedger, type SettleOutcome } from '../../services/session/notify-claims.js'
@@ -2907,5 +2907,65 @@ describe('config.refreshProviderModels handler', () => {
     expect(raw.reply).toHaveBeenCalledWith(REFRESH_WS, 'm-3', 'config.refreshProviderModels', failPayload)
     expect(raw.broadcastProviderList).not.toHaveBeenCalled()
     expect(sendSystemCommand).not.toHaveBeenCalled()
+  })
+})
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：Host Bridge session.* 机器入口的入口级拒绝与错误折锥
+// ======================================================================
+
+describe('SessionManagerHandler.invokeAction 入口级拒绝（MF-11 C1 机器 RPC）', () => {
+  function minimalHandler(): SessionManagerHandler {
+    return new SessionManagerHandler({
+      sessionService: {} as never,
+      delivery: {} as never,
+      sendExtensionUiResponse: vi.fn(),
+      notifySessionChanged: vi.fn(),
+      claims: createClaimLedger(),
+    } as unknown as SessionManagerHandlerOptions)
+  }
+
+  it('词表外 action → invalid_params 结构化拒绝（action 名随行）', async () => {
+    const handler = minimalHandler()
+    await expect(handler.invokeAction('not-an-action' as never, 's1', {}, 'req-1')).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringContaining("unknown session-manager action 'not-an-action'"),
+    })
+  })
+
+  it('watch action → unsupported_capability（watch 仅 marker select 通道应答）', async () => {
+    const handler = minimalHandler()
+    await expect(handler.invokeAction('watch', 's1', {}, 'req-2')).rejects.toMatchObject({
+      code: 'unsupported_capability',
+      message: expect.stringContaining('marker select channel'),
+    })
+  })
+})
+
+describe('rethrowSessionManagerActionError 错误折锥（MF-11 bridge 面透传）', () => {
+  it('普通 Error → 折为 invalid_params + 原文 message（MethodRouter 原样透传）', () => {
+    try {
+      rethrowSessionManagerActionError(new Error('boom in dispatch'))
+      expect.unreachable()
+    } catch (e) {
+      expect((e as { code?: string }).code).toBe('invalid_params')
+      expect((e as Error).message).toBe('boom in dispatch')
+    }
+  })
+
+  it('delivery_persist_failed 信封原样透传（不二次折叠）', () => {
+    const envelope = Object.assign(new Error('persist failed'), { code: 'delivery_persist_failed' })
+    expect(() => rethrowSessionManagerActionError(envelope)).toThrow(envelope)
+  })
+
+  it('内核 not-found 形态 → not_found 码 + re-list 指引（确定性条目 id 导向重列）', () => {
+    try {
+      rethrowSessionManagerActionError(new Error('target session not found'))
+      expect.unreachable()
+    } catch (e) {
+      const err = e as { code?: string; hint?: string }
+      expect(err.code).toBe('not_found')
+      expect(err.hint).toContain('re-list with list_sessions')
+    }
   })
 })

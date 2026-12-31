@@ -16,6 +16,7 @@
  * - error-log / update-settings / proxy-config 模块 mock（不落盘、不读真实数据目录）
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 const errorLogMocks = vi.hoisted(() => ({
@@ -50,6 +51,7 @@ vi.mock('../net/source-resolver.js', async (importOriginal) => {
 
 import { ReleaseChecker } from '../check/release-checker.js'
 import { checkUpdateStatus } from '../check/check-status.js'
+import { getLastProbeOutcome } from '../net/source-resolver.js'
 import type { UpdateSource } from '@taiji/shared'
 
 const GITHUB_LATEST_URL = 'https://api.github.com/repos/zhushanwen321/tai-ji/releases/latest'
@@ -290,5 +292,208 @@ describe('ReleaseChecker（runtime 迁移）', () => {
     const limited = await checkUpdateStatus(backoff, '0.10.0', { updateDir: nonexistentDir })
     expect(limited.latestRelease).toBeNull()
     expect(limited.rateLimited).toBe(true)
+  })
+
+  it('防御 b 前移适配层：draft/prerelease 源返回 null → no-release 未确认桶；非 v 前缀新版本 tag 正常胜出', async () => {
+    // runtime 侧 prerelease/draft 拦截在 fetchSourceRelease 内收尾（返回 null）——checker 只见到 null
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0', draft: true })))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    const checker = makeChecker()
+    expect(await checker.checkForLatestRelease('0.10.0')).toBeNull()
+    expect(fetchCalls.every((u) => !u.includes('manifest.json'))).toBe(true)
+
+    // 非 v 前缀严格 semver tag + 另一源 prerelease 拦截 → 无前缀版胜出
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: '0.12.1', draft: false })))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0-rc.1', prerelease: true })))
+    const info = await checker.checkForLatestRelease('0.10.0', { force: true })
+    expect(info?.version).toBe('0.12.1')
+  })
+
+  it('防御 c compare 抛错（currentVersion 非法）→ 视为无新版不崩', async () => {
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0' })))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0' })))
+    const checker = makeChecker()
+    await expect(checker.checkForLatestRelease('not-a-version')).resolves.toBeNull()
+  })
+
+  it('latest 端点 500 → 适配层返回 null → failed(no-release) 未确认桶：主源失败次源胜出登记 failover', async () => {
+    route(GITHUB_LATEST_URL, () => jsonResponse(500, { message: 'server error' }))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.11.0' })))
+    route(GITHUB_LATEST_URL.replace('/releases/latest', '/releases/tags/'), () => jsonResponse(404, {}))
+    const gitcodeManifest = 'https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.11.0/manifest.json'
+    route(gitcodeManifest, () => jsonResponse(200, MANIFEST_JSON))
+    const checker = makeChecker()
+    expect((await checker.checkForLatestRelease('0.10.0'))?.source).toBe('gitcode')
+    expect(errorLogMocks.logSourceFailover).toHaveBeenCalledWith(
+      expect.objectContaining({ segment: 'check', from: 'github', to: 'gitcode', errorCode: 'no-release' }),
+    )
+    // 次源胜出后全局正缓存写入：非 force 二次检查零联网
+    const after = fetchCalls.length
+    await checker.checkForLatestRelease('0.10.0')
+    expect(fetchCalls.length).toBe(after)
+  })
+
+  it('GitHub manifest 撞 403 → ReleaseRateLimitedError 重建 + 记该源退避；manifest 失败不阻塞 info 返回（digest 快路径语义）', async () => {
+    // manifest 直链与 assets 的 browser_download_url 同源（makeReleaseJson assets 未换版本段 → v0.11.0）
+    const manifestUrl = 'https://github.com/zhushanwen321/tai-ji/releases/download/v0.11.0/manifest.json'
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0' })))
+    route(GITHUB_LATEST_URL.replace('/releases/latest', '/releases/tags/'), () => jsonResponse(404, {}))
+    route(manifestUrl, () => jsonResponse(403, { message: 'rate limited' }))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    const checker = makeChecker()
+
+    const info = await checker.checkForLatestRelease('0.10.0')
+    // GitHub 路径：sha256 已有（digest）→ manifest 403 失败不阻塞，info 原样返回
+    expect(info?.version).toBe('0.12.0')
+    expect(info?.source).toBe('github')
+    // 仅 github 在退避窗口 → 任一源可用即不报限流
+    expect(checker.getRateLimitedUntil()).toBe(0)
+    // force 后 github 退避短路零请求（fetch 计数不增）
+    const after = fetchCalls.length
+    await checker.checkForLatestRelease('0.10.0', { force: true })
+    expect(countCalls(GITHUB_LATEST_URL)).toBe(1)
+    expect(fetchCalls.length).toBeGreaterThan(after)
+  })
+
+  it('GitCode 胜出但 assets 无 manifest.json 且 sha256 缺失 → manifest 填充失败计源失败，混合态不写负缓存', async () => {
+    const noManifestAssets = [{
+      name: 'TaiJi-0.12.0-mac-arm64.dmg',
+      browser_download_url: 'https://gitcode.com/x/TaiJi-0.12.0-mac-arm64.dmg',
+      size: 1000,
+    }]
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0', assets: noManifestAssets })))
+    const checker = makeChecker()
+    // github 确认无新版 + gitcode manifest 失败 → 混合态 null，负缓存不写（失败/未知不固化）
+    expect(await checker.checkForLatestRelease('0.10.0')).toBeNull()
+    const after = fetchCalls.length
+    await checker.checkForLatestRelease('0.10.0')
+    expect(fetchCalls.length).toBeGreaterThan(after)
+  })
+
+  it('GitCode manifest 成功 → sha256/size/compat 从 manifest 填充（API size 缺失时 manifest 是唯一 size 来源）', async () => {
+    const gitcodeAssets = [
+      { name: 'TaiJi-0.12.0-mac-arm64.dmg', browser_download_url: 'https://gitcode.com/x/dmg' },
+      { name: 'manifest.json', browser_download_url: 'https://gitcode.com/x/manifest.json' },
+    ]
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0', assets: gitcodeAssets })))
+    route('https://gitcode.com/x/manifest.json', () => jsonResponse(200, {
+      version: '0.12.0',
+      assets: { 'TaiJi-0.12.0-mac-arm64.dmg': { sha256: 'b'.repeat(64), size: 2048 } },
+      piVersion: '1.12.0',
+    }))
+    const checker = makeChecker()
+    const info = await checker.checkForLatestRelease('0.10.0')
+    expect(info?.source).toBe('gitcode')
+    expect(info?.assets.macArm64Dmg?.sha256).toBe('b'.repeat(64))
+    expect(info?.assets.macArm64Dmg?.size).toBe(2048)
+    // [产品问题登记] withPiAnchor 在 manifest 无 compat 键（release.yml jq 合并产物形态：
+    // 顶层只有 piVersion/piAssets/assets）时走 `typeof compat !== 'object'` 早退返回 undefined，
+    // 顶层 pi 锚点被丢弃——compat?.piVersion 恒 undefined，升级前预取 pi / pi-only 分流的
+    // 版本锚定失效。修复归属实现层（compat 缺失时构造 { piVersion, piAssets }），本文件按
+    // 现状断言防回归漂移。
+    expect(info?.compat?.piVersion).toBeUndefined()
+  })
+
+  it('manifest 网络失败 → 委托注入 proxy 在场时降级直连重试成功；直连也失败不抛（返回 null 由源归类）', async () => {
+    const manifestUrl = 'https://github.com/zhushanwen321/tai-ji/releases/download/v0.11.0/manifest.json'
+    // 用例 A：带代理首试抛错 → 直连重试成功
+    let callCount = 0
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0' })))
+    route(GITHUB_LATEST_URL.replace('/releases/latest', '/releases/tags/'), () => jsonResponse(404, {}))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    route(manifestUrl, () => {
+      callCount++
+      if (callCount === 1) throw new Error('proxy unreachable')
+      return jsonResponse(200, MANIFEST_JSON)
+    })
+    const checker = makeChecker()
+    const info = await checker.checkForLatestRelease('0.10.0', { proxyUrl: 'http://fixture-proxy:8080' })
+    expect(info?.version).toBe('0.12.0')
+    expect(callCount).toBe(2)
+
+    // 用例 B：直连重试也失败 → fetchManifest 静默 null（GitHub 不阻塞；sha256 保持 digest 值不被清）
+    route(manifestUrl, () => { throw new Error('network down') })
+    const checker2 = makeChecker()
+    const info2 = await checker2.checkForLatestRelease('0.10.0', { force: true, proxyUrl: 'http://fixture-proxy:8080' })
+    expect(info2?.version).toBe('0.12.0')
+    expect(info2?.assets.macArm64Dmg?.sha256).toBe('a'.repeat(64))
+  })
+
+  it('manifest 直连重试撞 GitHub 403 → 就地记退避不 rethrow（manifest direct 通道），退避窗内源短路', async () => {
+    const manifestUrl = 'https://github.com/zhushanwen321/tai-ji/releases/download/v0.11.0/manifest.json'
+    let manifestCalls = 0
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0' })))
+    route(GITHUB_LATEST_URL.replace('/releases/latest', '/releases/tags/'), () => jsonResponse(404, {}))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    route(manifestUrl, () => {
+      manifestCalls++
+      if (manifestCalls === 1) throw new Error('proxy unreachable')
+      return jsonResponse(403, { message: 'rate limited' })
+    })
+    const checker = makeChecker()
+    // digest 在场 → manifest 失败不阻塞 info 返回；退避已记（github 单源 → getRateLimitedUntil 0）
+    const info = await checker.checkForLatestRelease('0.10.0', { proxyUrl: 'http://fixture-proxy:8080' })
+    expect(info?.version).toBe('0.12.0')
+    expect(manifestCalls).toBe(2)
+    // force：github 已退避短路（latest 零请求）→ 只 fetch gitcode
+    const after = fetchCalls.length
+    await checker.checkForLatestRelease('0.10.0', { force: true })
+    expect(countCalls(GITHUB_LATEST_URL)).toBe(1)
+    expect(fetchCalls.length).toBeGreaterThan(after)
+  })
+
+  it('GitCode manifest 撞 403 → 按普通失败收尾不记限流退避（签名直链拒绝 ≠ 限流），混合态 null', async () => {
+    const gitcodeAssets = [
+      { name: 'TaiJi-0.12.0-mac-arm64.dmg', browser_download_url: 'https://gitcode.com/x/dmg' },
+      { name: 'manifest.json', browser_download_url: 'https://gitcode.com/x/manifest.json' },
+    ]
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.12.0', assets: gitcodeAssets })))
+    route('https://gitcode.com/x/manifest.json', () => jsonResponse(403, { message: 'forbidden' }))
+    const checker = makeChecker()
+    expect(await checker.checkForLatestRelease('0.10.0')).toBeNull()
+    // gitcode 403 不进退避窗口：无任何退避记录 → getRateLimitedUntil 0
+    expect(checker.getRateLimitedUntil()).toBe(0)
+    // 负缓存未写（混合态）→ 二次检查重新联网
+    const after = fetchCalls.length
+    await checker.checkForLatestRelease('0.10.0')
+    expect(fetchCalls.length).toBeGreaterThan(after)
+  })
+
+  it('source-selection 登记携带 auto 探测详情（getLastProbeOutcome 非 null 映射）；显式偏好路径 reason=explicit-preference', async () => {
+    vi.mocked(getLastProbeOutcome).mockReturnValueOnce({
+      results: { github: { reachable: true }, gitcode: { reachable: false } },
+      via: 'probe',
+      decidedAt: Date.now(),
+    })
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.11.0' })))
+    route(GITCODE_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.10.0' })))
+    route(GITHUB_LATEST_URL.replace('/releases/latest', '/releases/tags/'), () => jsonResponse(404, {}))
+    route('https://github.com/zhushanwen321/tai-ji/releases/download/v0.11.0/manifest.json', () => jsonResponse(200, MANIFEST_JSON))
+    const checker = makeChecker()
+    await checker.checkForLatestRelease('0.10.0')
+    expect(errorLogMocks.logSourceSelection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        order: [...fixedOrder],
+        winner: 'github',
+        probe: {
+          executed: true,
+          results: [
+            { source: 'github', reachable: true, basis: 'probe' },
+            { source: 'gitcode', reachable: false, basis: 'probe' },
+          ],
+        },
+      }),
+    )
+
+    settingsMock.updateSource = 'github'
+    const explicit = makeChecker()
+    route(GITHUB_LATEST_URL, () => jsonResponse(200, makeReleaseJson({ tag_name: 'v0.11.0' })))
+    await explicit.checkForLatestRelease('0.10.0', { force: true })
+    expect(errorLogMocks.logSourceSelection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ winner: 'github', probe: { executed: false, reason: 'explicit-preference' } }),
+    )
   })
 })

@@ -282,3 +282,37 @@ describe('case-r2-01: 创建期 origin 写侧 + 清终态保 origin（W6）', ()
     expect(readFileSync(badMetaPath, 'utf-8')).toBe(badRaw)
   })
 })
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：sidecar 形状容错（非对象 JSON 读侧按无旧值处理）
+// ======================================================================
+
+describe('session-file-utils sidecar 形状容错（非对象 JSON）', () => {
+  it('meta sidecar 为合法 JSON 但非对象（数字/数组/字符串）→ 读侧按空对象处理，不抛不回写', () => {
+    for (const raw of ['123', '[1,2]', '"str"']) {
+      const filePath = makeSessionFile({ parentSession: 's-legacy' })
+      writeFileSync(`${filePath}.meta.json`, raw)
+      const legacy: LegacyOriginFacts = { isSubagentSession: false, parentSession: 's-legacy' }
+      // readMetaSidecarObject 非对象 → {}：ensureSessionOrigin 走 legacy facts 推导 + backfill 计划
+      const result = ensureSessionOrigin(filePath, legacy)
+      expect(result.origin).toEqual({ kind: 'fork', sourceSessionId: 's-legacy' })
+      // 读侧按空对象处理：非对象 sidecar 等价「无 meta」→ fallback 推导 + origin codec 回填
+      expect(result.source).toBe('meta')
+      const meta = readMeta(filePath)
+      expect(meta.origin).toEqual({ version: 1, origin: { kind: 'fork', sourceSessionId: 's-legacy' } })
+    }
+  })
+
+  it('clearSessionOutcomeFields 对非对象 sidecar → 留痕跳过不整删（warn + 文件原样）', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const filePath = makeSessionFile({ parentSession: 's-legacy' })
+      writeFileSync(`${filePath}.meta.json`, '[]')
+      expect(() => clearSessionOutcomeFields(filePath)).not.toThrow()
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('meta sidecar is not an object'))
+      expect(readFileSync(`${filePath}.meta.json`, 'utf-8')).toBe('[]')
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-31T12:05:48.022Z",
+  "generatedAt": "2026-12-31T14:47:31.510Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -1739,8 +1739,31 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/update/__tests__/update-domain-bundle.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/stream-end-await.ts",
+        "packages/runtime/src/services/update/download/atomic-write-json.ts",
+        "packages/runtime/src/services/update/download/curl-download.ts",
+        "packages/runtime/src/services/update/download/download-asset.ts",
+        "packages/runtime/src/services/update/download/error-log.ts",
+        "packages/runtime/src/services/update/download/hash.ts",
+        "packages/runtime/src/services/update/download/proxy-config.ts",
+        "packages/runtime/src/services/update/download/upgrade-fetch.ts",
+        "packages/runtime/src/services/update/net/update-settings.ts",
+        "packages/runtime/src/services/update/pi/pi-runtime-cache.ts",
+        "packages/runtime/src/services/update/pi/read-regular-file.ts",
+        "packages/runtime/src/services/update/preloaded/preloaded-update.ts",
+        "packages/runtime/src/services/update/state/autocheck.ts",
+        "packages/runtime/src/services/update/state/disk-facts.ts",
+        "packages/runtime/src/utils/fs-utils.ts",
+        "packages/runtime/src/utils/stat-or-null.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/services/update/__tests__/update-settings.test.ts",
       "impl": [
+        "packages/runtime/src/services/update/download/error-log.ts",
         "packages/runtime/src/services/update/net/update-settings.ts"
       ]
     },
@@ -1749,6 +1772,14 @@
       "impl": [
         "packages/runtime/src/services/update/state/disk-facts.ts",
         "packages/runtime/src/services/update/state/update-state.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/update/pi/__tests__/pi-runtime-cache.test.ts",
+      "impl": [
+        "packages/runtime/src/services/update/pi/pi-prefetch.ts",
+        "packages/runtime/src/services/update/pi/pi-runtime-cache.ts",
+        "packages/runtime/src/services/update/pi/read-regular-file.ts"
       ]
     },
     {

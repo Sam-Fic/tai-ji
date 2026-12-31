@@ -286,6 +286,8 @@ function makeEnv(opts: {
   metas?: ScannedSessionMeta[]
   active?: boolean
   sessionRecord?: IManagedSessionView
+  /** Host Bridge 直发桩（system_prompt.get_current 桥接通道；注入后现取链走 bridge 优先） */
+  callPiBridge?: IProcessManager['callPiBridge']
 } = {}) {
   const client = {
     getEntries: vi.fn(async () => loadRecorded('get-entries-1-mixed-kinds')),
@@ -293,6 +295,7 @@ function makeEnv(opts: {
   }
   const pm = {
     getClient: vi.fn(() => (opts.active === false ? undefined : (client as unknown as IPiEngine))),
+    ...(opts.callPiBridge ? { callPiBridge: opts.callPiBridge } : {}),
   } as unknown as IProcessManager
   const bus = new MessageBus()
   const publishSpy = vi.spyOn(bus, 'publish')
@@ -739,6 +742,69 @@ describe('fetchCurrentSystemPrompt 编排（常驻扩展现取通道）', () => 
 })
 
 // ── onSessionDisposed（销毁清理）──
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：fetchCurrentSystemPrompt 的 Host Bridge 直发通道
+// （MF-7：bridge 命中免命令往返；bridge 失败降级 legacy 命令链）
+// ======================================================================
+
+describe('fetchCurrentSystemPrompt Host Bridge 直发（system_prompt.get_current）', () => {
+  const SID = 'sid-fetch-prompt'
+
+  it('bridge ok:true → 现取应答直取桥接值（fullText/charCount 收窄），零命令往返零 getEntries', async () => {
+    const { traceSync, client, pm } = makeEnv({
+      active: true,
+      callPiBridge: vi.fn(async () => ({ ok: true as const, value: { fullText: 'BRIDGE-PROMPT', charCount: 13 } })),
+    })
+    const bridgeSpy = pm.callPiBridge as ReturnType<typeof vi.fn>
+    const result = await traceSync.fetchCurrentSystemPrompt(SID)
+    expect(bridgeSpy).toHaveBeenCalledWith(SID, 'system_prompt.get_current', {})
+    expect(result).toMatchObject({ sessionId: SID, fullText: 'BRIDGE-PROMPT', charCount: 13 })
+    // bridge 命中：命令链（prompt）与基线拉取（getEntries）都不触发
+    expect(client.prompt).not.toHaveBeenCalled()
+    expect(client.getEntries).not.toHaveBeenCalled()
+  })
+
+  it('bridge value 形状不符（fullText 非字符串）→ 回退 legacy 命令链（不虚构桥接值）', async () => {
+    const { traceSync, client, pm } = makeEnv({
+      active: true,
+      callPiBridge: vi.fn(async () => ({ ok: true as const, value: { fullText: 42 } })),
+    })
+    const bridgeSpy = pm.callPiBridge as ReturnType<typeof vi.fn>
+    // legacy 链走通：全量建基线 → since 增量命中现取 entry（与命令链生产形态一致）
+    ;(client.getEntries as ReturnType<typeof vi.fn>).mockImplementation(async (since?: string) => {
+      if (since === undefined) {
+        return { data: { entries: [{ type: 'message', id: 'e0', message: { role: 'user', content: 'q' } }], leafId: 'leaf0' } }
+      }
+      return { data: { entries: [{ type: 'custom', id: 'csp1', customType: 'taiji:current-system-prompt', data: { fullText: 'LEGACY-PROMPT', charCount: 12, fetchedAt: '2026-08-20T10:00:00.000Z' } }], leafId: 'leaf1' } }
+    })
+    const result = await traceSync.fetchCurrentSystemPrompt(SID)
+    expect(bridgeSpy).toHaveBeenCalledTimes(1)
+    // legacy 链可观察事实：现取命令已发出，结果来自命令链的现取 entry（非桥接值）
+    expect(client.prompt).toHaveBeenCalledWith('/__taiji_get_system_prompt__')
+    expect(result).toMatchObject({ sessionId: SID, fullText: 'LEGACY-PROMPT', charCount: 12 })
+  })
+
+  it('bridge 抛错（端口在但通道失败）→ callBridgeSystemPrompt 吞错降级 legacy（不向调用方上抛）', async () => {
+    const { traceSync, client, pm } = makeEnv({
+      active: true,
+      callPiBridge: vi.fn(async () => {
+        throw new Error('bridge socket gone')
+      }),
+    })
+    const bridgeSpy = pm.callPiBridge as ReturnType<typeof vi.fn>
+    ;(client.getEntries as ReturnType<typeof vi.fn>).mockImplementation(async (since?: string) => {
+      if (since === undefined) {
+        return { data: { entries: [{ type: 'message', id: 'e0', message: { role: 'user', content: 'q' } }], leafId: 'leaf0' } }
+      }
+      return { data: { entries: [{ type: 'custom', id: 'csp1', customType: 'taiji:current-system-prompt', data: { fullText: 'AFTER-BRIDGE-FAIL', charCount: 17, fetchedAt: '2026-08-20T10:00:00.000Z' } }], leafId: 'leaf1' } }
+    })
+    const result = await traceSync.fetchCurrentSystemPrompt(SID)
+    expect(bridgeSpy).toHaveBeenCalledTimes(1)
+    expect(client.prompt).toHaveBeenCalledWith('/__taiji_get_system_prompt__')
+    expect(result).toMatchObject({ sessionId: SID, fullText: 'AFTER-BRIDGE-FAIL' })
+  })
+})
 
 describe('onSessionDisposed（Facade removeSessionEntry 第 12 步直调）', () => {
   it('清基线与串行链：dispose 后 sync no-op（不发 RPC）', async () => {

@@ -207,3 +207,48 @@ function registerTransportDialogs(router: MethodRouter, server: RuntimeServer, s
     })
   }
 }
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：ExtensionTimeoutManager 摘除边沿多播
+// （退订生命周期 + listener 异常隔离）
+// ======================================================================
+
+describe('ExtensionTimeoutManager.onSettled 摘除边沿多播', () => {
+  it('退订闭包摘除 listener；集合清空后键摘除（再次触发零通知）', () => {
+    const mgr = new ExtensionTimeoutManager()
+    const events: string[] = []
+    const off = mgr.onSettled('s1', () => events.push('first'))
+    mgr.registerRequest('s1', 'r1', 'select', {}, () => {})
+    mgr.removeRequest('r1')
+    expect(events).toEqual(['first'])
+
+    // 退订后触发零通知（退订生效，集合清空键摘除）
+    off()
+    mgr.registerRequest('s1', 'r2', 'select', {}, () => {})
+    mgr.removeRequest('r2')
+    expect(events).toEqual(['first'])
+
+    // 重订阅后退订：触发零通知
+    const off2 = mgr.onSettled('s1', () => events.push('second'))
+    off2()
+    mgr.registerRequest('s1', 'r3', 'select', {}, () => {})
+    mgr.removeRequest('r3')
+    expect(events).toEqual(['first'])
+  })
+
+  it('listener 抛错不影响其他订阅者与摘除主链（异常隔离，warn 留痕）', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const mgr = new ExtensionTimeoutManager()
+      const events: string[] = []
+      mgr.onSettled('s1', () => { throw new Error('listener boom') })
+      mgr.onSettled('s1', () => events.push('healthy'))
+      mgr.registerRequest('s1', 'r1', 'select', {}, () => {})
+      expect(mgr.removeRequest('r1')).toBeDefined()
+      expect(events).toEqual(['healthy'])
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('settled listener failed'), 's1', expect.any(Error))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

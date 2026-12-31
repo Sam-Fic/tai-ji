@@ -327,7 +327,6 @@
       "src/services/session/__tests__/session-model-virtual.test.ts",
       "src/services/session/__tests__/session-tree.test.ts",
       "src/services/session/subagent-stream/__tests__/subagent-tee-units.test.ts",
-      "src/services/update/__tests__/update-domain-bundle.test.ts",
       "src/services/workflow-next/__tests__/workflow-next.test.ts",
       "src/transport/__tests__/bridge-dialog-fullchain.test.ts",
       "src/transport/__tests__/canvas-bridge-invoke.test.ts",

@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createNdjsonDecoder,
   decodeBridgeFrame,
@@ -207,6 +207,204 @@ describe('HostBridgeServer (real UDS)', () => {
     expect(call2.type).toBe('call')
     c.close()
     await expect(pending).rejects.toMatchObject({ code: 'transport_closed', outcome: 'unknown' })
+  })
+
+  it('exposes runtimeEpoch / endpointAddress getters mirroring registry and listen address', () => {
+    expect(server.runtimeEpoch).toBe(registry.runtimeEpoch)
+    expect(server.endpointAddress).toBe(address)
+  })
+
+  it('listen() cleans a dead endpoint residue and refuses a live listener', async () => {
+    // beforeEach 已 listen（活 socket 占住地址）：先 close 移除，再落一个无监听者的死残留文件
+    await server.close()
+    fs.writeFileSync(address, 'stale-residue')
+    await server.listen()
+    expect(fs.existsSync(address)).toBe(true)
+    const main = registry.registerMain('p-residue', () => 's1')
+    const c = await hello('p-residue', main.ticket)
+    await expect(c.next()).resolves.toMatchObject({ type: 'hello_ok' })
+    await server.close()
+
+    // 活监听者：另一个真实 listener 占住同地址 → probe 通 → listen() fail-fast 拒绝
+    const live = net.createServer(() => {})
+    await new Promise<void>((resolve) => live.listen(address, () => resolve()))
+    try {
+      await expect(server.listen()).rejects.toThrow(/already has a live listener/)
+    } finally {
+      await new Promise<void>((resolve) => live.close(() => resolve()))
+    }
+  })
+
+  it('close() removes the unix socket file (endpoint residue cleanup)', async () => {
+    const main = registry.registerMain('p-close', () => 's1')
+    const c = await hello('p-close', main.ticket)
+    await c.next()
+    expect(fs.existsSync(address)).toBe(true)
+    await server.close()
+    expect(fs.existsSync(address)).toBe(false)
+  })
+
+  it('queues frames arriving before hello and dispatches them after authentication', async () => {
+    const main = registry.registerMain('p-early', () => 's1')
+    router.register('echo.early', { handle: async (params) => ({ echo: params }) })
+    const c = await connectRaw(address)
+    clients.push(c)
+    // hello 之前先发 call 帧：未认证帧暂存，认证后按序消费
+    c.send({ v: 1, type: 'call', id: 'early-1', method: 'echo.early', params: { n: 1 } })
+    c.send({ v: 1, type: 'hello', connectionId: 'conn-early', runtimeEpoch: registry.runtimeEpoch, processInstanceId: 'p-early', ticket: main.ticket })
+    const helloOk = await c.next()
+    expect(helloOk.type).toBe('hello_ok')
+    const result = await c.next()
+    expect(result).toMatchObject({ type: 'result', id: 'early-1', ok: true, value: { echo: { n: 1 } } })
+  })
+
+  it('drops hello frames with a mismatched protocol version at the decoder (connection stays open, no negotiation)', async () => {
+    const c = await connectRaw(address)
+    clients.push(c)
+    // decodeBridgeFrame 在协议层强制 v === HOST_BRIDGE_PROTOCOL_VERSION：版本不匹配帧
+    // 解码即丢弃，server 侧版本不匹配分支被上游守卫（server.handleHello 的同款检查为纵深防御）
+    c.send({ v: 999, type: 'hello', connectionId: 'conn-badv', runtimeEpoch: registry.runtimeEpoch, processInstanceId: 'p-badv', ticket: 't' })
+    await Promise.resolve()
+    expect(c.frames).toHaveLength(0)
+    // 连接未被误杀（后续合法 hello 仍可认证）
+    const main = registry.registerMain('p-badv-retry', () => 's1')
+    c.send({ v: 1, type: 'hello', connectionId: 'conn-retry', runtimeEpoch: registry.runtimeEpoch, processInstanceId: 'p-badv-retry', ticket: main.ticket })
+    await expect(c.next()).resolves.toMatchObject({ type: 'hello_ok' })
+  })
+
+  it('rejects runtime→pi call with the pi-side error code and outcome=answered', async () => {
+    const main = registry.registerMain('p-err', () => 's1')
+    const c = await hello('p-err', main.ticket)
+    await c.next()
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 's1', generation: 1 } })
+    const pending = server.callPi('p-err', 'models.refresh', {})
+    const call = await c.next()
+    expect(call.type).toBe('call')
+    c.send({ v: 1, type: 'result', id: (call as { id: string }).id, ok: false, error: { code: 'engine_not_ready', message: 'warming up' } })
+    await expect(pending).rejects.toMatchObject({ code: 'engine_not_ready', outcome: 'answered' })
+  })
+
+  it('delivers pi cancel frames to inbound handler signals and pendingToPi aborts', async () => {
+    const main = registry.registerMain('p-cancel', () => 's1')
+    const aborts: string[] = []
+    router.register('slow.op', {
+      handle: async (_params, ctx) =>
+        new Promise((resolve) => {
+          ctx.signal.addEventListener('abort', () => aborts.push('inbound'), { once: true })
+          ctx.signal.addEventListener('abort', () => resolve({ cancelled: true }), { once: true })
+        }),
+    })
+    const c = await hello('p-cancel', main.ticket)
+    await c.next()
+    // ① pi→runtime 入站 call 被 pi cancel 帧中止：handler signal 收到 abort
+    c.send({ v: 1, type: 'call', id: 'in-1', method: 'slow.op', params: {} })
+    await Promise.resolve()
+    c.send({ v: 1, type: 'cancel', id: 'in-1', reason: 'caller gave up' })
+    const settled = await c.next()
+    expect(settled).toMatchObject({ type: 'result', id: 'in-1', ok: true, value: { cancelled: true } })
+    expect(aborts).toContain('inbound')
+
+    // ② runtime→pi call 被 runtime 侧 signal abort：向 pi 发 cancel 帧 + pending reject
+    //（断言句柄先于 abort 挂上，避免 rejection 在消费前落进 unhandledRejection）
+    const ac = new AbortController()
+    const pending = server.callPi('p-cancel', 'long.fetch', {}, { signal: ac.signal, waitReady: false })
+    const abortAssertion = expect(pending).rejects.toMatchObject({ code: 'cancelled', outcome: 'unknown' })
+    const call = await c.next()
+    expect(call).toMatchObject({ type: 'call', method: 'long.fetch' })
+    ac.abort()
+    const cancelFrame = await c.next()
+    expect(cancelFrame).toMatchObject({ type: 'cancel', id: (call as { id: string }).id })
+    await abortAssertion
+  })
+
+  it('ignores non-call frames from an authenticated connection without breaking the session', async () => {
+    const main = registry.registerMain('p-noise', () => 's1')
+    router.register('echo.noise', { handle: async () => ({ fine: true }) })
+    const c = await hello('p-noise', main.ticket)
+    await c.next()
+    // runtime 不会入站 hello_ok（协议外形态）；未知帧类型走 default 分支静默忽略，连接仍可用
+    c.send({ v: 1, type: 'hello_ok', connectionId: 'noise', features: [] })
+    c.send({ v: 1, type: 'call', id: 'n-1', method: 'echo.noise', params: {} })
+    expect(await c.next()).toMatchObject({ type: 'result', id: 'n-1', ok: true })
+  })
+
+  it('handlers_ready with a foreign sessionId is rejected and readiness stays pending', async () => {
+    const main = registry.registerMain('p-mismatch', () => 's1')
+    const c = await hello('p-mismatch', main.ticket)
+    await c.next()
+    const pending = server.callPi('p-mismatch', 'models.refresh', {})
+    // sessionId 与连接当前会话身份不一致 → 拒绝置 ready（call 帧不下发）
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 'other-session', generation: 1 } })
+    await Promise.resolve()
+    expect(c.frames).toHaveLength(0)
+    const state = await Promise.race([pending.then(() => 'settled'), Promise.resolve('pending')])
+    expect(state).toBe('pending')
+    // 同一会话身份的正常代际放行（拒绝不污染后续 ready）
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 's1', generation: 2 } })
+    const call = await c.next()
+    if (call.type === 'call') c.send({ v: 1, type: 'result', id: call.id, ok: true, value: {} })
+    await expect(pending).resolves.toEqual({})
+  })
+
+  it('socket close aborts in-flight inbound handler signals (transport_closed settlement)', async () => {
+    const main = registry.registerMain('p-drop', () => 's1')
+    let observed: string | undefined
+    router.register('slow.drop', {
+      handle: async (_params, ctx) =>
+        new Promise((resolve) => {
+          ctx.signal.addEventListener('abort', () => {
+            observed = (ctx.signal.reason as Error | undefined)?.message
+            resolve({ aborted: true })
+          }, { once: true })
+        }),
+    })
+    const c = await hello('p-drop', main.ticket)
+    await c.next()
+    c.send({ v: 1, type: 'call', id: 'drop-1', method: 'slow.drop', params: {} })
+    await Promise.resolve()
+    expect(observed).toBeUndefined()
+    c.close()
+    await vi.waitFor(() => expect(observed).toContain('transport_closed'), { interval: 1 })
+  })
+
+  it('waitForHandlersReady / callPi fail fast with not_connected when no bridge connection exists', async () => {
+    await expect(server.waitForHandlersReady('ghost')).rejects.toMatchObject({ code: 'not_connected', outcome: 'not_sent' })
+    await expect(server.callPi('ghost', 'models.refresh', {})).rejects.toMatchObject({ code: 'not_connected', outcome: 'not_sent' })
+  })
+
+  it('callPi rejects before send when the caller signal is already aborted', async () => {
+    const main = registry.registerMain('p-preabort', () => 's1')
+    const c = await hello('p-preabort', main.ticket)
+    await c.next()
+    c.send({ v: 1, type: 'event', stream: 'host.lifecycle', payload: { type: 'handlers_ready', sessionId: 's1', generation: 1 } })
+    const ac = new AbortController()
+    ac.abort()
+    await expect(server.callPi('p-preabort', 'models.refresh', {}, { signal: ac.signal })).rejects.toMatchObject({
+      code: 'cancelled',
+      outcome: 'not_sent',
+    })
+    expect(c.frames).toHaveLength(0)
+  })
+
+  it('backpressured writes resume from the drain event without frame loss', async () => {
+    const main = registry.registerMain('p-drain', () => 's1')
+    const big = 'x'.repeat(8 * 1024 * 1024)
+    let calls = 0
+    router.register('big.payload', {
+      handle: async () => ({ n: ++calls, payload: calls === 1 ? big : 'small' }),
+    })
+    const c = await hello('p-drain', main.ticket)
+    await c.next()
+    // 首帧 8MB 打满内核写缓冲（write 返回 false → 队列挂 drain），次帧在 drain 后续传
+    c.send({ v: 1, type: 'call', id: 'big-1', method: 'big.payload', params: {} })
+    c.send({ v: 1, type: 'call', id: 'small-1', method: 'big.payload', params: {} })
+    const r1 = await c.next()
+    expect(r1).toMatchObject({ id: 'big-1', ok: true })
+    if (r1.type === 'result' && r1.ok) {
+      expect((r1.value as { payload: string }).payload).toBe(big)
+    }
+    const r2 = await c.next()
+    expect(r2).toMatchObject({ id: 'small-1', ok: true, value: { n: 2, payload: 'small' } })
   })
 
   it('replaces old connection for same principal and revokes subtree on process exit', async () => {

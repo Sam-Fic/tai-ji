@@ -180,6 +180,60 @@ describe('registerTransportHostBridgeMethods（interactive dialog）', () => {
 })
 
 describe('registerTransportHostBridgeMethods（dialogQueue 串行 + 互斥）', () => {
+  it('dialogQueue 路径的任务携带 onCurrentCancelled 钩子；触发时委托 deps.cancelBridgeDialog(requestId)', async () => {
+    const router = new MethodRouter()
+    const { HostDialogQueue } = await import('../../../services/host-dialog-queue')
+    const cancelBridgeDialog = vi.fn()
+    let capturedTask: { onCurrentCancelled?: () => void; requestId: string } | undefined
+    const queue = new HostDialogQueue()
+    const origEnqueue = queue.enqueue.bind(queue)
+    queue.enqueue = (task) => {
+      capturedTask = task
+      return origEnqueue({ ...task, present: () => new Promise(() => {}) })
+    }
+    registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      {
+        dialogQueue: queue,
+        registerBridgeDialog: () => {},
+        cancelBridgeDialog,
+      },
+    )
+    const dispatchPromise = router.dispatch('ui.select', { title: 'a' }, ctx())
+    await Promise.resolve()
+    // 任务入队且携带取消联动钩子（current 被取消时由队列回调）
+    expect(capturedTask).toBeDefined()
+    expect(typeof capturedTask?.onCurrentCancelled).toBe('function')
+    capturedTask?.onCurrentCancelled?.()
+    expect(cancelBridgeDialog).toHaveBeenCalledTimes(1)
+    expect(cancelBridgeDialog).toHaveBeenCalledWith(capturedTask?.requestId)
+    // 收尾：走挂起单表登记的 respond 通道结算（入队替换了 present，直接终结队列项）
+    queue.cancelItem(capturedTask?.requestId ?? '', 'cleanup')
+    await expect(dispatchPromise).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  })
+
+  it('整批反登记闭包逐方法注销（offs 逐一执行）', async () => {
+    const router = new MethodRouter()
+    const disposer = registerTransportHostBridgeMethods(
+      (method, registration) => router.register(method, registration),
+      {
+        artifactFeatureHandler: { invokeAction: async () => ({}) } as unknown as ArtifactFeatureMessageHandler,
+        canvasHandler: { invokeCanvasCall: async () => ({}) } as unknown as CanvasMessageHandler,
+        sessionManagerHandler: { invokeAction: async () => ({}) } as unknown as SessionManagerHandler,
+        registerBridgeDialog: () => {},
+        dialogQueue: undefined,
+        cancelBridgeDialog: () => {},
+      },
+    )
+    const registered = router.registeredMethods()
+    expect(registered.length).toBeGreaterThan(0)
+    disposer()
+    for (const method of registered) {
+      expect(router.has(method)).toBe(false)
+    }
+    expect(router.registeredMethods()).toEqual([])
+  })
+
   it('serializes two calls on the same root through the queue (second registers only after first settles)', async () => {
     const router = new MethodRouter()
     const { HostDialogQueue } = await import('../../../services/host-dialog-queue')

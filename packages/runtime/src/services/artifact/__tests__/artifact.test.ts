@@ -34,6 +34,8 @@ import {
   parseArtifactRequest,
 } from '../../../infra/artifact-http.js'
 import { ArtifactMessageHandler, type ArtifactHandlerContext } from '../../../transport/artifact-message-handler.js'
+import { buildPublishInput } from '../publish-input.js'
+import type { ArtifactManifest } from '@zhushanwen/extension-protocol'
 
 // 来源节 test/artifact-http.test.ts：bridge 注入失败分支的开关（默认 false 透传实际实现）
 const bridgeMockState = vi.hoisted(() => ({ throwInject: false }))
@@ -2027,5 +2029,180 @@ describe('ArtifactFeatureMessageHandler.invokeAction（bridge 方法共用入口
     const handler = new ArtifactFeatureMessageHandler(base.ctx)
     await expect(handler.invokeAction(SID_FM, 'comments_list', {})).resolves.toEqual({ threads: [] })
     expect(listSpy).toHaveBeenCalledWith(SID_FM, undefined)
+  })
+})
+
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：buildPublishInput 校验失败腿全词表 /
+// ArtifactRepository 发布失败腿 / supportingFiles 校验 / 符号链接写穿拒绝
+// ======================================================================
+
+describe('buildPublishInput 校验失败腿（纯装配契约）', () => {
+  const base = { namespace: 'plan' as const, fileName: 'draft.md', kind: 'markdown' }
+
+  it('namespace 词表外 → invalid_params（取值指引随行）', () => {
+    const r = buildPublishInput({ ...base, namespace: 'mystery' as never })
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      expect(r.error.code).toBe('invalid_params')
+      expect(r.error.message).toContain('publish namespace 非法')
+      expect(r.error.recover).toContain('plan / canvas')
+    }
+  })
+
+  it('fileName 带路径分隔 / 绝对路径 → entry_out_of_scope（单段文件名约束）', () => {
+    for (const bad of ['a/b.md', '/abs.md', '../up.md', '']) {
+      const r = buildPublishInput({ ...base, fileName: bad })
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.error.code).toBe('entry_out_of_scope')
+    }
+  })
+
+  it('subDir 非法（.. 段 / 绝对路径 / 反斜杠）→ entry_out_of_scope', () => {
+    for (const bad of ['..', '/abs', 'a\\b', 'seg/..']) {
+      const r = buildPublishInput({ ...base, subDir: bad })
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.error.code).toBe('entry_out_of_scope')
+    }
+  })
+
+  it('manifest kind / format / target 词表闭集校验（逐键 manifest_invalid）', () => {
+    const kind = buildPublishInput({ ...base, kind: 'spreadsheet' })
+    expect(kind.ok).toBe(false)
+    if (!kind.ok) expect(kind.error.code).toBe('manifest_invalid')
+    const format = buildPublishInput({ ...base, format: 'binary' })
+    expect(format.ok).toBe(false)
+    if (!format.ok) expect(format.error.code).toBe('manifest_invalid')
+    const target = buildPublishInput({ ...base, target: 'nowhere' })
+    expect(target.ok).toBe(false)
+    if (!target.ok) expect(target.error.code).toBe('manifest_invalid')
+  })
+
+  it('supportingFiles 逐项范围校验：越界项整批拒绝；合法项归一进 manifest', () => {
+    const bad = buildPublishInput({ ...base, supportingFiles: ['ok.txt', '/escape.png'] })
+    expect(bad.ok).toBe(false)
+    if (!bad.ok) expect(bad.error.code).toBe('supporting_file_out_of_scope')
+    const good = buildPublishInput({ ...base, supportingFiles: ['assets/a.css', 'b.json'] })
+    expect(good.ok).toBe(true)
+    if (good.ok) expect(good.manifest.supportingFiles).toEqual(['assets/a.css', 'b.json'])
+  })
+})
+
+describe('ArtifactRepository.publishArtifact 失败腿（发布唯一写口的结构化拒绝面）', () => {
+  const manifest = (entry: string): ArtifactManifest => ({
+    schemaVersion: 1,
+    kind: 'markdown',
+    entry,
+    origin: { kind: 'plan', refId: 's' },
+  })
+
+  function repoWith(stub: Partial<Record<'persistEntryContent' | 'persistManifest' | 'reconcile' | 'refOf', unknown>>): ArtifactRepository {
+    return new ArtifactRepository({
+      persistEntryContent: stub.persistEntryContent ?? (async () => {}),
+      persistManifest: stub.persistManifest ?? (async () => ({ sessionId: SID_FP, providerId: 'file', artifactId: `x`, kind: 'markdown', revision: 'r1' })),
+      reconcile: stub.reconcile ?? (async () => ({ status: 'complete', changes: [] })),
+      refOf: stub.refOf ?? (async () => ({ sessionId: SID_FP, providerId: 'file', artifactId: 'x', kind: 'markdown', revision: 'r1' })),
+    } as never)
+  }
+
+  it('entry 路径非法 → entry_out_of_scope（树内相对 POSIX 路径约束）', async () => {
+    const repo = repoWith({})
+    const r = await repo.publishArtifact({ sessionId: SID_FP, entry: '../escape.md', content: 'x', manifest: manifest('../escape.md') })
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      expect(r.error.code).toBe('entry_out_of_scope')
+      expect(r.error.recover).toContain('无 ..')
+    }
+  })
+
+  it('manifest.entry 与发布 entry 不一致 → manifest_invalid（发布时二者必须相等）', async () => {
+    const repo = repoWith({})
+    const r = await repo.publishArtifact({ sessionId: SID_FP, entry: 'plan/draft.md', content: 'x', manifest: manifest('plan/other.md') })
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.error.code).toBe('manifest_invalid')
+  })
+
+  it('内容写盘抛错 → artifact_store_unwritable（写权限恢复指引）', async () => {
+    const repo = repoWith({ persistEntryContent: async () => { throw new Error('EACCES') } })
+    const r = await repo.publishArtifact({ sessionId: SID_FP, entry: 'plan/draft.md', content: 'x', manifest: manifest('plan/draft.md') })
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      expect(r.error.code).toBe('artifact_store_unwritable')
+      expect(r.error.message).toContain('EACCES')
+    }
+  })
+
+  it('manifest 写盘抛错 / 未产出清单项 → artifact_store_unwritable 两腿', async () => {
+    const thrower = repoWith({ persistManifest: async () => { throw new Error('disk full') } })
+    const r1 = await thrower.publishArtifact({ sessionId: SID_FP, entry: 'plan/draft.md', content: 'x', manifest: manifest('plan/draft.md') })
+    expect(r1.ok).toBe(false)
+    if (!r1.ok) expect(r1.error.message).toContain('disk full')
+    const nuller = repoWith({ persistManifest: async () => null })
+    const r2 = await nuller.publishArtifact({ sessionId: SID_FP, entry: 'plan/draft.md', content: 'x', manifest: manifest('plan/draft.md') })
+    expect(r2.ok).toBe(false)
+    if (!r2.ok) expect(r2.error.message).toContain('未产出清单项')
+  })
+
+  it('reconcile error / 读回 refOf 空 → 结构化失败（发布后读回为空不冒充成功）', async () => {
+    const scanFail = repoWith({ reconcile: async () => ({ status: 'error', error: { code: 'artifact_scan_failed', message: 'walk failed', recover: 'retry' } }) })
+    const r1 = await scanFail.publishArtifact({ sessionId: SID_FP, entry: 'plan/draft.md', content: 'x', manifest: manifest('plan/draft.md') })
+    expect(r1.ok).toBe(false)
+    if (!r1.ok) expect(r1.error.code).toBe('artifact_scan_failed')
+    const ghost = repoWith({ refOf: async () => null })
+    const r2 = await ghost.publishArtifact({ sessionId: SID_FP, entry: 'plan/draft.md', content: 'x', manifest: manifest('plan/draft.md') })
+    expect(r2.ok).toBe(false)
+    if (!r2.ok) expect(r2.error.message).toContain('发布后读回产物清单项为空')
+  })
+})
+
+describe('ArtifactFeatureMessageHandler publish supportingFiles 校验（bridge 面归一）', () => {
+  /** makePublishCtx 同款 harness（makeCtx 为顶层 helper，本描述块独立装配） */
+  function makeSupportingCtx() {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA_FP, fs })
+    const registry = new ArtifactProviderRegistry()
+    registry.registerProvider(provider)
+    const base = makeCtx()
+    const ctx: ArtifactFeatureHandlerContext = { ...base.ctx, providerRegistry: registry, fileProvider: provider, artifactRepository: new ArtifactRepository(provider) }
+    const handler = new ArtifactFeatureMessageHandler(ctx)
+    const publish = async (params: Record<string, unknown>) => {
+      await handler.handleMarker('req-pub', SID_FP, 'publish', params)
+      return base.markerResponses.at(-1)?.data as
+        | { ok?: boolean; error?: { code: string }; manifest?: Record<string, unknown>; ref?: { artifactId: string } }
+        | undefined
+    }
+    return { fs, publish }
+  }
+
+  it('supportingFiles 越界项 → supporting_file_out_of_scope 整批拒绝；合法项随 manifest 落盘', async () => {
+    const { publish, fs } = makeSupportingCtx()
+    const bad = await publish({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'x', kind: 'markdown', supportingFiles: ['/abs.png'] })
+    expect(bad?.error?.code).toBe('supporting_file_out_of_scope')
+    const good = await publish({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'x', kind: 'markdown', supportingFiles: ['assets/a.css'] })
+    // publish 成功应答 = { ref, manifest }（无 ok 信封字段）
+    expect((good?.manifest as { supportingFiles?: string[] } | undefined)?.supportingFiles).toEqual(['assets/a.css'])
+    expect(good?.ref?.artifactId).toBe(`${SID_FP}/plan/s/x.md`)
+    expect(fs.files.size).toBeGreaterThan(0)
+  })
+})
+
+describe('FileArtifactProvider.persistEntryContent 写穿防护（真实 fs）', () => {
+  it('路径段含符号链接 → 拒绝写穿（错误文案指向 entry）；非 ENOENT 探测错误原样上抛', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'taiji-artifact-symlink-'))
+    try {
+      const provider = new FileArtifactProvider({ dataDir: tmp })
+      const root = getSessionArtifactsDir(SID_FP, tmp)
+      mkdirSync(join(root, 'plan'), { recursive: true })
+      // 段符号链接：plan/link → 树外目录
+      symlinkSync(tmpdir(), join(root, 'plan', 'link'))
+      await expect(provider.persistEntryContent(SID_FP, 'plan/link/escape.md', 'x'))
+        .rejects.toThrow(/符号链接（拒绝写穿）/)
+      // 非 ENOENT 探测错误（段是文件 → ENOTDIR）原样上抛（不吞成 break）
+      writeFileSync(join(root, 'plan', 'flat.txt'), 'f')
+      await expect(provider.persistEntryContent(SID_FP, 'plan/flat.txt/inner.md', 'x')).rejects.toThrow()
+    } finally {
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 })

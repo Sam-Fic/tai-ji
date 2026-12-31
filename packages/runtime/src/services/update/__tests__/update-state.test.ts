@@ -14,7 +14,7 @@
  * 运行：TAIJI_TEST_INTEGRATION=1（真测门控，默认档不收集）
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -22,6 +22,7 @@ import type { UpdateErrorInfo } from '@taiji/shared'
 import { atomicWriteJsonFile } from '../download/atomic-write-json.js'
 import { writePreloadedUpdate } from '../preloaded/preloaded-update.js'
 import { createUpdateState } from '../state/update-state.js'
+import { readPendingRelease, readUpdateResult } from '../state/disk-facts.js'
 
 const BYTES = Buffer.alloc(2048, 0xcd)
 const SHA = createHash('sha256').update(BYTES).digest('hex')
@@ -291,5 +292,128 @@ describe('update-state transitions', () => {
     await state.refreshFromDisk()
     expect(state.getSnapshot().phase).toBe('idle')
     expect(state.getSnapshot().latestRelease).toBeNull()
+  })
+})
+
+describe('update-state 边缘分支补充（快照默认值 / listener 隔离 / phase 门控）', () => {
+  let updateDir: string
+
+  beforeEach(() => {
+    updateDir = mkdtempSync(join(tmpdir(), 'rtu-state-edge-'))
+  })
+
+  afterEach(() => {
+    rmSync(updateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('downloading 态但 downloadProgress 未初始化（直转移绕过 beginDownload）→ 快照给 0/0 默认', async () => {
+    const state = createUpdateState({ currentVersion: '0.10.0', updateDir })
+    // checking → available（checkFound）→ downloadStart 直转移（绕过 beginDownload 的进度初始化）
+    expect(state.beginCheck()).toBe(true)
+    state.applyCheckOutcome({ latestRelease: makeRelease('0.11.0'), rateLimited: false })
+    expect(state.transition('downloadStart')).toBe(true)
+    const snap = state.getSnapshot()
+    expect(snap.phase).toBe('downloading')
+    if (snap.phase === 'downloading') expect(snap.progress).toEqual({ percent: 0, bytes: 0 })
+  })
+
+  it('单 error listener 异常不中断其余监听者与状态机主链', async () => {
+    const state = createUpdateState({ currentVersion: '0.10.0', updateDir })
+    const received: string[] = []
+    state.onError(() => { throw new Error('listener 1 blows up') })
+    state.onError((info: UpdateErrorInfo) => received.push(info.errorCode ?? ''))
+    state.beginCheck()
+    state.applyCheckFailure({ message: 'net down', errorCode: 'UPDATE_NETWORK_FAILED' })
+    expect(state.getSnapshot().phase).toBe('error')
+    expect(received).toEqual(['UPDATE_NETWORK_FAILED'])
+  })
+
+  it('单 progress listener 异常不中断其余监听者', async () => {
+    writePending(makeRelease('0.11.0'), updateDir)
+    const state = createUpdateState({ currentVersion: '0.10.0', updateDir })
+    await state.refreshFromDisk()
+    state.beginDownload()
+    const frames: number[] = []
+    state.onProgress(() => { throw new Error('progress listener blows up') })
+    state.onProgress((frame) => frames.push(frame.progress.percent))
+    state.reportProgress('downloading', { percent: 10, bytes: 100 })
+    expect(frames).toEqual([10])
+  })
+
+  it('reportProgress phase 门控：非 downloading 态不落内部进度但事件照发；downloading 态喂非 downloading phase 不覆盖内部进度', async () => {
+    const state = createUpdateState({ currentVersion: '0.10.0', updateDir })
+    state.beginCheck()
+    state.applyCheckOutcome({ latestRelease: makeRelease('0.11.0'), rateLimited: false })
+    state.beginDownload()
+    state.reportProgress('downloading', { percent: 30, bytes: 300 })
+    // downloading 态 + 非 downloading phase → 内部进度不被覆盖，事件仍广播
+    const frames: Array<{ phase: string; percent: number }> = []
+    state.onProgress((frame) => frames.push({ phase: frame.phase, percent: frame.progress.percent }))
+    state.reportProgress('replacing', { percent: 99, bytes: 999 })
+    const downloadingSnap = state.getSnapshot()
+    if (downloadingSnap.phase === 'downloading') expect(downloadingSnap.progress).toEqual({ percent: 30, bytes: 300 })
+    expect(frames).toEqual([{ phase: 'replacing', percent: 99 }])
+  })
+
+  it('finishDownload(false) 未带 errorInfo → 落 error 态但错误体与 onError 均不产生', async () => {
+    writePending(makeRelease('0.11.0'), updateDir)
+    const state = createUpdateState({ currentVersion: '0.10.0', updateDir })
+    await state.refreshFromDisk()
+    state.beginDownload()
+    const errors: string[] = []
+    state.onError((info: UpdateErrorInfo) => errors.push(info.message))
+    state.finishDownload(false)
+    expect(state.getSnapshot().phase).toBe('error')
+    expect(errors).toEqual([])
+    const snap = state.getSnapshot()
+    if (snap.phase === 'error') expect(snap.error).toEqual({ message: 'update failed' })
+  })
+})
+
+describe('disk-facts 直测补充（读失败 / 非 semver 保留 / 清除）', () => {
+  let updateDir: string
+
+  beforeEach(() => {
+    updateDir = mkdtempSync(join(tmpdir(), 'rtu-disk-facts-'))
+  })
+
+  afterEach(() => {
+    rmSync(updateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('update-result.json 探测为常规文件但读取失败（0 权限）→ corrupt(read failed) 显式原因', async () => {
+    const file = join(updateDir, 'update-result.json')
+    writeFileSync(file, JSON.stringify({ status: 'done', version: '0.11.0' }))
+    chmodSync(file, 0o000)
+    try {
+      const fact = readUpdateResult(updateDir)
+      expect(fact.kind).toBe('corrupt')
+      if (fact.kind === 'corrupt') expect(fact.reason).toContain('read failed')
+    } finally {
+      chmodSync(file, 0o644)
+    }
+  })
+
+  it('pending-update.json 是目录（非常规文件）→ probe corrupt → 清除残留后回 absent（不误报损坏态）', async () => {
+    mkdirSync(join(updateDir, 'pending-update.json'))
+    const fact = readPendingRelease('0.10.0', updateDir)
+    expect(fact.kind).toBe('absent')
+    expect(existsSync(join(updateDir, 'pending-update.json'))).toBe(true)
+  })
+
+  it('pending release.version 非 semver（compare 抛错）→ 保守保留不误删', async () => {
+    const release = { ...makeRelease('0.11.0'), version: 'future-release' }
+    atomicWriteJsonFile(join(updateDir, 'pending-update.json'), { release, at: '2026-12-28T00:00:00.000Z' })
+    const fact = readPendingRelease('0.10.0', updateDir)
+    expect(fact.kind).toBe('ok')
+    if (fact.kind === 'ok') expect(fact.value.version).toBe('future-release')
+    expect(existsSync(join(updateDir, 'pending-update.json'))).toBe(true)
+  })
+
+  it('update-result JSON 原始值（null）→ corrupt(not an object)', async () => {
+    writeFileSync(join(updateDir, 'update-result.json'), 'null')
+    const fact = readUpdateResult(updateDir)
+    expect(fact.kind).toBe('corrupt')
+    if (fact.kind === 'corrupt') expect(fact.reason).toContain('not an object')
   })
 })

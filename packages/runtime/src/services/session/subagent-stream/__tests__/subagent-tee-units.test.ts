@@ -478,3 +478,97 @@ describe('subagent-tee model 事实源（R-P1-3 quota-call-refresh 生产链）'
     expect(hub.getStreamStateByRecord('main-1', 'rec-early')).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
   })
 })
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：放弃态 run 边界自愈 / 磁盘镜像 best-effort 写失败 /
+// 镜像流关闭失败降级
+// ======================================================================
+
+describe('SubagentStreamHub 放弃态自愈与磁盘镜像降级', () => {
+  const badLine = 'not-json-at-all'
+
+  it('连续坏行超限 → 放弃态（degraded:true）；session 头行 run 边界自愈后新 run 正常消费（msgSeq 接续水位）', () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = new SubagentStreamHub({
+      publish: (sid, msg) => published.push({ sid, msg }),
+      resolveModel: () => 'prov/m',
+      createLog: () => ({ write: () => {}, end: () => {} }),
+    })
+    // 50 条坏行 → 连续失败超限 → 放弃态（degraded 通知）
+    hub.feed('main-1', { subagentId: 'sa-ab', lines: Array.from({ length: TEE_MAX_CONSECUTIVE_FAILURES }, () => badLine) })
+    const degraded = published.filter((p) => p.msg.type === 'session.subagentStreamDegraded')
+    expect(degraded).toHaveLength(1)
+    expect(hub.getStreamStateByRecord('main-1', 'sa-ab')).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [], degraded: true })
+
+    // 放弃态残帧（非边界）继续忽略
+    hub.feed('main-1', { subagentId: 'sa-ab', lines: [deltaLine('stale')] })
+    expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(0)
+    // 放弃态内非对象 JSON 行（数组）同样被边界判定丢弃（parseJsonLine 非对象 → undefined）
+    hub.feed('main-1', { subagentId: 'sa-ab', lines: ['[]'] })
+    expect(published.filter((p) => p.msg.type === 'subagent.stream_chunk')).toHaveLength(0)
+
+    // session 头行 = run 边界 → beginNewRun 自愈；边界行随后照常消费（新 session 头入 entries 流）
+    hub.feed('main-1', { subagentId: 'sa-ab', lines: [headerLine('sess-new'), startLine, deltaLine('run-recovered')] })
+    const chunks = published
+      .filter((p) => p.msg.type === 'subagent.stream_chunk')
+      .map((p) => (p.msg.payload as { delta: string }).delta)
+    expect(chunks).toEqual(['run-recovered'])
+    // 自愈后放弃态解除（快照恢复 found:true 形态）
+    expect(hub.getStreamStateByRecord('main-1', 'sa-ab')).toEqual({ found: true, msgSeq: 1, lastDeltaSeq: 0, lines: ['run-recovered'] })
+    hub.disposeAll()
+  })
+
+  it('放弃态内 assistant message_start（RPC 无头行形态）同样自愈新 run', () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    const hub = new SubagentStreamHub({
+      publish: (sid, msg) => published.push({ sid, msg }),
+      createLog: () => ({ write: () => {}, end: () => {} }),
+    })
+    hub.feed('main-1', { subagentId: 'sa-ab2', lines: Array.from({ length: TEE_MAX_CONSECUTIVE_FAILURES }, () => badLine) })
+    hub.feed('main-1', { subagentId: 'sa-ab2', lines: [startLine, deltaLine('rpc-resume')] })
+    const chunks = published
+      .filter((p) => p.msg.type === 'subagent.stream_chunk')
+      .map((p) => (p.msg.payload as { delta: string }).delta)
+    expect(chunks).toEqual(['rpc-resume'])
+    hub.disposeAll()
+  })
+
+  it('磁盘镜像 write 抛错 → 单行 warn + break（帧翻译继续，直播不断）', () => {
+    const published: Array<{ sid: string; msg: ServerMessage }> = []
+    let writes = 0
+    const hub = new SubagentStreamHub({
+      publish: (sid, msg) => published.push({ sid, msg }),
+      createLog: () => ({
+        write: () => {
+          writes += 1
+          throw new Error('disk full')
+        },
+        end: () => {},
+      }),
+    })
+    hub.feed('main-1', { subagentId: 'sa-mirror', lines: [startLine, deltaLine('still-live')] })
+    // 镜像写失败只影响落盘（warn+break），翻译与直播不受影响
+    const chunks = published
+      .filter((p) => p.msg.type === 'subagent.stream_chunk')
+      .map((p) => (p.msg.payload as { delta: string }).delta)
+    expect(chunks).toEqual(['still-live'])
+    expect(writes).toBe(1)
+    hub.disposeAll()
+  })
+
+  it('镜像流 end 抛错 → disposeRecord 降级（logger.debug 留痕），记录正常摘除', () => {
+    const hub = new SubagentStreamHub({
+      publish: () => {},
+      createLog: () => ({
+        write: () => {},
+        end: () => { throw new Error('end failed') },
+      }),
+    })
+    hub.feed('main-1', { subagentId: 'sa-end', lines: [startLine] })
+    // end=true → disposeRecord（流收尾）：end 抛错被吞，记录摘除不抛
+    expect(() => hub.feed('main-1', { subagentId: 'sa-end', lines: [], end: true })).not.toThrow()
+    // 记录已摘除（后续快照查询 = undefined，B2 缺省形态归 service 侧归一）
+    expect(hub.getStreamStateByRecord('main-1', 'sa-end')).toBeUndefined()
+    hub.disposeAll()
+  })
+})

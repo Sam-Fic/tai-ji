@@ -723,6 +723,22 @@ describe('createSubagentModelSwitchGateway — 通道失败（§7.5 通道行）
     }
   })
 
+  it('结果文件损坏 JSON（形状损坏通道）：JSON 解析失败 → corruptReplyError 拒绝（不猜）', async () => {
+    // prompt 正常回但结果文件内容不是合法 JSON → JSON 解析失败腿（与 scope 未知同族 fail-visible）
+    const stub: PromptStub = {
+      calls: [],
+      prompt(content: string): Promise<unknown> {
+        stub.calls.push(content)
+        const payload = JSON.parse(content.slice('/subagent-model '.length)) as { requestId: string }
+        mkdirSync(resultsDir(), { recursive: true })
+        writeFileSync(join(resultsDir(), `${payload.requestId}.json`), 'not-json{')
+        return Promise.resolve({})
+      },
+    }
+    const gw = createSubagentModelSwitchGateway(deps({ getClient: () => stub }))
+    await expect(gw.setModel(setModelParams('sa-1'))).rejects.toThrow(/JSON 解析失败|形状损坏/)
+  })
+
   it('chat 域 error 应答：分型 code 透传（handler 转 error envelope）', async () => {
     const client = promptStub('write-and-resolve', {
       scope: 'chat',

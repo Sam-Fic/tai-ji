@@ -554,3 +554,55 @@ describe('事件钩子 → checkForChanges 接线（D2 触发点②）', () => {
   })
 })
 })
+
+// ======================================================================
+// 增量覆盖补强（Gate-1.6）：创建期 origin 一次写死的硬失败语义（PR-R2-2）
+// ======================================================================
+
+describe('SessionLifecycle — 创建期 origin 写失败收尸（PR-R2-2 硬失败）', () => {
+  it('显式 origin 非法（handoff 空 sourceSessionId）→ 写 sidecar 抛错 → safeDestroy + 原样上抛', async () => {
+    const { SessionLifecycle } = await import('../session-lifecycle.js')
+    const workspaceService = { record: vi.fn(), list: vi.fn().mockReturnValue([]) }
+    const mockClient = {
+      getState: vi.fn().mockResolvedValue({ sessionId: 's-origin-fail', sessionFile: join(tmpdir(), 'taiji-sl-p8-origin.jsonl') }),
+      onEvent: vi.fn().mockReturnValue(() => {}),
+    }
+    const svc = {
+      getExtensionPaths: vi.fn().mockResolvedValue([]),
+      getSkillPaths: vi.fn().mockReturnValue([]),
+      getReplaceSystemPrompt: vi.fn(() => undefined),
+      initializeManagedSession: vi.fn(),
+      toSummary: vi.fn(),
+      notifySessionCreated: vi.fn(),
+    }
+    const pm = {
+      createSession: vi.fn().mockResolvedValue(mockClient),
+      destroySession: vi.fn().mockResolvedValue(undefined),
+      rekey: vi.fn(),
+    }
+    const configStore = { getDefaultModel: vi.fn().mockReturnValue({ provider: 'p', modelId: 'm' }) }
+    const sessionStore = { refreshAll: vi.fn() }
+    const lifecycle = new SessionLifecycle(
+      svc as unknown as ConstructorParameters<typeof SessionLifecycle>[0],
+      pm as unknown as ConstructorParameters<typeof SessionLifecycle>[1],
+      configStore as unknown as ConstructorParameters<typeof SessionLifecycle>[2],
+      sessionStore as unknown as ConstructorParameters<typeof SessionLifecycle>[3],
+      workspaceService as unknown as ConstructorParameters<typeof SessionLifecycle>[4],
+      {
+        adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }),
+        getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
+        broadcastGlobal: () => {},
+      } as ConstructorParameters<typeof SessionLifecycle>[5],
+    )
+    // handoff 空 sourceSessionId：createOriginOf 直通显式 origin → persistCreatedOrigin
+    // 写前 codec 校验抛 invalidOriginMetaError → persistCreateOriginSafely catch →
+    // safeDestroy（进程收尸）+ 原样上抛（不落半创建态）
+    await expect(lifecycle.create(tmpdir(), 'test', { origin: { kind: 'handoff', sourceSessionId: '' } }))
+      .rejects.toThrow(/origin is invalid/)
+    // 收尸：pi 进程已销毁、会话未登记
+    expect(pm.destroySession).toHaveBeenCalled()
+    expect(svc.initializeManagedSession).not.toHaveBeenCalled()
+    expect(workspaceService.record).not.toHaveBeenCalled()
+  })
+})
