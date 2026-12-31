@@ -160,6 +160,7 @@
       "src/domain/settings/__tests__/use-provider-edit.test.ts",
       "src/domain/usage/__tests__/stats-behavior.test.ts",
       "src/domain/usage/__tests__/stats-compare.test.ts",
+      "src/domain/usage/__tests__/stats-model-timeline.test.ts",
       "src/domain/usage/__tests__/usage-analysis-math.test.ts",
       "src/extension-host/__tests__/activation-manager.test.ts",
       "src/extension-host/__tests__/container-navigation.test.ts",
@@ -380,6 +381,7 @@
     "renderer": [
       "src/__tests__/boot/hidden-animation-pause.test.ts",
       "src/__tests__/components/settings/UsagePage-stats.test.ts",
+      "src/__tests__/components/settings/UsagePage-timeline.test.ts",
       "src/__tests__/composables/useCommandPopoverTrigger.mutual-exclusion.test.ts",
       "src/__tests__/panel/context-chips-bar.test.ts",
       "src/__tests__/panel/model-picker-aggregation.test.ts",
