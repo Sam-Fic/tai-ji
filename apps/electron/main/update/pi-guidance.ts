@@ -168,8 +168,9 @@ function validateExecutable(path: string): void {
 
 /** 首启只消费随包 payload；不访问网络，失败由用户显式重试。 */
 export function hydratePiFromInstaller(dataDir: string, resourcesPath: string, packageVersion?: string): PiInstallerHydrationResult {
-  const version = PI_VERSION
-  const targetVersion = packageVersion ?? version
+  // 平台包版本 = Taiji app 版本（每次 release 重建 bundled）；未传 packageVersion 的
+  // 旧调用/probe 保持 PI_VERSION 旧口径。
+  const targetVersion = packageVersion ?? PI_VERSION
   try {
     const target = getPiRuntimeCacheDir(dataDir, targetVersion)
     if (hasInstalledPi(dataDir, targetVersion)) {
@@ -186,12 +187,12 @@ export function hydratePiFromInstaller(dataDir: string, resourcesPath: string, p
       markPiSetupPending('pi-not-bundled', dataDir)
       return { ready: false, reason: 'pi-not-bundled' }
     }
-    if (status.version !== version) {
+    if (status.version !== targetVersion) {
       const reason = 'pi-installer-version-mismatch'
       markPiSetupPending(reason, dataDir)
       return { ready: false, reason }
     }
-    const source = join(resourcesPath, 'pi-installer', `pi-${version}`)
+    const source = join(resourcesPath, 'pi-installer', `pi-${targetVersion}`)
     validateExecutable(source)
     mkdirSync(dirname(target), { recursive: true })
     const staging = mkdtempSync(join(dirname(target), '.pi-installer-'))

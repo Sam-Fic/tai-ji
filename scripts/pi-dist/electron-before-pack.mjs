@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** electron-builder beforePack：在线预下载随包携带，失败/离线留给首启引导。 */
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // electron-builder 26.x 的 PackContext 无 projectDir 顶层键，仓库根经 packager 取；
@@ -44,8 +44,16 @@ export async function preparePiInstaller(context, options = {}) {
     const platform = { darwin: 'darwin', mac: 'darwin', win: 'win32', win32: 'win32', linux: 'linux' }[context.electronPlatformName]
     const arch = ARCH_NAME_BY_ID[context.arch]
     if (!platform || !['arm64', 'x64'].includes(arch)) throw new Error('pi-installer-platform-unsupported')
-    const version = options.version ?? PI_VERSION
-    if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
+    // 平台包版本 = Taiji app 版本（Pi-Bolt bundled 每次 release 重建）；旧调用无 app 版本时回退 PI_VERSION。
+    let appVersion = options.version
+    if (!appVersion) {
+      const pkgPath = join(context.packager.projectDir, 'package.json')
+      if (existsSync(pkgPath)) {
+        try { appVersion = JSON.parse(readFileSync(pkgPath, 'utf8')).version } catch { appVersion = undefined }
+      }
+    }
+    const version = appVersion ?? PI_VERSION
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('pi-version-invalid')
     dataDir = mkdtempSync(join(tmpdir(), 'pi-before-pack-'))
     const install = options.install ?? ((args) => predownloadToStaging(dataDir, args.version, args.platform, args.arch))
     const installed = await install({ dataDir, version, platform, arch })
