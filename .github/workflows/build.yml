@@ -306,6 +306,10 @@ jobs:
         run: find dist/builder-output -type f 2>/dev/null || echo 'No output directory'
 
       - name: Resolve pi platform anchors
+        # 仅发布构建（upload-artifacts=true）解析锚定：平台包按 app 版本发布（pi-bolt-bundled
+        # 每次 release 重建），PR CI 的 dir-only 构建版本号尚未发布 → 必然 404，且不产出
+        # 可下载产物、不消费锚定。发布路径保留 404 fail-fast（常量与 registry 不一致即红）。
+        if: inputs.upload-artifacts
         shell: bash
         run: |
           # 锚定版本取应用实际打包的共享常量，不取 node_modules 的 pi 版本：
@@ -316,7 +320,13 @@ jobs:
 
       - name: Generate manifest
         shell: bash
-        run: bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} --pi-assets .run/pi-dist/pi-assets.json
+        run: |
+          # --pi-assets 仅在上一步（发布构建）产出了锚定文件时传入；PR CI 不消费锚定。
+          if [ -f .run/pi-dist/pi-assets.json ]; then
+            bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} --pi-assets .run/pi-dist/pi-assets.json
+          else
+            bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }}
+          fi
         # --platform <mac|win|linux>：输出 manifest-<platform>.json（三平台并行构建各自命名，
         # 避免 release.yml 的 download-artifact merge-multiple 同名覆盖。release.yml 用 jq 合并）。
         # --pi-assets：pi 分发锚定（piVersion / piAssets 并入 manifest 顶层），release.yml 合并后
